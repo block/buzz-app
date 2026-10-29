@@ -883,6 +883,8 @@ export class AgentsService extends Service implements Agents {
   /** The newest list request that has landed, and who waits for one. */
   private listSettled = 0;
   private listWaiters: (() => void)[] = [];
+  /** The newest list being read, for callers that join it. */
+  private listRead: Promise<void> | undefined;
   /** Each running cleanup of a deleted membership, by key, how to stop it,
    * and whether it finished. */
   private cleaning = new Map<
@@ -7624,11 +7626,23 @@ export class AgentsService extends Service implements Agents {
   }
 
   /** Reads the agent list from native. Every change is made there first and
-   * then read back here, so the list has one source; Retry reads it again. */
-  async refresh() {
+   * then read back here, so the list has one source; Retry reads it again.
+   * `join` waits on a list in flight instead of discarding it: only for
+   * callers with no change of their own to read back. */
+  refresh({ join = false } = {}): Promise<void> {
+    if (join && this.listRead) return this.listRead;
+    const read = this.readList();
+    this.listRead = read;
+    const done = () => {
+      if (this.listRead === read) this.listRead = undefined;
+    };
+    read.then(done, done);
+    return read;
+  }
+  private async readList() {
     if (!this.native) return;
     const turn = ++this.listed;
-    await this.readList(this.native, turn);
+    await this.readNativeList(this.native, turn);
     // A newer read replaced this one: wait until one at least as new lands.
     while (this.listSettled < turn)
       await new Promise<void>((resolve) => {
@@ -7641,7 +7655,7 @@ export class AgentsService extends Service implements Agents {
     for (const wake of this.listWaiters.splice(0)) wake();
   }
 
-  private async readList(native: AgentsNative, turn: number) {
+  private async readNativeList(native: AgentsNative, turn: number) {
     try {
       const rows = await native.list();
       // A newer list is on its way; this one may predate a change.

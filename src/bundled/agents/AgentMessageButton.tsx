@@ -64,19 +64,23 @@ export function AgentMessageButton({
     setError("");
     try {
       const session = connection.session;
-      if (refresh) await session.agentChoices.refresh();
+      const { agentChoices } = session;
+      const existing = () =>
+        directMessageWith(session.channels.list().channels, pubkey);
+      const messageable = () =>
+        agentChoices
+          .snapshot()
+          .identities.some((agent) => agent.pubkey === pubkey);
+      // Agents still loading are not missing: wait for the list first.
+      if (
+        refresh ||
+        (agentChoices.snapshot().pending && !existing() && !messageable())
+      )
+        await agentChoices.refresh();
       controller.signal.throwIfAborted();
       if (relay.snapshot().session !== session) return;
-      const existing = directMessageWith(
-        session.channels.list().channels,
-        pubkey,
-      );
-      const choices = session.agentChoices.snapshot();
-      if (
-        !existing &&
-        (!choices.identities.some((agent) => agent.pubkey === pubkey) ||
-          agentUnavailable(session, pubkey))
-      )
+      const choices = agentChoices.snapshot();
+      if (!existing() && (!messageable() || agentUnavailable(session, pubkey)))
         throw new Error(
           choices.error ??
             (choices.pending

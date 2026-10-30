@@ -48,6 +48,12 @@ it("refuses a relative or missing GOOSE_ACP_BIN", () => {
   ).toThrow();
 });
 
+it("names the packager variable when BUZZ_GOOSE_ACP_BINARY is relative", () => {
+  expect(() =>
+    stageLocalGoose(root(), "goose-acp", triple, "BUZZ_GOOSE_ACP_BINARY"),
+  ).toThrow(/BUZZ_GOOSE_ACP_BINARY must be an absolute path/);
+});
+
 it("refuses GOOSE_ACP_BIN outside development runs", () => {
   const result = spawnSync(process.execPath, [script], {
     env: {

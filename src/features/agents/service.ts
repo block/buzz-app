@@ -7631,12 +7631,11 @@ export class AgentsService extends Service implements Agents {
    * callers with no change of their own to read back. */
   refresh({ join = false } = {}): Promise<void> {
     if (join && this.listRead) return this.listRead;
-    const read = this.readList();
-    this.listRead = read;
-    const done = () => {
+    // readList already waits for a superseding read, or releases on stop.
+    const read = this.readList().finally(() => {
       if (this.listRead === read) this.listRead = undefined;
-    };
-    read.then(done, done);
+    });
+    this.listRead = read;
     return read;
   }
   private async readList() {

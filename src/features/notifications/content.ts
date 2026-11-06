@@ -55,7 +55,9 @@ export function messageNotificationText(
       ? `${sender} mentioned you in ${destination}`
       : category === "direct"
         ? `${sender} sent you a direct message`
-        : `${sender} replied in ${destination}`;
+        : category === "post"
+          ? `${sender} posted in ${destination}`
+          : `${sender} replied in ${destination}`;
   // Cut only once a team's name is in place of its members'.
   const body = message.teams
     ? shortText(

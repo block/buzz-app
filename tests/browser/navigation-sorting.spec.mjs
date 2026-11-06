@@ -3,7 +3,10 @@ import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import {
   closeMenus,
+  expectNotificationLevel,
   moreActionsButton,
+  notificationLevel,
+  notificationLevels,
   openPage,
   openSortMenu,
   routeSidebarSign,
@@ -160,7 +163,10 @@ test.describe("section sort persistence", () => {
     await cedar.click({ button: "right" });
     const rowMenu = page.getByRole("menu", { name: "Actions for Cedar" });
     const muted = waitForSidebarSave(page, "channel-mutes");
-    await rowMenu.getByRole("menuitem", { name: "Mute", exact: true }).click();
+    await notificationLevel(
+      await notificationLevels(page, rowMenu),
+      "Mute",
+    ).click();
     expect((await muted).ok()).toBe(true);
     await (await muted).finished();
     await expect(rowMenu).toHaveCount(0);
@@ -206,9 +212,7 @@ test.describe("section sort persistence", () => {
     await page.reload();
     await expect.poll(order).toEqual(alphaOrder);
     await cedar.click({ button: "right" });
-    await expect(
-      rowMenu.getByRole("menuitem", { name: "Unmute", exact: true }),
-    ).toBeEnabled();
+    await expectNotificationLevel(page, rowMenu, "Mute");
     await page.keyboard.press("Escape");
     await expect(cedar).toBeFocused();
     await sortChoices(page, "Work");

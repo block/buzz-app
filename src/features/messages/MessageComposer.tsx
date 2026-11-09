@@ -4436,6 +4436,11 @@ function Composer({
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
+      const pending: AcceptedDraft = {
+        next: mentionDraft(""),
+        revision: savedRevision,
+        retirementCursor,
+      };
       const publish = (
         uploaded: readonly UploadedAttachment[],
         validated = false,
@@ -4521,6 +4526,9 @@ function Composer({
               return send.publish(recovery);
             },
             onSend: (id) => {
+              // A queued send publishes after its draft was cleared, so a
+              // retried cleanup must learn the id here.
+              pending.sent = id;
               answered(id);
               if (live.current) onSend?.(id);
             },
@@ -4529,11 +4537,6 @@ function Composer({
         );
       };
       let id: string | undefined;
-      const pending: AcceptedDraft = {
-        next: mentionDraft(""),
-        revision: savedRevision,
-        retirementCursor,
-      };
       if (!replaced && capturedAttachments.length && !fullSession(session)) {
         setSending(true);
         const uploaded = await attachments.store.prepareForSend(attempt.signal);

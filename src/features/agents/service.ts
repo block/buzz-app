@@ -229,6 +229,7 @@ import {
   withRoutes,
 } from "./model-routes";
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
+import { sidebarSections } from "../relay/sidebar-agent-sections";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { replyInvocationIntents } from "../relay/messages";
@@ -1738,6 +1739,10 @@ export class AgentsService extends Service implements Agents {
       tabs: (agent) => {
         const session = this.bindingOf(agent)?.session;
         return session && channelTabs(session, ctx.navigation);
+      },
+      sections: (agent) => {
+        const session = this.bindingOf(agent)?.session;
+        return session && sidebarSections(session);
       },
       settings: () => deviceSettings,
       bestie: (agent) => {

@@ -75,6 +75,7 @@ export async function callAddedTool(
     bestie: __,
     workspaces: ___,
     queueMessage: ____,
+    sections: _____,
     ...plugin
   } = client;
   const native = clients.get(client);

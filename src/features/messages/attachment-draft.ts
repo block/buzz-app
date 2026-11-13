@@ -16,6 +16,8 @@ export type DraftAttachment = Readonly<{
   file: File;
   voice?: UploadedAttachment["voice"];
   status: "queued" | "preparing" | "uploading" | "ready" | "error";
+  /** Kept on this device until the message is sent; never uploaded eagerly. */
+  onSend?: true;
   uploaded?: UploadedAttachment;
   error?: string | undefined;
   encoderIssue?: "ffmpeg" | "broken_ffmpeg" | undefined;
@@ -29,11 +31,13 @@ export type AttachmentDraft = {
   subscribe(listener: () => void): () => void;
   /** Admits the files that fit, in order. A lone file that does not fit throws
    * why; otherwise one sentence per reason names the first files left out
-   * and counts the rest. `folders` are the files a drop found to be folders. */
+   * and counts the rest. `folders` are the files a drop found to be folders.
+   * `onSend` files wait, uploading nothing, until the message is sent. */
   add(
     files: readonly File[],
     recording?: VoiceRecording,
     folders?: ReadonlySet<File>,
+    options?: Readonly<{ onSend?: boolean }>,
   ): readonly string[];
   addUploaded(attachment: UploadedAttachment): void;
   adopt(files: readonly DraftAttachment[]): boolean;
@@ -372,7 +376,7 @@ export function attachmentDraft(
   }
   function pump() {
     if (paused || holds || active.size) return;
-    const next = items.find((item) => item.status === "queued");
+    const next = items.find((item) => item.status === "queued" && !item.onSend);
     if (next) start(next);
   }
   function start(item: DraftAttachment, signal = new AbortController().signal) {
@@ -412,6 +416,7 @@ export function attachmentDraft(
       files: readonly File[],
       recording?: VoiceRecording,
       folders?: ReadonlySet<File>,
+      options?: Readonly<{ onSend?: boolean }>,
     ) {
       if (recording) {
         validateRecording(recording);
@@ -468,6 +473,7 @@ export function attachmentDraft(
             id: crypto.randomUUID(),
             file,
             status: "queued",
+            ...(options?.onSend ? { onSend: true as const } : {}),
             ...(recording
               ? {
                   voice: {

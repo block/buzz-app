@@ -53,6 +53,7 @@ import {
 } from "react";
 import type { PageNavigation } from "../features/navigation/service";
 import { registerAppShortcuts } from "./shortcuts";
+import { installComposerClickFocus } from "./focus-navigation";
 import type { AppServices } from "./services";
 import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -552,6 +553,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     () => registerNavigationShortcuts(services.shortcuts, services.navigation),
     [services],
   );
+  useEffect(installComposerClickFocus, []);
   const sidebarOwner = navigationOwner(route.pages, workspace.selected);
   useLayoutEffect(() => {
     if (parkedKey) return;
@@ -623,6 +625,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     managingPlugins:
       route.target.kind === "settings" && route.target.section === "plugins",
   });
+||||||| parent of a4fe2b787a48 (fix(focus): return focus to the message box after clicks)
+  const workspace = route.workspace;
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
     : shellPresentation.settings;

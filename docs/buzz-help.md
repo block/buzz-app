@@ -444,7 +444,9 @@ if that desktop app is up and running.
 - **GitHub code links.** A link to a file on github.com shows the file's name,
   and opening it shows the whole file highlighted in a side panel. A line or
   range link (`#L42-L60`) also gets a card with those lines under the message.
-  Private files need the `gh` CLI signed in (desktop only).
+  Private files need the `gh` CLI signed in (desktop only). Turn off
+  **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
+  preview cards on this device; links stay clickable.
 
 - **Video speed.** The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the

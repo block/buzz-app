@@ -385,8 +385,7 @@ export async function loadWorkspaceDefaults(
     !preferences.data
   )
     throw new WorkspaceUnavailable(false);
-  const sections = preferences.data.sections;
-  if (!sections.some((project) => project.id === projectId))
+  if (!preferences.data.sections.some((project) => project.id === projectId))
     throw new WorkspaceUnavailable(true);
   await session.channelKit.refresh();
   const kit = session.channelKit.snapshot();

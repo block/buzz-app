@@ -308,6 +308,9 @@ if that desktop app is up and running.
   turns. Rate limits, network errors and interrupts keep the session.
   A Codex agent in a Huddle voice seat on that session leaves the Huddle; add
   it again to talk to it there.
+- **Animated avatars.** Uploaded animated avatars play during responses and in
+  the expanded agent profile. Cards, sidebar entries and completed replies use
+  a still portrait. Reduce Motion keeps uploaded avatars still.
 - **Your default agent** (your Bestie) answers new chats and `ask:` searches.
   Set it with **Make my bestie** in an agent's menu.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents

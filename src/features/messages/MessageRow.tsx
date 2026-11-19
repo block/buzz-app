@@ -143,6 +143,7 @@ import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { ReportMessageDialog } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
+import { useChatAvatar } from "../profiles/use-chat-avatar";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
@@ -206,6 +207,8 @@ export type MessageRowProps = {
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
+  /** This visible group anchors the conversation's current response cue. */
+  responseAvatar?: boolean;
   alignViewer?: boolean;
 
   mediaMode?: "inline" | "thread";
@@ -332,6 +335,7 @@ function MessageRowContent({
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext = false,
+  responseAvatar = false,
   representedAgents,
   repliedAgents,
   stoppedRequest,
@@ -584,6 +588,13 @@ function MessageRowContent({
   );
   const agentAuthor = !row.workflowOwnerId && avatarShape === "squircle";
   const latestDetails = latest && row.audience === "details";
+  const playingResponse =
+    responseAvatar && agentAuthor && !(flat ? stackPrevious : stackNext);
+  const responsePicture = useChatAvatar(
+    profile?.picture,
+    media,
+    playingResponse && !clickable,
+  );
   const owner = useProfileOwner(
     session,
     // The latest details message asks even when stacked: the viewer's own
@@ -1028,6 +1039,8 @@ function MessageRowContent({
       viewer={viewer}
       name={name}
       picture={picture}
+      avatarSource={profile?.picture}
+      responding={playingResponse}
       pubkey={row.authorId}
       agent={avatarShape === "squircle"}
       session={session}
@@ -1035,7 +1048,7 @@ function MessageRowContent({
       target={target}
       onOpen={openLink}
       onFocusChange={setAvatarFocused}
-      trigger={
+      trigger={(portrait) => (
         <IconButton
           size="sm"
           shape="round"
@@ -1044,7 +1057,8 @@ function MessageRowContent({
           icon={
             <>
               <Avatar
-                src={picture}
+                src={portrait}
+                fallbackSrc={picture}
                 alt=""
                 fallback={name}
                 size={avatarSize}
@@ -1059,12 +1073,13 @@ function MessageRowContent({
             </>
           }
         />
-      }
+      )}
     />
   ) : (
     <span className={styles.nestedAvatar}>
       <Avatar
-        src={picture}
+        src={responsePicture ?? picture}
+        fallbackSrc={picture}
         alt={
           presence === "unknown"
             ? ""

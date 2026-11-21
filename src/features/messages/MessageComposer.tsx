@@ -49,6 +49,8 @@ import {
 import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   allowsOutsideMentions,
+  directMessageAddsAgents,
+  joinsDirectMessage,
   outsideMentionReferences,
   pickedAgents,
   mentionAdmission,
@@ -3828,7 +3830,9 @@ function Composer({
               ? [agent]
               : [];
           });
-          if (bring.length && channel.channelType !== "dm") {
+          const dm = channel.channelType === "dm";
+          const addsAgents = dm && directMessageAddsAgents(session, channel);
+          if (bring.length && (!dm || addsAgents)) {
             setSending(true);
             setError(undefined);
             const brought = await bringing.prepare(
@@ -3839,7 +3843,7 @@ function Composer({
             if (brought === null) return;
             added = brought;
           }
-          const missing = captured.recipients.filter(
+          let missing = captured.recipients.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
               !added.includes(person.pubkey),
@@ -3864,6 +3868,7 @@ function Composer({
             releaseAdded = decision.release;
             recipients = recipients.filter((key) => !references.includes(key));
           }
+          recipients = recipients.filter((key) => !references.includes(key));
         }
       }
       attempt.signal.throwIfAborted();

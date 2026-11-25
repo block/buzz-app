@@ -168,6 +168,7 @@ import {
   LockIcon,
   ChatCircleIcon,
   GearIcon,
+  XIcon,
 } from "../../shared/design-system/icons/index";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
@@ -1926,7 +1927,7 @@ function ChannelWorkspace({
     onVisitPanel: visitPanel,
     onCloseTabs: (tabs, entries, keep) => {
       const remaining = tabState.entries.filter(
-        (entry) => panelTabId(entry) === keep,
+        (entry) => !entries.includes(entry),
       );
       const keptTab = tabState.tabs.find((tab) => tab.id === keep);
       const keptEntry = remaining[0];
@@ -4348,17 +4349,12 @@ function ChannelWorkspace({
                       actions={
                         <IconButton
                           hint="familiar"
-                          data-tab-pane-toggle=""
-                          data-highlight-expanded="false"
                           variant="subtle"
                           size="toolbar"
-                          aria-label="Toggle tab pane"
+                          aria-label="Close tab pane"
                           title="Close tab pane"
-                          aria-expanded={true}
-                          onClick={secondary.closePane}
-                          icon={
-                            <SidebarRightIcon size="1rem" aria-hidden="true" />
-                          }
+                          onClick={secondary.closeSidePane}
+                          icon={<XIcon size="1rem" aria-hidden="true" />}
                         />
                       }
                       tabMenu={tabMenu}

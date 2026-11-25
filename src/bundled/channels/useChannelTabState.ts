@@ -1602,6 +1602,23 @@ export function useChannelTabState(
       }),
     [update],
   );
+  /** Closes the side pane's tabs, leaving the main pane as it is. */
+  const closeSideTabs = useCallback(
+    () =>
+      update((s) => ({
+        ...s,
+        entries: s.entries.filter(
+          (entry) => entryPane(s.mainEntries, entry) === "main",
+        ),
+        tabs: s.tabs.filter((tab) => tabPane(tab) === "main"),
+        selected: "",
+        // A launcher's side panel is not a tab, so a pane showing one stays.
+        paneOpen: s.paneOpen && !!s.sidePanel,
+        thread: undefined,
+        settings: undefined,
+      })),
+    [update],
+  );
   const setPaneOpen = useCallback(
     (paneOpen: boolean) => update((s) => ({ ...s, paneOpen })),
     [update],
@@ -1720,6 +1737,7 @@ export function useChannelTabState(
       setSideDrawer,
       renameTab,
       closeTabs,
+      closeSideTabs,
     }),
     [
       state,
@@ -1749,6 +1767,7 @@ export function useChannelTabState(
       setSideDrawer,
       renameTab,
       closeTabs,
+      closeSideTabs,
     ],
   );
 }

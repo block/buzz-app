@@ -50,7 +50,8 @@ import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   allowsOutsideMentions,
   directMessageAddsAgents,
-  joinsDirectMessage,
+  FixedDirectMessage,
+  knownAgent,
   outsideMentionReferences,
   pickedAgents,
   mentionAdmission,
@@ -777,6 +778,7 @@ function Composer({
     };
   }, []);
   const mentionRoster = useContext(DraftMentionRoster)?.recipients;
+  const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);
   currentRoster.current = mentionRoster;
@@ -3837,7 +3839,8 @@ function Composer({
               : [];
           });
           const dm = channel.channelType === "dm";
-          const addsAgents = dm && directMessageAddsAgents(session, channel);
+          const addsAgents =
+            dm && directMessageAddsAgents(session, channel, fixedDm);
           if (bring.length && (!dm || addsAgents)) {
             setSending(true);
             setError(undefined);

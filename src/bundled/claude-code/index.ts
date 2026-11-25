@@ -33,7 +33,7 @@ import type { ClaudeConnection } from "./ClaudeSettings";
 import { readUsage } from "./usage";
 import { usageCache } from "../../features/agents/session-usage";
 import { usageOn } from "../../features/agents/standalone-sessions";
-import { claudeInherited } from "./inherited";
+import { claudeSnapshot } from "./inherited";
 
 export { TYPE_ID };
 /** How often Buzz's copy of Claude looks for a new release. */
@@ -471,14 +471,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // A mention during the first download waits for it, within its deadline.
     mcpServers: {
       transports: ["stdio", "http"],
-      inherited: (agent) =>
-        agent.protection
-          ? Promise.resolve([])
-          : claudeInherited(
-              readFile,
-              (agent.config as { workspace?: string }).workspace,
-              host.resolveDirectory?.bind(host),
-            ),
+      label: "Claude Code",
+      inherited: async (agent) => {
+        if (agent.protection) return { servers: [] };
+        const [{ servers }, changed] = await Promise.all([
+          claudeSnapshot(
+            readFile,
+            (agent.config as { workspace?: string }).workspace,
+            host.resolveDirectory?.bind(host),
+          ),
+          runtime.nativeMcpChanged(agent.key),
+        ]);
+        return { servers, changed };
+      },
     },
     ...claudeRun(runtime, async (signal, agent) => {
       // A remote target runs Recommended on its own default.

@@ -1370,7 +1370,7 @@ liveTest(
     await expect(
       page
         .locator("[data-panel-workspace]")
-        .getByRole("button", { name: "Toggle tab pane", exact: true }),
+        .getByRole("button", { name: "Close tab pane", exact: true }),
     ).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(region).toBeFocused();

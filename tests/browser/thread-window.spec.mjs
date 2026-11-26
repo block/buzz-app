@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
 import { scrollDownTo, settle, walkRows } from "./timeline.mjs";
+import { fixtureMediaPlugin } from "./fixture-media.mjs";
 
 // Opens the fixture's thread again at the height that leaves its newest
 // replies overflowing their reader by `overflow` px, in a window that holds it.
@@ -50,7 +51,7 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -192,7 +193,7 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -279,7 +280,7 @@ test("older-page loading adds no row or layout shift while the request is held, 
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -411,7 +412,7 @@ test("newest window positions immediately; scrollback holds the visible reply in
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -554,7 +555,7 @@ test("older-page retry reparents a visible reply under its late parent", async (
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -619,7 +620,7 @@ for (const reading of [false, true, "exact"])
       root: fileURLToPath(new URL("../../", import.meta.url)),
       configFile: false,
       envFile: false,
-      plugins: [react()],
+      plugins: [fixtureMediaPlugin(), react()],
       logLevel: "error",
       server: { host: "127.0.0.1", port: 0, strictPort: false },
     });

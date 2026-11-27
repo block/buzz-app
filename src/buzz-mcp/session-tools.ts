@@ -12,6 +12,10 @@ import {
   ownerInstructions,
   pluginInstructions,
 } from "../features/agent-harness/plugin-instructions";
+import {
+  buzzToolAllowed,
+  type ToolEffect,
+} from "../features/agents/tool-access";
 import type { AgentHandle } from "../features/agents/service";
 import {
   ATTENTION_TOOLS,
@@ -49,6 +53,8 @@ export type AddedTool = Readonly<{
   inputSchema: Readonly<Record<string, unknown>>;
   /** A provider operation checked with these exact tool arguments. */
   operation?: AgentToolOperation;
+  /** Which agent roles get the tool; undeclared counts as `deliverable`. */
+  effect?: ToolEffect;
   /** Runs as the agent in `context`. Use `client.signal` to cancel waits and
    * check it before external writes. A throw is a tool error for the agent. */
   call(
@@ -95,24 +101,46 @@ export type SessionTool = Listed & Readonly<{ load: "always" | "search" }>;
 /** The tools a session lists: the Buzz tools, then those plugins add. */
 export const sessionTools = (
   added: readonly AddedTool[] = [],
-): readonly SessionTool[] => [
-  ...TOOLS.map((tool) => ({ ...tool, load: "always" as const })),
-  ...ATTENTION_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
-  ...SOLO_WORKER_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
-  ...PLUGIN_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
-  ...SETTINGS_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
-  ...BESTIE_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
-  ...added.map((tool) => ({ ...listed(tool), load: "search" as const })),
-];
+  /** The agent's tool access; without it, every tool. */
+  access?: unknown,
+): readonly SessionTool[] =>
+  [
+    ...TOOLS.map((tool) => ({ ...tool, load: "always" as const })),
+    ...ATTENTION_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+    ...SOLO_WORKER_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+    ...PLUGIN_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+    ...SETTINGS_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+    ...BESTIE_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+    ...added.map((tool) => ({ ...listed(tool), load: "search" as const })),
+  ].filter((tool) => buzzToolAllowed(tool.name, access, added));
 
 /** What the server (Claude) or namespace (Codex) with the tools says up
  * front, so the model knows what it can search for. */
-export function sessionHint(added: readonly AddedTool[] = []) {
+export function sessionHint(
+  added: readonly AddedTool[] = [],
+  /** The agent's tool access, so the hint names only tools it is offered. */
+  access?: unknown,
+) {
+  const offered = (name: string) => buzzToolAllowed(name, access, added);
   // Codex limits namespace descriptions to 1024 characters. Tool search has the full list.
-  const plugins = added.length
-    ? " and tools from enabled plugins. Search by capability to discover specific plugin tools"
-    : "";
-  return `Read and act in Buzz as this agent. Search for the rest when you need them: your attention (Interests, event watches and timers; interest_set and watch_add say how they work), this device's plugins (plugin_list; install, update, enable and remove are requests your owner confirms)${plugins}. To answer from Buzz history, you can search again with a reformulated query or other filters when the results don't answer the question.`;
+  const rest = [
+    ...(offered("interest_set")
+      ? [
+          "your attention (Interests, event watches and timers; interest_set and watch_add say how they work)",
+        ]
+      : []),
+    `this device's plugins (plugin_list${offered("plugin_request") ? "; install, update, enable and remove are requests your owner confirms" : ""})`,
+    ...(added.some((tool) => offered(tool.name))
+      ? [
+          "tools from enabled plugins. Search by capability to discover specific plugin tools",
+        ]
+      : []),
+  ];
+  const listed =
+    rest.length > 1
+      ? `${rest.slice(0, -1).join(", ")} and ${rest.at(-1)}`
+      : rest[0];
+  return `Read and act in Buzz as this agent. Search for the rest when you need them: ${listed}. To answer from Buzz history, you can search again with a reformulated query or other filters when the results don't answer the question.`;
 }
 
 /** Changes when the added tools change, so a session that keeps the list it
@@ -180,7 +208,12 @@ export async function callSessionTool(
   name: string,
   args: Record<string, unknown>,
   added: readonly AddedTool[] = [],
+  /** The agent's tool access, read when it calls; without it, every tool. */
+  access?: unknown,
 ): Promise<Reply> {
+  // A hidden tool is refused too, however the call names it.
+  if (!buzzToolAllowed(name, access, added))
+    throw new Error(`${name} is disabled by this agent's Tools setting.`);
   let client = typeof source === "function" ? source() : source;
   if (client?.settle) {
     await client.settle();

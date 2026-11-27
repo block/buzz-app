@@ -147,6 +147,10 @@ import {
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { withWakes } from "../../features/agents/session-usage";
+import {
+  pickToolConfig,
+  toolPolicyKey,
+} from "../../features/agents/tool-access";
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -177,6 +181,8 @@ export type Config = Readonly<{
   compactAt?: string;
   /** On Recommended, whose model and thinking level runs replace these. */
   preset?: typeof PRESET;
+  /** Which Buzz and plugin tools it is offered; absent offers all. */
+  toolPreset?: string;
 }>;
 export const DEFAULT_CONFIG: Config = Object.freeze({
   model: "",
@@ -188,6 +194,7 @@ export const DEFAULT_CONFIG: Config = Object.freeze({
 export const config = (value: unknown): Config => ({
   ...DEFAULT_CONFIG,
   ...(value && typeof value === "object" ? (value as Partial<Config>) : {}),
+  ...pickToolConfig(value),
   scope: sessionScope((value as Partial<Config> | undefined)?.scope),
 });
 
@@ -282,8 +289,8 @@ const where = ({ workspace, model, effort, ...config }: Config) => {
 /** How Claude lists the session tools: in full up front only those marked
  * `alwaysLoad`, and the rest by name until its tool search loads them, with
  * the server's instructions saying what they are. */
-const listing = (added: readonly AddedTool[]): Listing => ({
-  instructions: sessionHint(added),
+const listing = (added: readonly AddedTool[], access?: unknown): Listing => ({
+  instructions: sessionHint(added, access),
   tool: ({ load, ...tool }) =>
     load === "always"
       ? { ...tool, _meta: { "anthropic/alwaysLoad": true } }
@@ -713,6 +720,7 @@ export class ClaudeRuntime {
           (agent) =>
             !agent.protection &&
             !this.target &&
+            !toolPolicyKey(this.resolveConfig(agent.config)) &&
             !(this.bound(agent.key) || this.confirmedRemote.has(agent.key)),
         )
         .map((agent) => where(this.resolveConfig(agent.config))),
@@ -2334,7 +2342,8 @@ export class ClaudeRuntime {
           context,
           message,
           this.added(),
-          listing(this.added()),
+          listing(this.added(), entry.config),
+          entry.config,
         );
         const call = message as {
           method?: string;
@@ -2432,6 +2441,7 @@ export class ClaudeRuntime {
           entry.name,
           entry.memory,
           addedKey(this.added()),
+          toolPolicyKey(entry.config),
           this.credentials,
         ]),
       // A change gives the session the new prompt at its next turn.

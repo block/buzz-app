@@ -208,6 +208,16 @@ if that desktop app is up and running.
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
   a section, or put the default text back in the editor for you to save.
+- **Tools.** Local Claude Code, Codex, Goose and Pi agents have a per-device
+  **Tools** tab that chooses which Buzz and plugin tools the agent is offered,
+  so tools it doesn't need stay out of its context. **All**, the default, is
+  offered every tool. **Builder** is offered Buzz tools for reading,
+  conversations, notes and canvases. **Reviewer** is offered Buzz tools for
+  reading and conversations. Both are offered plugin tools that read or send
+  messages; other plugin tools, and plugin tools that don't declare an effect,
+  go only to All. A role doesn't hide the harness's own tools or apps the
+  harness connects to, and doesn't change the owner's harness permissions. A
+  change applies from the agent's next turn.
 - **Sessions.** By default an agent starts a fresh conversation for each
   thread. Its settings can make it one per channel or one per community.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the

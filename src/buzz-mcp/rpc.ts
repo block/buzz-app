@@ -35,6 +35,7 @@ export async function respond(
   input: unknown,
   added: readonly AddedTool[] = [],
   listing: Listing = {},
+  access?: unknown,
 ) {
   const { id, method, params = {} } = (input ?? {}) as Message;
   // A notification needs no answer, but the pipe expects one.
@@ -59,7 +60,7 @@ export async function respond(
         // A connection keeps its client, so its list stays the same. One
         // whose client can't change settings or the Bestie, such as a
         // plugin's, lacks their tools.
-        tools: sessionTools(added)
+        tools: sessionTools(added, access)
           .filter(
             ({ name }) =>
               !client ||
@@ -82,6 +83,7 @@ export async function respond(
           name,
           args as Record<string, unknown>,
           added,
+          access,
         );
         return result({ content: content(reply) });
       } catch (error) {

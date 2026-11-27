@@ -2363,12 +2363,14 @@ export class ClaudeRuntime {
     entry.sessions = new AgentSessions({
       spawn: (id, options) => this.spawn(id, agentEnv(id, options, agent)),
       room: () => this.room(),
-      // The spare has no agent's own variables: an agent with its own, or
-      // whose list can't be read, starts fresh. Checked at each handover.
+      // The spare has no agent's own variables or tool role: an agent with
+      // either, or whose variables can't be read, starts fresh. Checked at
+      // each handover.
       ...(!this.target
         ? {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
+                !toolPolicyKey(entry.config) &&
                 (await hasOwnEnv(agent)) === false
                   ? this.spare.take(where)
                   : undefined,

@@ -3174,6 +3174,45 @@ it("stops a one-off turn when its turn signal aborts", async () => {
   expect(claude?.killed).toBe(true);
 });
 
+it("starts a restricted agent's first conversation with its own tool list, not the spare another agent warmed", async () => {
+  const { runtime, claudes, deliver } = setup();
+  const other = "d".repeat(64);
+  runtime.sync([
+    { key: other, pubkey: other, config: DEFAULT_CONFIG } as Agent,
+    {
+      key: self,
+      pubkey: self,
+      config: { ...DEFAULT_CONFIG, toolPreset: "reviewer" },
+    } as Agent,
+  ]);
+  await flush(10);
+  const [spare] = claudes();
+  if (!spare) throw new Error("no spare");
+  await deliver({
+    type: "mention",
+    event: message("7", "@Claude review", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    }),
+  });
+  await flush(10);
+  const asked = claudes().find(
+    (process) => promptContent(process.prompts[0]) === "@Claude review",
+  );
+  expect(asked).toBeDefined();
+  expect(asked).not.toBe(spare);
+  const listed = (
+    (await mcp(asked, 1, "tools/list")) as unknown as {
+      tools: { name: string }[];
+    }
+  ).tools.map((tool) => tool.name);
+  expect(listed).toContain("send");
+  expect(listed).not.toContain("canvas_set");
+  expect(listed).not.toContain("interest_set");
+});
+
 it("always offers attention tools, on search, and says in each turn whether attention is on", async () => {
   const { runtime, claudes, deliver, attention } = setup();
   const agent = {

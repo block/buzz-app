@@ -563,7 +563,10 @@ if that desktop app is up and running.
   one agent you can stop is working, hover or focus its dots to show **Stop**
   (always shown on touch screens), or click them to open its activity. When
   several work, hover the dots to stop each one. If it can't finish, it says
-  why and offers **Retry**.
+  why and offers **Retry**. When the failure is a model its provider doesn't
+  have, your Claude Code, Goose or Pi agent's reply offers a menu of the models
+  it can use; the pick is saved to that agent only, not the harness's shared
+  config.
 - **Stop from another device.** Stop also works for your agent running on
   another of your devices, while that device's desktop app is open. When only
   its typing dots reach this device, Stop shows in threads, not in Solo chats

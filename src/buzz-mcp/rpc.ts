@@ -83,7 +83,6 @@ export async function respond(
           name,
           args as Record<string, unknown>,
           added,
-          access,
         );
         return result({ content: content(reply) });
       } catch (error) {

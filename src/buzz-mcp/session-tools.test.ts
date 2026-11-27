@@ -289,7 +289,7 @@ it("never hands a plugin's tool or operation the owner's workspaces", async () =
   for (const plugin of seen) expect(plugin).not.toHaveProperty("workspaces");
 });
 
-it("hides and refuses Buzz and plugin tools a role does not allow", async () => {
+it("hides Buzz and plugin tools a role does not offer", () => {
   const access = { toolPreset: "reviewer" };
   const added = [
     tool("notes_add"),
@@ -300,32 +300,9 @@ it("hides and refuses Buzz and plugin tools a role does not allow", async () => 
   expect(names).not.toContain("notes_add");
   expect(names).not.toContain("channel_create");
   expect(names).not.toContain("watch_add");
-
-  const call = vi.fn(async () => "called");
-  await expect(
-    callSessionTool(
-      {} as import("./client").BuzzClient,
-      {},
-      "notes_add",
-      {},
-      [{ ...tool("notes_add"), call }],
-      access,
-    ),
-  ).rejects.toThrow("disabled by this agent's Tools setting");
-  expect(call).not.toHaveBeenCalled();
-  await expect(
-    callSessionTool(
-      {} as import("./client").BuzzClient,
-      {},
-      "notes_add",
-      {},
-      [{ ...tool("notes_add"), call }],
-      {},
-    ),
-  ).resolves.toBe("called");
 });
 
-it("lists and refuses Buzz tools through MCP by the agent's role", async () => {
+it("lists Buzz tools through MCP by the agent's role", async () => {
   const listed = await respond(
     undefined,
     {},
@@ -339,16 +316,4 @@ it("lists and refuses Buzz tools through MCP by the agent's role", async () => {
   ).result.tools.map((tool) => tool.name);
   expect(names).toContain("send");
   expect(names).not.toContain("watch_add");
-  const called = await respond(
-    undefined,
-    {},
-    { id: 2, method: "tools/call", params: { name: "mem_set", arguments: {} } },
-    [],
-    {},
-    { toolPreset: "reviewer" },
-  );
-  expect(
-    (called as { result: { content: { text: string }[] } }).result.content[0]
-      ?.text,
-  ).toContain("disabled by this agent's Tools setting");
 });

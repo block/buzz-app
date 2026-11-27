@@ -150,30 +150,11 @@ it("follows plugin tools as they are added and removed", async () => {
   );
 });
 
-it("lists and refuses Buzz tools by the selected agent's role", async () => {
-  const { call, list, publish } = fixture([], false, {
-    toolPreset: "reviewer",
-  });
+it("lists Buzz tools by the selected agent's role", async () => {
+  const { list } = fixture([], false, { toolPreset: "reviewer" });
   const names = (await list()).result.tools.map((tool) => tool.name);
   expect(names).toEqual(expect.arrayContaining(["send", "read"]));
   expect(names).not.toContain("channel_create");
-  expect(
-    await call("channel_create", {
-      name: "Triage",
-      visibility: "private",
-      solo: true,
-      members: [],
-    }),
-  ).toHaveProperty("result.isError", true);
-  expect(publish).not.toHaveBeenCalled();
-  expect(
-    await call("send", {
-      channel: "chan",
-      text: "Allowed",
-      audience: "agents",
-    }),
-  ).toHaveProperty("result.content.0.text", `sent ${"d".repeat(64)}`);
-  expect(publish).toHaveBeenCalledOnce();
 });
 
 it("passes full arguments to the native handler", async () => {

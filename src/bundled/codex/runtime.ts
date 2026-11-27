@@ -168,11 +168,7 @@ import {
   type CodexRoutes,
   type ProviderConfig,
 } from "./gateway";
-import {
-  pickToolConfig,
-  type ToolConfig,
-  toolPolicyKey,
-} from "../../features/agents/tool-access";
+import { toolPolicyKey } from "../../features/agents/tool-access";
 
 const scopedKey = (scope: Config["scope"], channel: string, root?: string) =>
   JSON.stringify([
@@ -551,8 +547,6 @@ export const HANDOVER_MS = 2 * 60_000;
  * Each conversation carries its agent's workspace, instructions and tools.
  * Tool calls find their agent by thread and turn. */
 export class CodexRuntime {
-  /** Each agent's tool role as the owner last saved it. */
-  private access = new Map<AgentKey, ToolConfig>();
   private remote = new Map<
     string,
     {
@@ -1389,9 +1383,6 @@ export class CodexRuntime {
     if (this.ownServers.get(agent) === server) this.ownServers.delete(agent);
   }
   sync(agents: readonly Agent[]) {
-    this.access = new Map(
-      agents.map((agent) => [agent.key, pickToolConfig(agent.config)]),
-    );
     const present = new Set(agents.map((agent) => agent.key));
     const held = new Set([
       ...this.entries.keys(),
@@ -3737,8 +3728,6 @@ export class CodexRuntime {
       call.tool,
       args,
       this.added(),
-      // The owner's latest save, not the one the turn started with.
-      this.access.get(agent.key),
     ).catch((error) => {
       if (final)
         for (const taken of settling)

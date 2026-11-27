@@ -1359,7 +1359,6 @@ export class PiRuntime {
         call.name,
         call.arguments,
         this.added(),
-        entry?.config,
       );
       const final = isFinalMessage(call.name, call.arguments);
       // A run spanning destinations ends once each has its final reply.

@@ -208,12 +208,7 @@ export async function callSessionTool(
   name: string,
   args: Record<string, unknown>,
   added: readonly AddedTool[] = [],
-  /** The agent's tool access, read when it calls; without it, every tool. */
-  access?: unknown,
 ): Promise<Reply> {
-  // A hidden tool is refused too, however the call names it.
-  if (!buzzToolAllowed(name, access, added))
-    throw new Error(`${name} is disabled by this agent's Tools setting.`);
   let client = typeof source === "function" ? source() : source;
   if (client?.settle) {
     await client.settle();

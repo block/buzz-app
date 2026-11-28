@@ -1,7 +1,16 @@
-import { Children, type ReactNode, type RefObject, type Ref } from "react";
+import {
+  Children,
+  createContext,
+  type ReactNode,
+  type RefObject,
+  type Ref,
+} from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { CaretUpIcon } from "../../shared/design-system/icons";
 import styles from "./Messages.module.css";
+
+/** True for rows rendered inside an expanded activity group. */
+export const ExpandedActivityGroupContext = createContext(false);
 
 /** The conversation's existing activity disclosure, shared by history and outcomes. */
 export function ActivityDisclosure({
@@ -87,17 +96,19 @@ export function ActivityDisclosure({
         {actions && <div hidden={!expanded}>{actions}</div>}
       </div>
       {expanded && (
-        <div
-          className={styles.containedActivityHistory}
-          data-activity-details=""
-        >
-          {Children.toArray(expandedSummary).length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {expandedSummary}
-            </div>
-          )}
-          {children}
-        </div>
+        <ExpandedActivityGroupContext.Provider value>
+          <div
+            className={styles.containedActivityHistory}
+            data-activity-details=""
+          >
+            {Children.toArray(expandedSummary).length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {expandedSummary}
+              </div>
+            )}
+            {children}
+          </div>
+        </ExpandedActivityGroupContext.Provider>
       )}
     </div>
   );

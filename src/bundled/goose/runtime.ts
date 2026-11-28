@@ -385,7 +385,7 @@ export class GooseRuntime {
       throw error;
     }
     let media: Awaited<ReturnType<typeof openVoice>> | undefined;
-    let promptChanged = false;
+    let installing: Promise<unknown> | undefined;
     let openingDone!: () => void;
     const opened = new Promise<void>((resolve) => {
       openingDone = resolve;
@@ -399,18 +399,26 @@ export class GooseRuntime {
         await opened;
         // A session still on voice's instructions never runs typed work: a
         // clear that did not finish is owed, and its next turn runs it first.
-        // One that is late is waited for again, never sent beside: goose
-        // could apply it after a later seat's instructions.
+        // goose may apply requests out of order, so the clear waits for the
+        // install it undoes, and one that is late is waited for again, never
+        // sent beside a later seat's install.
         let clearing: Promise<unknown> | undefined;
-        let owed = promptChanged
+        const install = installing;
+        let owed = install
           ? async () => {
-              clearing ??= held.process
-                .request("_goose/unstable/session/system-prompt/set", {
-                  sessionId: held.sessionId,
-                  mode: "append",
-                  key: "buzz-voice",
-                  text: "",
-                })
+              clearing ??= install
+                .catch(() => undefined)
+                .then(() =>
+                  held.process.request(
+                    "_goose/unstable/session/system-prompt/set",
+                    {
+                      sessionId: held.sessionId,
+                      mode: "append",
+                      key: "buzz-voice",
+                      text: "",
+                    },
+                  ),
+                )
                 .catch((error: unknown) => {
                   clearing = undefined;
                   throw error;
@@ -469,8 +477,7 @@ export class GooseRuntime {
       await held.prepare();
       signal.throwIfAborted();
       entry.contexts.set(channelId, { channel: channelId, topLevel: true });
-      promptChanged = true;
-      await held.process.request(
+      installing = held.process.request(
         "_goose/unstable/session/system-prompt/set",
         {
           sessionId: held.sessionId,
@@ -478,7 +485,10 @@ export class GooseRuntime {
           key: "buzz-voice",
           text: `Voice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. Answer delegated spoken requests in a few plain spoken sentences as your final answer; the voice model speaks it. Do not use send merely to repeat that spoken answer.`,
         },
-        REQUEST_TIMEOUT_MS,
+      );
+      await seatBound(
+        installing,
+        "Goose did not install its voice instructions in time",
       );
       signal.throwIfAborted();
       media = await openVoice(

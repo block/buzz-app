@@ -1,7 +1,6 @@
 import type { AgentVoiceSeat } from "../../features/agents/service";
 import { openVoiceMedia } from "../../features/huddle/voice-media";
 import type { GooseProcess } from "./goose";
-import { REQUEST_TIMEOUT_MS } from "../../features/agent-harness/acp/process";
 
 /** How long a transcript line goes without more text before it posts. */
 export const TRANSCRIPT_QUIET_MS = 1_000;
@@ -9,8 +8,8 @@ export const TRANSCRIPT_QUIET_MS = 1_000;
  * a stop. */
 export const VOICE_STOP_TIMEOUT_MS = 30_000;
 
-/** `request`, failing with `late` after `VOICE_STOP_TIMEOUT_MS`. Leaving a
- * seat sends untimed requests and bounds them here: one that runs late fails
+/** `request`, failing with `late` after `VOICE_STOP_TIMEOUT_MS`. A seat
+ * sends its requests untimed and bounds them here: one that runs late fails
  * only this seat, where a timed request would stop the process, and every
  * conversation the agent has in it. */
 export async function seatBound<T>(request: Promise<T>, late: string) {
@@ -111,17 +110,32 @@ export function openVoice(
       };
     },
     async start(offerSdp) {
-      const result = (await start(() =>
-        process.request(
+      const result = (await start(() => {
+        const starting = process.request(
           "_goose/unstable/session/live-voice/start",
           {
             sessionId,
             offerSdp,
             instructions,
           },
-          REQUEST_TIMEOUT_MS,
-        ),
-      )) as { interactionId?: unknown; answerSdp?: unknown };
+        ) as Promise<{ interactionId?: unknown; answerSdp?: unknown }>;
+        return seatBound(starting, "Goose did not start voice in time").catch(
+          (error: unknown) => {
+            // One that answers after all leaves its interaction running.
+            void starting
+              .then(
+                ({ interactionId }) =>
+                  typeof interactionId === "string" &&
+                  process.request("_goose/unstable/session/live-voice/stop", {
+                    sessionId,
+                    interactionId,
+                  }),
+              )
+              .catch(() => undefined);
+            throw error;
+          },
+        );
+      })) as { interactionId?: unknown; answerSdp?: unknown };
       if (typeof result.interactionId === "string")
         interactionId = result.interactionId;
       if (

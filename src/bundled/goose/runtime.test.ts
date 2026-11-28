@@ -4494,6 +4494,94 @@ it("keeps owing a voice clear that fails again, then runs the next turn on curre
   }
 });
 
+it("bounds a slow voice-instruction install by the seat, clearing it once it lands while typed work elsewhere runs on", async () => {
+  const f = setup({ scope: "channel", hold: true });
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [...listed.channels, { ...first, id: "other" }],
+  });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  let land = () => {};
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    const workingUntil = vi.fn<Delivery["workingUntil"]>();
+    await f.deliver(
+      message("1", "typed elsewhere", {
+        tags: [
+          ["h", "other"],
+          ["p", self],
+        ],
+      }),
+      { channelId: "other", workingUntil },
+    );
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    if (!process) throw new Error("goose did not start");
+    process.voiceGate = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    vi.useFakeTimers();
+    const opening = f.runtime.voice(
+      {
+        agent: f.agent,
+        config: { ...DEFAULT_CONFIG, scope: "channel" },
+        conversation: { channelId: channel },
+        signal: new AbortController().signal,
+        ended: vi.fn(),
+        output: vi.fn(),
+        transcript: vi.fn(),
+      } as never,
+      f.agent as never,
+    );
+    const failed = expect(opening).rejects.toThrow("in time");
+    await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
+    // Well past the process's own request deadline, goose still runs.
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(process.killed).toBe(false);
+    await failed;
+    expect(openVoice).not.toHaveBeenCalled();
+    const voice = () =>
+      process.received
+        .filter((m) => m.params?.key === "buzz-voice")
+        .map((m) => (m.params?.text === "" ? "clear" : "set"));
+    // A clear sent now could be applied before the install it undoes.
+    expect(voice()).toEqual(["set"]);
+    const roomUntil = vi.fn<Delivery["workingUntil"]>();
+    await f.deliver(message("2", "queued in the room"), {
+      workingUntil: roomUntil,
+    });
+    vi.useRealTimers();
+    land();
+    await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+    expect(voice()).toEqual(["set", "clear"]);
+    const voiceSession = String(
+      process.received.find((m) => m.params?.key === "buzz-voice")?.params
+        ?.sessionId,
+    );
+    expect(process.prompts.get(voiceSession)).toBe("");
+    expect(process.turns[1]).toMatchObject({ sessionId: voiceSession });
+    expect(process.killed).toBe(false);
+    for (const turn of process.turns) turn.finish();
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(roomUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: true,
+    });
+  } finally {
+    land();
+    vi.useRealTimers();
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
 it("lets a late voice clear land before the next seat installs its instructions", async () => {
   const f = setup({ scope: "channel" });
   vi.mocked(openVoice).mockImplementation(async () => ({
@@ -4529,14 +4617,17 @@ it("lets a late voice clear land before the next seat installs its instructions"
     await closed;
     const rejoined = open();
     await vi.advanceTimersByTimeAsync(1_000);
+    const voice = () =>
+      process.received
+        .filter((m) => m.params?.key === "buzz-voice")
+        .map((m) => (m.params?.text === "" ? "clear" : "set"));
+    // The new seat installs nothing while the old clear is in flight.
+    expect(voice()).toEqual(["set", "clear"]);
     vi.useRealTimers();
     land();
     next = await rejoined;
-    const voice = process.received
-      .filter((m) => m.params?.key === "buzz-voice")
-      .map((m) => (m.params?.text === "" ? "clear" : "set"));
     // One clear, still in flight when the seat came back, never a second.
-    expect(voice).toEqual(["set", "clear", "set"]);
+    expect(voice()).toEqual(["set", "clear", "set"]);
     expect(process.killed).toBe(false);
   } finally {
     land();

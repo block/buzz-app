@@ -56,6 +56,10 @@ export type FakeGoose = {
   rejectPrompt?: boolean | { code: number; message: string; data?: string };
   /** When set, system prompt sets wait for it. */
   promptGate?: Promise<void>;
+  /** When set, voice's instruction sets and clears wait for it. */
+  voiceGate?: Promise<void>;
+  /** When set, a voice start answers once it settles. */
+  startGate?: Promise<void>;
   /** When set, `session/set_config_option` fails with it. */
   configError?: string;
   /** The environment it started with. */
@@ -346,10 +350,12 @@ export function fakeSpawn(
             fake.prompts.set(sessionId, String(params.text));
             reply(id, {});
           };
-          if (fake.promptGate) return void fake.promptGate.then(set);
+          const gate =
+            (params.key === "buzz-voice" && fake.voiceGate) || fake.promptGate;
+          if (gate) return void gate.then(set);
           return set();
         }
-        case "_goose/unstable/session/live-voice/start":
+        case "_goose/unstable/session/live-voice/start": {
           if (running.has(sessionId) || liveInteractions.has(sessionId))
             return send({
               jsonrpc: "2.0",
@@ -357,10 +363,14 @@ export function fakeSpawn(
               error: { code: -32603, message: "Goose is already working" },
             });
           liveInteractions.add(sessionId);
-          return reply(id, {
-            interactionId: `voice-${sessionId}`,
-            answerSdp: "answer",
-          });
+          const started = () =>
+            reply(id, {
+              interactionId: `voice-${sessionId}`,
+              answerSdp: "answer",
+            });
+          if (fake.startGate) return void fake.startGate.then(started);
+          return started();
+        }
         case "_goose/unstable/session/live-voice/stop": {
           const release = () => liveInteractions.delete(sessionId);
           if (fake.liveRelease) void fake.liveRelease.then(release);

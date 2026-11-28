@@ -80,7 +80,6 @@ it("routes the actual start through admission and stops the returned interaction
       offerSdp: "offer",
       instructions: "You are Gander.",
     },
-    REQUEST_TIMEOUT_MS,
   );
   expect(f.answer).toHaveBeenCalledWith("answer");
   await f.signaling.stop();
@@ -205,7 +204,7 @@ it("fails an interaction that ended before its start response arrived", async ()
   expect(f.answer).not.toHaveBeenCalled();
 });
 
-it("switches off at once while a silent live start holds admission, which it releases on timeout", async () => {
+it("switches off at once while a silent live start holds admission, which it releases at the seat's deadline", async () => {
   vi.useFakeTimers();
   const fake = fakeSpawn({
     silent: ["_goose/unstable/session/live-voice/start"],
@@ -244,9 +243,7 @@ it("switches off at once while a silent live start holds admission, which it rel
       "",
       (run) => settings.start(new AbortController().signal, run),
     );
-    const failed = expect(wire.start("offer")).rejects.toThrow(
-      "did not answer",
-    );
+    const failed = expect(wire.start("offer")).rejects.toThrow("in time");
     await vi.advanceTimersByTimeAsync(0);
     expect(
       fake.geese[0]?.received.some((m) =>
@@ -261,11 +258,76 @@ it("switches off at once while a silent live start holds admission, which it rel
     const on = settings.setEnabled(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(settings.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
+    expect(settings.enabled).toBe(true);
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(fake.geese[0]?.killed).toBe(false);
     await failed;
     await on;
-    expect(settings.enabled).toBe(true);
   } finally {
+    await process.kill();
+    vi.useRealTimers();
+  }
+});
+
+it("stops a voice start that answers after its seat gave up, while typed work on the process runs on", async () => {
+  vi.useFakeTimers();
+  const fake = fakeSpawn({ hold: true });
+  const process = await GooseProcess.start(fake.spawn, {
+    cwd: "/tmp",
+    serve: fake.serve,
+  });
+  let wire!: Parameters<
+    typeof import("../../features/huddle/voice-media").openVoiceMedia
+  >[4];
+  media.open.mockImplementation((_l, _s, _o, _e, signaling) => {
+    wire = signaling;
+    return signaling;
+  });
+  let answer = () => {};
+  try {
+    const goose = fake.geese[0];
+    if (!goose) throw new Error("goose did not start");
+    // A typed turn in another conversation shares the process.
+    const typed = process.request("session/prompt", {
+      sessionId: "typed",
+      prompt: [{ type: "text", text: "typed elsewhere" }],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(goose.turns).toHaveLength(1);
+    goose.startGate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    openVoice(
+      process,
+      "session-1",
+      {
+        signal: new AbortController().signal,
+        output: vi.fn(),
+        ended: vi.fn(),
+      } as unknown as AgentVoiceSeat,
+      "",
+      (run) => run(),
+    );
+    const failed = expect(wire.start("offer")).rejects.toThrow("in time");
+    await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(goose.killed).toBe(false);
+    await failed;
+    const stops = () =>
+      goose.received.filter((m) => m.method?.endsWith("live-voice/stop"));
+    expect(stops()).toHaveLength(0);
+    // goose answers at last: the interaction it started is stopped.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stops().map((m) => m.params)).toEqual([
+      { sessionId: "session-1", interactionId: "voice-session-1" },
+    ]);
+    goose.turns[0]?.finish();
+    await expect(typed).resolves.toEqual({ stopReason: "end_turn" });
+    expect(goose.killed).toBe(false);
+  } finally {
+    answer();
     await process.kill();
     vi.useRealTimers();
   }

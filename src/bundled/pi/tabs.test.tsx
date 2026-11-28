@@ -23,6 +23,7 @@ import { type Config, DEFAULT_CONFIG, type Place } from "./runtime";
 import { type Provider, type Providers, PiSetup } from "./setup";
 import { PiStopped } from "./pi";
 import { createTabs } from "./tabs";
+import { deferred } from "./pi-testing";
 import { piTurns } from "./transcript";
 
 beforeEach(() => {
@@ -94,8 +95,51 @@ function fakePi(
       throw new Error(`Unexpected ${method}`);
     },
   );
-  type Request = ConstructorParameters<typeof PiSetup>[0]["request"];
-  return { request: request as unknown as Request, calls: request };
+  type Host = ConstructorParameters<typeof PiSetup>[0];
+  /** Copilot's sign-in, as Pi's asks it: a question, the browser, then a
+   * secret, until `finish`. */
+  const finish = deferred();
+  const answers: string[] = [];
+  const signIn: Host["signIn"] = async (provider, interaction) => {
+    answers.push(
+      await interaction.prompt(
+        {
+          type: "text",
+          message: "Enterprise domain",
+          placeholder: "github.com",
+        },
+        interaction.signal,
+      ),
+    );
+    interaction.notify({ type: "auth_url", url: "https://example.com/login" });
+    answers.push(
+      await interaction.prompt(
+        { type: "secret", message: "Token" },
+        interaction.signal,
+      ),
+    );
+    interaction.notify({
+      type: "info",
+      message: "Signed in.",
+      links: [{ url: "https://example.com/help", label: "Help" }],
+    });
+    await new Promise((resolve, reject) => {
+      void finish.promise.then(resolve);
+      interaction.signal.addEventListener("abort", () =>
+        reject(interaction.signal.reason),
+      );
+    });
+    const index = providers.findIndex((item) => item.id === provider);
+    const found = providers[index];
+    if (found) providers[index] = { ...found, configured: "auth.json" };
+  };
+  return {
+    request: request as unknown as Host["request"],
+    signIn: vi.fn(signIn),
+    calls: request,
+    finish,
+    answers,
+  };
 }
 
 /** The runtime's conversations: a thread Pi works in, in a channel the
@@ -290,8 +334,9 @@ it("saves a provider's key with Pi's login, needs a model for it, and tests it",
   expect(modelButton().querySelectorAll("svg")).toHaveLength(2);
 });
 
-it("sends a provider that signs in without a key to the pi command", async () => {
-  created();
+it("signs in to a provider in Pi's own sign-in, answering its questions here", async () => {
+  const { pi } = created();
+  const user = userEvent.setup();
   const dialog = await openChoices();
   await waitFor(() =>
     expect(
@@ -299,10 +344,56 @@ it("sends a provider that signs in without a key to the pi command", async () =>
     ).toBeEnabled(),
   );
   await choose("Provider", "GitHub Copilot");
-  expect(
-    within(dialog).getByText(/GitHub Copilot signs in through Pi/),
-  ).toBeVisible();
   expect(within(dialog).queryByLabelText("API key")).toBeNull();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Sign in to GitHub Copilot" }),
+  );
+  await user.type(
+    await within(dialog).findByLabelText("Enterprise domain"),
+    "  ghe.example.com {Enter}",
+  );
+  expect(
+    await within(dialog).findByRole("link", { name: "Open the sign-in page" }),
+  ).toHaveAttribute("href", "https://example.com/login");
+  await user.type(within(dialog).getByLabelText("Token"), " s3cret {Enter}");
+  expect(
+    await within(dialog).findByRole("link", { name: "Help" }),
+  ).toHaveAttribute("href", "https://example.com/help");
+  // A secret is sent as typed; other answers are trimmed.
+  expect(pi.answers).toEqual(["ghe.example.com", " s3cret "]);
+  pi.finish.resolve();
+  expect(
+    await within(dialog).findByText("GitHub Copilot is set up in Pi."),
+  ).toBeVisible();
+  expect(pi.signIn).toHaveBeenCalledWith("copilot", expect.anything());
+});
+
+it("cancels a sign-in, and offers it again", async () => {
+  const { pi } = created();
+  const user = userEvent.setup();
+  const dialog = await openChoices();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("combobox", { name: "Provider" }),
+    ).toBeEnabled(),
+  );
+  await choose("Provider", "GitHub Copilot");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Sign in to GitHub Copilot" }),
+  );
+  await within(dialog).findByLabelText("Enterprise domain");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Cancel sign-in" }),
+  );
+  expect(
+    await within(dialog).findByRole("button", {
+      name: "Sign in to GitHub Copilot",
+    }),
+  ).toBeVisible();
+  expect(within(dialog).queryByLabelText("Enterprise domain")).toBeNull();
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  const [, interaction] = pi.signIn.mock.calls[0] ?? [];
+  expect(interaction?.signal.aborted).toBe(true);
 });
 
 it("says why Pi could not start, and tries again", async () => {

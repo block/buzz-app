@@ -86,6 +86,7 @@ import type { PageNavigation } from "../navigation/service";
 import { messageViewKey } from "./view-key";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { JumpToLatestButton } from "./JumpToLatestButton";
+import { JumpToTopButton } from "./JumpToTopButton";
 import { correctScrollTop } from "./scroll-correction";
 import { contentSelector } from "./useFloatingActionBar";
 
@@ -917,6 +918,7 @@ function ThreadMessages({
     complete: countsArrivals(snapshot),
   });
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [showJumpToTop, setShowJumpToTop] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
   useEffect(
     () => () => {
@@ -1843,6 +1845,7 @@ function ThreadMessages({
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
     }
+    setShowJumpToTop(rootAbove(element, snapshot.root?.id));
     captureResizePosition();
   }, [
     captureResizePosition,
@@ -1997,6 +2000,18 @@ function ThreadMessages({
       jumpingToLatest.current = false;
       captureResizePosition();
     }, 1000);
+  };
+  // The root opens the thread, so the jump stops there. Older replies still
+  // to load wait for the reader's next scroll, as they would at that root.
+  const jumpToTop = () => {
+    const element = scroller.current;
+    if (!element) return;
+    keepReadingPosition();
+    olderDemand.current = false;
+    follow.current = false;
+    element.focus({ preventScroll: true });
+    setShowJumpToTop(false);
+    element.scrollTo({ top: 0, behavior: "smooth" });
   };
   const keepReadingPosition = () => {
     jumpingToLatest.current = false;
@@ -2544,6 +2559,7 @@ function ThreadMessages({
               lineTop.current = undefined;
             }
             setShowJumpToLatest(!bottom);
+            setShowJumpToTop(rootAbove(element, snapshot.root?.id));
             if (bottom) setNewMessageCount(0);
             loadOlder();
           }}
@@ -2580,6 +2596,7 @@ function ThreadMessages({
           }}
           tabIndex={0}
         >
+          <JumpToTopButton visible={showJumpToTop} onClick={jumpToTop} />
           <JumpToLatestButton
             visible={showJumpToLatest}
             newMessageCount={newMessageCount}
@@ -2882,6 +2899,14 @@ function shownAnchor(anchor: { element: HTMLElement; top: number }) {
 // Where a row's content starts. An older page can take the day divider and
 // byline above it, or move the row into a branch: the content holds the
 // reader's place, not the row's edges.
+// Whether the thread's root row has scrolled wholly above the reader.
+function rootAbove(element: HTMLElement, rootId: string | undefined) {
+  const row = rootId && element.querySelector(`[data-message-id="${rootId}"]`);
+  return (
+    !!row &&
+    row.getBoundingClientRect().bottom <= element.getBoundingClientRect().top
+  );
+}
 function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;

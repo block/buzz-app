@@ -427,8 +427,14 @@ export class AcpProcess {
   }
   /** Gives an open session `systemPrompt` in place of the one it was opened
    * with, keeping its conversation. */
-  async reprompt(session: AcpSession, systemPrompt: string) {
-    await this.hooks.systemPrompt?.(this, session.id, systemPrompt);
+  async reprompt(session: AcpSession, systemPrompt: string, untimed = false) {
+    await this.hooks.systemPrompt?.(
+      this,
+      session.id,
+      systemPrompt,
+      undefined,
+      untimed,
+    );
   }
 
   private names() {

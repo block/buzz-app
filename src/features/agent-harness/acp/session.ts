@@ -54,8 +54,9 @@ export class AcpSession {
     | ((update: Record<string, unknown>, prompting: boolean) => void)
     | undefined;
   /** Run before each new turn is sent, one at a time: brings the session's
-   * system prompt up to date. */
-  beforeTurn: (() => Promise<void>) | undefined;
+   * system prompt up to date. `untimed` sends without the harness deadline,
+   * for a caller that bounds the wait itself. */
+  beforeTurn: ((untimed?: boolean) => Promise<void>) | undefined;
   /** The harness's id for the running turn, which a steer must name. */
   private runId: string | undefined;
   /** Steers waiting for the running turn's id, which the harness sends just

@@ -4582,6 +4582,178 @@ it("bounds a slow voice-instruction install by the seat, clearing it once it lan
   }
 });
 
+it("bounds a slow instruction refresh at a voice join by the seat, and sends a later one only once it lands", async () => {
+  const f = setup({ scope: "channel", hold: true });
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [...listed.channels, { ...first, id: "other" }],
+  });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  let land = () => {};
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    // A warm session in the room, and typed work elsewhere that runs on.
+    await f.deliver(message("1", "typed first"));
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    if (!process) throw new Error("goose did not start");
+    const room = process.turns[0]?.sessionId;
+    process.turns[0]?.finish();
+    const elsewhere = vi.fn<Delivery["workingUntil"]>();
+    await f.deliver(
+      message("2", "typed elsewhere", {
+        tags: [
+          ["h", "other"],
+          ["p", self],
+        ],
+      }),
+      { channelId: "other", workingUntil: elsewhere },
+    );
+    await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+    const edit = (instructions: string) => {
+      const config = { ...DEFAULT_CONFIG, scope: "channel", instructions };
+      f.runtime.sync([{ ...f.agent, config } as unknown as Agent]);
+      return config;
+    };
+    const before = process.received.length;
+    const pirate = edit("Speak like a pirate.");
+    process.promptGate = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    vi.useFakeTimers();
+    const opening = f.runtime.voice(
+      {
+        agent: f.agent,
+        config: pirate,
+        conversation: { channelId: channel },
+        signal: new AbortController().signal,
+        ended: vi.fn(),
+        output: vi.fn(),
+        transcript: vi.fn(),
+      } as never,
+      f.agent as never,
+    );
+    const failed = expect(opening).rejects.toThrow("in time");
+    await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(process.killed).toBe(false);
+    await failed;
+    const writes = () =>
+      process.received
+        .slice(before)
+        .filter((m) => m.params?.sessionId === room && m.params?.key)
+        .map((m) =>
+          m.params?.key === "buzz"
+            ? String(m.params.text).match(/like a (\w+)/)?.[1]
+            : `${m.params?.key}`,
+        );
+    expect(writes()).toEqual(["pirate"]);
+    // Changed again while goose has yet to answer: the next turn's refresh
+    // waits for that one, as goose may apply the two out of order.
+    const robot = edit("Speak like a robot.");
+    const next = vi.fn<Delivery["workingUntil"]>();
+    await f.deliver(message("3", "typed next"), {
+      config: robot,
+      workingUntil: next,
+    } as Partial<Delivery>);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(writes()).toEqual(["pirate"]);
+    vi.useRealTimers();
+    land();
+    await vi.waitFor(() => expect(process.turns).toHaveLength(3));
+    expect(writes()).toEqual(["pirate", "robot"]);
+    expect(process.turns[2]).toMatchObject({ sessionId: room });
+    expect(process.prompts.get(room ?? "")).toContain("Speak like a robot.");
+    expect(process.killed).toBe(false);
+    for (const turn of process.turns) turn.finish();
+    await expect(elsewhere.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(next.mock.calls.at(-1)?.[0]).resolves.toMatchObject({
+      ok: true,
+    });
+  } finally {
+    land();
+    vi.useRealTimers();
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
+it("bounds a rejoining seat's instruction refresh by the seat, after paying what the last seat owed", async () => {
+  const f = setup({ scope: "channel", hold: true });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  const edit = (instructions: string) => {
+    const config = { ...DEFAULT_CONFIG, scope: "channel", instructions };
+    f.runtime.sync([{ ...f.agent, config } as unknown as Agent]);
+    return config;
+  };
+  const open = (config: ReturnType<typeof edit>) =>
+    f.runtime.voice(
+      {
+        agent: f.agent,
+        config,
+        conversation: { channelId: channel },
+        signal: new AbortController().signal,
+        ended: vi.fn(),
+        output: vi.fn(),
+        transcript: vi.fn(),
+      } as never,
+      f.agent as never,
+    );
+  const gates: (() => void)[] = [];
+  const gate = (process: NonNullable<ReturnType<typeof f.goose>>) => {
+    process.promptGate = new Promise<void>((resolve) => gates.push(resolve));
+  };
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    await f.deliver(message("1", "typed first"));
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    if (!process) throw new Error("goose did not start");
+    process.turns[0]?.finish();
+    gate(process);
+    vi.useFakeTimers();
+    // The first seat's refresh runs late, so the next use owes the wait.
+    const first = expect(open(edit("Speak like a pirate."))).rejects.toThrow(
+      "in time",
+    );
+    // Its seat gives up, and so does its own wait for the refresh.
+    await vi.advanceTimersByTimeAsync(2 * VOICE_STOP_TIMEOUT_MS);
+    await first;
+    // It lands; the rejoining seat pays the wait, then its own refresh is
+    // as slow.
+    gate(process);
+    gates[0]?.();
+    const second = expect(open(edit("Speak like a robot."))).rejects.toThrow(
+      "in time",
+    );
+    await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(process.killed).toBe(false);
+    await second;
+    expect(
+      process.received.filter(
+        (m) => m.params?.key === "buzz" && /robot/.test(String(m.params.text)),
+      ),
+    ).toHaveLength(1);
+  } finally {
+    for (const land of gates) land();
+    vi.useRealTimers();
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
 it("lets a late voice clear land before the next seat installs its instructions", async () => {
   const f = setup({ scope: "channel" });
   vi.mocked(openVoice).mockImplementation(async () => ({

@@ -407,9 +407,10 @@ export class AgentSessions {
         reserve: () => held.session.reserveExternal(),
         select: () => held.session.select(),
         /** Puts the session on the agent's current instructions, as a
-         * typed turn does, for the work voice delegates. */
+         * typed turn does, for the work voice delegates. Untimed: voice
+         * bounds it, and owes the wait if it runs late. */
         prepare: async () => {
-          await held.session.beforeTurn?.();
+          await held.session.beforeTurn?.(true);
         },
         externalIdle: () => held.session.externalIdle(),
         interrupt: () => held.session.interruptExternalRun(),
@@ -421,10 +422,10 @@ export class AgentSessions {
           held.retained = false;
           if (owed) {
             const before = held.session.beforeTurn;
-            held.session.beforeTurn = async () => {
+            held.session.beforeTurn = async (untimed) => {
               await owed();
               held.session.beforeTurn = before;
-              await before?.();
+              await before?.(untimed);
             };
           }
           held.session.observeExternalRuns(false);
@@ -1207,11 +1208,11 @@ export class AgentSessions {
     // that turn undelivered, as a rule it no longer has would not hold for it,
     // and keeps the session to try again at the next turn.
     if (process.repromptable)
-      session.beforeTurn = async () => {
+      session.beforeTurn = async (untimed) => {
         const { systemPrompt } = await this.options.launch(conversation);
         if (systemPrompt === live.systemPrompt) return;
         try {
-          await process.reprompt(session, systemPrompt);
+          await process.reprompt(session, systemPrompt, untimed);
         } catch (error) {
           throw new Error(
             `${this.options.label} could not update its instructions: ${errorMessage(error)}`,

@@ -124,6 +124,7 @@ export type AcpHooks = Readonly<{
     sessionId: string,
     text: string,
     replace?: boolean,
+    untimed?: boolean,
   ): Promise<void>;
   /** Steers a message into the running turn. Without it, a message sent
    * mid-turn runs as the next turn. */

@@ -137,7 +137,7 @@ export const GOOSE: AcpHooks = {
   // Appended under goose's own prompt, which carries each extension's
   // instructions. `set` replaces that prompt and renders the text as a
   // template, so ours goes in raw.
-  systemPrompt: async (goose, sessionId, text, replace) => {
+  systemPrompt: async (goose, sessionId, text, replace, untimed) => {
     await goose.request(
       "_goose/unstable/session/system-prompt/set",
       replace
@@ -147,7 +147,7 @@ export const GOOSE: AcpHooks = {
             text: `{% raw %}${text.replace(/{%-?\s*endraw\s*-?%}/g, "")}{% endraw %}`,
           }
         : { sessionId, mode: "append", key: "buzz", text },
-      REQUEST_TIMEOUT_MS,
+      untimed ? undefined : REQUEST_TIMEOUT_MS,
     );
   },
   steering: {

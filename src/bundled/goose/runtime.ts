@@ -385,6 +385,7 @@ export class GooseRuntime {
       throw error;
     }
     let media: Awaited<ReturnType<typeof openVoice>> | undefined;
+    let preparing: Promise<void> | undefined;
     let installing: Promise<unknown> | undefined;
     let openingDone!: () => void;
     const opened = new Promise<void>((resolve) => {
@@ -399,25 +400,28 @@ export class GooseRuntime {
         await opened;
         // A session still on voice's instructions never runs typed work: a
         // clear that did not finish is owed, and its next turn runs it first.
-        // goose may apply requests out of order, so the clear waits for the
-        // install it undoes, and one that is late is waited for again, never
-        // sent beside a later seat's install.
+        // goose may apply writes out of order, so what is owed waits for each
+        // this seat sent: a late refresh before the next one, an install
+        // before its clear. One that is late is waited for again, never sent
+        // beside a later write.
         let clearing: Promise<unknown> | undefined;
+        const refresh = preparing;
         const install = installing;
-        let owed = install
+        let owed = refresh
           ? async () => {
-              clearing ??= install
-                .catch(() => undefined)
-                .then(() =>
-                  held.process.request(
-                    "_goose/unstable/session/system-prompt/set",
-                    {
-                      sessionId: held.sessionId,
-                      mode: "append",
-                      key: "buzz-voice",
-                      text: "",
-                    },
-                  ),
+              clearing ??= Promise.allSettled([refresh, install])
+                .then(
+                  () =>
+                    install &&
+                    held.process.request(
+                      "_goose/unstable/session/system-prompt/set",
+                      {
+                        sessionId: held.sessionId,
+                        mode: "append",
+                        key: "buzz-voice",
+                        text: "",
+                      },
+                    ),
                 )
                 .catch((error: unknown) => {
                   clearing = undefined;
@@ -426,7 +430,9 @@ export class GooseRuntime {
               // Untimed, as a timed request that ran late would stop the process.
               await seatBound(
                 clearing,
-                "Goose did not clear its voice instructions in time",
+                install
+                  ? "Goose did not clear its voice instructions in time"
+                  : "Goose did not update its instructions in time",
               );
             }
           : undefined;
@@ -474,7 +480,11 @@ export class GooseRuntime {
       await held.select();
       // Delegated work runs on this session's prompt, which only a typed
       // turn would otherwise bring up to date.
-      await held.prepare();
+      preparing = held.prepare();
+      await seatBound(
+        preparing,
+        "Goose did not update its instructions in time",
+      );
       signal.throwIfAborted();
       entry.contexts.set(channelId, { channel: channelId, topLevel: true });
       installing = held.process.request(

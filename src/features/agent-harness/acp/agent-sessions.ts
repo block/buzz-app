@@ -1272,6 +1272,8 @@ export class AgentSessions {
   }
 
   private adopt(key: string, live: Live) {
+    // The conversation's now: its close is waited for, as any other's.
+    live.session.untimed = false;
     this.had.add(key);
     this.live.set(key, live);
     // Not idle while the message it opened for is still on its way to it.
@@ -1416,8 +1418,12 @@ export class AgentSessions {
         void process.kill().catch(() => undefined);
       }
   }
-  private close(live: Live) {
-    return this.strict(live).catch(() => undefined);
+  /** Closes the session. One opened untimed that no conversation had is
+   * closed untimed, and nothing waits for its answer: until it comes the
+   * harness cannot load it, and the process stopping ends it. */
+  private async close(live: Live) {
+    if (live.session.untimed) void live.process.close(live.session);
+    else await this.strict(live).catch(() => undefined);
   }
 }
 

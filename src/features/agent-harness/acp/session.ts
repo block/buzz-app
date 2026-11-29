@@ -47,6 +47,10 @@ export class AcpSession {
   /** Takes the first name the harness generates for it; a titled session gets
    * none. */
   named: ((title: string) => void) | undefined;
+  /** Opened for a caller that bounds its own wait, and no conversation's
+   * yet: its close goes without the harness deadline, as one that ran late
+   * would stop the process and every session in it. */
+  untimed = false;
   /** Sees each update first, and whether a `session/prompt` is in flight.
    * A `session/load` replay never reaches it. One that throws is logged,
    * and the update is handled anyway. */

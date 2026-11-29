@@ -4758,7 +4758,12 @@ it.each([["session/new"], ["_goose/unstable/session/system-prompt/set"]])(
   "bounds a first voice join's session opening (%s) by the seat, while typed work elsewhere runs on",
   async (method) => {
     const held = gated(method);
-    const f = setup({ scope: "channel", hold: true, wrap: held.wrap });
+    const closes = gated("session/close");
+    const f = setup({
+      scope: "channel",
+      hold: true,
+      wrap: (spawn) => closes.wrap(held.wrap(spawn)),
+    });
     const listed = f.session.channels.list();
     const first = listed.channels[0];
     if (!first) throw new Error("missing channel");
@@ -4809,34 +4814,52 @@ it.each([["session/new"], ["_goose/unstable/session/system-prompt/set"]])(
       await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
       expect(process.killed).toBe(false);
       await failed;
-      vi.useRealTimers();
-      process.turns[0]?.finish();
-      await expect(elsewhere.mock.calls[0]?.[0]).resolves.toMatchObject({
-        ok: true,
-      });
-      // The room's next message opens its own session; the late one closes
-      // once goose answers it.
+      // The room's next message opens its own session, while A still runs.
       const room = vi.fn<Delivery["workingUntil"]>();
       await f.deliver(message("2", "typed in the room"), {
         workingUntil: room,
       });
+      await vi.waitFor(() => expect(held.waiting()).toHaveLength(2));
+      // The late one answers after all, and goose never acknowledges its
+      // close: that close must not stop goose.
       await vi.waitFor(() => {
         held.release();
         expect(process.turns).toHaveLength(2);
       });
+      const late = "session-2";
+      expect(process.turns.map((turn) => turn.sessionId)).not.toContain(late);
+      await vi.waitFor(() => expect(closes.waiting()).toEqual([late]));
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS * 2);
+      expect(process.killed).toBe(false);
+      process.turns[0]?.finish();
       process.turns[1]?.finish();
+      await expect(elsewhere.mock.calls[0]?.[0]).resolves.toMatchObject({
+        ok: true,
+      });
       await expect(room.mock.calls[0]?.[0]).resolves.toMatchObject({
         ok: true,
       });
-      // The late session is the one no turn ran on.
-      const used = new Set(process.turns.map((turn) => turn.sessionId));
-      const late = process.opened.length === 3 ? "session-2" : undefined;
-      expect(used.has(late ?? "")).toBe(false);
-      await vi.waitFor(() => expect(process.closed).toEqual([late]));
+      // The replacement stays the room's, and the late one is never reused.
+      const replacement = process.turns[1]?.sessionId;
+      await f.deliver(message("3", "typed again"));
+      await vi.waitFor(() => expect(process.turns).toHaveLength(3));
+      expect(process.turns[2]?.sessionId).toBe(replacement);
+      process.turns[2]?.finish();
       expect(openVoice).not.toHaveBeenCalled();
-      expect(process.killed).toBe(false);
+      // Retiring does not wait for the close goose never answers.
+      let retired = false;
+      const retiring = f.runtime.retire(f.agent.key).then(() => {
+        retired = true;
+      });
+      await vi.waitFor(() => {
+        for (const id of closes.waiting()) if (id !== late) closes.release(id);
+        expect(retired).toBe(true);
+      });
+      await retiring;
+      expect(closes.waiting()).toEqual([late]);
     } finally {
       held.release();
+      closes.release();
       vi.useRealTimers();
       f.runtime.dispose();
       vi.mocked(openVoice).mockReset();
@@ -4846,7 +4869,11 @@ it.each([["session/new"], ["_goose/unstable/session/system-prompt/set"]])(
 
 it("keeps a first voice join's reopening untimed when settings change while it opens", async () => {
   const held = gated("session/new");
-  const f = setup({ scope: "channel", wrap: held.wrap });
+  const closes = gated("session/close");
+  const f = setup({
+    scope: "channel",
+    wrap: (spawn) => closes.wrap(held.wrap(spawn)),
+  });
   vi.mocked(openVoice).mockImplementation(async () => ({
     input: vi.fn(),
     close: vi.fn(async () => {}),
@@ -4877,13 +4904,104 @@ it("keeps a first voice join's reopening untimed when settings change while it o
     await vi.advanceTimersByTimeAsync(1);
     expect(process?.opened).toHaveLength(1);
     expect(held.waiting()).toHaveLength(1);
+    // Neither the reopen nor the close of the stale one is timed.
+    expect(closes.waiting()).toEqual(["session-1"]);
     await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
     expect(process?.killed).toBe(false);
     await failed;
   } finally {
     held.release();
+    closes.release();
     vi.useRealTimers();
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
+it("closes a first voice join's session that goose refused its instructions without a deadline", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const prompts = gated(
+    "_goose/unstable/session/system-prompt/set",
+    () => true,
+  );
+  const closes = gated("session/close");
+  const f = setup({
+    scope: "channel",
+    wrap: (spawn) => closes.wrap(prompts.wrap(spawn)),
+  });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    vi.useFakeTimers();
+    const opening = f.runtime.voice(
+      {
+        agent: f.agent,
+        config: { ...DEFAULT_CONFIG, scope: "channel" },
+        conversation: { channelId: channel },
+        signal: new AbortController().signal,
+        ended: vi.fn(),
+        output: vi.fn(),
+        transcript: vi.fn(),
+      } as never,
+      f.agent as never,
+    );
+    const failed = expect(opening).rejects.toThrow("No active run");
+    await vi.advanceTimersByTimeAsync(1);
+    prompts.release();
+    await failed;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(closes.waiting()).toEqual(["session-1"]);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS * 2);
+    expect(f.fake.geese[0]?.killed).toBe(false);
+    expect(openVoice).not.toHaveBeenCalled();
+  } finally {
+    prompts.release();
+    closes.release();
+    vi.useRealTimers();
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
+it("waits to retire for the close of a session a first voice join opened for the room", async () => {
+  const closes = gated("session/close");
+  const f = setup({ scope: "channel", wrap: closes.wrap });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    const seat = await f.runtime.voice(
+      {
+        agent: f.agent,
+        config: { ...DEFAULT_CONFIG, scope: "channel" },
+        conversation: { channelId: channel },
+        signal: new AbortController().signal,
+        ended: vi.fn(),
+        output: vi.fn(),
+        transcript: vi.fn(),
+      } as never,
+      f.agent as never,
+    );
+    await seat.close();
+    // The room's own session now: retiring waits for goose to close it.
+    let retired = false;
+    const retiring = f.runtime.retire(f.agent.key).then(() => {
+      retired = true;
+    });
+    await vi.waitFor(() => expect(closes.waiting()).toEqual(["session-1"]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(retired).toBe(false);
+    expect(f.fake.geese[0]?.killed).toBe(false);
+    closes.release();
+    await retiring;
+  } finally {
+    closes.release();
     f.runtime.dispose();
     vi.mocked(openVoice).mockReset();
   }

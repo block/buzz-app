@@ -404,6 +404,7 @@ export class AcpProcess {
     );
     session.offer(opened);
     session.named = named;
+    session.untimed = !!launch.untimed;
     this.sessions.set(sessionId, session);
     launch.onSession?.(session);
     if (stopped) {
@@ -452,7 +453,8 @@ export class AcpProcess {
    * asked to close it only when it says it can. A close already started is
    * shared, and one that failed stays failed while the harness runs: `strict`
    * rejects with it, as with a harness that cannot acknowledge one. Once the
-   * harness has exited the session counts as closed. */
+   * harness has exited the session counts as closed. An `untimed` session's
+   * close waits for its answer without the harness deadline. */
   async close(session: AcpSession, strict = false) {
     let ending = this.closing.get(session.id);
     if (!ending) {
@@ -478,7 +480,7 @@ export class AcpProcess {
       await this.request(
         "session/close",
         { sessionId: session.id },
-        REQUEST_TIMEOUT_MS,
+        session.untimed ? undefined : REQUEST_TIMEOUT_MS,
       );
     } catch (error) {
       console.warn(`${this.hooks.label} did not close a session`, error);

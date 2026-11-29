@@ -373,17 +373,35 @@ export class AgentSessions {
         live = undefined;
       }
       if (!live) {
+        // Untimed, as one that ran late would stop the process and every
+        // conversation in it: `signal` bounds this caller's wait instead.
+        // Once it gives up, messages stop waiting for it and open their own;
+        // one that opens after all is the conversation's only if none has.
+        let reserved!: Promise<{ settled?: Promise<Settled> }>;
         const opening = this.open(
           key,
           title,
-          (opened) => this.disposed || this.adopt(key, opened),
+          (opened) => {
+            if (this.disposed) return;
+            const other = this.opening.get(key);
+            if (this.live.has(key) || (other && other !== reserved))
+              void this.close(opened);
+            else this.adopt(key, opened);
+          },
+          undefined,
+          true,
         );
-        const reserved = opening.then(() => ({}));
+        reserved = opening.then(() => ({}));
         // Its failure is this caller's; one waiting behind it only retries.
         reserved.catch(noop);
         this.opening.set(key, reserved);
         try {
-          await opening;
+          await abortable(opening, signal);
+        } catch (error) {
+          // Given up on, it is still opening: say so once it is not.
+          const settled = () => this.options.onChange?.();
+          opening.then(settled, settled);
+          throw error;
         } finally {
           if (this.opening.get(key) === reserved) {
             this.opening.delete(key);
@@ -1117,8 +1135,9 @@ export class AgentSessions {
     title: string | undefined,
     use: (live: Live) => unknown,
     named?: (title: string) => void,
+    untimed?: boolean,
   ) {
-    const opening = this.start(key, title, use, named);
+    const opening = this.start(key, title, use, named, untimed);
     this.opens.add(opening);
     const done = () => {
       this.opens.delete(opening);
@@ -1132,6 +1151,7 @@ export class AgentSessions {
     title: string | undefined,
     use: (live: Live) => unknown,
     named?: (title: string) => void,
+    untimed?: boolean,
   ): Promise<Live> {
     const { resolveDirectory } = this.options;
     const { pool } = this;
@@ -1155,7 +1175,7 @@ export class AgentSessions {
     const room = pool.take(slot);
     let opened: AcpSession | undefined;
     const tags = this.options.tags?.(conversation);
-    const start = () =>
+    const open = () =>
       process.open({
         ...(tags ? { tags } : {}),
         onSession: (session) => (opened = session),
@@ -1165,7 +1185,20 @@ export class AgentSessions {
         ...(named ? { named } : {}),
         tools: this.options.tools,
         choice: this.options.choice,
+        ...(untimed ? { untimed } : {}),
       });
+    // Untimed, it may never answer, and `shutdown` waits for it: stopping
+    // gives up on it instead, as the process stopping next ends it.
+    const start = () => {
+      const opening = open();
+      if (!untimed) return opening;
+      return Promise.race([
+        opening,
+        this.stopping.then(() => {
+          throw new Error(`${this.options.label} was stopped`);
+        }),
+      ]);
+    };
     let session: AcpSession;
     try {
       await room;
@@ -1223,7 +1256,7 @@ export class AgentSessions {
     if (fingerprint !== this.options.fingerprint() && !this.disposed) {
       // Settings saved while it opened: it would work with the old ones.
       void this.close(live);
-      return this.open(key, title, use, named);
+      return this.open(key, title, use, named, untimed);
     }
     this.options.started?.(
       session.id,

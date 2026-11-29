@@ -1,5 +1,5 @@
 import { GooseVoiceSettings } from "./voice-settings";
-import { openVoice, seatBound } from "./voice";
+import { openVoice, seatBound, VOICE_STOP_TIMEOUT_MS } from "./voice";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -375,11 +375,19 @@ export class GooseRuntime {
         if (!pending) break;
         await abortable(pending.done, signal);
       }
-      held = await entry.sessions.retain(
-        channelId,
-        signal,
-        sessionTitle(entry.name, channelId),
+      // Opened untimed, so the seat bounds it: a late one fails only the seat.
+      const late = new AbortController();
+      const timer = setTimeout(
+        () => late.abort(new Error("Goose did not open its session in time")),
+        VOICE_STOP_TIMEOUT_MS,
       );
+      held = await entry.sessions
+        .retain(
+          channelId,
+          AbortSignal.any([signal, late.signal]),
+          sessionTitle(entry.name, channelId),
+        )
+        .finally(() => clearTimeout(timer));
     } catch (error) {
       this.voiceSeats.delete(abort);
       throw error;

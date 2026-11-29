@@ -969,6 +969,7 @@ describe("resuming a saved session", () => {
         first.id,
         "Be Buzz.",
         undefined,
+        undefined,
       );
     } finally {
       updates.mockRestore();

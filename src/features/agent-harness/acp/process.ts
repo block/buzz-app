@@ -93,6 +93,9 @@ type AcpLaunch = Readonly<{
   /** Given the session as soon as the harness has opened it, before it
    * is set up, so a caller can close one whose open then fails. */
   onSession?: (session: AcpSession) => void;
+  /** Opens without the harness deadline, for a caller that bounds the
+   * wait itself: one that runs late would stop the process. */
+  untimed?: boolean;
 }>;
 
 export class AcpProcess {
@@ -349,6 +352,7 @@ export class AcpProcess {
     });
     let sessionId: string;
     let opened: ConfigOptions;
+    const timeout = launch.untimed ? undefined : REQUEST_TIMEOUT_MS;
     try {
       // Replayed history arrives before the answer, while the session is
       // not yet in `sessions`, so none of it reaches the session.
@@ -358,7 +362,7 @@ export class AcpProcess {
         opened = ((await this.request(
           "session/load",
           { sessionId, cwd: launch.cwd, mcpServers: buzz ? [buzz] : [] },
-          REQUEST_TIMEOUT_MS,
+          timeout,
         )) ?? {}) as ConfigOptions;
       } else
         ({ sessionId, ...opened } = (await this.request(
@@ -381,7 +385,7 @@ export class AcpProcess {
               }),
             }),
           },
-          REQUEST_TIMEOUT_MS,
+          timeout,
         )) as ConfigOptions & { sessionId: string });
     } catch (error) {
       void server?.close();
@@ -413,6 +417,7 @@ export class AcpProcess {
           sessionId,
           systemPrompt,
           launch.replacePrompt,
+          launch.untimed,
         );
     } catch (error) {
       void this.close(session);

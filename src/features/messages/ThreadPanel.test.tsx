@@ -1951,40 +1951,92 @@ it("shows Jump to top whenever scrolled past the top, including at the bottom, a
   expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
 });
 
-it("jumps to top with focus handoff, stops bottom follow, and skips older paging during the jump", () => {
+it("jumps to top with focus handoff, holds replies until older pages reach the root, and stops bottom follow", () => {
   vi.useFakeTimers();
   try {
+    // Fully loaded thread: smooth-scrolls to top without hiding replies.
+    const loaded = messagesHarness();
+    loaded.snapshot.replies = [{ ...row, id: "loaded-reply", createdAt: 5 }];
+    loaded.render();
+    const loadedJump = screen.getByRole("button", { name: "Jump to top" });
+    loadedJump.focus();
+    fireEvent.pointerDown(loadedJump);
+    fireEvent.click(loadedJump);
+    expect(loaded.element).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+    expect(HTMLElement.prototype.scrollTo).toHaveBeenCalledWith({
+      top: 0,
+      behavior: "smooth",
+    });
+    expect(loaded.view.loadMore).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(loaded.element.scrollTop).toBe(0);
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+    loaded.unmount();
+
+    // Multi-page thread: lands on root immediately, holds replies behind loading
+    // until all older pages reach the start (no page-by-page patching), then
+    // reveals them at scrollTop 0 and stops bottom follow.
     const h = messagesHarness();
     h.snapshot.direction = "older";
     h.snapshot.canLoadMore = true;
+    h.snapshot.replies = [{ ...row, id: "recent-reply", createdAt: 5 }];
     h.render();
     const jump = screen.getByRole("button", { name: "Jump to top" });
     jump.focus();
     fireEvent.pointerDown(jump);
     fireEvent.click(jump);
     expect(h.element).toHaveFocus();
-    expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
-    expect(HTMLElement.prototype.scrollTo).toHaveBeenCalledWith({
-      top: 0,
-      behavior: "smooth",
-    });
-
-    // Scrolling through the top zone during the jump does not trigger older paging.
-    h.element.scrollTop = 40;
-    fireEvent.scroll(h.element);
-    expect(h.view.loadMore).not.toHaveBeenCalled();
-
-    // Settling at top reveals Jump to latest and keeps Jump to top hidden.
-    vi.advanceTimersByTime(1000);
     expect(h.element.scrollTop).toBe(0);
     expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Jump to latest" }),
     ).toBeVisible();
+    // Intermediate incomplete replies are hidden while older pages load.
+    expect(h.element.querySelector("ol")).toBeNull();
+    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
+    const through = (
+      h.view.loadMore.mock.calls[0] as unknown[] | undefined
+    )?.[0] as (() => number) | undefined;
+    expect(through?.()).toBe(0);
 
-    // A live arrival does not yank the reader back to the bottom.
+    // An intermediate older page arriving keeps scrollTop at 0 and still holds
+    // replies until the start of the thread is reached, even with seeking set.
+    h.snapshot.seeking = true;
+    h.snapshot.replies = [
+      { ...row, id: "middle-reply", createdAt: 3 },
+      ...h.snapshot.replies,
+    ];
+    h.resize(8000);
+    h.render();
+    expect(h.element.scrollTop).toBe(0);
+    expect(h.element.querySelector("ol")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+
+    // Once all older pages load, replies reveal once at scrollTop 0.
+    h.snapshot.seeking = undefined;
     h.snapshot.canLoadMore = false;
-    h.snapshot.replies = [{ ...row, id: "live-after-top", createdAt: 10 }];
+    h.snapshot.status = "ready";
+    h.snapshot.replies = [
+      { ...row, id: "earliest-reply", createdAt: 1 },
+      ...h.snapshot.replies,
+    ];
+    h.render();
+    expect(h.element.scrollTop).toBe(0);
+    expect(
+      h.element.querySelector('[data-message-id="earliest-reply"]'),
+    ).not.toBeNull();
+    expect(through?.()).toBe(Infinity);
+
+    // A live arrival after reaching the top does not yank back to the bottom.
+    h.snapshot.replies = [
+      ...h.snapshot.replies,
+      { ...row, id: "live-after-top", createdAt: 10 },
+    ];
     h.render();
     expect(h.element.scrollTop).toBe(0);
     expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();

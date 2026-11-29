@@ -907,6 +907,7 @@ function ThreadMessages({
   }, []);
   const jumpingToLatest = useRef(false);
   const jumpingToTop = useRef(false);
+  const pinnedToTop = useRef(false);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -920,6 +921,7 @@ function ThreadMessages({
   });
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [showJumpToTop, setShowJumpToTop] = useState(false);
+  const [loadingToTop, setLoadingToTop] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
   useEffect(
     () => () => {
@@ -969,6 +971,7 @@ function ThreadMessages({
   // stop following the latest reply so the start of what opened stays in view.
   const expandDetails = useCallback(() => {
     follow.current = false;
+    pinnedToTop.current = false;
     targetAnchor.current = undefined;
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new target request retires the previous reveal anchor, not the reader's state.
@@ -1645,6 +1648,8 @@ function ThreadMessages({
       lineTop.current = undefined;
       jumpingToLatest.current = false;
       jumpingToTop.current = false;
+      pinnedToTop.current = false;
+      setLoadingToTop(false);
       if (jumpTimer.current !== undefined) {
         clearTimeout(jumpTimer.current);
         jumpTimer.current = undefined;
@@ -1706,6 +1711,7 @@ function ThreadMessages({
       !olderAnchor.current &&
       targetAnchor.current === undefined &&
       !follow.current &&
+      !pinnedToTop.current &&
       !jumpingToLatest.current &&
       !jumpingToTop.current &&
       reading &&
@@ -1839,6 +1845,21 @@ function ThreadMessages({
         element.focus({ preventScroll: true });
     }
     if (follow.current) element.scrollTop = element.scrollHeight;
+    else if (pinnedToTop.current) {
+      if (jumpingToTop.current) {
+        if (element.scrollTop >= 1)
+          element.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        element.scrollTop = 0;
+        const done =
+          snapshot.status === "error" ||
+          (snapshot.status === "ready" && !snapshot.canLoadMore);
+        if (done) {
+          if (loadingToTop) setLoadingToTop(false);
+          else pinnedToTop.current = false;
+        }
+      }
+    }
     positioned.current = true;
     if (!routePending) {
       setInitialPositioned(true);
@@ -1846,13 +1867,15 @@ function ThreadMessages({
     }
     if (jumpingToLatest.current) {
       setShowJumpToLatest(false);
+    } else if (loadingToTop) {
+      setShowJumpToLatest(true);
     } else {
       const bottom =
         element.scrollHeight - element.clientHeight - element.scrollTop < 80;
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
     }
-    if (jumpingToTop.current) {
+    if (jumpingToTop.current || pinnedToTop.current) {
       setShowJumpToTop(false);
     } else {
       setShowJumpToTop(element.scrollTop >= 80);
@@ -1886,6 +1909,7 @@ function ThreadMessages({
     expandedActivity,
     boundary,
     restSheet,
+    loadingToTop,
   ]);
   // The effect above re-pins only when thread data changes. A growing composer
   // shrinks this viewport, late media grows rows and a join error grows the end
@@ -1899,11 +1923,12 @@ function ThreadMessages({
     const observer = new ResizeObserver(() => {
       if (
         positioned.current &&
-        follow.current &&
         !jumpingToLatest.current &&
         !jumpingToTop.current
-      )
-        element.scrollTop = element.scrollHeight;
+      ) {
+        if (follow.current) element.scrollTop = element.scrollHeight;
+        else if (pinnedToTop.current) element.scrollTop = 0;
+      }
     });
     observer.observe(element);
     observer.observe(content);
@@ -1977,6 +2002,8 @@ function ThreadMessages({
         return;
       if (follow.current) {
         element.scrollTop = element.scrollHeight;
+      } else if (pinnedToTop.current) {
+        element.scrollTop = 0;
       } else if (previous.anchor && element.contains(previous.anchor.element)) {
         correctScrollTop(
           element,
@@ -1994,11 +2021,15 @@ function ThreadMessages({
         );
         if (row) olderAnchor.current.top = contentTop(row);
       }
-      const bottom =
-        element.scrollHeight - element.clientHeight - element.scrollTop < 80;
-      setShowJumpToLatest(!bottom);
-      if (bottom) setNewMessageCount(0);
-      setShowJumpToTop(element.scrollTop >= 80);
+      if (pinnedToTop.current) {
+        setShowJumpToTop(false);
+      } else {
+        const bottom =
+          element.scrollHeight - element.clientHeight - element.scrollTop < 80;
+        setShowJumpToLatest(!bottom);
+        if (bottom) setNewMessageCount(0);
+        setShowJumpToTop(element.scrollTop >= 80);
+      }
       captureResizePosition();
     });
     observer.observe(element);
@@ -2012,12 +2043,19 @@ function ThreadMessages({
     targetAnchor.current = undefined;
     positioned.current = true;
     follow.current = true;
+    pinnedToTop.current = false;
     jumpingToTop.current = false;
-    jumpingToLatest.current = true;
     element.focus({ preventScroll: true });
     setShowJumpToLatest(false);
     setNewMessageCount(0);
     restSheet();
+    if (loadingToTop) {
+      // Replies remount on this commit; `follow.current` pins them to bottom.
+      jumpingToLatest.current = false;
+      setLoadingToTop(false);
+      return;
+    }
+    jumpingToLatest.current = true;
     element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
     if (jumpTimer.current !== undefined) clearTimeout(jumpTimer.current);
     jumpTimer.current = setTimeout(() => {
@@ -2033,6 +2071,9 @@ function ThreadMessages({
   const jumpToTop = () => {
     const element = scroller.current;
     if (!element) return;
+    const pagingToTop =
+      snapshot.direction === "older" &&
+      (snapshot.canLoadMore || snapshot.status === "loading");
     targetAnchor.current = undefined;
     olderAnchor.current = undefined;
     olderDemand.current = false;
@@ -2042,11 +2083,28 @@ function ThreadMessages({
     positioned.current = true;
     follow.current = false;
     jumpingToLatest.current = false;
-    jumpingToTop.current = true;
     element.focus({ preventScroll: true });
     setShowJumpToTop(false);
+    if (jumpTimer.current !== undefined) {
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = undefined;
+    }
+    if (pagingToTop) {
+      // Multi-page thread: land on the root immediately and hold the reply list
+      // behind a loading state until older pages reach the start of the thread,
+      // avoiding page-by-page patching underneath the root.
+      jumpingToTop.current = false;
+      pinnedToTop.current = true;
+      setLoadingToTop(true);
+      setShowJumpToLatest(true);
+      element.scrollTop = 0;
+      if (snapshot.canLoadMore)
+        void view.loadMore(() => (pinnedToTop.current ? 0 : Infinity));
+      return;
+    }
+    pinnedToTop.current = false;
+    jumpingToTop.current = true;
     element.scrollTo({ top: 0, behavior: "smooth" });
-    if (jumpTimer.current !== undefined) clearTimeout(jumpTimer.current);
     jumpTimer.current = setTimeout(() => {
       jumpTimer.current = undefined;
       const current = scroller.current;
@@ -2062,6 +2120,11 @@ function ThreadMessages({
     }, 1000);
   };
   const keepReadingPosition = () => {
+    if (
+      jumpingToTop.current ||
+      (scroller.current && scroller.current.scrollTop >= 1)
+    )
+      pinnedToTop.current = false;
     jumpingToLatest.current = false;
     jumpingToTop.current = false;
     remounted.current = undefined;
@@ -2400,6 +2463,8 @@ function ThreadMessages({
     if (
       snapshot.seeking &&
       !olderAnchor.current &&
+      !pinnedToTop.current &&
+      !jumpingToTop.current &&
       positioned.current &&
       scroller.current
     )
@@ -2410,6 +2475,8 @@ function ThreadMessages({
     if (
       !element ||
       !olderDemand.current ||
+      pinnedToTop.current ||
+      jumpingToTop.current ||
       snapshot.direction !== "older" ||
       snapshot.status !== "ready" ||
       !snapshot.canLoadMore ||
@@ -2491,6 +2558,8 @@ function ThreadMessages({
       !revealSelected &&
       !snapshot.seeking &&
       !olderAnchor.current &&
+      !pinnedToTop.current &&
+      !jumpingToTop.current &&
       snapshot.direction === "older" &&
       snapshot.status === "ready" &&
       snapshot.canLoadMore &&
@@ -2575,6 +2644,25 @@ function ThreadMessages({
               ].find((row) => row.dataset.messageId === anchor.id);
               if (row) anchor.top = contentTop(row);
             }
+            const bottom =
+              element.scrollHeight - element.clientHeight - element.scrollTop <
+              80;
+            const top = element.scrollTop < 80;
+            if (jumpingToTop.current) {
+              setShowJumpToLatest(!bottom);
+              if (bottom) setNewMessageCount(0);
+              if (element.scrollTop < 1) {
+                jumpingToTop.current = false;
+                if (jumpTimer.current !== undefined) {
+                  clearTimeout(jumpTimer.current);
+                  jumpTimer.current = undefined;
+                }
+                if (snapshot.status === "ready" && !snapshot.canLoadMore)
+                  pinnedToTop.current = false;
+                captureResizePosition();
+              }
+              return;
+            }
             // A browser-generated scroll during reflow must not replace the
             // reading intent before ResizeObserver has corrected the new geometry.
             const previous = resizePosition.current;
@@ -2585,10 +2673,6 @@ function ThreadMessages({
                 previous.contentHeight !== element.scrollHeight)
             )
               return;
-            const bottom =
-              element.scrollHeight - element.clientHeight - element.scrollTop <
-              80;
-            const top = element.scrollTop < 80;
             if (jumpingToLatest.current) {
               setShowJumpToTop(!top);
               if (
@@ -2606,20 +2690,8 @@ function ThreadMessages({
               }
               return;
             }
-            if (jumpingToTop.current) {
-              setShowJumpToLatest(!bottom);
-              if (bottom) setNewMessageCount(0);
-              if (element.scrollTop < 1) {
-                jumpingToTop.current = false;
-                if (jumpTimer.current !== undefined) {
-                  clearTimeout(jumpTimer.current);
-                  jumpTimer.current = undefined;
-                }
-                captureResizePosition();
-              }
-              return;
-            }
             captureResizePosition();
+            if (element.scrollTop >= 1) pinnedToTop.current = false;
             if (element.scrollTop !== lineTop.current) {
               // A reader waiting on older replies they asked for is not at
               // the latest one, however short the loaded history leaves them
@@ -2637,9 +2709,9 @@ function ThreadMessages({
                 (!olderAnchor.current || olderAnchor.current.following);
               lineTop.current = undefined;
             }
-            setShowJumpToLatest(!bottom);
-            if (bottom) setNewMessageCount(0);
-            setShowJumpToTop(!top);
+            setShowJumpToLatest(loadingToTop || !bottom);
+            if (!loadingToTop && bottom) setNewMessageCount(0);
+            setShowJumpToTop(!pinnedToTop.current && !top);
             loadOlder();
           }}
           onWheel={(event) => {
@@ -2745,36 +2817,44 @@ function ThreadMessages({
                   <p className={styles.empty}>Original message unavailable.</p>
                 )
               ) : null}
-              <ol className={styles.threadList}>
-                {showOlderPageStatus && snapshot.error && (
-                  <li className={styles.threadHistoryPageStatus}>
-                    <p role="alert">{snapshot.error}</p>
-                    <Button type="button" onClick={retryThread}>
-                      Try again
-                    </Button>
-                  </li>
-                )}
-                {renderReplies(undefined)}
-              </ol>
-              {!preview && !positioning && composerRoot && (
-                <AgentConnectionSetup
-                  key={`${channelId}:${rootId}`}
-                  session={session}
-                  channel={session.channels?.get?.(channelId)}
-                  rows={rows}
-                />
-              )}
-              {!positioning && rootId && (
-                <TypingIndicator
-                  audience="agents"
-                  inFlow
-                  session={session}
-                  channelId={channelId}
-                  threadRootId={rootId}
-                  previousAuthor={joinsLive ? lastMessage?.authorId : undefined}
-                  openActivity={onOpenLink}
-                  canOpenActivity={canOpenLink}
-                />
+              {loadingToTop ? (
+                <MessageLoading label="Loading earlier replies…" />
+              ) : (
+                <>
+                  <ol className={styles.threadList}>
+                    {showOlderPageStatus && snapshot.error && (
+                      <li className={styles.threadHistoryPageStatus}>
+                        <p role="alert">{snapshot.error}</p>
+                        <Button type="button" onClick={retryThread}>
+                          Try again
+                        </Button>
+                      </li>
+                    )}
+                    {renderReplies(undefined)}
+                  </ol>
+                  {!preview && !positioning && composerRoot && (
+                    <AgentConnectionSetup
+                      key={`${channelId}:${rootId}`}
+                      session={session}
+                      channel={session.channels?.get?.(channelId)}
+                      rows={rows}
+                    />
+                  )}
+                  {!positioning && rootId && (
+                    <TypingIndicator
+                      audience="agents"
+                      inFlow
+                      session={session}
+                      channelId={channelId}
+                      threadRootId={rootId}
+                      previousAuthor={
+                        joinsLive ? lastMessage?.authorId : undefined
+                      }
+                      openActivity={onOpenLink}
+                      canOpenActivity={canOpenLink}
+                    />
+                  )}
+                </>
               )}
             </div>
           </MessageContextMenus>

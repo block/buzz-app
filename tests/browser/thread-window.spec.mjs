@@ -617,3 +617,76 @@ for (const reading of [false, true, "exact"])
       await server.close();
     }
   });
+
+test("Jump to top on a multi-page thread holds replies behind loading until older pages reach the first reply, with no patching", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&holdOlderPage=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    const jumpToTop = history.locator("button[data-jump-to-top]");
+    const jumpToLatest = history.locator("button[data-jump-to-latest]");
+
+    // Initial window opens at the bottom with only the newest 10 replies loaded.
+    await expect(history.locator("ol [data-message-id]")).toHaveCount(10);
+    await expect(
+      history.getByText("First root reply 302", { exact: true }),
+    ).toBeInViewport();
+    await expect(
+      history.getByText("First root reply 1", { exact: true }),
+    ).toHaveCount(0);
+    await expect(jumpToTop).toBeVisible();
+    await expect(jumpToLatest).toBeHidden();
+
+    // Clicking Jump to top lands on the root immediately and hides the
+    // incomplete reply list while older pages load, so replies never patch in
+    // page by page under the root.
+    await jumpToTop.click();
+    await expect
+      .poll(() => history.evaluate((el) => el.scrollTop))
+      .toBeLessThan(2);
+    await expect(
+      history.locator("[data-thread-rows] > [data-message-id]"),
+    ).toBeInViewport();
+    await expect(history.locator("ol [data-message-id]")).toHaveCount(0);
+    await expect(jumpToTop).toBeHidden();
+    await expect(jumpToLatest).toBeVisible();
+
+    // Release the held older-page walk: all 304 replies appear together once
+    // the start of the thread is loaded, with scrollTop still at 0.
+    await page.evaluate(() => window.messagesFixture.releaseOlderPage());
+    await expect(history.locator("ol [data-message-id]")).toHaveCount(304, {
+      timeout: 15_000,
+    });
+    await expect(history.locator("ol [data-message-id]").first()).toContainText(
+      "Reply with image",
+    );
+    await expect(
+      history.getByText("First root reply 1", { exact: true }),
+    ).toBeAttached();
+    await expect
+      .poll(() => history.evaluate((el) => el.scrollTop))
+      .toBeLessThan(2);
+    await expect(
+      history.locator("[data-thread-rows] > [data-message-id]"),
+    ).toBeInViewport();
+    await expect(jumpToTop).toBeHidden();
+    await expect(jumpToLatest).toBeVisible();
+  } finally {
+    await page
+      .evaluate(() => window.messagesFixture.releaseOlderPage())
+      .catch(() => {});
+    await server.close();
+  }
+});

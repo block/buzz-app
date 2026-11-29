@@ -4754,6 +4754,53 @@ it("bounds a rejoining seat's instruction refresh by the seat, after paying what
   }
 });
 
+it("clears a voice install that goose refused, before the room's next turn", async () => {
+  const f = setup({ scope: "channel" });
+  vi.mocked(openVoice).mockImplementation(async () => ({
+    input: vi.fn(),
+    close: vi.fn(async () => {}),
+  }));
+  try {
+    await f.runtime.voiceSettings.setEnabled(true);
+    await f.deliver(message("1", "typed first"));
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    if (!process) throw new Error("goose did not start");
+    const room = process.turns[0]?.sessionId;
+    // A refused write may still have been applied, so it is undone too.
+    process.promptError = "disk full";
+    await expect(
+      f.runtime.voice(
+        {
+          agent: f.agent,
+          config: { ...DEFAULT_CONFIG, scope: "channel" },
+          conversation: { channelId: channel },
+          signal: new AbortController().signal,
+          ended: vi.fn(),
+          output: vi.fn(),
+          transcript: vi.fn(),
+        } as never,
+        f.agent as never,
+      ),
+    ).rejects.toThrow("disk full");
+    const until = vi.fn<Delivery["workingUntil"]>();
+    await f.deliver(message("2", "typed next"), { workingUntil: until });
+    await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+    const voice = process.received
+      .filter((m) => m.params?.key === "buzz-voice")
+      .map((m) => (m.params?.text === "" ? "clear" : "set"));
+    expect(voice).toEqual(["set", "clear"]);
+    expect(process.turns[1]).toMatchObject({ sessionId: room });
+    expect(process.prompts.get(room ?? "")).toBe("");
+    await expect(until.mock.calls.at(-1)?.[0]).resolves.toMatchObject({
+      ok: true,
+    });
+  } finally {
+    f.runtime.dispose();
+    vi.mocked(openVoice).mockReset();
+  }
+});
+
 it("lets a late voice clear land before the next seat installs its instructions", async () => {
   const f = setup({ scope: "channel" });
   vi.mocked(openVoice).mockImplementation(async () => ({

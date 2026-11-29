@@ -309,7 +309,12 @@ it("stops a voice start that answers after its seat gave up, while typed work on
       "",
       (run) => run(),
     );
-    const failed = expect(wire.start("offer")).rejects.toThrow("in time");
+    let settled = false;
+    const starting = wire.start("offer").finally(() => (settled = true));
+    const failed = expect(starting).rejects.toThrow("in time");
+    // goose may take a while to reach its provider: the seat waits it out.
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(VOICE_STOP_TIMEOUT_MS);
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
     expect(goose.killed).toBe(false);

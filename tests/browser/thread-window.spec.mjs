@@ -471,6 +471,63 @@ test("newest window positions immediately; scrollback holds the visible reply in
   }
 });
 
+test("Jump to top reads back to the root and holds it while older pages land", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  const errors = watchPageErrors(page);
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const panel = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    const history = panel.getByRole("region", { name: "Thread messages" });
+    const replies = history.locator("ol [data-message-id]");
+    await expect(replies).toHaveCount(10);
+    await reopen(page, 40);
+    await expect(replies).toHaveCount(60);
+    const root = history.getByText("First root", { exact: true });
+    const first = history.getByText("Reply with image", { exact: true });
+    const jumpToTop = history.getByRole("button", {
+      name: "Jump to top",
+      exact: true,
+    });
+    await expect(root).not.toBeInViewport();
+    await expect(jumpToTop).toBeVisible();
+    await page.evaluate(() => window.messagesFixture.holdOlderPage());
+    await jumpToTop.click();
+    await expect(history).toBeFocused();
+    await expect(root).toBeInViewport();
+    await expect(jumpToTop).toBeHidden();
+    // The rest of the thread lands below the root, in one read, while the
+    // reader stays at the root.
+    await page.evaluate(() => window.messagesFixture.releaseOlderPage());
+    await expect(replies).toHaveCount(304);
+    await expect(first).toBeInViewport();
+    await expect(root).toBeInViewport();
+    await settled(page);
+    expect(await history.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(jumpToTop).toBeHidden();
+    expect(errors.unexplained()).toEqual([]);
+  } finally {
+    await page
+      .evaluate(() => window.messagesFixture.releaseOlderPage())
+      .catch(() => {});
+    await server.close();
+  }
+});
+
 test("older-page retry reparents a visible reply under its late parent", async ({
   page,
 }) => {

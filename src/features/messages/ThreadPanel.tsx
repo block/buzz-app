@@ -906,6 +906,11 @@ function ThreadMessages({
     };
   }, []);
   const jumpingToLatest = useRef(false);
+  // Jump to top: whether the older replies it reads are still loading, and
+  // whether the reader has reached the root, where each page then lands below.
+  const jumpingToTop = useRef<{ loading: boolean; arrived: boolean }>(
+    undefined,
+  );
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -1701,6 +1706,7 @@ function ThreadMessages({
       targetAnchor.current === undefined &&
       !follow.current &&
       !jumpingToLatest.current &&
+      !jumpingToTop.current &&
       reading &&
       (reading.scrollTop === element.scrollTop || clamped || reshown)
     ) {
@@ -1845,7 +1851,10 @@ function ThreadMessages({
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
     }
-    setShowJumpToTop(rootAbove(element, snapshot.root?.id));
+    if (jumpingToTop.current) {
+      if (jumpingToTop.current.arrived) element.scrollTop = 0;
+      settleJumpToTop();
+    } else setShowJumpToTop(rootAbove(element, snapshot.root?.id));
     captureResizePosition();
   }, [
     captureResizePosition,
@@ -1946,7 +1955,13 @@ function ThreadMessages({
     if (!active || !initialPositioned || !element || !content || !end) return;
     const observer = new ResizeObserver(() => {
       const previous = resizePosition.current;
-      if (!previous || !element.clientHeight || jumpingToLatest.current) return;
+      if (
+        !previous ||
+        !element.clientHeight ||
+        jumpingToLatest.current ||
+        jumpingToTop.current
+      )
+        return;
       if (
         previous.width === element.clientWidth &&
         previous.height === element.clientHeight &&
@@ -1986,6 +2001,7 @@ function ThreadMessages({
     positioned.current = true;
     follow.current = true;
     jumpingToLatest.current = true;
+    jumpingToTop.current = undefined;
     element.focus({ preventScroll: true });
     setShowJumpToLatest(false);
     setNewMessageCount(0);
@@ -2003,18 +2019,50 @@ function ThreadMessages({
   };
   // The root opens the thread, so the jump stops there. Older replies still
   // to load wait for the reader's next scroll, as they would at that root.
+  // Older replies load in one read back to the root, landing below it while
+  // the reader stays there. A reader's own gesture ends the jump.
   const jumpToTop = () => {
     const element = scroller.current;
-    if (!element) return;
+    const root = snapshot.root;
+    if (!element || !root) return;
     keepReadingPosition();
     olderDemand.current = false;
+    olderAnchor.current = undefined;
     follow.current = false;
+    const loading = snapshot.direction === "older" && snapshot.canLoadMore;
+    const jump = { loading, arrived: false };
+    jumpingToTop.current = jump;
     element.focus({ preventScroll: true });
     setShowJumpToTop(false);
     element.scrollTo({ top: 0, behavior: "smooth" });
+    if (loading)
+      void view
+        .loadMore(() => root.createdAt)
+        .finally(() => {
+          jump.loading = false;
+          settleJumpToTop();
+        });
+    if (jumpTimer.current !== undefined) clearTimeout(jumpTimer.current);
+    jumpTimer.current = setTimeout(() => {
+      jumpTimer.current = undefined;
+      if (jumpingToTop.current !== jump) return;
+      jump.arrived = true;
+      if (scroller.current) scroller.current.scrollTop = 0;
+      settleJumpToTop();
+    }, 1000);
+  };
+  const settleJumpToTop = () => {
+    const element = scroller.current;
+    const jump = jumpingToTop.current;
+    if (!element || !jump?.arrived || jump.loading) return;
+    element.scrollTop = 0;
+    jumpingToTop.current = undefined;
+    captureResizePosition();
+    setShowJumpToTop(rootAbove(element, snapshot.root?.id));
   };
   const keepReadingPosition = () => {
     jumpingToLatest.current = false;
+    jumpingToTop.current = undefined;
     remounted.current = undefined;
     if (jumpTimer.current !== undefined) {
       clearTimeout(jumpTimer.current);
@@ -2559,8 +2607,13 @@ function ThreadMessages({
               lineTop.current = undefined;
             }
             setShowJumpToLatest(!bottom);
-            setShowJumpToTop(rootAbove(element, snapshot.root?.id));
             if (bottom) setNewMessageCount(0);
+            if (jumpingToTop.current) {
+              if (element.scrollTop <= 0) jumpingToTop.current.arrived = true;
+              settleJumpToTop();
+              return;
+            }
+            setShowJumpToTop(rootAbove(element, snapshot.root?.id));
             loadOlder();
           }}
           onWheel={(event) => {

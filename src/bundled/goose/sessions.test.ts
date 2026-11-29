@@ -1290,6 +1290,51 @@ describe("AgentSessions", () => {
     expect(sessions.snapshot().map((live) => live.key)).toEqual(["b"]);
   });
 
+  describe("a voice seat opening a session at capacity", () => {
+    // It closes nothing to make room: an unanswered close would stop goose,
+    // and the turn running in it.
+    const atCapacity = async (options: Parameters<typeof setup>[2]) => {
+      const { fake, sessions } = setup({}, false, options);
+      await sessions.deliver("b", "idle", 1);
+      const [goose] = fake.geese;
+      if (goose) goose.hold = true;
+      const working = sessions.deliver("a", "busy", 2);
+      await vi.waitFor(() => expect(goose?.turns).toHaveLength(2));
+      const seat = sessions.retain("c", new AbortController().signal);
+      return { goose, sessions, working, seat };
+    };
+
+    it("goes over the pool's limit rather than close an idle session", async () => {
+      const pool = new ServerPool(2);
+      const { goose, sessions, working, seat } = await atCapacity({ pool });
+      const held = await seat;
+      expect(held.sessionId).toBe("session-3");
+      expect(pool.size).toBe(3);
+      expect(goose?.closed).toEqual([]);
+      goose?.turns[1]?.finish();
+      await expect(working).resolves.toEqual({ ok: true });
+      expect(goose?.killed).toBe(false);
+      held.release();
+      expect(sessions.snapshot().map((live) => live.key)).toEqual([
+        "b",
+        "a",
+        "c",
+      ]);
+    });
+
+    it("fails when the host has no server free, closing no idle session", async () => {
+      const { goose, sessions, working, seat } = await atCapacity({
+        serve: host(2).serve,
+      });
+      await expect(seat).rejects.toThrow("Too many MCP servers");
+      expect(goose?.closed).toEqual([]);
+      goose?.turns[1]?.finish();
+      await expect(working).resolves.toEqual({ ok: true });
+      expect(goose?.killed).toBe(false);
+      expect(sessions.snapshot().map((live) => live.key)).toEqual(["b", "a"]);
+    });
+  });
+
   it("closes only its own sessions when disposed, ending their turns", async () => {
     const { fake, sessions, agent } = setup();
     const other = agent();

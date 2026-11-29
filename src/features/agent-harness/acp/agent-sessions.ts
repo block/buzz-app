@@ -122,11 +122,12 @@ export class ServerPool {
     return this.slots.size;
   }
   /** Holds a server for `slot`, first closing idle sessions to keep below the
-   * limit. Busy ones are never closed, so it can go over. Resolves once the
-   * closed sessions' servers have stopped: the host counts them until then. */
-  take(slot: Slot) {
+   * limit unless `evict` is false. Busy ones are never closed, so it can go
+   * over. Resolves once the closed sessions' servers have stopped: the host
+   * counts them until then. */
+  take(slot: Slot, evict = true) {
     const evicted: Promise<unknown>[] = [];
-    while (this.slots.size >= this.limit) {
+    while (evict && this.slots.size >= this.limit) {
       const stopped = this.evict();
       if (!stopped) break;
       evicted.push(stopped);
@@ -1172,7 +1173,9 @@ export class AgentSessions {
     this.promote(process, asked);
     // Busy until it is adopted as a conversation's.
     const slot: Slot = { idle: () => false, evict: async () => undefined };
-    const room = pool.take(slot);
+    // Untimed, it closes no session to make room, going over the limit if it
+    // must: that close, timed, could stop the process and every turn in it.
+    const room = pool.take(slot, !untimed);
     let opened: AcpSession | undefined;
     const tags = this.options.tags?.(conversation);
     const open = () =>
@@ -1204,9 +1207,10 @@ export class AgentSessions {
       await room;
       session = await start().catch(async (error: unknown) => {
         // Other plugins hold servers too: make room once, and try again.
-        const room = /too many mcp servers/i.test(message(error))
-          ? pool.evict()
-          : undefined;
+        const room =
+          !untimed && /too many mcp servers/i.test(message(error))
+            ? pool.evict()
+            : undefined;
         if (!room) throw error;
         await room;
         return start();

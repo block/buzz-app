@@ -4820,15 +4820,16 @@ it.each([["session/new"], ["_goose/unstable/session/system-prompt/set"]])(
         workingUntil: room,
       });
       await vi.waitFor(() => expect(held.waiting()).toHaveLength(2));
-      // The late one answers after all, and goose never acknowledges its
-      // close: that close must not stop goose.
-      await vi.waitFor(() => {
-        held.release();
-        expect(process.turns).toHaveLength(2);
-      });
-      const late = "session-2";
+      // The room's own session opens first and takes its message.
+      held.releaseNewest();
+      await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+      // The late one answers after all, once the room has a session, and
+      // goose never acknowledges its close: that close must not stop goose.
+      held.release();
+      await vi.waitFor(() => expect(closes.waiting()).toHaveLength(1));
+      const [late] = closes.waiting();
+      expect(process.opened).toHaveLength(3);
       expect(process.turns.map((turn) => turn.sessionId)).not.toContain(late);
-      await vi.waitFor(() => expect(closes.waiting()).toEqual([late]));
       await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS * 2);
       expect(process.killed).toBe(false);
       process.turns[0]?.finish();

@@ -691,6 +691,8 @@ export function gated(
       },
     /** The sessions whose request is held. */
     waiting: () => held.map((request) => request.sessionId),
+    /** Lets the newest held request go. */
+    releaseNewest: () => held.pop()?.resume(),
     /** Lets the request of `sessionId` go, or every held one. */
     release: (sessionId?: string) => {
       for (const request of held.splice(0))

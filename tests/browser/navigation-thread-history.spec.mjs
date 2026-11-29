@@ -1253,3 +1253,80 @@ test("Back and Forward return to a root-linked thread's reading place; a fresh l
   await opened();
   await rootAtTop();
 });
+
+test("Jump to top appears whenever the start of a long thread is offscreen and jumps back to the root", async ({
+  page,
+  app,
+}) => {
+  const root = app.histories
+    .get("primary/alpha")
+    .find((row) => row.content === "Thread root 0");
+  let last;
+  for (let index = 0; index < 40; index++)
+    last = app.reply(root.id, false, false);
+  await open(page, app, { cold: true });
+  await markAllRead(page);
+
+  const trigger = page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ });
+  await virtuaIdle(page);
+  await trigger.click();
+
+  const region = page.getByRole("region", {
+    name: "Thread messages",
+    exact: true,
+  });
+  const jumpToTop = region.locator("button[data-jump-to-top]");
+  const jumpToLatest = region.locator("button[data-jump-to-latest]");
+
+  // Opened at the bottom: Jump to top is visible, Jump to latest is hidden.
+  await expect(
+    region.locator(`[data-message-id="${last.id}"]`),
+  ).toBeInViewport();
+  await expect(jumpToTop).toBeVisible();
+  await expect(jumpToTop).toHaveAccessibleName("Jump to top");
+  await expect(jumpToLatest).toBeHidden();
+
+  // Mid-thread shows both jump buttons without overlap.
+  await region.hover();
+  await wheel(page, -400, region);
+  await expect(jumpToLatest).toBeVisible();
+  await expect(jumpToTop).toBeVisible();
+  const topBox = await jumpToTop.boundingBox();
+  const latestBox = await jumpToLatest.boundingBox();
+  expect(topBox.y + topBox.height).toBeLessThan(latestBox.y);
+
+  // Activating Jump to top via keyboard focuses the history, scrolls to the
+  // root message, and hides Jump to top from the accessibility tree.
+  await jumpToTop.focus();
+  await page.keyboard.press("Enter");
+  await expect(region).toBeFocused();
+  await expect(
+    region.locator(`[data-message-id="${root.id}"]`),
+  ).toBeInViewport();
+  await expect(jumpToTop).toHaveCount(1);
+  await expect(
+    jumpToTop.locator("xpath=ancestor::*[@data-visible][1]"),
+  ).toHaveAttribute("inert", "");
+  await expect(
+    jumpToTop.locator("xpath=ancestor::*[@data-visible][1]"),
+  ).toHaveAttribute("aria-hidden", "true");
+  await expect(region.getByRole("button").and(jumpToTop)).toHaveCount(0);
+  await expect(jumpToTop).toBeHidden();
+  await expect(jumpToLatest).toBeVisible();
+
+  // Live replies do not yank the reader back down; Jump to latest returns to
+  // the bottom and restores Jump to top.
+  const live = app.reply(root.id);
+  await expect(jumpToLatest).toHaveAccessibleName("1 new message");
+  await expect(
+    region.locator(`[data-message-id="${root.id}"]`),
+  ).toBeInViewport();
+  await jumpToLatest.click();
+  await expect(
+    region.locator(`[data-message-id="${live.id}"]`),
+  ).toBeInViewport();
+  await expect(jumpToLatest).toBeHidden();
+  await expect(jumpToTop).toBeVisible();
+});

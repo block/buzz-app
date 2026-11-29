@@ -323,6 +323,7 @@ test.describe("Inline", () => {
     const [short, long] = roots(app);
     await clickRow(page, viewThread(page, short));
     await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
+    await expect(sheet(page).locator("button[data-jump-to-top]")).toBeHidden();
     // The first row's name starts where the header's material ends: the
     // row's own top padding lies under that fade, not below it.
     const lead = (surface) =>
@@ -345,11 +346,16 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
-    await sheet(page)
-      .locator("[data-message-scroller]")
-      .evaluate((element) => {
-        element.scrollTop = 0;
-      });
+    const jumpToTop = sheet(page).locator("button[data-jump-to-top]");
+    await expect(jumpToTop).toBeVisible();
+    // Jump to top clears the floating sheet header rather than sitting under it.
+    const headerBox = await sheet(page).locator("header").boundingBox();
+    const jumpTopBox = await jumpToTop.boundingBox();
+    expect(jumpTopBox.y).toBeGreaterThanOrEqual(
+      headerBox.y + headerBox.height - 1,
+    );
+    await jumpToTop.click();
+    await expect(jumpToTop).toBeHidden();
     await expect(
       sheet(page).getByRole("button", { name: "Jump to latest", exact: true }),
     ).toBeVisible();

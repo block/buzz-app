@@ -86,6 +86,7 @@ import type { PageNavigation } from "../navigation/service";
 import { messageViewKey } from "./view-key";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { JumpToLatestButton } from "./JumpToLatestButton";
+import { JumpToTopButton } from "./JumpToTopButton";
 import { correctScrollTop } from "./scroll-correction";
 import { contentSelector } from "./useFloatingActionBar";
 
@@ -905,6 +906,7 @@ function ThreadMessages({
     };
   }, []);
   const jumpingToLatest = useRef(false);
+  const jumpingToTop = useRef(false);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -917,6 +919,7 @@ function ThreadMessages({
     complete: countsArrivals(snapshot),
   });
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [showJumpToTop, setShowJumpToTop] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
   useEffect(
     () => () => {
@@ -1641,6 +1644,11 @@ function ThreadMessages({
       remounted.current = undefined;
       lineTop.current = undefined;
       jumpingToLatest.current = false;
+      jumpingToTop.current = false;
+      if (jumpTimer.current !== undefined) {
+        clearTimeout(jumpTimer.current);
+        jumpTimer.current = undefined;
+      }
       follow.current = true;
     } else if (
       navigation &&
@@ -1699,6 +1707,7 @@ function ThreadMessages({
       targetAnchor.current === undefined &&
       !follow.current &&
       !jumpingToLatest.current &&
+      !jumpingToTop.current &&
       reading &&
       (reading.scrollTop === element.scrollTop || clamped || reshown)
     ) {
@@ -1843,6 +1852,11 @@ function ThreadMessages({
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
     }
+    if (jumpingToTop.current) {
+      setShowJumpToTop(false);
+    } else {
+      setShowJumpToTop(element.scrollTop >= 80);
+    }
     captureResizePosition();
   }, [
     captureResizePosition,
@@ -1883,7 +1897,12 @@ function ThreadMessages({
     if (!element || !content || !end || typeof ResizeObserver === "undefined")
       return;
     const observer = new ResizeObserver(() => {
-      if (positioned.current && follow.current && !jumpingToLatest.current)
+      if (
+        positioned.current &&
+        follow.current &&
+        !jumpingToLatest.current &&
+        !jumpingToTop.current
+      )
         element.scrollTop = element.scrollHeight;
     });
     observer.observe(element);
@@ -1943,7 +1962,13 @@ function ThreadMessages({
     if (!active || !initialPositioned || !element || !content || !end) return;
     const observer = new ResizeObserver(() => {
       const previous = resizePosition.current;
-      if (!previous || !element.clientHeight || jumpingToLatest.current) return;
+      if (
+        !previous ||
+        !element.clientHeight ||
+        jumpingToLatest.current ||
+        jumpingToTop.current
+      )
+        return;
       if (
         previous.width === element.clientWidth &&
         previous.height === element.clientHeight &&
@@ -1969,6 +1994,11 @@ function ThreadMessages({
         );
         if (row) olderAnchor.current.top = contentTop(row);
       }
+      const bottom =
+        element.scrollHeight - element.clientHeight - element.scrollTop < 80;
+      setShowJumpToLatest(!bottom);
+      if (bottom) setNewMessageCount(0);
+      setShowJumpToTop(element.scrollTop >= 80);
       captureResizePosition();
     });
     observer.observe(element);
@@ -1982,6 +2012,7 @@ function ThreadMessages({
     targetAnchor.current = undefined;
     positioned.current = true;
     follow.current = true;
+    jumpingToTop.current = false;
     jumpingToLatest.current = true;
     element.focus({ preventScroll: true });
     setShowJumpToLatest(false);
@@ -1995,11 +2026,44 @@ function ThreadMessages({
       if (!current || !jumpingToLatest.current) return;
       current.scrollTop = current.scrollHeight;
       jumpingToLatest.current = false;
+      setShowJumpToTop(current.scrollTop >= 80);
+      captureResizePosition();
+    }, 1000);
+  };
+  const jumpToTop = () => {
+    const element = scroller.current;
+    if (!element) return;
+    targetAnchor.current = undefined;
+    olderAnchor.current = undefined;
+    olderDemand.current = false;
+    remounted.current = undefined;
+    lineTop.current = undefined;
+    atLine.current = false;
+    positioned.current = true;
+    follow.current = false;
+    jumpingToLatest.current = false;
+    jumpingToTop.current = true;
+    element.focus({ preventScroll: true });
+    setShowJumpToTop(false);
+    element.scrollTo({ top: 0, behavior: "smooth" });
+    if (jumpTimer.current !== undefined) clearTimeout(jumpTimer.current);
+    jumpTimer.current = setTimeout(() => {
+      jumpTimer.current = undefined;
+      const current = scroller.current;
+      if (!current || !jumpingToTop.current) return;
+      current.scrollTop = 0;
+      jumpingToTop.current = false;
+      const bottom =
+        current.scrollHeight - current.clientHeight - current.scrollTop < 80;
+      setShowJumpToLatest(!bottom);
+      if (bottom) setNewMessageCount(0);
+      setShowJumpToTop(false);
       captureResizePosition();
     }, 1000);
   };
   const keepReadingPosition = () => {
     jumpingToLatest.current = false;
+    jumpingToTop.current = false;
     remounted.current = undefined;
     if (jumpTimer.current !== undefined) {
       clearTimeout(jumpTimer.current);
@@ -2524,7 +2588,37 @@ function ThreadMessages({
             const bottom =
               element.scrollHeight - element.clientHeight - element.scrollTop <
               80;
-            if (jumpingToLatest.current) return;
+            const top = element.scrollTop < 80;
+            if (jumpingToLatest.current) {
+              setShowJumpToTop(!top);
+              if (
+                element.scrollHeight -
+                  element.clientHeight -
+                  element.scrollTop <
+                1
+              ) {
+                jumpingToLatest.current = false;
+                if (jumpTimer.current !== undefined) {
+                  clearTimeout(jumpTimer.current);
+                  jumpTimer.current = undefined;
+                }
+                captureResizePosition();
+              }
+              return;
+            }
+            if (jumpingToTop.current) {
+              setShowJumpToLatest(!bottom);
+              if (bottom) setNewMessageCount(0);
+              if (element.scrollTop < 1) {
+                jumpingToTop.current = false;
+                if (jumpTimer.current !== undefined) {
+                  clearTimeout(jumpTimer.current);
+                  jumpTimer.current = undefined;
+                }
+                captureResizePosition();
+              }
+              return;
+            }
             captureResizePosition();
             if (element.scrollTop !== lineTop.current) {
               // A reader waiting on older replies they asked for is not at
@@ -2545,6 +2639,7 @@ function ThreadMessages({
             }
             setShowJumpToLatest(!bottom);
             if (bottom) setNewMessageCount(0);
+            setShowJumpToTop(!top);
             loadOlder();
           }}
           onWheel={(event) => {
@@ -2580,6 +2675,7 @@ function ThreadMessages({
           }}
           tabIndex={0}
         >
+          <JumpToTopButton visible={showJumpToTop} onClick={jumpToTop} />
           <JumpToLatestButton
             visible={showJumpToLatest}
             newMessageCount={newMessageCount}

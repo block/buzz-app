@@ -3015,6 +3015,19 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   }
 }
 
+.jumpToTop {
+  align-items: flex-start;
+  user-select: none;
+  position: sticky;
+  z-index: 2;
+  /* Anchor the top edge, leaving space-3 for the shadow at any text size. */
+  top: calc(var(--history-top-inset, 0px) + var(--space-3));
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
 .jumpToLatest {
   align-items: flex-end;
   user-select: none;
@@ -3056,13 +3069,16 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
     filter var(--duration-fast) var(--easing-state),
     visibility 0s var(--duration-fast);
 }
-.jumpToLatestSurface [data-jump-to-latest] {
+.jumpToTop .jumpToLatestSurface {
+  transform: translateY(-2px) scale(0.97);
+}
+.jumpToLatestSurface :is([data-jump-to-latest], [data-jump-to-top]) {
   padding-inline: var(--space-2);
 }
 .jumpToLatestSurface > button > [class~="buzz-button-label"] {
   gap: var(--space-1);
 }
-.jumpToLatest[data-visible="true"] .jumpToLatestSurface {
+:is(.jumpToLatest, .jumpToTop)[data-visible="true"] .jumpToLatestSurface {
   visibility: visible;
   pointer-events: auto;
   opacity: 1;
@@ -3073,7 +3089,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .jumpToLatestSurface,
-  .jumpToLatest[data-visible="true"] .jumpToLatestSurface {
+  .jumpToTop .jumpToLatestSurface,
+  :is(.jumpToLatest, .jumpToTop)[data-visible="true"] .jumpToLatestSurface {
     transform: none;
     filter: none;
     transition-property: opacity, visibility;
@@ -4558,9 +4575,9 @@ html[data-keyboard-navigation]
 .composer[data-composer-covered] {
   visibility: hidden;
 }
-/* Only the reader under a sheet hides its jump control, not the sheet's own.
+/* Only the reader under a sheet hides its jump controls, not the sheet's own.
    ComposerSheet marks the pane that holds the sheet's dock. */
-[data-holds-sheet] > :not(.composerDock) .jumpToLatest {
+[data-holds-sheet] > :not(.composerDock) :is(.jumpToLatest, .jumpToTop) {
   display: none;
 }
 

@@ -1921,6 +1921,78 @@ it("transfers keyboard focus to the thread history before removing the jump butt
   expect(h.element).not.toHaveAttribute("data-jump-visible");
 });
 
+it("shows Jump to top whenever scrolled past the top, including at the bottom, and hides it in short threads", () => {
+  const h = messagesHarness();
+  h.render();
+  // Long thread opens at the bottom (scrollTop = 3400): Jump to top is shown,
+  // Jump to latest is hidden.
+  expect(screen.getByRole("button", { name: "Jump to top" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+  // Mid-thread shows both.
+  h.scroll(500);
+  expect(screen.getByRole("button", { name: "Jump to top" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+
+  // Near the top (< 80px) hides Jump to top while keeping Jump to latest.
+  h.scroll(79);
+  expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+
+  // At the 80px threshold Jump to top reappears.
+  h.scroll(80);
+  expect(screen.getByRole("button", { name: "Jump to top" })).toBeVisible();
+
+  // A short thread that fits in the viewport shows neither button.
+  h.resize(500);
+  h.scroll(0);
+  h.deliverResize();
+  expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+});
+
+it("jumps to top with focus handoff, stops bottom follow, and skips older paging during the jump", () => {
+  vi.useFakeTimers();
+  try {
+    const h = messagesHarness();
+    h.snapshot.direction = "older";
+    h.snapshot.canLoadMore = true;
+    h.render();
+    const jump = screen.getByRole("button", { name: "Jump to top" });
+    jump.focus();
+    fireEvent.pointerDown(jump);
+    fireEvent.click(jump);
+    expect(h.element).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+    expect(HTMLElement.prototype.scrollTo).toHaveBeenCalledWith({
+      top: 0,
+      behavior: "smooth",
+    });
+
+    // Scrolling through the top zone during the jump does not trigger older paging.
+    h.element.scrollTop = 40;
+    fireEvent.scroll(h.element);
+    expect(h.view.loadMore).not.toHaveBeenCalled();
+
+    // Settling at top reveals Jump to latest and keeps Jump to top hidden.
+    vi.advanceTimersByTime(1000);
+    expect(h.element.scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: "Jump to top" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+
+    // A live arrival does not yank the reader back to the bottom.
+    h.snapshot.canLoadMore = false;
+    h.snapshot.replies = [{ ...row, id: "live-after-top", createdAt: 10 }];
+    h.render();
+    expect(h.element.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("routes media in replies through the resolved root review workspace", () => {
   const open = vi.fn();
   const h = messagesHarness(undefined, open);

@@ -190,6 +190,7 @@
 .sheet[data-contained-composer]
   [data-thread-history-frame]
   > [data-message-scroller] {
+  --history-top-inset: var(--sheet-header-height);
   padding-top: var(--thread-reader-top);
   scroll-padding-top: var(--thread-reader-top);
   /* The edge materials replace the conversation history's scroll fade. */

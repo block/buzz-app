@@ -22,7 +22,8 @@ type UnreadSnapshot = ReturnType<RelaySession["unread"]["snapshot"]>;
 const shown = (snapshot: UnreadSnapshot) => snapshot.row ?? snapshot;
 
 /** Bold tracks ordinary backlog, the quiet "something's new" signal. It never
- * feeds a count, an order or a cue; those read `needsYou`. */
+ * feeds a count, an order or a cue; those read `needsYou`. An ordinary message
+ * marked unread stays bold under mute. */
 export function ordinaryUnread(
   snapshot: UnreadSnapshot,
   dm: boolean,
@@ -32,6 +33,7 @@ export function ordinaryUnread(
   const count = observedCount ?? 0;
   return (
     snapshot.manual !== "none" ||
+    !!snapshot.row?.markedCount ||
     (!muted && (dm ? count > 0 : count > (attentionCount ?? 0)))
   );
 }

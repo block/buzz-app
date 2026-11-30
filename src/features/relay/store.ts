@@ -837,11 +837,15 @@ export function createChannelStore(
   async function fetchProfiles(
     rows: readonly ChannelMessage[],
     warmChannelId?: string,
+    liveDelivered = false,
   ) {
     try {
       const ids = rows.flatMap(rowProfileIds);
       relayDebug("profiles warm", ids.length, "ids");
-      await directory.queries.ensure(ids, "background", { withStatuses: true });
+      await directory.queries.ensure(ids, "background", {
+        withStatuses: true,
+        live: liveDelivered,
+      });
       if (!disposed && intent) prepareMedia(intent);
       // Profiles are the prerequisite for resolving a channel's avatar URLs.
       if (!disposed && warmChannelId) prepareWarmMedia(warmChannelId);
@@ -4798,7 +4802,9 @@ export function createChannelStore(
           : {},
       );
       if (disposed || generation !== epoch) return;
-      void fetchProfiles(state.snapshot.rows.slice(-12));
+      // Everyone in the channel receives this event at once: the reads for who
+      // it shows wait a random moment (see `ProfileQueries.ensure`).
+      void fetchProfiles(state.snapshot.rows.slice(-12), undefined, true);
     }
     for (const channelId of changedChannels) {
       const tail = tails.peek(channelId);

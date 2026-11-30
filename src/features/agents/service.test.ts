@@ -16018,6 +16018,50 @@ it("stops a hosted agent's Delete when its profile names no owner, saying why", 
   expect(service.find(hostedKey)?.place).toBe("hosted");
 });
 
+it("deletes an unfinished setup with no profile without archiving it, but not one whose profile names no owner", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow();
+  // A profile that names no owner still needs its archive.
+  archives.request.mockRejectedValueOnce(new UnattestedProfile(false));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Sky wasn't deleted: this community archives it only when its profile names you as its owner",
+  );
+  expect(remote.remove).not.toHaveBeenCalled();
+  // With no profile at all there is nothing of it to archive.
+  // Once for Delete, once for Remove from Buzz anyway.
+  archives.request
+    .mockRejectedValueOnce(new UnattestedProfile(true))
+    .mockRejectedValueOnce(new UnattestedProfile(true));
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    new Error(
+      "Sky wasn't deleted: its provider couldn't remove it: provider down. Delete it again, or remove it from Buzz anyway.",
+    ),
+  );
+  steps.length = 0;
+  await service.removeFromBuzz(hostedKey);
+  expect(steps).toEqual(["unshare", "leave"]);
+  expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("never skips the archive of a finished hosted agent with no profile", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  archives.request.mockRejectedValueOnce(new UnattestedProfile(true));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Sky wasn't deleted: this community archives it only when its profile names you as its owner",
+  );
+  expect(remote.remove).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)?.place).toBe("hosted");
+});
+
 it("deletes a hosted agent from its provider, then from its community", async () => {
   const { service, plugin, session, archives, authorize } = await setup();
   const { type, remote } = cloud();
@@ -16062,6 +16106,7 @@ it("deletes a hosted agent from its provider, then from its community", async ()
     hostedKey,
     expect.any(AbortSignal),
     { issue: authorize },
+    false,
   );
   expect(archives.refresh).toHaveBeenCalled();
   expect(archives.request).not.toHaveBeenCalled();
@@ -16186,6 +16231,14 @@ it("offers no Remove from Buzz anyway once a setup whose Delete failed is finish
     "remove it from Buzz anyway",
   );
   expect(service.find(hostedKey)?.strandedError).toBeDefined();
+  // Live at its provider once activated, even when its record then fails.
+  records.publish.mockRejectedValueOnce(new Error("refused"));
+  await expect(service.finish(hostedKey)).rejects.toThrow("refused");
+  expect(remote.activate).toHaveBeenCalledTimes(2);
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
   await service.finish(hostedKey);
   expect(service.find(hostedKey)?.unfinished).toBeFalsy();
   expect(service.find(hostedKey)?.strandedError).toBeUndefined();

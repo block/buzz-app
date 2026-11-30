@@ -6143,6 +6143,8 @@ export class AgentsService extends Service implements Agents {
       ...(setup.config !== undefined ? { config: setup.config } : {}),
       signal,
     });
+    // Live at its provider, it no longer offers what a failed Delete did.
+    this.strand(binding.scope, pubkey);
     const { picture } = setup;
     await this.writeListing(origin, binding, {
       pubkey,
@@ -6154,8 +6156,6 @@ export class AgentsService extends Service implements Agents {
     await this.writeUnfinished(
       this.unfinished.filter((entry) => entry !== setup),
     );
-    // Finished, it no longer offers what a failed Delete of its setup did.
-    this.strand(binding.scope, pubkey);
     // Only its record makes a hosted agent a choice, so Solo chats can tag it.
     await binding.session.agentChoices.refresh(true, { fresh: true });
     const agent = this.find(pubkey);
@@ -8064,9 +8064,16 @@ export class AgentsService extends Service implements Agents {
       const owner = this.consent(agent, binding);
       // Archived before its provider removes it, which can't be undone, so
       // nothing offers it once it is gone. A retry finds it archived.
-      let archive: "archived" | "skipped";
+      let archive: "archived" | "skipped" | "unprofiled";
       try {
-        archive = await archiveAgent(binding.session, pubkey, signal, owner);
+        // An unfinished setup's provider may never have published its profile.
+        archive = await archiveAgent(
+          binding.session,
+          pubkey,
+          signal,
+          owner,
+          !!agent.unfinished,
+        );
       } catch (error) {
         console.warn(`Agent ${agent.name} was not archived`, error);
         throw new Error(
@@ -8091,7 +8098,9 @@ export class AgentsService extends Service implements Agents {
         const stranded =
           archive === "archived"
             ? `${agent.name} is archived and hidden, but ${reason} ${next}`
-            : `${agent.name} wasn't deleted: ${reason} This community advertises no archive authority, so it wasn't archived. ${next}`;
+            : archive === "skipped"
+              ? `${agent.name} wasn't deleted: ${reason} This community advertises no archive authority, so it wasn't archived. ${next}`
+              : `${agent.name} wasn't deleted: ${reason} ${next}`;
         if (strands) this.strand(binding.scope, pubkey, stranded);
         throw new Error(stranded);
       }
@@ -8151,6 +8160,7 @@ export class AgentsService extends Service implements Agents {
       pubkey,
       signal,
       owner,
+      !!agent.unfinished,
     );
     this.unlist(origin, pubkey);
     await this.writeUnfinished(

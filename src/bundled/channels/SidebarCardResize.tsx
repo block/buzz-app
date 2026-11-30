@@ -83,7 +83,16 @@ export function SidebarCardResize({
   const list = useRef<HTMLDivElement>(null);
   const handle = useRef<HTMLHRElement>(null);
   const stop = useRef<() => void>(undefined);
-  useEffect(() => () => stop.current?.(), []);
+  // The list a finished drag still holds space at the end of, until it lets go.
+  const holding = useRef<HTMLElement>(undefined);
+  useEffect(
+    () => () => {
+      stop.current?.();
+      // Gone mid-release, the card gives the space back at once.
+      if (holding.current) dropHoldEnd(holding.current);
+    },
+    [],
+  );
   const [count, setCount] = useState(0);
   // Rows the card shows now, for assistive technology.
   const [shown, setShown] = useState(0);
@@ -334,6 +343,7 @@ export function SidebarCardResize({
             stop.current = () => {
               stop.current = undefined;
               if (frame !== undefined) cancelAnimationFrame(frame);
+              holding.current = surface;
               releaseHoldEnd(surface);
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", finish);
@@ -432,6 +442,12 @@ function setHoldEnd(surface: HTMLElement, height: number) {
 
 const holdProperty = "--sidebar-hold-end";
 const releasing = new WeakMap<HTMLElement, () => void>();
+
+/** Stop letting go of the held space and give it all back. */
+function dropHoldEnd(surface: HTMLElement) {
+  keepHoldEnd(surface);
+  setHoldEnd(surface, 0);
+}
 
 /** Stop letting go of the held space, while a drag needs it. */
 function keepHoldEnd(surface: HTMLElement) {

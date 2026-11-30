@@ -8,6 +8,9 @@ All example plugins live here with `manifest.json` and prebuilt `plugin.js` file
 - `broken-page`: intentionally fails when its page renders to exercise error handling.
 - `host-controls`: offline switch, name dialog and actions menu built from the host's `ui` controls, with a
   notice on hosts without them.
+- `copy-channel-name`: adds **Copy channel name** to a team channel's menu in the
+  sidebar and the channel header, and copies the plain name through the host
+  clipboard. Requires `sidebarRows` menu items.
 
 ## Try the offline playgrounds
 

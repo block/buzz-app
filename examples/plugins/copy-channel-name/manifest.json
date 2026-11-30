@@ -1,0 +1,10 @@
+{
+  "id": "example.copy-channel-name",
+  "name": "Copy channel name",
+  "apiVersion": 1,
+  "description": "Adds Copy channel name to a channel's menu in the sidebar and the channel header.",
+  "discovery": {
+    "category": "productivity",
+    "tags": ["Channels", "Clipboard"]
+  }
+}

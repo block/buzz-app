@@ -1,0 +1,12 @@
+tagline: Copy a channel's name from its menu
+description: |
+  Adds Copy channel name to a team channel's ••• menu in the sidebar and to
+  the channel header menu, right after Mute. It copies the name as plain
+  text, without the # prefix. DMs and Solo chats don't get the item.
+category: productivity
+tags: [channels, clipboard]
+setup:
+  - title: Copy a name
+    detail: Open a channel's ••• menu in the sidebar and choose Copy channel name.
+links:
+  docs: https://github.com/block/buzz-app/tree/main/examples/plugins/copy-channel-name#readme

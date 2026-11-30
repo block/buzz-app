@@ -454,6 +454,11 @@ describe("GooseProcess", () => {
     });
   });
 
+  it("caps each goose turn at 200 tool-call rounds, over a higher configured cap", async () => {
+    const { process } = await start();
+    expect(process.options.env).toMatchObject({ GOOSE_MAX_TURNS: "200" });
+  });
+
   it("asks for no secrets unless its caller does, as Mesh Agent mode's goose", async () => {
     const { process } = await start();
     expect(process.options.secrets).toBeUndefined();

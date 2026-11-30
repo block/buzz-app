@@ -79,15 +79,11 @@ it("keeps the active channel visible after a failed save and lets the user retry
   const chooseBeta = async () => {
     await user.click(picker);
     await waitFor(() =>
-      expect(
-        screen.getByRole("option", { name: "Stable", exact: true }),
-      ).toHaveFocus(),
+      expect(screen.getByRole("option", { name: "Stable" })).toHaveFocus(),
     );
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>
-      expect(
-        screen.getByRole("option", { name: "Beta", exact: true }),
-      ).toHaveFocus(),
+      expect(screen.getByRole("option", { name: "Beta" })).toHaveFocus(),
     );
     await user.keyboard("{Enter}");
     await waitFor(() => expect(picker).toHaveFocus());

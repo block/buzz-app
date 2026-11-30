@@ -397,13 +397,17 @@ the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the rea
 
 A plugin can take over a new message when you press Send, for example to format
 it, edit your previous message or react instead of posting. It never adds
-recipients. While it works, a Cancel button appears beside Send, and Esc does
-the same: your draft stays. If it fails or takes longer than 10 seconds,
-nothing is sent and the draft stays with the error. If it had already started a
-write (an edit or a reaction), cancelling clears the draft instead, so the write
-is not repeated, and the plugin's name shows "still finishing". If it leaves
-out someone you tagged, a note under the composer says the plugin didn't notify
-them after the message sends.
+recipients. While it works, a Cancel button appears beside Send. Esc does the
+same while you're typing in the message box; if focus is elsewhere, such as the
+Media Review toolbar, where Esc closes the viewer, use Cancel.
+
+Before the plugin starts a write (an edit or a reaction), cancelling, an error
+or a wait longer than 10 seconds sends nothing and keeps your draft, with the
+error if there was one. Once it has started a write, any of those clears the
+draft instead, so the write is not repeated, and the plugin's name shows "still
+finishing" or its error. If it leaves out someone you tagged, a note under the
+composer says the plugin removed your mention of them after the message sends.
+In a one-to-one chat with an agent, the agent still gets the message.
 
 ## Docs
 

@@ -613,21 +613,23 @@ async function sendKeeping(typed: number, kept: number, text = "rewritten") {
 it("tells the person which recipient a transform left out, by the name they typed", async () => {
   await sendKeeping(1, 0);
   expect(
-    await card("alpha").findByText("Fixture didn't notify Alex"),
+    await card("alpha").findByText("Fixture removed your mention of Alex"),
   ).toBeVisible();
 });
 
 it("counts the rest when a transform leaves out several recipients", async () => {
   await sendKeeping(3, 0);
   expect(
-    await card("alpha").findByText("Fixture didn't notify Alex and 2 others"),
+    await card("alpha").findByText(
+      "Fixture removed your mentions of Alex and 2 others",
+    ),
   ).toBeVisible();
 });
 
 it("says nothing when a transform rewrites the text but keeps everyone", async () => {
   await sendKeeping(2, 2);
   await card("alpha").findByText("rewritten");
-  expect(card("alpha").queryByText(/didn't notify/)).toBeNull();
+  expect(card("alpha").queryByText(/removed your mention/)).toBeNull();
 });
 
 it("says nothing when a transform consumes the message", async () => {
@@ -636,12 +638,12 @@ it("says nothing when a transform consumes the message", async () => {
     expect(card("alpha").getByRole("textbox")).toHaveValue(""),
   );
   expect(h.publications).toHaveLength(0);
-  expect(card("alpha").queryByText(/didn't notify/)).toBeNull();
+  expect(card("alpha").queryByText(/removed your mention/)).toBeNull();
 });
 
 it("clears the notice when the person types again", async () => {
   await sendKeeping(1, 0);
-  await card("alpha").findByText("Fixture didn't notify Alex");
+  await card("alpha").findByText("Fixture removed your mention of Alex");
   typeInto("alpha", "next");
-  expect(card("alpha").queryByText(/didn't notify/)).toBeNull();
+  expect(card("alpha").queryByText(/removed your mention/)).toBeNull();
 });

@@ -22,8 +22,10 @@ export type Transformed = Readonly<{
   dropped?: string;
 }>;
 
-/** "<plugin> didn't notify Alex", "... Alex and Sam" or "... Alex and 2
- * others". `names` are the person's own mention names, never the plugin's. */
+/** "<plugin> removed your mention of Alex", "... mentions of Alex and Sam" or
+ * "... mentions of Alex and 2 others". It describes the explicit mentions the
+ * plugin left out, not who was notified: a 1:1 DM still tags its agent
+ * partner. `names` are the person's own mention names, never the plugin's. */
 export function droppedNotice(title: string, names: readonly string[]) {
   const [first, second] = names;
   const who =
@@ -32,7 +34,7 @@ export function droppedNotice(title: string, names: readonly string[]) {
       : names.length === 2
         ? `${first} and ${second}`
         : `${first} and ${names.length - 1} others`;
-  return `${title} didn't notify ${who}`;
+  return `${title} removed your ${names.length === 1 ? "mention" : "mentions"} of ${who}`;
 }
 
 /** What plugins are handed: a frozen copy, so nothing they do to it changes

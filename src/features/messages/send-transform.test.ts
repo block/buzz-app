@@ -46,7 +46,7 @@ it("hands the winner the draft and context, awaiting an async result", async () 
   ).resolves.toEqual({
     draft: { text: "later", mentions: [bob] },
     committed: false,
-    dropped: "Title one didn't notify alice",
+    dropped: "Title one removed your mention of alice",
   });
   expect(run).toHaveBeenCalledWith(
     draft,
@@ -92,11 +92,15 @@ const carol = { pubkey: "c".repeat(64), name: "carol" };
 const dave = { pubkey: "d".repeat(64), name: "dave" };
 
 it.each([
-  [[alice, bob, carol], [carol], "Title one didn't notify alice and bob"],
+  [
+    [alice, bob, carol],
+    [carol],
+    "Title one removed your mentions of alice and bob",
+  ],
   [
     [alice, bob, carol, dave],
     [dave],
-    "Title one didn't notify alice and 2 others",
+    "Title one removed your mentions of alice and 2 others",
   ],
 ])(
   "names the people it dropped, by the draft's own names: %#",
@@ -169,7 +173,7 @@ it("reads each recipient once, so a getter cannot swap in someone else", async (
   ).resolves.toEqual({
     draft: { text: "x", mentions: [alice] },
     committed: false,
-    dropped: "Title one didn't notify bob",
+    dropped: "Title one removed your mention of bob",
   });
 });
 

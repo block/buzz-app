@@ -19,6 +19,7 @@ import {
 } from "@pierre/diffs/react";
 import { bundledLanguages } from "./grammars";
 import { highlightWorker } from "./highlight-worker";
+import { useColorMode } from "../../shared/color-mode";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
 
@@ -89,6 +90,25 @@ function useNearView(element: RefObject<HTMLElement | null>) {
     return () => observer.disconnect();
   }, [element, near]);
   return near;
+}
+
+/** A short cache key for a patch's text: a 53-bit hash and its length, so
+ * the worker's keys don't copy whole diffs. */
+function textKey(text: string) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`;
 }
 
 const languages = (files: FileDiffMetadata[]) => [
@@ -162,10 +182,10 @@ function ParsedDiff({
   const parsed = useMemo(() => {
     try {
       // Both parsers read the same Git-headed text, so their names agree.
-      // Keyed by its own text, a patch drawn again takes the worker's
-      // highlighting from its cache.
+      // Keyed by a hash of its own text, a patch drawn again takes the
+      // worker's highlighting from its cache.
       const entries = parsePatchFiles(gitPatch(content), {
-        cacheKeyPrefix: content,
+        cacheKeyPrefix: textKey(content),
       }).flatMap((patch) => patch.files);
       if (
         entries.length !== files.length ||
@@ -192,9 +212,7 @@ function ParsedDiff({
       !!parsed && !!getHighlighterIfLoaded({ theme, langs: languages(parsed) }),
   );
   const [failed, setFailed] = useState(false);
-  const [themeType, setThemeType] = useState<"light" | "dark">(() =>
-    document.documentElement.dataset.colorMode === "dark" ? "dark" : "light",
-  );
+  const themeType = useColorMode();
   useEffect(() => {
     if (!parsed) return;
     let active = true;
@@ -214,17 +232,6 @@ function ParsedDiff({
       active = false;
     };
   }, [parsed]);
-  useEffect(() => {
-    const root = document.documentElement;
-    const observer = new MutationObserver(() =>
-      setThemeType(root.dataset.colorMode === "dark" ? "dark" : "light"),
-    );
-    observer.observe(root, {
-      attributes: true,
-      attributeFilter: ["data-color-mode"],
-    });
-    return () => observer.disconnect();
-  }, []);
   if (!parsed || failed || !ready) return <RawDiff content={content} />;
   return (
     <div className={styles.viewer}>

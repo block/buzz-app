@@ -236,6 +236,7 @@ export type Launch = Readonly<{
   workspace: string;
   systemPrompt: string;
   mcp?: AcpMcp;
+  subagents?: boolean;
 }>;
 
 export type SessionsOptions<S = unknown> = Readonly<{
@@ -1384,13 +1385,15 @@ export class AgentSessions<S = unknown> {
    * server it starts holds a busy slot in the pool, taken before it starts,
    * making room as a session's does, until it has closed. */
   pooled(serve: ServeMcp): ServeMcp {
-    return async (handler) => {
+    return async (handler, options) => {
       const { pool } = this;
       const slot: Slot = { idle: () => false, evict: async () => undefined };
       const released = () => pool.release(slot);
       try {
         await pool.take(slot);
-        const server = await serve(handler);
+        const server = options
+          ? await serve(handler, options)
+          : await serve(handler);
         void server.closed.then(released, released);
         return server;
       } catch (error) {
@@ -1628,6 +1631,7 @@ export class AgentSessions<S = unknown> {
         ...(resume ? { resume } : {}),
         ...(untimed ? { untimed } : {}),
         ...(launch.mcp ? { mcp: launch.mcp } : {}),
+        ...(launch.subagents ? { subagents: true } : {}),
       });
     // A resumed session not kept: its close is retired like any other.
     const discard = () => {

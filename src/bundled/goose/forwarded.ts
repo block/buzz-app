@@ -42,7 +42,12 @@ export type ForwardedTurn = Readonly<{
     onProcess: (goose: GooseProcess) => void,
   ): Promise<GooseProcess>;
   launch(): Promise<
-    Readonly<{ cwd: string; systemPrompt: string; mcp?: AcpMcp }>
+    Readonly<{
+      cwd: string;
+      systemPrompt: string;
+      mcp?: AcpMcp;
+      subagents?: boolean;
+    }>
   >;
   tools: ToolServer;
   /** The resolved provider, even when ACP inherits the configured choice. */
@@ -133,7 +138,7 @@ export async function forwardedTurn(
       ))
         ? turn.load
         : undefined;
-    const { cwd, systemPrompt, mcp } = await abortable(
+    const { cwd, systemPrompt, mcp, subagents } = await abortable(
       turn.launch(),
       halt.signal,
     );
@@ -142,6 +147,7 @@ export async function forwardedTurn(
         cwd,
         systemPrompt,
         ...(mcp ? { mcp } : {}),
+        ...(subagents ? { subagents: true } : {}),
         tools: turn.tools,
         choice: turn.choice,
         ...(load === undefined

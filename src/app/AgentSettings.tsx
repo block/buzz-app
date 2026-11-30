@@ -14,6 +14,10 @@ import {
   setRememberAgentsPreference,
   useRememberAgentsPreference,
 } from "../features/messages/mention-preferences";
+import {
+  setGooseSubagentsPreference,
+  useGooseSubagentsPreference,
+} from "../bundled/goose/subagents-preference";
 import { isTauri } from "@tauri-apps/api/core";
 import { isApplePlatform } from "../features/shortcuts/format";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
@@ -71,12 +75,16 @@ export function AgentSettings({
     },
   );
   const rememberAgents = useRememberAgentsPreference();
+  const gooseSubagents = useGooseSubagentsPreference();
   const keepAwake = useKeepAwakePreference();
   const keepAwakeApplyError = useKeepAwakeApplyError();
   const [mentionError, setMentionError] = useState<string | null>(null);
+  const [subagentsError, setSubagentsError] = useState<string | null>(null);
   const [keepAwakeError, setKeepAwakeError] = useState<string | null>(null);
   const changeRememberAgents = (enabled: boolean) =>
     setMentionError(setRememberAgentsPreference(enabled));
+  const changeGooseSubagents = (enabled: boolean) =>
+    setSubagentsError(setGooseSubagentsPreference(enabled));
   const changeKeepAwake = (change: Partial<KeepAwake>) =>
     setKeepAwakeError(setKeepAwakePreference({ ...keepAwake, ...change }));
   return (
@@ -100,6 +108,12 @@ export function AgentSettings({
             description="Keep the same agents selected for your next message in this channel or thread."
             checked={rememberAgents}
             onCheckedChange={changeRememberAgents}
+          />
+          <SwitchPreferenceRow
+            label="Allow Goose subagents"
+            description="Let unprotected Goose agents delegate tasks to subagents on this device. Applies to new sessions."
+            checked={gooseSubagents}
+            onCheckedChange={changeGooseSubagents}
           />
           {keepAwakeAvailable && (
             <PreferenceRow
@@ -162,6 +176,20 @@ export function AgentSettings({
             onClick={() => changeRememberAgents(rememberAgents)}
           >
             Retry saving mentioned agents
+          </Button>
+        </ToastNotice>
+      )}
+      {active && subagentsError && (
+        <ToastNotice
+          title="Goose subagents setting wasn’t saved"
+          description={subagentsError}
+        >
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => changeGooseSubagents(gooseSubagents)}
+          >
+            Retry saving Goose subagents
           </Button>
         </ToastNotice>
       )}

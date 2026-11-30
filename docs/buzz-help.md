@@ -409,6 +409,10 @@ if that desktop app is up and running.
   copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
+- **Settings → Agent setup → Agent behavior → Allow Goose subagents** is off
+  by default on this device. Turning it on lets unprotected Goose agents spawn
+  delegated subagents in new sessions; protected Goose agents keep subagents
+  off.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable

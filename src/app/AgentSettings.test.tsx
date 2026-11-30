@@ -9,6 +9,11 @@ import {
   rememberAgentsPreference,
   setRememberAgentsPreference,
 } from "../features/messages/mention-preferences";
+import {
+  GOOSE_SUBAGENTS_KEY,
+  gooseSubagentsPreference,
+  setGooseSubagentsPreference,
+} from "../bundled/goose/subagents-preference";
 import { ownerChoices } from "../features/agents/prompt-sections";
 import type { Agents } from "../features/agents/service";
 import { localStore } from "../features/agents/store";
@@ -22,6 +27,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setRememberAgentsPreference(true);
+  setGooseSubagentsPreference(false);
   setKeepAwakePreference({ mode: "off", after: 60 });
   localStorage.clear();
 });
@@ -265,4 +271,61 @@ it("does not prefill when storage cannot be read", () => {
     throw new Error("storage unavailable");
   });
   expect(rememberAgentsPreference()).toBe(false);
+  expect(gooseSubagentsPreference()).toBe(false);
+});
+
+it("defaults Goose subagents off, persists opt-in, and follows another window's preference", async () => {
+  const user = userEvent.setup();
+  render(<AgentSettings />, {
+    wrapper: ToastProvider,
+  });
+  const toggle = () =>
+    screen.getByRole("switch", { name: "Allow Goose subagents" });
+  expect(toggle()).not.toBeChecked();
+  await user.click(toggle());
+  expect(gooseSubagentsPreference()).toBe(true);
+  expect(localStorage.getItem(GOOSE_SUBAGENTS_KEY)).toBe("on");
+  cleanup();
+  render(<AgentSettings />, {
+    wrapper: ToastProvider,
+  });
+  expect(toggle()).toBeChecked();
+  act(() => {
+    localStorage.removeItem(GOOSE_SUBAGENTS_KEY);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: GOOSE_SUBAGENTS_KEY }),
+    );
+  });
+  expect(toggle()).not.toBeChecked();
+});
+
+it("keeps an unsaved Goose subagents choice effective and offers retry", async () => {
+  const user = userEvent.setup();
+  const view = render(<AgentSettings />, {
+    wrapper: ToastProvider,
+  });
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+  await user.click(
+    screen.getByRole("switch", { name: "Allow Goose subagents" }),
+  );
+  expect(gooseSubagentsPreference()).toBe(true);
+  expect(screen.getByRole("dialog")).toHaveTextContent("could not be saved");
+  view.rerender(<AgentSettings active={false} />);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+  view.rerender(<AgentSettings />);
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "could not be saved",
+  );
+  write.mockRestore();
+  await user.click(
+    screen.getByRole("button", { name: "Retry saving Goose subagents" }),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(localStorage.getItem(GOOSE_SUBAGENTS_KEY)).toBe("on");
 });

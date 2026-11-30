@@ -164,6 +164,7 @@ import {
   reportMcpFailures,
 } from "../../features/agents/mcp-servers";
 import { mcpPrint, savePrint, startedOn } from "./mcp-print";
+import { gooseSubagentsPreference } from "./subagents-preference";
 
 export type Config = Readonly<{
   /** A model the provider offers; empty uses the provider's default, or the
@@ -1647,6 +1648,9 @@ export class GooseRuntime {
     // it, as an ordinary message is.
     let shown: number | undefined;
     let systemPrompt = "";
+    // Captured once for this turn so `mcpPrint` and `launch` agree even if
+    // the setting changes while the process starts.
+    const subagents = this.subagents(entry);
     // The MCP setup this turn's goose would start a session on.
     let printed: string | undefined;
     const print = async (goose: GooseProcess) =>
@@ -1656,6 +1660,7 @@ export class GooseRuntime {
         mcpId(entry),
         strictMcp(entry),
         startList(entry.config).enabledInherited,
+        subagents,
       ));
     const { activity } = turn;
     const done = forwardedTurn(
@@ -1674,7 +1679,9 @@ export class GooseRuntime {
             cwd: await workspace(),
             env,
             // Its Buzz tools' server counts in the pool sessions share.
-            serve: entry.sessions.pooled((handler) => this.serve(handler)),
+            serve: entry.sessions.pooled((handler, options) =>
+              this.serve(handler, options),
+            ),
             onProcess,
             // Acts as the agent, with its variables, as its ordinary goose
             // does.
@@ -1699,6 +1706,7 @@ export class GooseRuntime {
             cwd: await absolute(desktop.resolveDirectory, launched.workspace),
             systemPrompt,
             mcp: launched.mcp,
+            subagents,
           };
         },
         tools: entry.tools,
@@ -2024,7 +2032,7 @@ export class GooseRuntime {
           spawn: (id, options) => this.desktop.spawn(id, options),
           resolveDirectory: (path) => this.desktop.resolveDirectory(path),
         },
-        (handler) => this.serve(handler),
+        (handler, options) => this.serve(handler, options),
         undefined,
         () => entry.handle,
         () => compactAt(entry.config.compactAt),
@@ -2169,6 +2177,7 @@ export class GooseRuntime {
             mcpId(entry),
             strictMcp(entry),
             startList(entry.config).enabledInherited,
+            this.subagents(entry),
           ).then(
             (print) => savePrint(this.storage, session, print),
             () => undefined,
@@ -2207,6 +2216,7 @@ export class GooseRuntime {
           mcpId(entry),
           mcpGeneration(pubkeyOf(agent)),
           addedKey(this.added()),
+          this.subagents(entry),
         ]),
       launch: (conversation) => this.launch(agent, entry, conversation),
     });
@@ -2221,6 +2231,13 @@ export class GooseRuntime {
       model: launchModel(entry.config.model.trim()),
       effort: entry.config.effort,
     };
+  }
+  private subagents(entry: Entry): boolean {
+    return (
+      !entry.protected &&
+      !entry.handle?.protection &&
+      gooseSubagentsPreference(this.storage)
+    );
   }
   private async launch(agent: AgentKey, entry: Entry, conversation?: string) {
     const { workspace, instructions, scope } = entry.config;
@@ -2239,6 +2256,7 @@ export class GooseRuntime {
     return {
       workspace: cwd,
       mcp: await this.mcp(entry),
+      subagents: this.subagents(entry),
       systemPrompt: systemPrompt({
         scope,
         cwd,

@@ -2938,7 +2938,7 @@ export function ChannelMembersDialog({
       {dmChoice && (
         <AlertDialog
           title={`Add ${label(dmChoice)}?`}
-          description="Add them here and they’ll see every earlier message in this DM, or start a separate DM with no earlier messages. This DM stays as it is."
+          description="Add them here and they’ll see every earlier message in this DM. Or leave this DM as it is and start a separate one without its messages. If these people already have a DM, you’ll go there."
           onClose={() => setDmChoice(undefined)}
           finalFocus={input}
           actions={
@@ -2950,7 +2950,7 @@ export function ChannelMembersDialog({
                   void add(dmChoice, label(dmChoice), false);
                 }}
               >
-                Start a separate DM
+                Open a separate DM
               </Button>
               <Button
                 variant="prominent"

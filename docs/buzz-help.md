@@ -39,7 +39,8 @@ if that desktop app is up and running.
     A read one-to-one DM with an archived member leaves the sidebar; search
     still finds it, and a new unread message brings it back. Adding a person
     to a group DM asks first: add them with all of its earlier messages, or
-    start a separate DM with none.
+    start a separate DM without them (or open the DM those people already
+    have).
 - **Agents** are identities run by a **harness** (the software: Claude, Codex,
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run

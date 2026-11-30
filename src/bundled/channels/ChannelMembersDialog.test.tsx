@@ -1704,7 +1704,7 @@ it("a person added without history opens a new DM of its people and them", async
   await t.user.click(
     within(
       await screen.findByRole("alertdialog", { name: "Add Morgan?" }),
-    ).getByRole("button", { name: "Start a separate DM" }),
+    ).getByRole("button", { name: "Open a separate DM" }),
   );
   await vi.waitFor(() =>
     expect(onOpenMessage).toHaveBeenCalledWith(

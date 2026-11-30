@@ -107,7 +107,7 @@ export function ActivityGroupPreview({
     group.workingParticipants,
   );
   // Expanded, a row whose shown time repeats the row above keeps it only for
-  // assistive technology; with seconds on, every row's time differs.
+  // assistive technology; with seconds on, every row shows its time.
   useLocalDay();
   const { seconds } = useClockPreference();
   const nowSeconds = Date.now() / 1_000;

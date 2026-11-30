@@ -59,12 +59,14 @@ if that desktop app is up and running.
   the bottom, and your profile picture below them opens **Settings**.
 - **Threads and tabs**: threads, profiles and link panels open by default as a
   sheet over the conversation's message box; Back or **X** closes it. **Move to
-  side panel** on the sheet moves that thread into a tab. To open them as tabs
+  side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right.
+  and apps always open as tabs on the right. You can scroll the exposed chat
+  history while a message's **Show more** sheet is open, including to bring
+  the latest message above the sheet.
 - **Left Sidebar**: **Activity** and other pinned pages at the top, then workspaces
   which organize groups of channels/chats/dms. It includes "new" buttons for creating
   more of the same.
@@ -115,6 +117,9 @@ if that desktop app is up and running.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. Expand **Agent coordination** to read folded agent exchanges.
+  **Reply** on a reply copied to the channel with **Send to channel** continues
+  the thread it came from, unless the copy has replies or a draft reply of its
+  own, or its original thread was found deleted.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
@@ -161,6 +166,8 @@ if that desktop app is up and running.
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. Sorting a conversation's results by **Most recent** shows
   only the community's results, newest first.
+  People search ignores word order: `okafor in` finds "Ines Okafor". `@`
+  mentions still match from the start of a name.
 - **Finder.** With the Finder plugin on (it's off by default), ⌘P (Ctrl+P)
   finds a message in the channel you're in from any piece you remember, and
   ⌘⇧P (Ctrl+Shift+P) searches all of Buzz; a switch under the field changes
@@ -350,6 +357,16 @@ mentions still work.
   revoke them.
 
 ## Troubleshooting
+
+### Buzz asks for FFmpeg when I upload a file
+
+On macOS or Windows, select **Install** when a video or voice note needs FFmpeg.
+For a HEIC photo, select **Install or update** to get FFmpeg 8 or newer.
+Buzz uses Homebrew on macOS and Windows App Installer (winget) on Windows. Approve any system prompt. When installation
+finishes, Buzz retries the selected file automatically.
+
+On Linux, in a browser, or in a detached Huddle window, install or update FFmpeg on the
+computer running Buzz, then select **Retry upload**.
 
 ### An agent ignores a mention
 

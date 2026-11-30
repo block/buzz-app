@@ -122,7 +122,10 @@ export function AgentDelete({
         size="compact"
         open={confirming}
         initialFocus={cancel}
-        onOpenChange={setConfirming}
+        onOpenChange={(open) => {
+          setConfirming(open);
+          if (!open) setError("");
+        }}
         title={`Delete ${agent.name}?`}
         description={
           agent.place === "hosted"
@@ -136,7 +139,10 @@ export function AgentDelete({
           <>
             <Button
               ref={cancel}
-              onClick={() => setConfirming(false)}
+              onClick={() => {
+                setConfirming(false);
+                setError("");
+              }}
               disabled={busy}
             >
               Cancel

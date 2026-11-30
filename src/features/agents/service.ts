@@ -8075,8 +8075,7 @@ export class AgentsService extends Service implements Agents {
       }
       try {
         // Only an unfinished setup is listed here without its provider.
-        if (!remote)
-          throw new Error("its provider isn't installed in this app");
+        if (!remote) throw new Error("it isn't installed in this app");
         await remote.remove({ pubkey, community: agent.relay, signal });
       } catch (error) {
         console.warn(`Agent ${agent.name} was not removed`, error);
@@ -8085,7 +8084,9 @@ export class AgentsService extends Service implements Agents {
           archive === "archived"
             ? `${agent.name} is archived and hidden, but ${reason} Delete it again, or remove it from Buzz anyway.`
             : `${agent.name} wasn't deleted: ${reason} This community advertises no archive authority, so it wasn't archived. Delete it again, or remove it from Buzz anyway.`;
-        this.strand(binding.scope, pubkey, stranded);
+        // A disconnect aborts it; that is no failure of its provider's.
+        if (!signal.aborted && this.bound.get(origin)?.binding === binding)
+          this.strand(binding.scope, pubkey, stranded);
         throw new Error(stranded);
       }
       await this.dropHosted(agent, origin, binding, owner);

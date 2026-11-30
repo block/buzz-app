@@ -62,15 +62,20 @@ function prefixPage(session: ComposerSession, query: string) {
       best = [key, page];
   return best?.[1];
 }
-/** The page for `query` read out of a complete page for its prefix. A person
- * the community verified also matches by their verified names, so refining
- * `fake` to `fake n` keeps Fake Name. */
+/** The page for `query` read out of a complete page for its prefix. It keeps
+ * whoever the relay would match: by profile name or handle, and, for a person
+ * the community verified, by their verified names, so refining `fake` to
+ * `fake n` keeps Fake Name and `fn` to `fname` keeps the username fname. */
 const derive = (session: ComposerSession, page: Page, query: string): Page => ({
   people: page.people.filter((person) => {
     const verified = verifiedName(session.profiles, person.pubkey);
-    return [person.name, verified?.displayName, verified?.fullName].some(
-      (name) => name !== undefined && matchPerson(name, query),
-    );
+    return [
+      person.name,
+      person.username,
+      verified?.displayName,
+      verified?.fullName,
+      verified?.username,
+    ].some((name) => name !== undefined && matchPerson(name, query));
   }),
   more: false,
 });

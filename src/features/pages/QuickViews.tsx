@@ -29,7 +29,15 @@ export function QuickViews({ pages }: { pages: Pick<Pages, "quickViews"> }) {
           registry={quickViews}
           fallback={null}
         >
-          {({ component: Body }) => <Body close={quickViews.close} />}
+          {({ component: Body }, active) => (
+            // A body that keeps close() past an async step must not dismiss
+            // a quick view that replaced it.
+            <Body
+              close={() => {
+                if (active()) quickViews.close();
+              }}
+            />
+          )}
         </OwnedContribution>
       )}
     </Dialog>

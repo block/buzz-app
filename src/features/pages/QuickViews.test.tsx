@@ -51,6 +51,30 @@ it("opens a plugin's quick view in the palette until the body closes it", async 
   await waitFor(() => expect(screen.queryByText("Done")).toBeNull());
 });
 
+it("ignores a replaced quick view's close", () => {
+  const { pages, plugin } = setup();
+  const owner = plugin("org.example");
+  let staleClose = () => {};
+  owner.registerQuickView({
+    id: "first",
+    title: "First",
+    component: ({ close }: QuickViewProps) => {
+      staleClose = close;
+      return <p>First body</p>;
+    },
+  });
+  owner.registerQuickView({
+    id: "second",
+    title: "Second",
+    component: () => <p>Second body</p>,
+  });
+  render(<QuickViews pages={pages} />);
+  act(() => owner.openQuickView("first"));
+  act(() => owner.openQuickView("second"));
+  act(() => staleClose());
+  expect(screen.getByText("Second body")).toBeTruthy();
+});
+
 it("closes a quick view whose plugin stops", async () => {
   const { pages, plugin, stop } = setup();
   const owner = plugin("org.example");

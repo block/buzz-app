@@ -818,14 +818,23 @@ it("restores Bestie threads with Back and Forward and retires every explicitly c
 it("reads a Bestie thread's address inline under Inline after the page settled its visit", async () => {
   const f = await threadHistoryFixture();
   const { navigator, rerender, bestie } = f;
-  const route = { channelId: pollenDM, messageId: f.rootId };
+  // The address names a reply; the thread opens inline at it.
+  const reply = "c".repeat(64);
   void navigator.open(
-    bestieThreadTarget(bestie, { ...route, threadRootId: f.rootId }),
+    bestieThreadTarget(bestie, {
+      channelId: pollenDM,
+      messageId: reply,
+      threadRootId: f.rootId,
+    }),
   );
   rerender();
   await waitFor(() =>
     expect(navigator.snapshot().entry.target).toEqual(
-      bestieInlineTarget(bestie, { channelId: pollenDM, inline: f.rootId }),
+      bestieInlineTarget(bestie, {
+        channelId: pollenDM,
+        inline: f.rootId,
+        inlineMessage: reply,
+      }),
     ),
   );
   expect(

@@ -389,6 +389,9 @@ export function BestieConversation({
       const target = bestieInlineTarget(bestieBaseTarget(navigation.target), {
         channelId: channel.id,
         inline: routed.threadRootId,
+        ...(routed.messageId !== routed.threadRootId && {
+          inlineMessage: routed.messageId,
+        }),
       });
       if (!navigation.resolve(target))
         navigator.dismiss([navigation.entryId], target);
@@ -778,6 +781,7 @@ export function BestieConversation({
                                     session={session}
                                     channel={channel}
                                     rootId={inlineThread}
+                                    messageId={inline?.inlineMessage}
                                     tall={layer?.rootId === inlineThread}
                                     close={() => dismissInline(inlineThread)}
                                     moveToTab={() =>

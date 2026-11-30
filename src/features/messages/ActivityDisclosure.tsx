@@ -9,8 +9,11 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { CaretUpIcon } from "../../shared/design-system/icons";
 import styles from "./Messages.module.css";
 
-/** True for rows rendered inside an expanded activity group. */
-export const ExpandedActivityGroupContext = createContext(false);
+/** Inside an expanded activity group, whether a row shows its send time or
+ * repeats the minute of the row above it. */
+export const ExpandedActivityGroupContext = createContext<
+  false | "time" | "repeat"
+>(false);
 
 /** The conversation's existing activity disclosure, shared by history and outcomes. */
 export function ActivityDisclosure({
@@ -96,7 +99,7 @@ export function ActivityDisclosure({
         {actions && <div hidden={!expanded}>{actions}</div>}
       </div>
       {expanded && (
-        <ExpandedActivityGroupContext.Provider value>
+        <ExpandedActivityGroupContext.Provider value="time">
           <div
             className={styles.containedActivityHistory}
             data-activity-details=""

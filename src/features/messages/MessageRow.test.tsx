@@ -5907,7 +5907,10 @@ it("shows an expanded agents line's send time, under Message timestamps", () => 
     messages: {},
     profiles: { snapshot: () => profiles, subscribe },
   } as unknown as RelaySession;
-  const shown = (container: "history" | "standalone", inGroup = false) => (
+  const shown = (
+    container: "history" | "standalone",
+    inGroup: false | "time" | "repeat" = false,
+  ) => (
     <ExpandedActivityGroupContext.Provider value={inGroup}>
       <MessageRow
         row={{ ...row, audience: "agents", replyCount: 0 }}
@@ -5927,11 +5930,18 @@ it("shows an expanded agents line's send time, under Message timestamps", () => 
     </ExpandedActivityGroupContext.Provider>
   );
   const clock = formatItemTimestamp(row.createdAt, { withTime: true });
-  const view = renderDom(shown("history", true));
+  const view = renderDom(shown("history", "time"));
   try {
     expect(view.container.querySelector("time")).toHaveTextContent(clock);
+    // A row repeating the minute above keeps its time only for screen
+    // readers, until it is opened.
+    view.rerender(shown("history", "repeat"));
+    expect(view.container.querySelector("time")).toBeInTheDocument();
+    expect(view.container.querySelector("time [aria-hidden]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Agent: Root" }));
+    expect(view.container.querySelector("time")).toHaveTextContent(clock);
     setClockPreference({ messageTimestamps: "hide" });
-    view.rerender(shown("history", true));
+    view.rerender(shown("history", "time"));
     expect(view.container.querySelector("time [aria-hidden]")).toBeNull();
     setClockPreference({ messageTimestamps: "show" });
     cleanup();

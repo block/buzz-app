@@ -1991,6 +1991,8 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
   const activity = failure ? undefined : props.recordedActivity;
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   const inExpandedGroup = useContext(ExpandedActivityGroupContext);
+  // An opened row keeps its time even when it repeats the minute above.
+  const timeShown = showTime && (open || inExpandedGroup !== "repeat");
   const bubble =
     failure ||
     activity?.container === "bubble" ||
@@ -2220,10 +2222,10 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
                   agents' messages stay readable. Outside the trigger: a
                   tooltip can't nest in a button. */}
               {(inExpandedGroup || open) && (
-                <span className={showTime ? styles.audienceTime : "sr-only"}>
+                <span className={timeShown ? styles.audienceTime : "sr-only"}>
                   <MessageTimestamp
                     createdAt={row.createdAt}
-                    visible={showTime}
+                    visible={timeShown}
                   />
                 </span>
               )}

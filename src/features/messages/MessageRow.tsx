@@ -1,7 +1,10 @@
 import { snapshotAttachments } from "../relay/forwarded-message";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { requestWork, isSettledWork } from "../agents/request-work";
-import { ActivityDisclosure } from "./ActivityDisclosure";
+import {
+  ActivityDisclosure,
+  ExpandedActivityGroupContext,
+} from "./ActivityDisclosure";
 import { ActivityOutcome } from "./ActivityOutcome";
 import { AgentResponsePreview } from "./AgentResponsePreview";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
@@ -65,6 +68,7 @@ import {
   useLayoutEffect,
   useCallback,
   useSyncExternalStore,
+  useContext,
   type ReactNode,
   type ReactElement,
   type RefObject,
@@ -575,6 +579,16 @@ function MessageRowContent({
   );
   const rowRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
+  // The summary leaves when its thread's last work ends with no reply; a
+  // focused one hands focus to the row's menu, as its activity bubble did.
+  const handBackSummaryFocus = useCallback((node: HTMLButtonElement) => {
+    const document = node.ownerDocument;
+    if (!node.contains(document.activeElement)) return;
+    queueMicrotask(() => {
+      if (!document.activeElement || document.activeElement === document.body)
+        menuTrigger.current?.focus({ preventScroll: true });
+    });
+  }, []);
   const active = useConversationPresentation();
   const forward = useForwardMessage();
   const [reporting, setReporting] = useState<"open" | "sent">();
@@ -1402,7 +1416,16 @@ function MessageRowContent({
         activity) &&
         onOpenThread && (
           <Button
-            ref={activity?.ref}
+            ref={(node: HTMLButtonElement | null) => {
+              const forwarded = activity?.ref;
+              if (typeof forwarded === "function") forwarded(node);
+              else if (forwarded) forwarded.current = node;
+              return () => {
+                if (typeof forwarded === "function") forwarded(null);
+                else if (forwarded) forwarded.current = null;
+                if (node) handBackSummaryFocus(node);
+              };
+            }}
             variant="ghost"
             size="sm"
             data-thread-summary=""
@@ -1966,6 +1989,10 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
   const references = props.references ?? session;
   const [open, setOpen] = useState(false);
   const activity = failure ? undefined : props.recordedActivity;
+  const showTime = useMessageTimeVisible(references?.channels, row.channelId);
+  const inExpandedGroup = useContext(ExpandedActivityGroupContext);
+  // An opened row keeps its time even when it repeats the minute above.
+  const timeShown = showTime && (open || inExpandedGroup !== "repeat");
   const bubble =
     failure ||
     activity?.container === "bubble" ||
@@ -2191,6 +2218,17 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
                 )}
                 {!open && row.edited && <EditedMarker />}
               </Collapsible.Trigger>
+              {/* Expanded, each line keeps its send time, so the gaps between
+                  agents' messages stay readable. Outside the trigger: a
+                  tooltip can't nest in a button. */}
+              {(inExpandedGroup || open) && (
+                <span className={timeShown ? styles.audienceTime : "sr-only"}>
+                  <MessageTimestamp
+                    createdAt={row.createdAt}
+                    visible={timeShown}
+                  />
+                </span>
+              )}
               <Collapsible.Panel
                 className={`${styles.audiencePanel} ${styles.audienceBody}`}
                 inert={!open || undefined}

@@ -40,6 +40,8 @@ export function ChannelSidebarRow({
   sharedDescription,
   sharedAction,
   menuAction,
+  rowActionKind,
+  actionMenuOpen = false,
   onSelect,
   navigation,
   onRename,
@@ -67,6 +69,8 @@ export function ChannelSidebarRow({
   sharedDescription?: string | undefined;
   sharedAction?: ReactNode;
   menuAction?: ReactNode;
+  rowActionKind?: "channel" | "solo" | undefined;
+  actionMenuOpen?: boolean;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
   onRename?: ((id: string) => boolean) | undefined;
@@ -219,6 +223,8 @@ export function ChannelSidebarRow({
       data-channel-sidebar-row=""
       data-ordinary={ordinary || undefined}
       data-selected={selected === channel.id || undefined}
+      data-row-action={rowActionKind}
+      data-action-menu-open={actionMenuOpen || undefined}
     >
       <div className={styles.select}>
         {wrapSelect ? wrapSelect(selectButton) : selectButton}

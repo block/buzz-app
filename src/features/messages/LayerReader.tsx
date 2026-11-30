@@ -97,7 +97,7 @@ function Layer({ open }: { open: OpenLayer }) {
       readerKey={open.target}
       openingTrigger={drawn.openingTrigger}
       readerOnly
-      onOpenAsTab={drawn.openAsTab}
+      onMoveToTab={drawn.moveToSidePanel}
     >
       {drawn.content}
     </ComposerSheet>

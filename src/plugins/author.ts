@@ -248,7 +248,6 @@ export type {
   ArtifactCollectionDefinition,
   ArtifactEntry,
   ArtifactIndex,
-  ArtifactMatchingPageQuery,
   ArtifactPage,
   ArtifactPageQuery,
   ArtifactRevision,

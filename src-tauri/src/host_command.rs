@@ -486,7 +486,7 @@ fn compose_path(
 }
 
 pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::PermissionsExt;
 
@@ -501,7 +501,7 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
             return executable;
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(target_os = "macos"))]
     let _ = effective_path;
     PathBuf::from(program)
 }
@@ -1134,7 +1134,7 @@ mod tests {
             std::env::join_paths([Path::new("/usr/bin"), Path::new("/bin"), directory.path()])
                 .unwrap();
 
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         assert_eq!(super::resolve_program("tool", &path), tool);
         assert_eq!(
             run_with_path(

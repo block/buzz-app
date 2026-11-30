@@ -6154,6 +6154,8 @@ export class AgentsService extends Service implements Agents {
     await this.writeUnfinished(
       this.unfinished.filter((entry) => entry !== setup),
     );
+    // Finished, it no longer offers what a failed Delete of its setup did.
+    this.strand(binding.scope, pubkey);
     // Only its record makes a hosted agent a choice, so Solo chats can tag it.
     await binding.session.agentChoices.refresh(true, { fresh: true });
     const agent = this.find(pubkey);
@@ -8080,13 +8082,17 @@ export class AgentsService extends Service implements Agents {
       } catch (error) {
         console.warn(`Agent ${agent.name} was not removed`, error);
         const reason = `its provider couldn't remove it: ${message(error).replace(/\.$/, "")}.${agent.unfinished ? "" : " It may still be running."}`;
+        // A disconnect aborts it; that is no failure of its provider's.
+        const strands =
+          !signal.aborted && this.bound.get(origin)?.binding === binding;
+        const next = strands
+          ? "Delete it again, or remove it from Buzz anyway."
+          : "Delete it again.";
         const stranded =
           archive === "archived"
-            ? `${agent.name} is archived and hidden, but ${reason} Delete it again, or remove it from Buzz anyway.`
-            : `${agent.name} wasn't deleted: ${reason} This community advertises no archive authority, so it wasn't archived. Delete it again, or remove it from Buzz anyway.`;
-        // A disconnect aborts it; that is no failure of its provider's.
-        if (!signal.aborted && this.bound.get(origin)?.binding === binding)
-          this.strand(binding.scope, pubkey, stranded);
+            ? `${agent.name} is archived and hidden, but ${reason} ${next}`
+            : `${agent.name} wasn't deleted: ${reason} This community advertises no archive authority, so it wasn't archived. ${next}`;
+        if (strands) this.strand(binding.scope, pubkey, stranded);
         throw new Error(stranded);
       }
       await this.dropHosted(agent, origin, binding, owner);
@@ -8837,7 +8843,10 @@ export class AgentsService extends Service implements Agents {
   ): Agent {
     const origin = originOf(fields.relay);
     const scope = origin && this.bound.get(origin)?.binding?.scope;
-    const strandedError = scope && this.stranded.get(scope)?.get(fields.pubkey);
+    const strandedError =
+      fields.place === "hosted" && scope
+        ? this.stranded.get(scope)?.get(fields.pubkey)
+        : undefined;
     const prior = this.shown.get(fields.pubkey);
     if (
       prior &&

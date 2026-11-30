@@ -16158,11 +16158,36 @@ it("offers no Remove from Buzz anyway when its community disconnects while its p
   const removing = service.remove(hostedKey);
   await vi.waitFor(() => expect(remote.remove).toHaveBeenCalled());
   connect(false);
-  await expect(removing).rejects.toThrow("aborted");
+  await expect(removing).rejects.toThrow(
+    new Error(
+      "Sky is archived and hidden, but its provider couldn't remove it: aborted. It may still be running. Delete it again.",
+    ),
+  );
   connect(true);
   await settle();
   // This fixture's relay keeps no records, so its provider lists it again.
   await service.create({ type: "example/cloud", name: "Sky" });
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+});
+
+it("offers no Remove from Buzz anyway once a setup whose Delete failed is finished", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow();
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "remove it from Buzz anyway",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBeDefined();
+  await service.finish(hostedKey);
+  expect(service.find(hostedKey)?.unfinished).toBeFalsy();
   expect(service.find(hostedKey)?.strandedError).toBeUndefined();
   await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
     "Delete Sky first",

@@ -269,7 +269,7 @@ ${WRITES}`,
   ),
   tool(
     "watch_rearm",
-    "Arm a timer, also one that is off: its next occurrence is one interval after at (default now, never earlier). Use it deliberately for a fresh deadline. It keeps its used occurrences and does not bypass expiration: a spent timer needs higher limits, which this takes too.",
+    "Arm a timer, also one that is off: its next occurrence is one interval after at (default now, never earlier), or for a schedule its next scheduled local time after at. Use it deliberately for a fresh deadline. It keeps its used occurrences and does not bypass expiration: a spent timer needs higher limits, which this takes too.",
     {
       id,
       interest: scope,

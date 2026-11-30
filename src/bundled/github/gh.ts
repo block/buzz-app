@@ -132,10 +132,48 @@ export type GitHubDiff = (
 /** About 20,000 lines: as far as the panel renders a diff. */
 export const MAX_DIFF_CHARS = 1_000_000;
 
+/** Diffs kept for reopening a panel: a head commit's diff never changes, so a
+ * pull request's next head misses and reads again. Bounded by count and by
+ * size, the most recently read kept first. */
+const CACHED_DIFFS = 4;
+const CACHED_DIFF_CHARS = 2 * MAX_DIFF_CHARS;
+
 /** Reads diffs through the manifest's `diff` process, or undefined where
  * processes cannot run. Comparing the base branch with the head commit, not
- * the pull request, pins the diff to the head a review will name. */
+ * the pull request, pins the diff to the head a review will name. The plugin
+ * builds one reader, so every panel shares its cache of answered diffs;
+ * failures always read again. */
 export function gitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
+  const read = readGitHubDiff(host);
+  if (!read) return undefined;
+  const cache = new Map<string, string>();
+  return async (pull, signal) => {
+    const key = JSON.stringify([
+      pull.repository,
+      pull.base,
+      pull.head,
+      pull.merged,
+    ]);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    const content = await read(pull, signal);
+    cache.set(key, content);
+    let count = 0;
+    let size = 0;
+    for (const [entry, kept] of [...cache].reverse()) {
+      size += kept.length;
+      if (++count > CACHED_DIFFS || size > CACHED_DIFF_CHARS)
+        cache.delete(entry);
+    }
+    return content;
+  };
+}
+
+function readGitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
   const spawn = host.spawn?.bind(host);
   if (!spawn) return undefined;
   return async ({ repository, base, head, merged }, signal) => {

@@ -181,6 +181,19 @@ it("reads the diff from the base branch to the head a review names", async () =>
     onStdout: expect.any(Function),
     onStderr: expect.any(Function),
   });
+  // A head's diff never changes: reopening it reads nothing; a new head reads.
+  await diff?.({
+    repository: "block/buzz",
+    base: "release/1.0",
+    head: "abc123",
+  });
+  expect(spawn).toHaveBeenCalledTimes(1);
+  await diff?.({
+    repository: "block/buzz",
+    base: "release/1.0",
+    head: "def456",
+  });
+  expect(spawn).toHaveBeenCalledTimes(2);
   await expect(
     diff?.({ repository: "block/buzz", base: "main", head: "HEAD;rm" }),
   ).rejects.toThrow(GitHubError);
@@ -211,12 +224,20 @@ it("reads a merged pull request's own diff, since its head is in the base by the
 });
 
 it("gives GitHub's reason a diff was refused, and stops gh past the size the panel shows", async () => {
-  const refused = gitHubDiff(
-    diffSpawn(['{"message":"Not Found"}'], 1, "gh: Not Found (HTTP 404)"),
+  const notFound = diffSpawn(
+    ['{"message":"Not Found"}'],
+    1,
+    "gh: Not Found (HTTP 404)",
   );
+  const refused = gitHubDiff(notFound);
   await expect(
     refused?.({ repository: "block/buzz", base: "main", head: "abc123" }),
   ).rejects.toThrow(new GitHubError("Not Found (HTTP 404)"));
+  // A failure is not kept: the next try asks GitHub again.
+  await expect(
+    refused?.({ repository: "block/buzz", base: "main", head: "abc123" }),
+  ).rejects.toThrow(GitHubError);
+  expect(notFound.spawn).toHaveBeenCalledTimes(2);
   const escaped = gitHubDiff(
     diffSpawn(
       [],

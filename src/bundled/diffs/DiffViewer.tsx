@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   getFiletypeFromFileName,
   getHighlighterIfLoaded,
@@ -6,8 +13,12 @@ import {
   preloadHighlighter,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import { FileDiff as ReactFileDiff } from "@pierre/diffs/react";
+import {
+  FileDiff as PierreFileDiff,
+  WorkerPoolContext,
+} from "@pierre/diffs/react";
 import { bundledLanguages } from "./grammars";
+import { highlightWorker } from "./highlight-worker";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
 
@@ -27,9 +38,73 @@ function languageFor(file: FileData, name: string) {
   return Object.hasOwn(bundledLanguages, language) ? language : "text";
 }
 
+/** About as tall as a file draws (20px lines, a separator per hunk and the
+ * header), so the scrollbar holds still while files mount near view. */
+function estimatedHeight(
+  file: FileData,
+  viewType: "unified" | "split",
+  hideHeader: boolean,
+) {
+  const lines = file.hunks.reduce(
+    (count, hunk) =>
+      count +
+      (viewType === "split"
+        ? Math.max(hunk.oldLines, hunk.newLines)
+        : hunk.changes.length),
+    0,
+  );
+  return lines * 20 + file.hunks.length * 32 + (hideHeader ? 0 : 60);
+}
+
+/** The element whose scrolling brings `element` into view; null for the
+ * page itself. A panel may allow scrolling yet grow with its content and
+ * leave the scrolling to its container, so only one that overflows counts. */
+function scrollParent(element: HTMLElement) {
+  for (let at = element.parentElement; at; at = at.parentElement)
+    if (
+      at.scrollHeight > at.clientHeight &&
+      /auto|scroll|overlay/.test(getComputedStyle(at).overflowY)
+    )
+      return at;
+  return null;
+}
+
+/** Whether `element` has come within a screen of its scroll view. It stays
+ * drawn after, so find and selection keep what was seen. Without
+ * IntersectionObserver, as in tests, everything draws. */
+function useNearView(element: RefObject<HTMLElement | null>) {
+  const [near, setNear] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    const target = element.current;
+    if (near || !target) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+      },
+      { root: scrollParent(target), rootMargin: "100% 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [element, near]);
+  return near;
+}
+
 const languages = (files: FileDiffMetadata[]) => [
   ...new Set(files.map((file) => file.lang ?? "text")),
 ];
+
+/** @pierre/diffs' FileDiff, highlighted by the app's worker. Each new file
+ * wakes the worker if it left while idle. */
+function ReactFileDiff(props: ComponentProps<typeof PierreFileDiff>) {
+  const [workers] = useState(highlightWorker);
+  return (
+    <WorkerPoolContext.Provider value={workers}>
+      <PierreFileDiff {...props} />
+    </WorkerPoolContext.Provider>
+  );
+}
 
 function RawDiff({ content }: { content: string }) {
   return (
@@ -87,9 +162,11 @@ function ParsedDiff({
   const parsed = useMemo(() => {
     try {
       // Both parsers read the same Git-headed text, so their names agree.
-      const entries = parsePatchFiles(gitPatch(content)).flatMap(
-        (patch) => patch.files,
-      );
+      // Keyed by its own text, a patch drawn again takes the worker's
+      // highlighting from its cache.
+      const entries = parsePatchFiles(gitPatch(content), {
+        cacheKeyPrefix: content,
+      }).flatMap((patch) => patch.files);
       if (
         entries.length !== files.length ||
         entries.some(
@@ -156,6 +233,7 @@ function ParsedDiff({
           // biome-ignore lint/suspicious/noArrayIndexKey: A path may repeat across commits; its position is stable in this patch.
           key={`${file.prevName ?? ""}:${file.name}:${index}`}
           file={file}
+          lines={files[index] as FileData}
           filePath={filePath}
           hideHeader={
             parsed.length === 1 &&
@@ -173,6 +251,7 @@ function ParsedDiff({
 
 function PierreFile({
   file,
+  lines,
   filePath,
   hideHeader,
   onFailure,
@@ -180,45 +259,55 @@ function PierreFile({
   viewType,
 }: {
   file: FileDiffMetadata;
+  /** The same file as parsed for the strict gate, to size its placeholder. */
+  lines: FileData;
   filePath?: string | undefined;
   hideHeader: boolean;
   onFailure: () => void;
   themeType: "light" | "dark";
   viewType: "unified" | "split";
 }) {
+  // A long diff draws only the files near view; the rest hold their place.
+  const section = useRef<HTMLElement>(null);
+  const near = useNearView(section);
   return (
     <section
+      ref={section}
       className={styles.file}
       aria-label={filePath || file.name}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: File-level keyboard focus precedes inner code scrollports.
       tabIndex={0}
     >
-      <ReactFileDiff
-        fileDiff={file}
-        options={{
-          theme,
-          themeType,
-          diffStyle: viewType,
-          diffIndicators: "classic",
-          disableFileHeader: hideHeader,
-          overflow: "scroll",
-          tokenizeMaxLineLength: 2_000,
-          onPostRender: (node) => {
-            if (node.shadowRoot?.querySelector("[data-error-wrapper]"))
-              onFailure();
-            // Split code columns own their horizontal scrollports.
-            const columns = node.shadowRoot?.querySelectorAll("code") ?? [];
-            for (const [index, code] of Array.from(columns).entries()) {
-              code.tabIndex = 0;
-              code.setAttribute("role", "region");
-              code.setAttribute(
-                "aria-label",
-                `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
-              );
-            }
-          },
-        }}
-      />
+      {!near ? (
+        <div style={{ height: estimatedHeight(lines, viewType, hideHeader) }} />
+      ) : (
+        <ReactFileDiff
+          fileDiff={file}
+          options={{
+            theme,
+            themeType,
+            diffStyle: viewType,
+            diffIndicators: "classic",
+            disableFileHeader: hideHeader,
+            overflow: "scroll",
+            tokenizeMaxLineLength: 2_000,
+            onPostRender: (node) => {
+              if (node.shadowRoot?.querySelector("[data-error-wrapper]"))
+                onFailure();
+              // Split code columns own their horizontal scrollports.
+              const columns = node.shadowRoot?.querySelectorAll("code") ?? [];
+              for (const [index, code] of Array.from(columns).entries()) {
+                code.tabIndex = 0;
+                code.setAttribute("role", "region");
+                code.setAttribute(
+                  "aria-label",
+                  `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
+                );
+              }
+            },
+          }}
+        />
+      )}
     </section>
   );
 }

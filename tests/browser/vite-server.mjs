@@ -165,6 +165,8 @@ export async function previewFixtures(pages, { production = false } = {}) {
       plugins: [react()],
       // As in the app build, so diff fixtures load the grammars that ship.
       resolve: { alias: diffHighlighterAliases },
+      // As in vite.config.ts, for the diff highlighting worker.
+      worker: { format: "es" },
       ...(production
         ? { mode: "production" }
         : {

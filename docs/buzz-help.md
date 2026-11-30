@@ -63,7 +63,9 @@ if that desktop app is up and running.
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right.
+  and apps always open as tabs on the right. You can scroll the exposed chat
+  history while a message's **Show more** sheet is open, including to bring
+  the latest message above the sheet.
 - **Left Sidebar**: a stack of cards. The **Plugins** card lists **Messages**,
   **Agents**, **Activity** and any pages plugins add. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),

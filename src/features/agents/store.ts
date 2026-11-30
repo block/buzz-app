@@ -7,6 +7,7 @@ import { sourceCompleted, sourceSignature } from "./attention";
 // relay-backed store can replace this later without changing the record shape.
 import {
   OBJECT_LIMIT,
+  nextOccurrence,
   timerState,
   validateObject,
   type AttentionObject,
@@ -710,7 +711,7 @@ function rearmed(
   if (!schedule && state.armedAt === timer.armed_at) return state;
   return {
     armedAt: timer.armed_at,
-    nextDue: timer.armed_at + timer.interval_secs,
+    nextDue: nextOccurrence(timer, timer.armed_at),
     used: schedule === "restart" ? 0 : state.used,
   };
 }

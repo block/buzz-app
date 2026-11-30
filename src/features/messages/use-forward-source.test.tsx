@@ -76,6 +76,11 @@ it("bounds simultaneous card source checks and releases readers after completion
   expect(active).toBe(0);
   view.unmount();
   expect(active).toBe(0);
+  // A revisited card draws its settled source at once, so it never grows.
+  render(<Reader id="0" session={session} />);
+  expect(screen.getByText("Ready 0")).toBeTruthy();
+  await waitFor(() => expect(thread).toHaveBeenCalledTimes(71));
+  expect(screen.getByText("Ready 0")).toBeTruthy();
 });
 it("renders without requesting a private source the viewer cannot read", async () => {
   const thread = vi.fn();

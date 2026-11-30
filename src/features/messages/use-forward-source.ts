@@ -4,6 +4,23 @@ import { linkedMessage } from "../conversation/linked-message";
 import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
+type Answer = { row?: ChannelMessage; stopped: boolean };
+// A card's settled answer outlives the card, so revisiting a channel or
+// recycling its row draws the card at its final height instead of growing
+// when "View original" arrives. The remount still reads again.
+const answers = new WeakMap<RelaySession, Map<string, Answer>>();
+const rememberedAnswers = 512;
+function remember(session: RelaySession, key: string, answer: Answer) {
+  let known = answers.get(session);
+  if (!known) answers.set(session, (known = new Map()));
+  known.delete(key);
+  known.set(key, answer);
+  for (const oldest of known.keys()) {
+    if (known.size <= rememberedAnswers) break;
+    known.delete(oldest);
+  }
+}
+
 // A timeline can contain many forwards. Only four finite source checks may
 // own session readers at once; the active dialog keeps its own live reader.
 const queues = new WeakMap<
@@ -66,11 +83,7 @@ export function useForwardSource(
   const readable =
     active && reference.state === "found" && reference.readable !== false;
   const key = `${channelId}:${id}`;
-  const [result, setResult] = useState<{
-    key: string;
-    row?: ChannelMessage;
-    stopped: boolean;
-  }>();
+  const [result, setResult] = useState<Answer & { key: string }>();
   useEffect(() => {
     if (!session || !readable) return;
     const start = (done: () => void) => {
@@ -83,12 +96,17 @@ export function useForwardSource(
         const update = () => {
           if (disposed) return;
           const state = linkedMessage(view.snapshot(), id);
-          setResult({
-            key,
+          const answer: Answer = {
             ...(state.ready && state.message ? { row: state.message } : {}),
             stopped: state.stopped,
-          });
-          if (!live && (state.ready || state.stopped)) done();
+          };
+          if (!live) {
+            // Loading says nothing new, and would hide a remembered answer.
+            if (!state.ready && !state.stopped) return;
+            remember(session, key, answer);
+            done();
+          }
+          setResult({ key, ...answer });
         };
         const unsubscribe = view.subscribe(update);
         update();
@@ -107,14 +125,20 @@ export function useForwardSource(
     };
     return live ? start(() => {}) : enqueue(session, start);
   }, [session, readable, channelId, id, key, live]);
+  const answer =
+    result?.key === key
+      ? result
+      : !live && session
+        ? answers.get(session)?.get(key)
+        : undefined;
   return {
     reference,
-    row: readable && result?.key === key ? result.row : undefined,
+    row: readable ? answer?.row : undefined,
     unavailable:
       reference.state === "withheld" ||
       (reference.state === "found" &&
         reference.readable === false &&
         reference.answered === true) ||
-      (readable && result?.key === key && result.stopped),
+      (readable && !!answer?.stopped),
   };
 }

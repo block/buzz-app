@@ -467,18 +467,23 @@ test.describe("Inline", () => {
       .toBeLessThanOrEqual(openReader.y);
     await settle(page);
     await expect(reader).toBeVisible();
-    // Selecting text from one message into the one above keeps it open.
+    // A drag from one message into the one above, which selects text,
+    // keeps it open. The sheet tells a drag from a click by how far the
+    // pointer moved, so this checks no selection: Linux Chromium in CI does
+    // not extend this drag's selection, while macOS Chromium and WebKit do.
     const text = await arrived
       .getByText("Arrives above the sheet", { exact: true })
       .boundingBox();
+    const above = await latest
+      .getByText("Channel findings", { exact: true })
+      .boundingBox();
     await page.mouse.move(text.x + text.width - 2, text.y + text.height / 2);
     await page.mouse.down();
-    await page.mouse.move(text.x + 4, text.y - 24, { steps: 8 });
+    await page.mouse.move(above.x + 4, above.y + above.height / 2, {
+      steps: 8,
+    });
     await page.mouse.up();
     await expect(reader).toBeVisible();
-    expect(
-      await page.evaluate(() => !document.getSelection()?.isCollapsed),
-    ).toBe(true);
     // A press beside a short message, in the history the sheet dims,
     // dismisses it as the scrim did.
     const row = await arrived.boundingBox();

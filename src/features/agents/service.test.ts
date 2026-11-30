@@ -15994,7 +15994,7 @@ it("says a hosted agent wasn't archived when its community advertises no archive
   archives.unavailable = true;
   remote.remove.mockRejectedValueOnce(new Error("provider down"));
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky wasn't deleted: its provider couldn't remove it, so it may still be running. This community advertises no archive authority, so it wasn't archived. Delete it again.",
+    "Sky wasn't deleted: its provider couldn't remove it: provider down. It may still be running. This community advertises no archive authority, so it wasn't archived. Delete it again, or remove it from Buzz anyway.",
   );
   expect(archives.request).not.toHaveBeenCalled();
   expect(service.find(hostedKey)?.place).toBe("hosted");
@@ -16031,7 +16031,7 @@ it("deletes a hosted agent from its provider, then from its community", async ()
   steps.length = 0;
   remote.remove.mockRejectedValueOnce(new Error("provider down"));
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky is archived and hidden, but its provider couldn't remove it, so it may still be running. Delete it again.",
+    "Sky is archived and hidden, but its provider couldn't remove it: provider down. It may still be running. Delete it again, or remove it from Buzz anyway.",
   );
   expect(steps).toEqual(["archive"]);
   expect(archives.request).toHaveBeenLastCalledWith(
@@ -16082,6 +16082,82 @@ it("deletes an unfinished hosted agent from its community too, as its profile ma
   await service.remove(hostedKey);
   expect(steps).toEqual(["archive", "provider", "unshare", "leave"]);
   expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("removes a hosted agent from Buzz anyway once its provider can't, with the provider's error shown", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // Only after a Delete archived it and its provider failed.
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+  remote.remove.mockRejectedValueOnce(
+    new Error("Agent not found in this Builderlab account."),
+  );
+  const failure =
+    "Sky is archived and hidden, but its provider couldn't remove it: Agent not found in this Builderlab account. It may still be running. Delete it again, or remove it from Buzz anyway.";
+  await expect(service.remove(hostedKey)).rejects.toThrow(failure);
+  expect(service.find(hostedKey)?.strandedError).toBe(failure);
+  // A step that fails keeps it listed, to try again.
+  records.unshare.mockRejectedValueOnce(new Error("still listed"));
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Sky wasn't removed from Buzz: still listed. Try again.",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBe(failure);
+  steps.length = 0;
+  remote.remove.mockClear();
+  await service.removeFromBuzz(hostedKey);
+  expect(remote.remove).not.toHaveBeenCalled();
+  expect(steps).toEqual(["unshare", "leave"]);
+  expect(records.removeAgent).toHaveBeenCalled();
+  expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("offers no Remove from Buzz anyway when a hosted agent's archive fails", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow("provider down");
+  // A Delete that stops at the archive clears what the last one offered.
+  archives.refresh.mockRejectedValueOnce(new Error("offline"));
+  archives.request.mockRejectedValueOnce(new Error("refused"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Sky wasn't deleted: Buzz couldn't archive it in this community. Delete it again.",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+});
+
+it("removes an unfinished setup whose provider isn't installed from Buzz, without saying it may be running", async () => {
+  const storage = memoryStorage();
+  {
+    const { service, plugin } = await setup({ storage });
+    const { type, remote } = cloud();
+    plugin.agents.register(type);
+    remote.activate.mockRejectedValueOnce(new Error("provider down"));
+    await expect(
+      service.create({ type: "example/cloud", name: "Sky" }),
+    ).rejects.toThrow();
+  }
+  const { service } = await setup({ storage });
+  expect(service.find(hostedKey)).toMatchObject({
+    place: "hosted",
+    unfinished: true,
+  });
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Sky is archived and hidden, but its provider couldn't remove it: its provider isn't installed in this app. Delete it again, or remove it from Buzz anyway.",
+  );
+  await service.removeFromBuzz(hostedKey);
+  expect(service.find(hostedKey)).toBeUndefined();
+  expect(storage.get("buzz.agents.unfinished.v1") ?? "").not.toContain(
+    hostedKey,
+  );
 });
 
 it("offers Stop for a finished hosted agent whose provider can stop its turns", async () => {

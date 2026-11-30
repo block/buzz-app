@@ -59,7 +59,7 @@ function estimatedHeight(
 /** The element whose scrolling brings `element` into view; null for the
  * page itself. A panel may allow scrolling yet grow with its content and
  * leave the scrolling to its container, so only one that overflows counts. */
-function scrollParent(element: HTMLElement) {
+export function scrollParent(element: HTMLElement) {
   for (let at = element.parentElement; at; at = at.parentElement)
     if (
       at.scrollHeight > at.clientHeight &&

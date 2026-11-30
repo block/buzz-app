@@ -200,6 +200,11 @@ test.describe("Inline", () => {
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await expect(side(page).getByRole("tab")).toHaveCount(1);
     await expect(thread(page)).toHaveCount(0);
+    // The tab reveals the reply a moment after it shows; the next link is
+    // chosen only once that focus has landed.
+    await expect(
+      side(page).locator(`[data-message-id="${linked.id}"]`),
+    ).toBeFocused();
     // A link to a message that's gone says so inline, too.
     const gone = app.append(
       "primary",

@@ -698,14 +698,19 @@ export function BestieConversation({
                               channel.cached
                                 ? []
                                 : availablePanels.filter((panel) =>
-                                    panel.channelMenu?.eligible(channel, session),
+                                    panel.channelMenu?.eligible(
+                                      channel,
+                                      session,
+                                    ),
                                   )
                             }
                             openMenuPanel={(panel) => {
                               const connection = host.relay.snapshot();
                               const current = session.channels
                                 .list()
-                                .channels.find((item) => item.id === channel.id);
+                                .channels.find(
+                                  (item) => item.id === channel.id,
+                                );
                               if (
                                 !ownsCurrentVisit() ||
                                 connection.status !== "ready" ||
@@ -749,9 +754,9 @@ export function BestieConversation({
                               value={secondary.selectedMain === "conversation"}
                             >
                               {/* The conversation and its inline thread read details
-                                  over their composers. Thread tabs have no layer
-                                  address, so their details and media open as they
-                                  do without one. */}
+                                over their composers. Thread tabs have no layer
+                                address, so their details and media open as they
+                                do without one. */}
                               <LayerAddressContext value={layerAddress}>
                                 <section
                                   className={styles.work}

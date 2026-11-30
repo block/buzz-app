@@ -1,3 +1,4 @@
+import { isStableArray } from "../../shared/freeze-array.ts";
 import { scopeKeys, type NamingIdentity } from "./policy";
 import type { NameProvider, NameSource, NamingPolicy } from "./service";
 import type { LocalAgents } from "../agents/local";
@@ -23,7 +24,7 @@ function normalize(candidates: readonly string[]) {
     const selected = new Set(candidates.map((key) => key.toLowerCase()));
     const selection = [...selected].sort();
     scope = { selected, selection, id: selection.join(":") };
-    if (Object.isFrozen(candidates)) normalized.set(candidates, scope);
+    if (isStableArray(candidates)) normalized.set(candidates, scope);
   }
   return scope;
 }

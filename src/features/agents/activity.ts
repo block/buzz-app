@@ -3,7 +3,7 @@ import type {
   LocalDecline,
   LocalWork,
 } from "./local-activity";
-import { activityPromptThread, markStableRecords } from "./activity-transcript";
+import { activityPromptThread } from "./activity-transcript";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import type { LiveSnapshot } from "../relay/live";
@@ -213,9 +213,7 @@ export function createAgentActivity(
     const changed = new Set<string>();
     for (const [id, entry] of evidence) {
       const prior = channelSnapshot(id);
-      const records = markStableRecords(
-        keepEntries(prior.records, entry.records),
-      );
+      const records = keepEntries(prior.records, entry.records);
       const turns = keepEntries(prior.turns, entry.turns);
       const local = keepEntries(prior.local ?? [], entry.local);
       const declined = keepEntries(prior.declined ?? [], entry.declined);
@@ -403,7 +401,7 @@ export function createAgentActivity(
       return;
     snapshot = Object.freeze({
       status,
-      records: markStableRecords(freezeArray(records)),
+      records: freezeArray(records),
       turns: freezeArray(visible),
       local: freezeArray(localWork),
       declined: freezeArray(declined),

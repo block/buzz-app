@@ -112,9 +112,9 @@
     },
     {
       "includes": [
-        "src/features/relay/**/*.ts",
-        "src/features/agents/**/*.ts",
-        "!src/**/*.test.ts"
+        "src/features/relay/**/*.{ts,tsx}",
+        "src/features/agents/**/*.{ts,tsx}",
+        "!src/**/*.test.{ts,tsx}"
       ],
       "plugins": ["./src/shared/freeze-array.grit"]
     },

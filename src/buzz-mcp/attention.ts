@@ -621,13 +621,15 @@ function timerFields(args: Args) {
       fields[key] = fields[key] === "unbounded" ? null : whole(fields[key]);
   return fields;
 }
-/** `value` with `fields`; an interval replaces a schedule, and a schedule an interval. */
+/** `value` with `fields`; an interval replaces a schedule, and a schedule an
+ * interval. Given both, it keeps both, so validation refuses the call. */
 function withTimerFields(value: AttentionValue, fields: Args) {
   const next: Record<string, unknown> = { ...value, ...fields };
-  if (value.type === "timer") {
-    if ("schedule" in fields) delete next.interval_secs;
-    else if ("interval_secs" in fields) delete next.schedule;
-  }
+  if (
+    value.type === "timer" &&
+    "schedule" in fields !== "interval_secs" in fields
+  )
+    delete next["schedule" in fields ? "interval_secs" : "schedule"];
   return next;
 }
 /** Some clients send an integer whose schema also allows a word as its digits. */

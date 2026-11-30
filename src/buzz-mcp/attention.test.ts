@@ -480,6 +480,26 @@ describe("the attention tools", () => {
       used: 1,
       next_due: NOW + 121,
     });
+    const schedule = { time: "09:00", time_zone: "Australia/Hobart" };
+    for (const name of ["watch_update", "watch_rearm"])
+      await expect(
+        call(name, {
+          id: "nudge",
+          interval_secs: 120,
+          schedule,
+          expected_state: rearmed.expected_state,
+        }),
+      ).rejects.toThrow(/interval_secs or schedule, not both/);
+    const unchanged = await call("watch_show", { id: "nudge" });
+    expect(unchanged.expected_state).toBe(rearmed.expected_state);
+    expect(unchanged.object).toEqual(rearmed.object);
+    const daily = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: rearmed.expected_state,
+    });
+    expect(daily.object).toMatchObject({ schedule });
+    expect(daily.object).not.toHaveProperty("interval_secs");
   });
 
   it("accepts a timer budget and an event start sent as digits", async () => {

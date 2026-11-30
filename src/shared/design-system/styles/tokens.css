@@ -932,6 +932,10 @@
      if these ever want to be palette steps, the palette's gray ramp is what
      should change. */
   --neutral-navigation-quiet: #232323;
+  /* Read sidenav labels. Light-on-dark text looks heavier than its weight, so
+     neutral-11 Regular barely separates from neutral-12 Semibold on an unread
+     row; the step just above Lc 60 on every dark surface restores the gap. */
+  --neutral-navigation-text: #b8b8b8;
   --image-rim: oklch(1 0 0 / 0.1);
   --neutral-raised: #282828;
   --neutral-quiet-hover: #2e2e2e;
@@ -1346,7 +1350,7 @@
   --surface-find-match: var(--amber-9);
   --surface-find-match-active: var(--orange-11);
   --text-on-find-match: var(--neutral-1);
-  --text-navigation: var(--neutral-11);
+  --text-navigation: var(--neutral-navigation-text);
   --text-navigation-unread: var(--neutral-12);
   --text-standard: var(--neutral-12);
   --text-subtle: var(--neutral-11);
@@ -1431,8 +1435,9 @@
   --affordance-row-hover: var(--affordance-subtle);
   --text-row-subtle: var(--text-subtle);
   --text-row-metadata: var(--text-metadata);
-  /* Primary navigation text on a hovered or selected row. */
-  --text-row: var(--text-navigation);
+  /* Primary navigation text on a hovered or selected row. Those fills are
+     lighter than the panel, so the row ink steps up to keep its contrast. */
+  --text-row: var(--neutral-11);
   --surface-control-selected: var(--surface-panel);
   --text-control-selected: var(--text-standard);
   --surface-navigation-selected: var(--affordance-selected);

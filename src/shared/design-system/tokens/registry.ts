@@ -561,7 +561,7 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "text-row",
         variable: "--text-row",
         pointsAt:
-          "text-navigation; text-sidebar-hover inside SidebarNavigation",
+          "text-navigation light / neutral-11 dark; text-sidebar-hover inside SidebarNavigation",
         use: "Primary navigation text on a hovered or selected row; follows the row's fill.",
         status: "proposed",
       },
@@ -1226,8 +1226,8 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "--text-navigation",
         variable: "--text-navigation",
-        pointsAt: "neutral-navigation-text light / neutral-11 dark",
-        use: "Default sidenav labels: neutral-700 and Regular, as specified by Cynthia.",
+        pointsAt: "neutral-navigation-text in both modes",
+        use: "Default sidenav labels: neutral-700 and Regular, as specified by Cynthia. Dark sits just above Lc 60 so unread rows stand apart.",
         status: "proposed",
       },
       {

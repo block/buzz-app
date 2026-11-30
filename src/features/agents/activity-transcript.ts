@@ -357,6 +357,14 @@ function configLabels(options: unknown) {
 // Snapshot record arrays are frozen and replaced on change, while indicators,
 // stop controls and previews read the same agent/channel on every tick.
 const transcripts = new WeakMap<object, Map<string, Transcript>>();
+// Production builds leave record arrays unfrozen (see freezeArray), so the
+// feed that never mutates a published array vouches for it here.
+const stableRecords = new WeakSet<object>();
+
+export function markStableRecords<T extends readonly object[]>(records: T): T {
+  stableRecords.add(records);
+  return records;
+}
 
 export function activityTranscript(
   records: readonly Source[],
@@ -365,7 +373,7 @@ export function activityTranscript(
   name?: (pubkey: string) => string | undefined,
 ): Transcript {
   // The cache is per records, agent and channel, not per `name`.
-  if (name || !Object.isFrozen(records))
+  if (name || !(Object.isFrozen(records) || stableRecords.has(records)))
     return buildTranscript(records, scope, name);
   let byScope = transcripts.get(records);
   if (!byScope) {

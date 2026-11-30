@@ -3,7 +3,7 @@ import type {
   LocalDecline,
   LocalWork,
 } from "./local-activity";
-import { activityPromptThread } from "./activity-transcript";
+import { activityPromptThread, markStableRecords } from "./activity-transcript";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import type { LiveSnapshot } from "../relay/live";
@@ -14,6 +14,7 @@ import {
   terminalOutcome,
   type ObserverFrame,
 } from "./observer";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const ACTIVITY_RECORD_LIMIT = 200;
 export const ACTIVITY_BYTE_LIMIT = 2 * 1024 * 1024;
@@ -85,7 +86,7 @@ const sameEntries = <T>(before: readonly T[], after: readonly T[]) =>
   before.length === after.length &&
   before.every((value, index) => value === after[index]);
 const keepEntries = <T>(before: readonly T[], after: readonly T[]) =>
-  sameEntries(before, after) ? before : Object.freeze(after);
+  sameEntries(before, after) ? before : freezeArray(after);
 function sameTypers(
   before: readonly TypingEntry[],
   after: readonly TypingEntry[],
@@ -212,7 +213,9 @@ export function createAgentActivity(
     const changed = new Set<string>();
     for (const [id, entry] of evidence) {
       const prior = channelSnapshot(id);
-      const records = keepEntries(prior.records, entry.records);
+      const records = markStableRecords(
+        keepEntries(prior.records, entry.records),
+      );
       const turns = keepEntries(prior.turns, entry.turns);
       const local = keepEntries(prior.local ?? [], entry.local);
       const declined = keepEntries(prior.declined ?? [], entry.declined);
@@ -276,7 +279,7 @@ export function createAgentActivity(
       );
     }
     turn.unresolvedTriggers = unresolved;
-    turn.requests = Object.freeze(requests);
+    turn.requests = freezeArray(requests);
   }
   function publish() {
     const localWork =
@@ -400,11 +403,11 @@ export function createAgentActivity(
       return;
     snapshot = Object.freeze({
       status,
-      records: Object.freeze(records),
-      turns: Object.freeze(visible),
-      local: Object.freeze(localWork),
-      declined: Object.freeze(declined),
-      typing: Object.freeze(typers),
+      records: markStableRecords(freezeArray(records)),
+      turns: freezeArray(visible),
+      local: freezeArray(localWork),
+      declined: freezeArray(declined),
+      typing: freezeArray(typers),
       trimmed,
       turnsTrimmed,
     });
@@ -581,7 +584,7 @@ export function createAgentActivity(
       plaintext: frame.plaintext,
       receivedAt,
       kind: text(envelope?.kind) ? envelope.kind : "unknown",
-      channelIds: Object.freeze([
+      channelIds: freezeArray([
         ...new Set(
           [raw, ...items].flatMap((value) => {
             const channelId = object(value)?.channelId;

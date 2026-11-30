@@ -6,6 +6,7 @@ import {
   type VerifiedEvent,
 } from "nostr-tools";
 import { ByteLru } from "./budget.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 /** A relay event whose signature has been verified at the transport boundary. */
 export type RelayEvent = VerifiedEvent;
 /** Event payload shared by locally authored intent and verified relay records.
@@ -185,8 +186,8 @@ function wireEvent(value: unknown): Event {
 }
 
 function admit(owned: VerifiedEvent): RelayEvent {
-  for (const tag of owned.tags) Object.freeze(tag);
-  Object.freeze(owned.tags);
+  for (const tag of owned.tags) freezeArray(tag);
+  freezeArray(owned.tags);
   Object.freeze(owned);
   admitted.add(owned);
   return owned;

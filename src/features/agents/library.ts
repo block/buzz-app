@@ -1,3 +1,4 @@
+import { freezeArray } from "../../shared/freeze-array.ts";
 /** A display-only projection of the local and owner-authored relay inventory, not proof of
  * ownership, membership, custody or running state. No prompts/configuration. */
 export type AgentLibrary = Readonly<{
@@ -19,7 +20,7 @@ export type AgentLibrarySnapshot = AgentLibrary &
     status: "unavailable" | "idle" | "loading" | "ready" | "error";
     error?: string;
   }>;
-const empty = { definitions: Object.freeze([]), identities: Object.freeze([]) };
+const empty = { definitions: freezeArray([]), identities: freezeArray([]) };
 
 /** One artwork rule for every agent surface: an identity without its own art
  * shows its linked definition's art. Applied once where the snapshot is made. */

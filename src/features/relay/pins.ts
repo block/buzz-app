@@ -5,6 +5,7 @@ import type { LiveListener } from "./incoming";
 import { OLD_EVENT_NOT_FOUND, type OutgoingEvent } from "./outbox";
 import type { ReadOptions } from "./reader";
 import { READ_STATE_TIMESTAMP_REFUSAL } from "./read-state-host";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** Member-signed commands; the relay applies them and re-signs the list. */
 export const PIN_KIND = 40010;
@@ -107,7 +108,7 @@ export type PinSnapshot = Readonly<{
 
 export const LOADING_PINS: PinSnapshot = Object.freeze({
   status: "loading",
-  ids: Object.freeze([]),
+  ids: freezeArray([]),
   set: new Set<string>(),
 });
 

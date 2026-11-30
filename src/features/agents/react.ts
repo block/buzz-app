@@ -12,6 +12,7 @@ import {
 import type { ChannelQueries } from "../relay/contracts";
 import type { ChannelChoice } from "./attention";
 import type { Agents, Models, SessionPlace, SessionState } from "./service";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const noSubscribe = () => () => {};
 const none = () => undefined;
@@ -37,7 +38,7 @@ export function useAgentsSnapshot(agents: Agents | undefined) {
   const snapshot = agents?.snapshot ?? none;
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
-const noTeams: readonly never[] = Object.freeze([]);
+const noTeams: readonly never[] = freezeArray([]);
 /** The owner's teams on this device, or none without Agents. */
 export const useTeams = (agents: Agents | undefined) =>
   useAgentsSnapshot(agents)?.teams ?? noTeams;

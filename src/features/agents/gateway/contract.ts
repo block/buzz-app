@@ -1,3 +1,4 @@
+import { freezeArray } from "../../../shared/freeze-array.ts";
 // Buzz's side of the agent gateway's Buzz context contract. Everything here is
 // pure: harness adapters persist what it returns and apply what it composes,
 // and every check happens app-side before a request leaves Buzz. A value
@@ -47,7 +48,7 @@ export type Checked<T> =
 /** The eight context roles, in wire order. The build's descriptor names
  * each one's header; a bundle may set only these, and omits a role with no
  * value. */
-export const GATEWAY_ROLES = Object.freeze([
+export const GATEWAY_ROLES = freezeArray([
   "launcher_client",
   "launcher_session",
   "human_pubkey",

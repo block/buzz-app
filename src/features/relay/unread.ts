@@ -35,6 +35,7 @@ import {
   type ThreadFollows,
   type ThreadFollowStorage,
 } from "./thread-follows";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type UnreadSnapshot = Readonly<{
   target: ReadTarget;
@@ -329,7 +330,7 @@ const EVIDENCE_LOW_EVENTS = 3072;
 const EVIDENCE_LOW_BYTES = 6 * 1024 * 1024;
 const eventBytes = (event: RelayEvent) =>
   new TextEncoder().encode(JSON.stringify(event)).byteLength;
-const noMentions = Object.freeze({ content: "", mentions: Object.freeze([]) });
+const noMentions = Object.freeze({ content: "", mentions: freezeArray([]) });
 /** A message body as a preview shows it: a details message's brief, as the
  * chat shows it before it opens, and any other body whole. */
 const previewBody = (content: string, audience: string | undefined) =>
@@ -1563,14 +1564,14 @@ export function createUnread({
     }
     return Object.freeze({
       channelId,
-      items: Object.freeze(
+      items: freezeArray(
         [...grouped.values()].sort(
           (a, b) =>
             b.createdAt - a.createdAt ||
             a.latestMessageId.localeCompare(b.latestMessageId),
         ),
       ),
-      mentions: Object.freeze(
+      mentions: freezeArray(
         mentions.sort(
           (a, b) =>
             b.createdAt - a.createdAt || a.messageId.localeCompare(b.messageId),
@@ -1652,7 +1653,7 @@ export function createUnread({
       });
     return Object.freeze({
       channelId,
-      items: Object.freeze(items),
+      items: freezeArray(items),
       ...(unread.length > items.length ? { truncated: true as const } : {}),
       ...(!sampled ||
       freshness !== "observed" ||
@@ -1965,7 +1966,7 @@ export function createUnread({
               target: Object.freeze(target),
               messageId: representative.event.id,
               latestMessageId: latest.event.id,
-              messageIds: Object.freeze(entries.map((entry) => entry.event.id)),
+              messageIds: freezeArray(entries.map((entry) => entry.event.id)),
               ...(representative.rootId
                 ? { rootId: representative.rootId }
                 : {}),
@@ -1997,7 +1998,7 @@ export function createUnread({
                   }
                 : {}),
               mentioned: entries.some((entry) => entry.mentioned),
-              messages: Object.freeze(
+              messages: freezeArray(
                 entries.map(({ event, mentioned }) =>
                   Object.freeze({
                     id: event.id,
@@ -2022,7 +2023,7 @@ export function createUnread({
                     snapshot({ kind: "channel", channelId: channel.id })
                       .manual !== "none")),
               ...(timeline ? { timeline: true as const } : {}),
-              readThrough: Object.freeze(
+              readThrough: freezeArray(
                 readThrough.map((step) =>
                   Object.freeze({
                     ...step,
@@ -2056,7 +2057,7 @@ export function createUnread({
           : freshness === "unknown"
             ? "idle"
             : "ready",
-      items: Object.freeze(items),
+      items: freezeArray(items),
       freshness,
       ...(error ? { error } : {}),
     });

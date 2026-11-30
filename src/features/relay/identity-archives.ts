@@ -11,6 +11,7 @@ import {
 import { PublishRejected } from "./outbox";
 import type { RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type IdentityArchiveSnapshot = Readonly<{
   status: "unavailable" | "idle" | "loading" | "ready" | "error";
@@ -60,7 +61,7 @@ export function archiveHides(
 }
 // Search and choosers ask once per candidate; snapshots freeze their list.
 const archivedSets = new WeakMap<readonly string[], ReadonlySet<string>>();
-const empty: readonly string[] = Object.freeze([]);
+const empty: readonly string[] = freezeArray([]);
 const HEX = /^[0-9a-f]{64}$/;
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -180,7 +181,7 @@ export function createIdentityArchives(
         head = { id: event.id, created_at: event.created_at };
         settle({
           status: "ready",
-          archived: Object.freeze(archived),
+          archived: freezeArray(archived),
           eventId: event.id,
           createdAt: event.created_at,
           readAt: Date.now(),

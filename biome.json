@@ -112,6 +112,14 @@
     },
     {
       "includes": [
+        "src/features/relay/**/*.ts",
+        "src/features/agents/**/*.ts",
+        "!src/**/*.test.ts"
+      ],
+      "plugins": ["./src/shared/freeze-array.grit"]
+    },
+    {
+      "includes": [
         "tests/browser/**",
         "src/**",
         "!tests/browser/playwright-test.mjs"

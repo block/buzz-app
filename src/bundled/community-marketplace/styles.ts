@@ -27,10 +27,15 @@ export const styles = `
 .bm-art { position: absolute; inset: 0; display: grid; place-items: center; color: white; }
 .bm-art span { font-size: var(--text-title); font-weight: var(--font-weight-semibold); letter-spacing: -.02em; text-shadow: 0 2px 12px rgba(0,0,0,.18); }
 .bm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--space-4); }
-.bm-card { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-width: 0; border-radius: var(--radius-panel); overflow: hidden; background: var(--surface-panel);
+.bm-card { position: relative; display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-width: 0; border-radius: var(--radius-panel); overflow: hidden; background: var(--surface-panel);
   border: 1px solid var(--border-standard); cursor: pointer; text-align: start; padding: 0; color: inherit; font: inherit; transition: transform 160ms ease, box-shadow 160ms ease; }
 .bm-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-sm); }
-.bm-card:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.bm-card-open { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.bm-card-open::after { content: ""; position: absolute; inset: 0; }
+.bm-card-open:focus-visible { outline: none; }
+.bm-card-open:focus-visible::after { outline: 2px solid var(--border-focus); outline-offset: -2px; border-radius: var(--radius-panel); }
+.bm-card .bm-button { position: relative; z-index: 1; }
+.bm-elsewhere { display: grid; gap: var(--space-1); margin: var(--space-3) 0 0; padding: 0; list-style: none; font-size: var(--text-body-sm); }
 .bm-card .bm-media { border: 0; border-radius: 0; aspect-ratio: 16 / 9; }
 .bm-card-body { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-4); }
 .bm-card-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }

@@ -16,6 +16,8 @@ export type GitCommit = {
 };
 export type GitSnapshot = {
   head: string | null;
+  /** The default branch HEAD names, from the same advertisement the commit came from. */
+  branch?: string | null;
   commits: GitCommit[];
   files: { path: string; hash: string; size: number }[];
   readme: string | null;
@@ -141,6 +143,10 @@ export function repoGitHost(
         !value ||
         (value.head !== null && !gitHash.test(value.head)) ||
         (body.commit && value.head !== body.commit) ||
+        (value.branch !== undefined &&
+          value.branch !== null &&
+          (typeof value.branch !== "string" ||
+            !/^[A-Za-z0-9._/-]{1,200}$/.test(value.branch))) ||
         !Array.isArray(value.commits) ||
         value.commits.length > 100 ||
         value.commits.some(

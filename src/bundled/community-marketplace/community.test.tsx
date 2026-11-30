@@ -9,9 +9,9 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import demoFixture from "./fixtures/index.demo.json";
-import { INDEX_URL } from "./catalog";
+import { accessSummary, INDEX_URL } from "./catalog";
 import {
   communityListing,
   gitOrigin,
@@ -23,9 +23,16 @@ import {
 } from "./community";
 import { apply } from "./index";
 
+const desktop = vi.hoisted(() => ({ tauri: true }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => desktop.tauri }));
+beforeEach(() => {
+  desktop.tauri = true;
+});
+
 const OWNER = "a".repeat(64);
 const VIEWER = "b".repeat(64);
 const COMMIT = "c".repeat(40);
+const OTHER_COMMIT = "d".repeat(40);
 const ORIGIN = "https://relay.example";
 const manifest = (overrides: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -39,10 +46,12 @@ const manifest = (overrides: Record<string, unknown> = {}) =>
 type Repo = {
   owner?: string;
   dtag: string;
-  head?: string;
+  branch?: string | null;
+  movedAfterTree?: boolean;
   files: Record<string, string>;
   readme?: string;
   fails?: boolean | string;
+  hidden?: boolean;
   at?: number;
 };
 function relayWith(
@@ -52,35 +61,28 @@ function relayWith(
     git?: boolean;
     names?: Record<string, string>;
     origin?: string;
+    hold?: Promise<void>;
   } = {},
 ) {
-  const events = repos.flatMap((repo, index) => {
-    const base = {
-      pubkey: repo.owner ?? OWNER,
-      created_at: repo.at ?? 1_800_000_000 + index,
-    };
-    return [
-      { ...base, kind: 30617, tags: [["d", repo.dtag]] },
-      ...(repo.head
-        ? [
-            {
-              ...base,
-              kind: 30618,
-              tags: [
-                ["d", repo.dtag],
-                ["HEAD", `ref: refs/heads/${repo.head}`],
-              ],
-            },
-          ]
-        : []),
-    ];
-  });
+  let channelList = { channels: [{ id: "alpha" }, { id: "beta" }] };
+  const channelListeners = new Set<() => void>();
+  const events = () =>
+    repos.flatMap((repo, index) => {
+      if (repo.hidden) return [];
+      const base = {
+        pubkey: repo.owner ?? OWNER,
+        created_at: repo.at ?? 1_800_000_000 + index,
+      };
+      return [{ ...base, kind: 30617, tags: [["d", repo.dtag]] }];
+    });
   const running = { now: 0, most: 0 };
   const read = vi.fn(
-    async (input: { owner: string; dtag: string; path?: string }) => {
-      running.most = Math.max(running.most, ++running.now);
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      running.now--;
+    async (input: {
+      owner: string;
+      dtag: string;
+      commit?: string;
+      path?: string;
+    }) => {
       const repo = repos.find(
         (entry) =>
           (entry.owner ?? OWNER) === input.owner && entry.dtag === input.dtag,
@@ -91,8 +93,13 @@ function relayWith(
         (repo.fails && repo.fails === input.path)
       )
         throw new Error("denied");
+      running.most = Math.max(running.most, ++running.now);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running.now--;
+      await options.hold;
       return {
-        head: COMMIT,
+        head: repo.movedAfterTree && input.path ? OTHER_COMMIT : COMMIT,
+        branch: repo.branch === undefined ? "main" : repo.branch,
         files: Object.entries(repo.files).map(([path, text]) => ({
           path,
           size: text.length,
@@ -103,8 +110,15 @@ function relayWith(
     },
   );
   const session = {
+    channels: {
+      list: () => channelList,
+      subscribeList: (listener: () => void) => {
+        channelListeners.add(listener);
+        return () => channelListeners.delete(listener);
+      },
+    },
     read: vi.fn(async ([filter]: readonly { kinds: number[] }[]) =>
-      events.filter((event) => filter!.kinds.includes(event.kind)),
+      events().filter((event) => filter!.kinds.includes(event.kind)),
     ),
     ...(options.git === false ? {} : { projectGit: { read } }),
     profiles: {
@@ -120,6 +134,10 @@ function relayWith(
   return {
     read,
     running,
+    setChannels(ids: string[]) {
+      channelList = { channels: ids.map((id) => ({ id })) };
+      for (const listener of channelListeners) listener();
+    },
     relay: {
       snapshot: () => ({
         status: options.status ?? "ready",
@@ -225,6 +243,34 @@ describe("communityListing", () => {
     ).toEqual(["git status"]);
   });
 
+  it("shows every grant the install review would, and tiers by the full manifest", () => {
+    const listing = (host: unknown) =>
+      communityListing({ ...input, manifest: manifest({ host }) })!;
+    for (const [host, line] of [
+      [{ publicPages: true }, "Read link previews from any public website"],
+      [{ publicImages: true }, "Load images from any public website"],
+      [{ managedFiles: true }, "Save temporary files"],
+      [{ agentExecution: ["codex"] }, "Run codex agents on another host"],
+      [{ agentPromptSections: ["tools"] }, "Replace agent instructions: tools"],
+      [
+        {
+          federatedIdentity: {
+            authority: "https://sso.example",
+            operations: [],
+          },
+        },
+        "Call https://sso.example with your community session",
+      ],
+      [{ futureGrant: { any: true } }, "Unrecognized access: futureGrant"],
+    ] as const) {
+      const shown = listing(host);
+      expect(accessSummary(shown.host)).toContain(line);
+      expect(shown.audit.tier).toBe("high");
+    }
+    expect(accessSummary(listing({ publicPages: false }).host)).toEqual([]);
+    expect(listing({ publicPages: false }).audit.tier).toBe("low");
+  });
+
   it("refuses an origin it can't show as written, so less access is never implied", () => {
     for (const networkOrigins of [
       ["http://api.example.com"],
@@ -325,12 +371,12 @@ describe("keys and origins", () => {
 });
 
 describe("loadCommunity", () => {
-  it("lists built plugins from readable repositories, on the branch HEAD names", async () => {
+  it("lists built plugins from readable repositories, on the branch the Git snapshot names", async () => {
     const { relay } = relayWith(
       [
         {
           dtag: "shelf",
-          head: "trunk",
+          branch: "trunk",
           files: { "manifest.json": manifest(), "plugin.js": "" },
           readme: "# Shelf",
         },
@@ -376,26 +422,24 @@ describe("loadCommunity", () => {
     expect((await load(relay)).map((listing) => listing.name)).toEqual(["a"]);
   });
 
-  it("uses the newest announcement and state of a repository", async () => {
+  it("uses the newest announcement of a repository", async () => {
     const files = { "manifest.json": manifest(), "plugin.js": "" };
     const { relay } = relayWith([
-      { dtag: "shelf", head: "old", files, at: 1_800_000_000 },
-      { dtag: "shelf", head: "new", files, at: 1_800_000_500 },
+      { dtag: "shelf", files, at: 1_800_000_000 },
+      { dtag: "shelf", files, at: 1_800_000_500 },
     ]);
     const listings = await load(relay);
     expect(listings).toHaveLength(1);
-    expect(listings[0]!.source.ref).toBe("new");
     expect(listings[0]!.updatedAt).toBe(
       new Date(1_800_000_500_000).toISOString(),
     );
   });
 
-  it("skips repositories whose name or branch can't go in an install address", async () => {
+  it("skips repositories whose name can't go in an install address, without reading them", async () => {
     const files = { "manifest.json": manifest(), "plugin.js": "" };
     const { relay, read } = relayWith([
       { dtag: "bad/name", files },
       { dtag: "bad name", files },
-      { dtag: "odd-branch", head: "a..b", files },
       { dtag: "fine", files },
     ]);
     expect(
@@ -404,6 +448,44 @@ describe("loadCommunity", () => {
     expect(
       read.mock.calls.some(([input]) => input.dtag.startsWith("bad")),
     ).toBe(false);
+  });
+
+  it("skips a repository whose snapshot has no usable default branch", async () => {
+    const files = { "manifest.json": manifest(), "plugin.js": "" };
+    const { relay } = relayWith([
+      { dtag: "detached", branch: null, files },
+      { dtag: "odd-branch", branch: "a..b", files },
+      { dtag: "fine", branch: "release", files },
+    ]);
+    expect(
+      (await load(relay)).map((listing) => [
+        listing.source.repository,
+        listing.source.ref,
+      ]),
+    ).toEqual([[`${ORIGIN}/git/${OWNER}/fine`, "release"]]);
+  });
+
+  it("reads each manifest as one file at HEAD, never as a commit diff", async () => {
+    const { relay, read } = relayWith([
+      {
+        dtag: "shelf",
+        files: { "manifest.json": manifest(), "plugin.js": "" },
+      },
+    ]);
+    expect(await load(relay)).toHaveLength(1);
+    expect(read.mock.calls.every(([input]) => !("commit" in input))).toBe(true);
+    expect(read.mock.calls.some(([input]) => input.path)).toBe(true);
+  });
+
+  it("drops a manifest read after HEAD moved past the commit it lists", async () => {
+    const { relay } = relayWith([
+      {
+        dtag: "shelf",
+        movedAfterTree: true,
+        files: { "manifest.json": manifest(), "plugin.js": "" },
+      },
+    ]);
+    expect(await load(relay)).toEqual([]);
   });
 
   it("lists nothing from a community that isn't on TLS", async () => {
@@ -570,6 +652,7 @@ describe("From this community", () => {
       repository: `${ORIGIN}/git/${OWNER}/shelf`,
       reference: "main",
       commit: COMMIT,
+      path: ".",
     });
   });
 
@@ -630,6 +713,104 @@ describe("From this community", () => {
         "Shared here · not reviewed",
       ),
     ).toBeNull();
+  });
+});
+
+describe("channel access", () => {
+  const pageFor = (relay: unknown) => {
+    const registered: {
+      component: React.ComponentType<{ navigation?: { target: unknown } }>;
+    }[] = [];
+    apply({
+      react: React,
+      effect: vi.fn(),
+      pages: {
+        register: vi.fn((entry) => registered.push(entry)),
+        subscribe: vi.fn(() => () => {}),
+        snapshot: () => [],
+      },
+      navigation: { open: vi.fn() },
+      host: {
+        request: vi.fn(async () => ({
+          status: 200,
+          headers: {},
+          body: JSON.stringify(demoFixture),
+        })),
+      },
+      reflect: {
+        get: (name: string) => (name === "relay" ? relay : undefined),
+      },
+    } as never);
+    return registered[0]!.component;
+  };
+  const repos: Repo[] = [
+    {
+      dtag: "shelf",
+      files: { "manifest.json": manifest(), "plugin.js": "" },
+      readme: "About the shelf.",
+    },
+  ];
+
+  it("clears the shelf, a listing page and its README when access to the repository is lost", async () => {
+    const shared = [{ ...repos[0]! }];
+    const { relay, setChannels } = relayWith(shared);
+    const listing = (await load(relay))[0]!;
+    const Page = pageFor(relay);
+    await act(async () =>
+      render(
+        <Page
+          navigation={{ target: { route: { params: { slug: listing.slug } } } }}
+        />,
+      ),
+    );
+    expect(await screen.findByText("About the shelf.")).toBeTruthy();
+    shared[0]!.hidden = true;
+    await act(async () => setChannels(["alpha"]));
+    expect(screen.queryByText("About the shelf.")).toBeNull();
+    expect(
+      await screen.findByRole("heading", {
+        name: "Community Marketplace",
+        level: 1,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", { name: "From this community" }),
+    ).toBeNull();
+  });
+
+  it("ignores a read that finishes after access changed", async () => {
+    let release: () => void = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const shared = [{ ...repos[0]! }];
+    const { relay, setChannels } = relayWith(shared, { hold });
+    const Page = pageFor(relay);
+    await act(async () => render(<Page />));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    shared[0]!.hidden = true;
+    await act(async () => setChannels(["alpha"]));
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      screen.queryByRole("heading", { name: "From this community" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText("Shelf", { selector: ".bm-card-name" }),
+    ).toBeNull();
+  });
+
+  it("reads again when the channels change, without waiting for the connection to", async () => {
+    const { relay, setChannels, read } = relayWith(repos);
+    const Page = pageFor(relay);
+    await act(async () => render(<Page />));
+    await screen.findByRole("heading", { name: "From this community" });
+    const reads = read.mock.calls.length;
+    await act(async () => setChannels(["alpha"]));
+    await screen.findByRole("heading", { name: "From this community" });
+    expect(read.mock.calls.length).toBeGreaterThan(reads);
   });
 });
 

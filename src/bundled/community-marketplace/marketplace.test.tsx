@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import demoFixture from "./fixtures/index.demo.json";
 import realFixture from "./fixtures/index.json";
 import manifest from "./manifest.json";
@@ -43,6 +43,12 @@ import {
   trustLabel,
   VERIFIED_LABEL,
 } from "./view";
+
+const desktop = vi.hoisted(() => ({ tauri: true }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => desktop.tauri }));
+beforeEach(() => {
+  desktop.tauri = true;
+});
 
 const demoIndex = parseIndex(demoFixture)!;
 const listings = demoIndex.plugins;
@@ -615,7 +621,7 @@ describe("marketplace page", () => {
       within(verified)
         .getByRole("img", { name: VERIFIED_LABEL })
         .closest(".bm-card-title"),
-    ).toBe(within(verified).getByText("PR Digest").parentElement);
+    ).toBe(within(verified).getByText("PR Digest").closest(".bm-card-title"));
     expect(
       within(verified).queryByText(/Verified|Unreviewed/, {
         selector: ".bm-badge",
@@ -953,14 +959,12 @@ describe("Add to Buzz", () => {
     expect(
       screen.getByRole("button", { name: "Copy link to this plugin" }),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("status", { name: "Added to Buzz" }).textContent,
-    ).toContain("Counter is installed and turned on.");
     const projects = byName("Projects");
     expect(sourceOf(projects)).toEqual({
       repository: "https://github.com/nickhenggeler/buzz-projects-plugin",
       reference: "main",
       commit: projects.source.commit,
+      path: ".",
     });
     expect(sourceOf(counter)).toEqual({
       repository: "https://github.com/block/buzz-app",
@@ -968,6 +972,42 @@ describe("Add to Buzz", () => {
       commit: counter.source.commit,
       path: "examples/plugins/counter",
     });
+  });
+
+  it("reports the enabled state it can confirm, not the one it hopes for", async () => {
+    const outcomes = [
+      ["installed", false, "Counter was added. Check Settings → Plugins"],
+      ["updated", false, "Counter was updated. Check Settings → Plugins"],
+      ["installed", true, "Counter was added. It is turned on."],
+    ] as const;
+    for (const [outcome, active, text] of outcomes) {
+      cleanup();
+      const panels = {
+        snapshot: () => (active ? [{ pluginId: counter.id }] : []),
+        subscribe: () => () => {},
+      };
+      const { registered } = fakeContext({
+        ...installer(async () => outcome),
+        panels,
+      });
+      const Page = registered[0]!.component;
+      await act(async () =>
+        render(<Page navigation={{ target: targetFor(counter.slug) }} />),
+      );
+      await act(async () =>
+        fireEvent.click(
+          await screen.findByRole("button", { name: /Add to Buzz|Reinstall/ }),
+        ),
+      );
+      const status = screen.getByRole("status", {
+        name: outcome === "updated" ? "Updated" : "Added to Buzz",
+      });
+      expect(status.textContent).toContain(text);
+      expect(status.textContent).not.toContain("installed and turned on");
+      expect(status.textContent).toContain(
+        active ? "Open the Counter page" : "Once it is turned on in Settings",
+      );
+    }
   });
 
   it("shows each step of the install, then the listing's setup", async () => {
@@ -1082,17 +1122,141 @@ describe("Add to Buzz", () => {
     ).toBeNull();
   });
 
-  it("doesn't navigate when Enter is pressed on a card's button", async () => {
-    const { registered, open } = fakeContext();
+  it("gives a card separate details and add controls, with nothing nested in a button", async () => {
+    const requestInstall = vi.fn(async () => "installed");
+    const { registered, open } = fakeContext(installer(requestInstall));
     const Page = registered[0]!.component;
     await act(async () => render(<Page />));
-    const add = (
-      await screen.findAllByRole("button", { name: "Add to Buzz" })
-    )[0]!;
-    fireEvent.keyDown(add, { key: "Enter" });
-    expect(open).not.toHaveBeenCalled();
-    fireEvent.keyDown(add.closest(".bm-card")!, { key: "Enter" });
+    const card = (
+      await screen.findByText("Counter", { selector: ".bm-card-name" })
+    ).closest(".bm-card") as HTMLElement;
+    expect(card.querySelector('[role="button"]')).toBeNull();
+    expect(card.querySelector("button button, [role] button")).toBeNull();
+    const add = within(card).getByRole("button", { name: "Add to Buzz" });
+    fireEvent.click(add);
     expect(open).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Details for Counter" }),
+    );
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        route: { version: 1, params: { slug: counter.slug } },
+      }),
+    );
+  });
+});
+
+describe("on the web host", () => {
+  const webPage = async (slug?: string) => {
+    desktop.tauri = false;
+    const net = hostWith();
+    const requestInstall = vi.fn(async () => "installed");
+    const { registered } = fakeContext({
+      request: net.request,
+      ...installer(requestInstall),
+    });
+    const Page = registered[0]!.component;
+    await act(async () =>
+      render(
+        <Page {...(slug ? { navigation: { target: targetFor(slug) } } : {})} />,
+      ),
+    );
+    return { net, requestInstall };
+  };
+
+  it("keeps browsing and hands off to the desktop app instead of offering dead ends", async () => {
+    const { net, requestInstall } = await webPage(counter.slug);
+    await screen.findByRole("heading", { name: "Counter", level: 1 });
+    expect(
+      screen.queryByRole("button", { name: /Add to Buzz|Reinstall/ }),
+    ).toBeNull();
+    const handoff = screen.getByRole("link", {
+      name: "Open in the Buzz desktop app",
+    });
+    expect(handoff.getAttribute("href")).toBe(listingLink(counter.slug));
+    expect(screen.getByText(/needs the Buzz desktop app/)).toBeTruthy();
+    expect(requestInstall).not.toHaveBeenCalled();
+    expect(net.calls.every((call) => call.url === INDEX_URL)).toBe(true);
+  });
+
+  it("shows cards without install buttons", async () => {
+    await webPage();
+    await screen.findByRole("heading", {
+      name: "Community Marketplace",
+      level: 1,
+    });
+    expect(
+      screen.queryByRole("button", { name: /Add to Buzz|Reinstall/ }),
+    ).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: /^Details for / }).length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("explains that checking a repository needs the desktop app", async () => {
+    const { net } = await webPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add your plugin" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Add your plugin" });
+    expect(within(dialog).queryByRole("button", { name: "Check" })).toBeNull();
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(
+      within(dialog).getByRole("link", {
+        name: "Open in the Buzz desktop app",
+      }),
+    ).toBeTruthy();
+    expect(net.calls.every((call) => call.url === INDEX_URL)).toBe(true);
+  });
+});
+
+describe("listing images", () => {
+  const listed = (poster: string, shot: string) =>
+    rawListing({
+      demo: {
+        poster: { url: poster },
+        screenshots: [{ url: shot, caption: "Elsewhere" }],
+      },
+    });
+  const view = async (listing: unknown, slug?: string) => {
+    const { registered } = fakeContext({
+      request: hostWith({ index: rawIndex([listing]) }).request,
+    });
+    const Page = registered[0]!.component;
+    await act(async () =>
+      render(
+        <Page {...(slug ? { navigation: { target: targetFor(slug) } } : {})} />,
+      ),
+    );
+  };
+
+  it("loads art only from the origins the plugin states, and shows a placeholder otherwise", async () => {
+    const offSite = "https://tracker.example/pixel.png";
+    const listing = listed(offSite, offSite);
+    await view(listing);
+    await screen.findByRole("heading", {
+      name: "Community Marketplace",
+      level: 1,
+    });
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".bm-card .bm-art")).toBeTruthy();
+    cleanup();
+    await view(listing, (listing as { slug: string }).slug);
+    await screen.findByRole("heading", { level: 1 });
+    expect(document.querySelector("img")).toBeNull();
+    const link = screen.getByRole("link", { name: "Elsewhere" });
+    expect(link.getAttribute("href")).toBe(offSite);
+    expect(screen.getByText("hosted on tracker.example")).toBeTruthy();
+    cleanup();
+    const onSite = "https://raw.githubusercontent.com/o/r/c/demo/poster.png";
+    await view(listed(onSite, onSite));
+    await screen.findByRole("heading", {
+      name: "Community Marketplace",
+      level: 1,
+    });
+    expect(document.querySelector(".bm-card img")?.getAttribute("src")).toBe(
+      onSite,
+    );
   });
 });
 

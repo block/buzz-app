@@ -36,6 +36,8 @@ export type Listing = Readonly<{
     files?: boolean;
     mcp?: boolean;
     agentHooks?: boolean;
+    /** Other grants, already worded for people, that a shared plugin's manifest asks for. */
+    other?: readonly string[];
   }>;
   audit: Readonly<{
     tier: AuditTier;
@@ -260,6 +262,7 @@ export function accessSummary(host: Listing["host"] | undefined): string[] {
     ...(host.files ? ["Read files on this Mac"] : []),
     ...(host.mcp ? ["Serve tools to your agents (MCP)"] : []),
     ...(host.agentHooks ? ["Observe and steer agent turns"] : []),
+    ...(host.other ?? []),
   ];
 }
 

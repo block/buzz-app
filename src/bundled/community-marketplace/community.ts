@@ -12,11 +12,21 @@ type RelayEvent = Readonly<{
 }>;
 type GitSnapshot = Readonly<{
   head: string | null;
+  branch?: string | null;
   files: readonly Readonly<{ path: string; size?: number }>[];
   readme: string | null;
   file: Readonly<{ content: string | null }> | null;
 }>;
 type Session = Readonly<{
+  channels?: Readonly<{
+    list(): Readonly<{
+      channels: readonly Readonly<{
+        id: string;
+        viewerMembership?: Readonly<{ joined: boolean }>;
+      }>[];
+    }>;
+    subscribeList(listener: () => void): () => void;
+  }>;
   read(filters: readonly object[]): Promise<readonly RelayEvent[]>;
   projectGit?: Readonly<{
     read(
@@ -56,11 +66,52 @@ export function connection(relay: Relay | undefined): string {
     : "";
 }
 
+const accessKeys = new WeakMap<object, string>();
+/** Names what this person can read here: the community, and the channels whose repositories follow them. Empty until repositories are readable. */
+export function accessKey(relay: Relay | undefined): string {
+  const scope = connection(relay);
+  if (!scope) return "";
+  const list = relay?.snapshot().session?.channels?.list();
+  if (!list) return scope;
+  let ids = accessKeys.get(list);
+  if (ids === undefined) {
+    ids = list.channels
+      .filter((channel) => channel.viewerMembership?.joined !== false)
+      .map((channel) => channel.id)
+      .sort()
+      .join(",");
+    accessKeys.set(list, ids);
+  }
+  return `${scope}\n${ids}`;
+}
+
+/** Fires when the connection, or the channels of the session it currently holds, change. */
+export function subscribeAccess(
+  relay: Relay | undefined,
+  listener: () => void,
+): () => void {
+  let detach = () => {};
+  const attach = () => {
+    detach();
+    detach =
+      relay?.snapshot().session?.channels?.subscribeList(listener) ??
+      (() => {});
+  };
+  attach();
+  const stop = relay?.subscribe?.(() => {
+    attach();
+    listener();
+  });
+  return () => {
+    detach();
+    stop?.();
+  };
+}
+
 export const SHARE_PROMPT =
   "Share my Buzz plugin with this channel. Push the folder that holds its built manifest.json and plugin.js to this channel's git repository, creating the repository if there is none, then tell me its name.";
 
 const ANNOUNCEMENT = 30617;
-const STATE = 30618;
 const MAX_REPOSITORIES = 40;
 // So one member announcing many repositories can't crowd everyone else out.
 const MAX_REPOSITORIES_PER_OWNER = 5;
@@ -193,8 +244,33 @@ const list = (value: unknown) =>
     ? value.map(entry).filter((item): item is string => item !== null)
     : [];
 
-// The same normalization and tiers the indexer gives a public listing. An origin this can't show as
-// written, such as http:// or a wildcard, makes the whole listing unlistable instead of looking like less access.
+const KNOWN_GRANTS = new Set([
+  "networkOrigins",
+  "processes",
+  "commands",
+  "files",
+  "mcp",
+  "agentHooks",
+  "agentExecution",
+  "agentPromptSections",
+  "federatedIdentity",
+  "managedFiles",
+  "publicImages",
+  "publicPages",
+]);
+// Author-written text ends up in markdown the page renders, so only plain name characters survive.
+const plain = (value: string) =>
+  value.replace(/[^A-Za-z0-9._:/-]/g, "?").slice(0, 80);
+const names = (value: unknown) =>
+  Array.isArray(value)
+    ? value.map((item) => (typeof item === "string" ? plain(item) : "?"))
+    : declared(value)
+      ? ["?"]
+      : [];
+
+// The same normalization and tiers the indexer gives a public listing, plus every other grant the
+// install review shows, so a listing never reads as less access than it asks for. An origin this can't
+// show as written, such as http:// or a wildcard, makes the whole listing unlistable.
 function hostOf(raw: unknown): Listing["host"] | null {
   const host = record(raw) ? raw : {};
   const origins = host.networkOrigins === undefined ? [] : host.networkOrigins;
@@ -205,6 +281,28 @@ function hostOf(raw: unknown): Listing["host"] | null {
     )
   )
     return null;
+  const federated = record(host.federatedIdentity)
+    ? host.federatedIdentity
+    : undefined;
+  const other = [
+    ...names(host.agentExecution).map(
+      (harness) => `Run ${harness} agents on another host`,
+    ),
+    ...names(host.agentPromptSections).map(
+      (section) => `Replace agent instructions: ${section}`,
+    ),
+    ...(declared(host.federatedIdentity)
+      ? [
+          `Call ${plain(typeof federated?.authority === "string" ? federated.authority : "?")} with your community session`,
+        ]
+      : []),
+    ...(host.managedFiles ? ["Save temporary files"] : []),
+    ...(host.publicImages ? ["Load images from any public website"] : []),
+    ...(host.publicPages ? ["Read link previews from any public website"] : []),
+    ...Object.keys(host)
+      .filter((key) => !KNOWN_GRANTS.has(key) && declared(host[key]))
+      .map((key) => `Unrecognized access: ${plain(key)}`),
+  ];
   return {
     networkOrigins: origins as string[],
     processes: list(host.processes),
@@ -212,6 +310,7 @@ function hostOf(raw: unknown): Listing["host"] | null {
     files: declared(host.files),
     mcp: declared(host.mcp),
     agentHooks: declared(host.agentHooks),
+    ...(other.length ? { other } : {}),
   };
 }
 const tierOf = (host: Listing["host"]): AuditTier =>
@@ -219,7 +318,8 @@ const tierOf = (host: Listing["host"]): AuditTier =>
   host.commands?.length ||
   host.files ||
   host.mcp ||
-  host.agentHooks
+  host.agentHooks ||
+  host.other?.length
     ? "high"
     : host.networkOrigins?.length
       ? "medium"
@@ -350,17 +450,12 @@ export async function loadCommunity(
   const git = session?.projectGit;
   const origin = community ? gitOrigin(community) : null;
   if (status !== "ready" || !origin || !session || !git) return [];
-  // Read apart, so a flood of one kind can't push the other out of the page.
-  const [announced = [], states = []] = await Promise.all(
-    [ANNOUNCEMENT, STATE].map((kind) =>
-      session.read([{ kinds: [kind], limit: 200 }]),
-    ),
-  );
+  const announced = await session.read([{ kinds: [ANNOUNCEMENT], limit: 200 }]);
   const newest = new Map<string, RelayEvent>();
-  for (const event of [...announced, ...states]) {
+  for (const event of announced) {
     const dtag = tag(event, "d");
     if (
-      (event.kind !== ANNOUNCEMENT && event.kind !== STATE) ||
+      event.kind !== ANNOUNCEMENT ||
       !OWNER.test(event.pubkey) ||
       !dtag ||
       !DTAG.test(dtag)
@@ -372,7 +467,6 @@ export async function loadCommunity(
   }
   const perOwner = new Map<string, number>();
   const repositories = [...newest.values()]
-    .filter((event) => event.kind === ANNOUNCEMENT)
     // Your own first, then the newest.
     .sort(
       (a, b) =>
@@ -393,21 +487,19 @@ export async function loadCommunity(
       const owner = event.pubkey;
       const dtag = tag(event, "d");
       if (!dtag) return [];
-      const state = newest.get(`${STATE}:${owner}:${dtag}`);
-      const branch =
-        (state && tag(state, "HEAD")?.match(/^ref: refs\/heads\/(.+)$/)?.[1]) ||
-        "main";
       const listings: (Listing | null)[] = [];
       try {
         const tree = await git.read({ owner, dtag }, signal);
         const commit = tree.head;
-        if (!commit) return [];
+        const branch = tree.branch;
+        if (!commit || !branch) return [];
         // One at a time: the pool, not the repository, sets how many reads run at once.
         for (const folder of pluginFolders(tree.files)) {
           const path = folder ? `${folder}/manifest.json` : "manifest.json";
-          const manifest = (
-            await git.read({ owner, dtag, commit, path }, signal)
-          ).file?.content;
+          // A read at a commit also builds that commit's full diff, which can exceed the
+          // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
+          const read = await git.read({ owner, dtag, path }, signal);
+          const manifest = read.head === commit ? read.file?.content : null;
           if (!manifest) continue;
           listings.push(
             communityListing({
@@ -424,7 +516,7 @@ export async function loadCommunity(
                 owner === viewer
                   ? "you"
                   : profiles?.get(owner)?.name || "Unnamed member",
-              updatedAt: (state ?? event).created_at,
+              updatedAt: event.created_at,
             }),
           );
         }

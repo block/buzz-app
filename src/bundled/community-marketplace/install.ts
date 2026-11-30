@@ -41,7 +41,7 @@ export function sourceOf(listing: Listing): PluginSource {
     repository: listing.source.repository,
     reference: listing.source.ref,
     commit: listing.source.commit,
-    ...(listing.source.path ? { path: listing.source.path } : {}),
+    path: listing.source.path || ".",
   };
 }
 

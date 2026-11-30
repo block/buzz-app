@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import type { Context } from "@deepseek-ai/cordis";
 import {
   accessSummary,
@@ -22,12 +23,14 @@ import {
   sourceOf,
 } from "./install";
 import {
-  connection,
+  accessKey,
   loadCommunity,
   relayOf,
   SHARE_PROMPT,
   shortKey,
+  subscribeAccess,
 } from "./community";
+import pluginManifest from "./manifest.json";
 import { createMarkdown } from "./markdown";
 import {
   type CheckedSource,
@@ -91,8 +94,27 @@ const Search = () => (
 const https = (url: string | undefined) =>
   url?.startsWith("https://") ? url : undefined;
 
+const IMAGE_ORIGINS: readonly string[] = pluginManifest.host.networkOrigins;
+const originOf = (url: string | undefined) => {
+  try {
+    return url ? new URL(url).origin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+// Only the origins this plugin states it contacts load on their own; any other
+// address would tell its author who is browsing before anyone clicked through.
+const stated = (url: string | undefined) => {
+  const origin = originOf(https(url));
+  return origin !== undefined && IMAGE_ORIGINS.includes(origin)
+    ? url
+    : undefined;
+};
+
 export const listingLink = (slug: string) =>
   `buzz://plugin?id=${PLUGIN_ID}&page=${PAGE_ID}&route.slug=${encodeURIComponent(slug)}`;
+const pageLink = `buzz://plugin?id=${PLUGIN_ID}&page=${PAGE_ID}`;
+export const DESKTOP_LABEL = "Open in the Buzz desktop app";
 
 export const day = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", {
@@ -173,8 +195,10 @@ export function createViews(
   };
   const usePhase = (slug: string) =>
     useSyncExternalStore(subscribePhase, () => phases.get(slug));
+  const desktop = () => isTauri();
   const startInstall = async (listing: Listing) => {
-    if (!capability || phases.get(listing.slug) === "review") return;
+    if (!capability || !desktop() || phases.get(listing.slug) === "review")
+      return;
     setPhase(listing.slug, "review");
     try {
       const result = await capability.requestInstall(sourceOf(listing));
@@ -232,7 +256,7 @@ export function createViews(
 
   function Art({ listing }: { listing: Listing }) {
     const image = listing.demo?.poster ?? listing.demo?.screenshots?.[0];
-    const src = https(image?.url);
+    const src = stated(image?.url);
     const [failed, setFailed] = useState(false);
     if (src && !failed)
       return (
@@ -263,6 +287,20 @@ export function createViews(
     ) : null;
   }
 
+  function DesktopHandoff({
+    href,
+    variant,
+  }: {
+    href: string;
+    variant?: "quiet";
+  }) {
+    return (
+      <a className="bm-button" data-variant={variant} href={href}>
+        {DESKTOP_LABEL}
+      </a>
+    );
+  }
+
   function TrustBadge({
     listing,
     compact,
@@ -282,25 +320,6 @@ export function createViews(
     );
   }
 
-  // Only the card itself; Enter on a nested button must not also navigate.
-  const openOnKey = (
-    event: {
-      key: string;
-      target: unknown;
-      currentTarget: unknown;
-      preventDefault(): void;
-    },
-    slug: string,
-  ) => {
-    if (
-      event.target !== event.currentTarget ||
-      (event.key !== "Enter" && event.key !== " ")
-    )
-      return;
-    event.preventDefault();
-    open(slug);
-  };
-
   function AddButton({
     listing,
     onManual,
@@ -314,12 +333,13 @@ export function createViews(
   }) {
     const installed = useInstallationStatus(listing) === "installed";
     const reviewing = usePhase(listing.slug) === "review";
-    const add = (event: { stopPropagation(): void }) => {
-      event.stopPropagation();
+    const add = () => {
       if (!capability) return onManual();
       if (!here) open(listing.slug);
       void startInstall(listing);
     };
+    if (capability && !desktop())
+      return size ? null : <DesktopHandoff href={listingLink(listing.slug)} />;
     if (installed && !capability)
       return size ? null : (
         <button
@@ -400,6 +420,7 @@ export function createViews(
 
   function Progress({ listing }: { listing: Listing }) {
     const phase = usePhase(listing.slug);
+    const on = useInstalled(listing);
     if (!phase) return null;
     const done = phase === "installed" || phase === "updated";
     const failure = failures[phase];
@@ -432,18 +453,24 @@ export function createViews(
             title={phase === "updated" ? "Update" : "Install"}
           >
             {done
-              ? `${listing.name} is ${phase === "updated" ? "updated" : "installed"} and turned on.`
+              ? `${listing.name} was ${phase === "updated" ? "updated" : "added"}. ${
+                  on
+                    ? "It is turned on."
+                    : "Check Settings → Plugins to see whether it is turned on."
+                }`
               : null}
           </Step>
           <SetupSteps listing={listing} state={done ? "next" : "todo"} />
           <Step
-            state={done && !listing.setup?.length ? "done" : "todo"}
+            state={done && on && !listing.setup?.length ? "done" : "todo"}
             title="Ready to use"
           >
             {done
-              ? listing.setup?.length
-                ? "Once the steps above are done."
-                : "Nothing else to set up."
+              ? !on
+                ? "Once it is turned on in Settings → Plugins."
+                : listing.setup?.length
+                  ? "Once the steps above are done."
+                  : "Nothing else to set up."
               : null}
           </Step>
         </ol>
@@ -749,6 +776,26 @@ export function createViews(
     }
 
     function publicListing() {
+      if (!desktop())
+        return (
+          <>
+            <p className="bm-dialog-lede">
+              Checking a repository before it is listed needs the Buzz desktop
+              app, because this browser can't make the requests it takes.
+            </p>
+            <div className="bm-actions">
+              <button
+                type="button"
+                className="bm-button"
+                data-variant="quiet"
+                onClick={onClose}
+              >
+                Close
+              </button>
+              <DesktopHandoff href={pageLink} />
+            </div>
+          </>
+        );
       return (
         <>
           <p className="bm-dialog-lede">
@@ -906,21 +953,21 @@ export function createViews(
   }) {
     const key = authorKey(listing);
     return (
-      // biome-ignore lint/a11y/useSemanticElements: The card holds its own Add button, and buttons can't nest.
-      <div
-        className="bm-card"
-        role="button"
-        tabIndex={0}
-        onClick={() => open(listing.slug)}
-        onKeyDown={(e) => openOnKey(e, listing.slug)}
-      >
+      <div className="bm-card">
         <div className="bm-media">
           <Art listing={listing} />
         </div>
         <div className="bm-card-body">
           <div className="bm-card-row">
             <span className="bm-card-title">
-              <span className="bm-card-name">{listing.name}</span>
+              <button
+                type="button"
+                className="bm-card-open"
+                aria-label={`Details for ${listing.name}`}
+                onClick={() => open(listing.slug)}
+              >
+                <span className="bm-card-name">{listing.name}</span>
+              </button>
               {listing.verified ? <Verified /> : null}
             </span>
             <AddedBadge listing={listing} />
@@ -1159,6 +1206,11 @@ export function createViews(
     const demo = listing.demo;
     const video = https(demo?.video?.url);
     const phase = usePhase(listing.slug);
+    const screenshots = (demo?.screenshots ?? []).filter((shot) =>
+      https(shot.url),
+    );
+    const shots = screenshots.filter((shot) => stated(shot.url));
+    const elsewhere = screenshots.filter((shot) => !stated(shot.url));
     const links = Object.entries(listing.links ?? {}).filter(([, url]) =>
       https(url),
     );
@@ -1184,23 +1236,35 @@ export function createViews(
                 <Markdown text={listing.description} />
               </div>
             ) : null}
-            {demo?.screenshots?.length ? (
+            {shots.length ? (
               <div className="bm-shots">
-                {demo.screenshots
-                  .filter((shot) => https(shot.url))
-                  .map((shot) => (
-                    <figure key={shot.url}>
-                      <img
-                        src={shot.url}
-                        alt={shot.caption ?? ""}
-                        loading="lazy"
-                      />
-                      {shot.caption ? (
-                        <figcaption>{shot.caption}</figcaption>
-                      ) : null}
-                    </figure>
-                  ))}
+                {shots.map((shot) => (
+                  <figure key={shot.url}>
+                    <img
+                      src={shot.url}
+                      alt={shot.caption ?? ""}
+                      loading="lazy"
+                    />
+                    {shot.caption ? (
+                      <figcaption>{shot.caption}</figcaption>
+                    ) : null}
+                  </figure>
+                ))}
               </div>
+            ) : null}
+            {elsewhere.length ? (
+              <ul className="bm-elsewhere">
+                {elsewhere.map((shot) => (
+                  <li key={shot.url}>
+                    <a href={shot.url} target="_blank" rel="noreferrer">
+                      {shot.caption || "Screenshot"}
+                    </a>{" "}
+                    <span className="bm-note">
+                      hosted on {originOf(shot.url)?.replace(/^https:\/\//, "")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             ) : null}
           </div>
           <aside className="bm-aside">
@@ -1214,6 +1278,12 @@ export function createViews(
                 />
                 <AddedBadge listing={listing} />
               </div>
+              {capability && !desktop() ? (
+                <span className="bm-note">
+                  Adding a plugin needs the Buzz desktop app. You can keep
+                  browsing here.
+                </span>
+              ) : null}
               {video ? (
                 <a href={video} target="_blank" rel="noreferrer">
                   Watch the demo video
@@ -1322,13 +1392,15 @@ export function createViews(
       };
     }, []);
     // Apart from the public index, which never waits on the community's repositories.
-    const connected = useSyncExternalStore(
-      relay?.subscribe ?? noSubscription,
-      () => connection(relay),
+    // Read access to a repository follows channel membership, so the shelf is
+    // keyed to the channels this person can read now, not just the connection.
+    const access = useSyncExternalStore(
+      (listener) => subscribeAccess(relay, listener),
+      () => accessKey(relay),
     );
     useEffect(() => {
       setCommunity([]);
-      if (!connected) return;
+      if (!access) return;
       const controller = new AbortController();
       loadCommunity(ctx, controller.signal).then(
         (listings) => {
@@ -1337,7 +1409,7 @@ export function createViews(
         () => {},
       );
       return () => controller.abort();
-    }, [connected]);
+    }, [access]);
     const slug = slugFromTarget(navigation?.target);
     const listing = slug
       ? [...(state?.index.plugins ?? []), ...community].find(
@@ -1380,7 +1452,7 @@ export function createViews(
         {adding && state ? (
           <AddPlugin
             index={state.index}
-            canShare={!!connected}
+            canShare={!!access}
             onClose={() => setAdding(false)}
           />
         ) : null}

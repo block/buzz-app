@@ -441,6 +441,7 @@ describe("GooseProcess", () => {
     expect(process.options.cwd).toBe("/work");
     expect(process.options.env).toMatchObject({
       GOOSE_MODE: "auto",
+      GOOSE_MAX_TURNS: "200",
       GOOSE_TOOL_DEFERRAL: "lookup",
       GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
         .filter((tool) => tool.load === "always")
@@ -452,11 +453,6 @@ describe("GooseProcess", () => {
       GOOSE_PROVIDER: null,
       GOOSE_MODEL: null,
     });
-  });
-
-  it("caps each goose turn at 200 tool-call rounds, over a higher configured cap", async () => {
-    const { process } = await start();
-    expect(process.options.env).toMatchObject({ GOOSE_MAX_TURNS: "200" });
   });
 
   it("asks for no secrets unless its caller does, as Mesh Agent mode's goose", async () => {

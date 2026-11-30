@@ -265,6 +265,12 @@ them. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
 
+The Community Marketplace is a bundled plugin, off by default. Turn it on in
+**Manage plugins**, then open it from the top bar to browse open plugins from
+public Git repositories and add one with **Add to Buzz**. It also lists plugins
+members keep in the community's git repositories. It connects only to
+`api.github.com` and `raw.githubusercontent.com`.
+
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.
 The old enabled setting does not carry over, and browsers cannot load external

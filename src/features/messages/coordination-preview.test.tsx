@@ -9,6 +9,7 @@ import type { ChannelMessage, Profile } from "../relay/contracts";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { MessageRow } from "./MessageRow";
 import { activityPresentation } from "./activity-presentation";
+import { formatItemTimestamp } from "../../shared/datetime";
 
 stubAvatarBrowserApis();
 afterEach(cleanup);
@@ -120,7 +121,7 @@ it.each(["timeline", "thread"] as const)(
   "discloses a standalone %s row without losing its source or keyboard focus",
   async (layout) => {
     const user = userEvent.setup();
-    render(
+    const view = render(
       <StrictMode>
         <MessageRow
           {...props}
@@ -139,6 +140,7 @@ it.each(["timeline", "thread"] as const)(
       name: "Show activity history: Agent coordination · 1 message",
     });
     expect(toggle).toHaveTextContent("Agent coordination · 1 message");
+    expect(view.container.querySelector("time")).toBeNull();
     toggle.focus();
     await user.keyboard("{Enter}");
     toggle = screen.getByRole("button", {
@@ -146,6 +148,9 @@ it.each(["timeline", "thread"] as const)(
     });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(toggle).toHaveFocus();
+    expect(view.container.querySelector("time")).toHaveTextContent(
+      formatItemTimestamp(row.createdAt, { withTime: true }),
+    );
     expect(screen.getByRole("link", { name: "the source" })).toHaveAttribute(
       "href",
       "https://example.org/source",

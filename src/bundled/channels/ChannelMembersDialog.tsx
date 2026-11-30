@@ -2938,7 +2938,7 @@ export function ChannelMembersDialog({
       {dmChoice && (
         <AlertDialog
           title={`Add ${label(dmChoice)}?`}
-          description="Include history to add them to this DM with its earlier messages."
+          description="Add them here and they’ll see every earlier message in this DM, or start a separate DM with no earlier messages. This DM stays as it is."
           onClose={() => setDmChoice(undefined)}
           finalFocus={input}
           actions={
@@ -2950,7 +2950,7 @@ export function ChannelMembersDialog({
                   void add(dmChoice, label(dmChoice), false);
                 }}
               >
-                Start a new DM
+                Start a separate DM
               </Button>
               <Button
                 variant="prominent"
@@ -2959,7 +2959,7 @@ export function ChannelMembersDialog({
                   void add(dmChoice, label(dmChoice), true);
                 }}
               >
-                Include history
+                Add with all history
               </Button>
             </>
           }

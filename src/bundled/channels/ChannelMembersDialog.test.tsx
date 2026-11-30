@@ -1684,7 +1684,7 @@ it("a person joins a DM with its history when the adder includes it", async () =
     { channelId: dmId, includeHistory: "ask" },
   );
   await t.user.click(
-    within(choice).getByRole("button", { name: "Include history" }),
+    within(choice).getByRole("button", { name: "Add with all history" }),
   );
   await screen.findByText("Morgan added.");
   expect(t.openDirectMessage).toHaveBeenLastCalledWith(
@@ -1704,7 +1704,7 @@ it("a person added without history opens a new DM of its people and them", async
   await t.user.click(
     within(
       await screen.findByRole("alertdialog", { name: "Add Morgan?" }),
-    ).getByRole("button", { name: "Start a new DM" }),
+    ).getByRole("button", { name: "Start a separate DM" }),
   );
   await vi.waitFor(() =>
     expect(onOpenMessage).toHaveBeenCalledWith(

@@ -211,6 +211,14 @@ function latestScrollTop(
   );
 }
 
+/** How far past the latest message's usual end a reader who scrolled into the
+ * sheet's extra room follows it: `gap` is their distance from the room's end. */
+function roomFollowOffset(element: HTMLElement, gap: number | undefined) {
+  return gap === undefined
+    ? 0
+    : Math.max(0, sheetScrollRoom(element) - Math.max(0, gap));
+}
+
 function positionAt(
   element: HTMLElement,
   restoredAnchor?: string,
@@ -1000,14 +1008,35 @@ function Timeline({
     const observer = new ResizeObserver(() => {
       if (settled.current && follow.current) {
         layoutCorrection.current = true;
-        element.scrollTop = latestScrollTop(element);
+        element.scrollTop =
+          latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
       }
     });
     observer.observe(tail);
     // A new rest height moves the latest message's place.
     if (hasTrailing && trailingBox.current)
       observer.observe(trailingBox.current);
-    return () => observer.disconnect();
+    // A Show more sheet that grows or shrinks resizes its extra room. A reader
+    // following the latest messages above it keeps their distance from its end.
+    let room = sheetScrollRoom(element);
+    const roomChange = new MutationObserver(() => {
+      const next = sheetScrollRoom(element);
+      if (room === next) return;
+      room = next;
+      if (settled.current && follow.current && roomGap.current !== undefined) {
+        layoutCorrection.current = true;
+        element.scrollTop =
+          latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
+      }
+    });
+    roomChange.observe(element, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+    return () => {
+      observer.disconnect();
+      roomChange.disconnect();
+    };
   }, [hasTrailing, trailingBox]);
   useMessageSelection(scroller, rows, queries, channelId);
   // While the connection recovers, its notice is the one report, so the
@@ -1087,6 +1116,9 @@ function Timeline({
   // reader input. Its own end alignment and Virtua's offset corrections can
   // scroll upward before rows re-measure; only reader input may cancel follow.
   const layoutCorrection = useRef(false);
+  // A following reader's distance from the end of a Show more sheet's extra
+  // room, while they keep the latest messages above the sheet.
+  const roomGap = useRef<number | undefined>(undefined);
   // A held pointer can drag the scrollbar without directional input events.
   const pointerHeld = useRef(false);
   // The intent under which reader input last ended: a press in history was
@@ -1167,15 +1199,25 @@ function Timeline({
         position.bottom = true;
       // Restoration can scroll before Virtua measures rows beneath the anchor,
       // briefly reaching the estimated bottom. Only reader input may follow.
-      // Scrolling into the sheet's extra room is a reading position. Keep it
-      // through row updates instead of snapping back behind the sheet.
-      if (
-        restoredAnchor.current ||
-        detached.current ||
-        (sheetScrollRoom(element) &&
-          element.scrollTop > latestScrollTop(element) + 1)
-      )
-        position.bottom = false;
+      // A reader who scrolls into the sheet's extra room brings the latest
+      // messages above the sheet. Follow them there, at the reader's distance
+      // from the room's end, so new messages don't land behind the sheet.
+      const room = sheetScrollRoom(element);
+      const inRoom = !!room && element.scrollTop > latestScrollTop(element) + 1;
+      if (restoredAnchor.current || detached.current) position.bottom = false;
+      else if (inRoom) {
+        position.bottom = true;
+        // Only the reader's own scrolling moves their distance from the end:
+        // neither the timeline's end alignment nor rows that grow under it.
+        if (
+          roomGap.current === undefined ||
+          (!layoutOwned && previous?.offset !== element.scrollTop)
+        )
+          roomGap.current =
+            element.scrollHeight - element.clientHeight - element.scrollTop;
+      }
+      if (!room || !position.bottom || (!inRoom && !layoutOwned))
+        roomGap.current = undefined;
       if (pendingRestore.current !== intent.current)
         savedPosition.current = position;
       follow.current = position.bottom;
@@ -1202,6 +1244,7 @@ function Timeline({
     }
     intent.current++;
     follow.current = true;
+    roomGap.current = undefined;
     restoredAnchor.current = undefined;
     userScrolled.current = false;
     upwardGesture.current = false;
@@ -1522,7 +1565,10 @@ function Timeline({
       layoutCorrection.current = true;
       const tailHeight =
         (activityTail.current?.getBoundingClientRect().height ?? 0) +
-        restSpaceHeight();
+        restSpaceHeight() +
+        (scroller.current
+          ? roomFollowOffset(scroller.current, roomGap.current)
+          : 0);
       handle.current.scrollToIndex(lastRow.current, {
         align: "end",
         ...(tailHeight ? { offset: tailHeight } : {}),
@@ -1828,9 +1874,13 @@ function Timeline({
         follow.current &&
         settled.current &&
         next.height < measuredSize.height &&
-        latestScrollTop(element, measuredSize.height) - element.scrollTop < 2
+        latestScrollTop(element, measuredSize.height) +
+          roomFollowOffset(element, roomGap.current) -
+          element.scrollTop <
+          2
       )
-        element.scrollTop = latestScrollTop(element);
+        element.scrollTop =
+          latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
       measuredSize = next;
       settled.current = false;
       setSize(next);
@@ -2047,7 +2097,10 @@ function Timeline({
         const tailHeight =
           endIndex === rows.length - 1
             ? (activityTail.current?.getBoundingClientRect().height ?? 0) +
-              restSpaceHeight()
+              restSpaceHeight() +
+              (scroller.current
+                ? roomFollowOffset(scroller.current, roomGap.current)
+                : 0)
             : 0;
         handle.current.scrollToIndex(endIndex, {
           align: "end",

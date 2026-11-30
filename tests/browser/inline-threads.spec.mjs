@@ -442,6 +442,51 @@ test.describe("Inline", () => {
     await expect(reader).toHaveCount(0);
     await page.goForward();
     await expect(detailsSheet(page)).toHaveCount(0);
+    // With the latest message above the sheet, a new one lands there too.
+    await clickRow(page, showMore(timeline, "Channel findings"));
+    await expect(reader).toBeVisible();
+    await settle(page);
+    const openReader = await reader.boundingBox();
+    await page.mouse.move(
+      historyBox.x + historyBox.width / 2,
+      (historyBox.y + openReader.y) / 2,
+    );
+    await page.mouse.wheel(0, historyBox.height);
+    await expect.poll(latestBottom).toBeLessThanOrEqual(openReader.y);
+    await settle(page);
+    app.append("primary", "alpha", "Arrives above the sheet", true, false);
+    const arrived = timeline
+      .locator("[data-message-id]")
+      .filter({ hasText: "Arrives above the sheet" });
+    await expect(arrived).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = await arrived.boundingBox();
+        return box.y + box.height;
+      })
+      .toBeLessThanOrEqual(openReader.y);
+    await settle(page);
+    await expect(reader).toBeVisible();
+    // Selecting text from one message into the one above keeps it open.
+    const text = await arrived
+      .getByText("Arrives above the sheet", { exact: true })
+      .boundingBox();
+    await page.mouse.move(text.x + text.width - 2, text.y + text.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(text.x + 4, text.y - 24, { steps: 8 });
+    await page.mouse.up();
+    await expect(reader).toBeVisible();
+    expect(
+      await page.evaluate(() => !document.getSelection()?.isCollapsed),
+    ).toBe(true);
+    // A press beside a short message, in the history the sheet dims,
+    // dismisses it as the scrim did.
+    const row = await arrived.boundingBox();
+    await page.mouse.click(
+      Math.min(row.x + row.width - 24, text.x + text.width + 160),
+      text.y + text.height / 2,
+    );
+    await expect(reader).toHaveCount(0);
   });
 
   test("Move to side panel hands the thread, its draft and the reply it answers to a tab", async ({

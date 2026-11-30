@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   type ReactNode,
   type RefObject,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -590,25 +591,53 @@ const behindModal = (sheet: HTMLElement | null) => {
   return !!modal && !modal.contains(sheet);
 };
 
+/** What a press in the history uses, which keeps the sheet open. */
+const pressControl =
+  "[data-details-sheet-surface], a[href], button, input, select, textarea, label, summary, [contenteditable]:not([contenteditable=false]), [role=button], [role=link], [role=menuitem], [role=checkbox], [role=switch], [role=tab], [role=option], [role=slider]";
+
+/** A press on a scroller's own scrollbar, as a drag that scrolls it starts. */
+function onScrollbar(event: Event | undefined, target: Element) {
+  if (
+    !(event instanceof MouseEvent) ||
+    !(target instanceof HTMLElement) ||
+    !target.clientWidth ||
+    !target.clientHeight
+  )
+    return false;
+  const box = target.getBoundingClientRect();
+  return (
+    event.clientX >= box.left + target.clientLeft + target.clientWidth ||
+    event.clientY >= box.top + target.clientTop + target.clientHeight
+  );
+}
+
 /** A scrim can dismiss the sheet or a sheet stacked above it. When the scrim
- * lets input reach the history, a press in its blank space also dismisses. */
+ * lets input reach the history, a press anywhere it dims dismisses too, as the
+ * scrim did: anywhere in the pane outside the composer's dock, except on a
+ * control, or at the end of a drag, which selects text or scrolls. */
 function pressedAroundSheet(
-  target: EventTarget | null | undefined,
+  event: Event | undefined,
   popup: HTMLElement | null,
-  scrollBehind: boolean,
+  scrollBehind: HTMLElement | undefined,
+  pressStart: { x: number; y: number } | undefined,
 ) {
+  const target = event?.target;
   if (!(target instanceof Element) || !popup) return false;
   if (target.hasAttribute("data-sheet-scrim"))
     return !!target.parentElement?.contains(popup);
-  if (!scrollBehind) return false;
+  if (!scrollBehind || event?.type === "touchmove") return false;
   const pane = popup.closest("[data-overlay-boundary]");
-  const row = target.closest("[data-message-id]");
+  const dragged =
+    event instanceof MouseEvent &&
+    !!pressStart &&
+    Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > 4;
   return (
+    !dragged &&
     !!pane &&
+    !onScrollbar(event, target) &&
     target.closest("[data-overlay-boundary]") === pane &&
-    !!target.closest("[data-message-scroller]") &&
-    (!row || row === target) &&
-    !target.closest("[data-details-sheet-surface], button, a, [role=button]")
+    !scrollBehind.contains(target) &&
+    !target.closest(pressControl)
   );
 }
 
@@ -626,9 +655,24 @@ function SheetRoot({
   onClosed(): void;
   finalFocus?: RefObject<HTMLElement | null> | undefined;
   popup: RefObject<HTMLElement | null>;
-  scrollBehind: boolean;
+  /** The dock of a sheet whose history scrolls behind it. */
+  scrollBehind: HTMLElement | undefined;
   children: ReactNode;
 }) {
+  // Where the latest press went down, to tell a click from a drag.
+  const pressStart = useRef<{ x: number; y: number }>(undefined);
+  useEffect(() => {
+    if (!open || !scrollBehind) return;
+    const doc = scrollBehind.ownerDocument;
+    const press = (event: PointerEvent) => {
+      pressStart.current = { x: event.clientX, y: event.clientY };
+    };
+    doc.addEventListener("pointerdown", press, true);
+    return () => {
+      doc.removeEventListener("pointerdown", press, true);
+      pressStart.current = undefined;
+    };
+  }, [open, scrollBehind]);
   return (
     <BaseDialog.Root
       open={open}
@@ -639,9 +683,10 @@ function SheetRoot({
           (details.reason === "focus-out" ||
             (details.reason === "outside-press" &&
               !pressedAroundSheet(
-                details.event?.target,
+                details.event,
                 popup.current,
                 scrollBehind,
+                pressStart.current,
               )) ||
             (details.reason === "escape-key" && behindModal(popup.current)))
         ) {
@@ -777,7 +822,7 @@ export function ComposerSheet({
       }}
       finalFocus={finalFocus}
       popup={popup}
-      scrollBehind={scrollBehind}
+      scrollBehind={scrollBehind ? dock : undefined}
     >
       <BaseDialog.Portal
         container={dock}

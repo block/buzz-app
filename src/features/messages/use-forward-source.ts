@@ -12,7 +12,10 @@ const answers = new WeakMap<RelaySession, Map<string, Answer>>();
 const rememberedAnswers = 512;
 function remember(session: RelaySession, key: string, answer: Answer) {
   let known = answers.get(session);
-  if (!known) answers.set(session, (known = new Map()));
+  if (!known) {
+    known = new Map();
+    answers.set(session, known);
+  }
   known.delete(key);
   known.set(key, answer);
   for (const oldest of known.keys()) {

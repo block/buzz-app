@@ -1,6 +1,7 @@
 import {
   type RefObject,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -13,12 +14,11 @@ export type PlaybackHandoff = Readonly<{
   reader?: boolean;
 }>;
 
-/** The one live player of a video or clip of a message: its brief's. A reader
- * of the message borrows it rather than load a second copy, so the clip plays
- * on through opening and closing with nothing to hand over: one position,
- * play state, sound and frame. */
-type Live = Readonly<{
-  /** The brief's mount that owns it. */
+/** A brief's player of a video or clip of a message. A message can show as a
+ * brief in more than one place at once, such as in the chat and as the root
+ * of its open thread. */
+type Brief = {
+  /** The brief's mount. */
   owner: object;
   media: HTMLMediaElement;
   /** A video's, which moves into a reader and back. React renders the video
@@ -29,21 +29,62 @@ type Live = Readonly<{
   home?: HTMLElement | null | undefined;
   /** Where the brief shows the frame its video left on, while it is away. */
   still?: HTMLElement | null | undefined;
+  /** Whether its conversation is on screen. */
+  active: boolean;
+  /** When it last started playing, in order of plays; 0 if it has not. */
+  played: number;
+};
+
+/** The one live player of a video or clip of a message: a brief's. A reader
+ * of the message borrows it rather than load a second copy, so the clip plays
+ * on through opening and closing with nothing to hand over: one position,
+ * play state, sound and frame. */
+type Live = Readonly<Omit<Brief, "active" | "played">> & {
   /** Whether a reader has it. */
   lent: boolean;
-}>;
+};
 
+/** Each key's briefs, oldest first. */
+const briefs = new Map<string, Brief[]>();
+/** The brief a reader has, per key. */
+const lent = new Map<string, Brief>();
 const lives = new Map<string, Live>();
+/** The brief each of `lives` shows. */
+const shown = new Map<string, Brief>();
+let plays = 0;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
-function update(key: string, live: Live | undefined) {
-  if (live) lives.set(key, live);
-  else lives.delete(key);
+
+/** The brief a reader has, else of the briefs on screen the last to play,
+ * else the newest. */
+function choose(key: string) {
+  const had = lent.get(key);
+  if (had) return had;
+  let chosen: Brief | undefined;
+  for (const brief of briefs.get(key) ?? [])
+    if (brief.active && (!chosen || brief.played >= chosen.played))
+      chosen = brief;
+  return chosen;
+}
+
+function changed(key: string) {
+  const brief = choose(key);
+  const isLent = !!brief && lent.get(key) === brief;
+  if (shown.get(key) === brief && lives.get(key)?.lent === isLent) return;
+  if (brief) {
+    const { owner, media, host, home, still } = brief;
+    lives.set(key, { owner, media, host, home, still, lent: isLent });
+    shown.set(key, brief);
+  } else {
+    lives.delete(key);
+    shown.delete(key);
+  }
   for (const listener of listeners) listener();
 }
+
 const useLive = (key: string | undefined) =>
   useSyncExternalStore(
     subscribe,
@@ -110,16 +151,20 @@ function keepStill(
   into.replaceChildren(canvas);
 }
 
-/** A brief's player: the live one for its key while it is mounted. Returns
- * the host to portal a video into, and whether a reader has borrowed it. */
+/** A brief's player: the live one for its key while it is the last on
+ * screen to play, or the newest. Returns the host to portal a video into,
+ * and whether a reader has borrowed it. */
 export function useLiveMediaOwner(
   key: string | undefined,
   media: RefObject<HTMLMediaElement | null>,
   {
+    active = true,
     home,
     still,
     onLent,
   }: {
+    /** Whether its conversation is on screen. */
+    active?: boolean;
     home?: RefObject<HTMLElement | null>;
     still?: RefObject<HTMLElement | null>;
     /** Must be stable. */
@@ -132,31 +177,58 @@ export function useLiveMediaOwner(
     element.style.display = "contents";
     return { owner: {}, host: element };
   });
+  const joined = useRef<Brief>(undefined);
   const live = useLive(key);
-  const lent = live?.owner === owner && live.lent;
+  const isLent = live?.owner === owner && live.lent;
+  const latest = useRef(active);
+  useLayoutEffect(() => {
+    latest.current = active;
+    const brief = joined.current;
+    if (!key || !brief || brief.active === active) return;
+    brief.active = active;
+    changed(key);
+  }, [key, active]);
   useLayoutEffect(() => {
     const element = media.current;
     if (!key || !element) return;
     const slot = home?.current;
     if (host && slot) slot.append(host);
-    update(key, {
+    const brief: Brief = {
       owner,
       media: element,
       host,
       home: slot,
       still: still?.current,
-      lent: false,
-    });
+      active: latest.current,
+      played: element.paused ? 0 : ++plays,
+    };
+    const group = briefs.get(key) ?? [];
+    briefs.set(key, group);
+    group.push(brief);
+    joined.current = brief;
+    const played = () => {
+      brief.played = ++plays;
+      changed(key);
+    };
+    element.addEventListener("play", played);
+    changed(key);
     return () => {
-      if (lives.get(key)?.owner === owner) update(key, undefined);
+      element.removeEventListener("play", played);
+      joined.current = undefined;
+      group.splice(group.indexOf(brief), 1);
+      if (!group.length) briefs.delete(key);
+      if (lent.get(key) === brief) lent.delete(key);
+      // Out of a reader it was lent to.
+      if (host && host.parentNode !== slot) host.remove();
+      changed(key);
     };
   }, [key, media, owner, host, home, still]);
   useLayoutEffect(() => {
-    if (!lent) return;
+    if (!isLent) return;
     onLent?.(true);
     return () => onLent?.(false);
-  }, [lent, onLent]);
-  return { host, lent };
+  }, [isLent, onLent]);
+  return { host, lent: isLent };
 }
 
 /** A reader's player: the live one of its brief, moved into `slot` while the
@@ -173,21 +245,22 @@ export function useBorrowedMedia(
   const media = borrowed?.media;
   useLayoutEffect(() => {
     if (!key || !media) return;
-    const taken = lives.get(key);
-    if (taken?.media !== media) return;
+    const brief = briefs.get(key)?.find((other) => other.media === media);
+    if (!brief) return;
     const target = slot?.current;
-    if (taken.host && target) {
-      keepStill(media, taken.still);
-      place(taken.host, target, media);
+    if (brief.host && target) {
+      keepStill(media, brief.still);
+      place(brief.host, target, media);
     }
-    update(key, { ...taken, lent: true });
+    lent.set(key, brief);
+    changed(key);
     return () => {
-      const back = lives.get(key);
       // A brief gone since took its player with it.
-      if (back?.media !== media) return;
-      if (back.host && back.home) place(back.host, back.home, media);
-      back.still?.replaceChildren();
-      update(key, { ...back, lent: false });
+      if (lent.get(key) !== brief) return;
+      if (brief.host && brief.home) place(brief.host, brief.home, media);
+      brief.still?.replaceChildren();
+      lent.delete(key);
+      changed(key);
     };
   }, [key, media, slot]);
   return media;

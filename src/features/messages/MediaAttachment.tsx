@@ -169,10 +169,34 @@ export function MediaAttachment({
       : undefined;
   const brief = !!handoff && !handoff.reader;
   const { host, lent } = useLiveMediaOwner(brief ? live : undefined, video, {
+    active,
     ...(brief && { home, still }),
     onLent,
   });
   const borrowed = useBorrowedMedia(brief ? undefined : live, slot);
+  // React sends the events of the brief's video to the brief, which drew it,
+  // so a right-click on it here would open no menu. It opens the reader's.
+  useLayoutEffect(() => {
+    const target = slot.current;
+    if (!borrowed || !target) return;
+    const retarget = (event: MouseEvent) => {
+      if (event.target === target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      target.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          screenX: event.screenX,
+          screenY: event.screenY,
+        }),
+      );
+    };
+    target.addEventListener("contextmenu", retarget);
+    return () => target.removeEventListener("contextmenu", retarget);
+  }, [borrowed]);
   // A reader shows the brief's player as its own.
   useLayoutEffect(() => {
     if (!borrowed) return;

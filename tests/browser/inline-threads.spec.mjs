@@ -635,6 +635,14 @@ test.describe("Inline", () => {
     await expect(
       reader.getByRole("button", { name: "Pause video", exact: true }),
     ).toBeAttached();
+    // A right-click on it opens the reader's media menu, though React drew
+    // the video in the chat.
+    await taken.click({ button: "right", position: { x: 12, y: 12 } });
+    const copy = page.getByRole("menuitem", { name: "Copy video URL" });
+    await expect(copy).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(copy).toHaveCount(0);
+    await expect(reader).toHaveCount(1);
 
     // Closed, it moves back into the chat, still playing.
     const returned = (await read(taken)).seconds;

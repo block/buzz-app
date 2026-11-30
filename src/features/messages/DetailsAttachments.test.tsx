@@ -306,3 +306,63 @@ it("keeps a row mounted while a reader plays its video, to take it back", async 
   expect(release).not.toHaveBeenCalled();
   expect(keepMounted).toHaveBeenCalledOnce();
 });
+
+it("lends a reader the video the chat plays, with the message also shown as its thread's root", () => {
+  const chat = render(row([video]));
+  const played = chat.container.querySelector("video");
+  if (!played) throw new Error("Missing brief video");
+  // The thread's root draws the message as a second brief, newer than the
+  // chat's.
+  const thread = render(row([video]));
+  fireEvent.click(
+    within(chat.container).getByRole("button", { name: "Play video" }),
+  );
+  const open = () =>
+    render(
+      <MediaAttachment
+        attachment={video}
+        media={media}
+        handoff={{ messageId: "root", reader: true }}
+      />,
+    );
+  let reader = open();
+  expect(reader.container.querySelector("video")).toBe(played);
+  expect(played.paused).toBe(false);
+  reader.unmount();
+  expect(chat.container.contains(played)).toBe(true);
+
+  // Closing the thread leaves the chat's brief to lend.
+  thread.unmount();
+  reader = open();
+  expect(reader.container.querySelector("video")).toBe(played);
+  expect(played.paused).toBe(false);
+  reader.unmount();
+  expect(chat.container.contains(played)).toBe(true);
+});
+
+it("opens the reader's media menu on a right-click of the video it borrows", () => {
+  // In one tree, as the app draws the sheet over the composer, so React
+  // routes the video's events by where it rendered it.
+  const reader = (
+    <MediaAttachment
+      attachment={video}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />
+  );
+  const chat = render(<div>{row([video])}</div>);
+  chat.rerender(
+    <div>
+      {row([video])}
+      <section aria-label="Reader">{reader}</section>
+    </div>,
+  );
+  const borrowed = screen
+    .getByRole("region", { name: "Reader" })
+    .querySelector("video");
+  if (!borrowed) throw new Error("Missing borrowed video");
+  fireEvent.contextMenu(borrowed, { clientX: 10, clientY: 10 });
+  expect(
+    screen.getByRole("menuitem", { name: "Copy video URL" }),
+  ).toBeInTheDocument();
+});

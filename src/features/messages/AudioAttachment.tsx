@@ -78,7 +78,10 @@ export function AudioAttachment({
   const failed = failedSource === source || element.unavailable;
   const live =
     handoff && !failed ? liveKey(handoff, attachment.url) : undefined;
-  useLiveMediaOwner(handoff?.reader ? undefined : live, audio, { onLent });
+  useLiveMediaOwner(handoff?.reader ? undefined : live, audio, {
+    active,
+    onLent,
+  });
   // A reader plays its brief's clip, which draws nothing, where it is.
   const borrowed = useBorrowedMedia(handoff?.reader ? live : undefined);
   useLayoutEffect(() => {

@@ -1306,7 +1306,7 @@ it("marks a root missing once a live deletion folds it away, and never for a rep
   expect(h.view.snapshot()).toMatchObject({ root: undefined, missing: true });
 });
 
-it("never marks a root missing for a deletion someone else signed", async () => {
+it("never marks a root missing for a deletion the fold doesn't apply", async () => {
   const h = await setup((filter) => (filter.ids ? [root] : [bounds(filter)]));
   await h.view.refresh();
   h.traffic.receive([

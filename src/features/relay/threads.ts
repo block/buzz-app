@@ -472,8 +472,9 @@ export function createThreadView({
       }),
     );
     // A verified deletion folded away the root this thread was opened at, so
-    // that root is missing. The fold drops a root only for a deletion its
-    // author signed; a reply's deletion, or an unread root, never marks it.
+    // that root is missing. The fold drops a root only for a deletion it
+    // applies (see `deletionApplies`); a reply's deletion, a deletion the fold
+    // ignores, or an unread root never marks it.
     if (
       !subthreadId &&
       rootId &&

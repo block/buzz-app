@@ -8829,10 +8829,15 @@ it("lists people and your DMs with them as one People list, closest and most rec
     other = keypair(),
     robin = keypair(),
     jordan = keypair(),
-    busam = keypair();
+    busam = keypair(),
+    ann = keypair(),
+    quinn = keypair(),
+    zed = keypair();
   // A DM is named after its members' profiles.
   const profiles = [
     profile(busam, { name: "Busam Kay" }),
+    profile(quinn, { name: "Quinn Lake", is_agent: true }),
+    profile(zed, { name: "Zed Moss", is_agent: true }),
     profile(robin, { name: "Robin Jordan" }),
     profile(older, { name: "Sam Older" }),
   ];
@@ -8851,6 +8856,7 @@ it("lists people and your DMs with them as one People list, closest and most rec
     { pubkey: jordan.pubkey, name: "Jordan Other" },
     { pubkey: robin.pubkey, name: "Robin Jordan" },
     { pubkey: busam.pubkey, name: "Busam Kay" },
+    { pubkey: ann.pubkey, name: "Ann Quinn" },
   ]);
   const now = Math.floor(Date.now() / 1000);
   const dm = (pubkey: string, lastActivityAt: number) => ({
@@ -8872,6 +8878,13 @@ it("lists people and your DMs with them as one People list, closest and most rec
         ...dm(busam.pubkey, now),
         id: "group",
         participants: [busam.pubkey, robin.pubkey],
+      },
+      dm(ann.pubkey, now - 60),
+      // A group DM with two agents, who are listed under Agents, not People.
+      {
+        ...dm(quinn.pubkey, now - 120),
+        id: "group-quinn",
+        participants: [quinn.pubkey, zed.pubkey],
       },
     ],
   };
@@ -8896,6 +8909,8 @@ it("lists people and your DMs with them as one People list, closest and most rec
       busam.pubkey,
       robin.pubkey,
       older.pubkey,
+      quinn.pubkey,
+      zed.pubkey,
     ]);
     const mounted = render(<SearchResults {...props} query="sam" />);
     // People you DM come first; equal matches put the newer conversation
@@ -8919,6 +8934,21 @@ it("lists people and your DMs with them as one People list, closest and most rec
         expect.stringMatching(/Robin Jordan.*Last message 10 minutes ago$/),
         expect.stringMatching(/Busam Kay, Robin Jordan/),
         expect.stringMatching(/Jordan Other.*Start a direct message$/),
+      ]),
+    );
+    expect(
+      within(screen.getByRole("group", { name: "People" })).getByText(
+        /Name starts with it/,
+      ),
+    ).toBeInTheDocument();
+    // The grade comes from the best row, not the first: a person you DM,
+    // found by a later word, leads, and a group DM whose name starts with the
+    // text follows.
+    mounted.rerender(<SearchResults {...props} query="quinn" />);
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        expect.stringMatching(/Ann Quinn.*Last message 1 minute ago$/),
+        expect.stringMatching(/Quinn Lake, Zed Moss/),
       ]),
     );
     expect(

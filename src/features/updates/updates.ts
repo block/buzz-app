@@ -167,6 +167,7 @@ export function createUpdates(
     const started = revision;
     try {
       await closeUpdate();
+      if (disposed || started !== revision) return;
       if (!background) setStatus({ state: "checking" });
       if (!channelsLoaded) {
         const config = await platform.channels?.();

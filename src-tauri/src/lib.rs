@@ -1312,6 +1312,7 @@ pub fn run() {
     };
     builder
         .manage(clipboard::Clipboard::default())
+        .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
         .manage(keep_awake::KeepAwake::default())

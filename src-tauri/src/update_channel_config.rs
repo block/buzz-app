@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Channel {
     pub(crate) id: String,
@@ -9,7 +9,7 @@ pub(crate) struct Channel {
     pub(crate) endpoint: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Config {
     pub(crate) channels: Vec<Channel>,
     pub(crate) default: String,

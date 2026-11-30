@@ -1,22 +1,23 @@
 use crate::update_channel_config::{parse, Config};
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
-fn configured() -> Result<Option<Config>, String> {
+pub(crate) fn compiled_config() -> Option<Config> {
+    if tauri::is_dev() || !cfg!(buzz_updater_enabled) {
+        return None;
+    }
     parse(
         option_env!("BUZZ_UPDATER_CHANNELS"),
         option_env!("BUZZ_UPDATER_ENDPOINT"),
         option_env!("BUZZ_UPDATER_PUBLIC_KEY").is_some_and(|key| !key.trim().is_empty()),
     )
+    .expect("Invalid compiled update channel configuration")
 }
 
 #[tauri::command]
-pub(crate) fn update_channels() -> Result<Option<Config>, String> {
-    if tauri::is_dev() || !cfg!(buzz_updater_enabled) {
-        return Ok(None);
-    }
-    configured()
+pub(crate) fn update_channels(config: State<'_, Option<Config>>) -> Option<Config> {
+    config.inner().clone()
 }
 
 /// Only compiled feed IDs cross IPC. Download, signature verification and
@@ -24,9 +25,13 @@ pub(crate) fn update_channels() -> Result<Option<Config>, String> {
 #[tauri::command]
 pub(crate) async fn update_channel_check<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
+    config: State<'_, Option<Config>>,
     channel: String,
 ) -> Result<Option<serde_json::Value>, String> {
-    let config = update_channels()?.ok_or("Update channels are not available in this build")?;
+    let config = config
+        .inner()
+        .as_ref()
+        .ok_or("Update channels are not available in this build")?;
     let channel = config
         .channels
         .iter()
@@ -56,3 +61,7 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
     metadata["rid"] = webview.resources_table().add(update).into();
     Ok(Some(metadata))
 }
+
+#[cfg(test)]
+#[path = "update_channels_tests.rs"]
+mod tests;

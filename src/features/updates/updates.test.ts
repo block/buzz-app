@@ -197,31 +197,45 @@ it("repeats background checks on the interval unless an update is in progress", 
   expect(update.close).not.toHaveBeenCalled();
 });
 
-it("reports download and install failures, then retries with a fresh check", async () => {
-  const updates = start();
+it("reports download and install failures and retires a retry when the channel changes", async () => {
+  platform.channels = async () => channels;
+  const updater = createUpdates(platform, channelStorage().host);
+  updates = updater;
   const first = handle();
+  const closing = deferred();
+  first.update.close.mockImplementation(() => closing.promise);
   (await check(0)).resolve(first.update);
   await vi.waitFor(() => expect(state()).toBe("downloading"));
   first.download.reject(new Error("download interrupted"));
   await vi.waitFor(() =>
-    expect(updates.snapshot()).toEqual({
+    expect(updater.snapshot()).toEqual({
       state: "error",
       message: "download interrupted",
     }),
   );
 
-  const retry = updates.checkForUpdate();
-  expect(first.update.close).toHaveBeenCalledOnce();
   const second = handle("1.2.4");
-  (await check(1)).resolve(second.update);
-  await retry;
+  platform.check.mockResolvedValueOnce(second.update);
+  const retiredRetry = updater.checkForUpdate();
+  try {
+    expect(first.update.close).toHaveBeenCalledOnce();
+    updater.selectChannel("beta");
+  } finally {
+    closing.resolve();
+    await retiredRetry;
+  }
+  expect(state()).toBe("idle");
+  expect(platform.check).toHaveBeenCalledOnce();
+
+  await updater.checkForUpdate();
+  expect(platform.check).toHaveBeenLastCalledWith("beta");
   second.download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
 
-  const installing = updates.installAndRelaunch();
+  const installing = updater.installAndRelaunch();
   second.install.reject(new Error("signature mismatch"));
   await installing;
-  expect(updates.snapshot()).toEqual({
+  expect(updater.snapshot()).toEqual({
     state: "error",
     message: "signature mismatch",
   });

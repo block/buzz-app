@@ -947,14 +947,14 @@ export function ChannelMembersDialog({
   const folded = [...normalizeName(query)];
   const nameMatches = (name: string | undefined) =>
     !!name && matchTier(name, folded, peopleSearch) !== undefined;
-  // Npubs of this roster: reuse the shared canonicalPublicKey cache populated
-  // during opening/labeling, falling back to a roster-local map when larger
-  // rosters outgrow the shared bound.
+  // Npubs of this roster: seed the roster-local map from the shared
+  // canonicalPublicKey cache on first lookup so large rosters stay cached
+  // locally even after exceeding the shared cache's bound.
   const npubs = useMemo(() => new Map<string, string>(), []);
   const npubOf = (key: string) => {
-    let npub = npubs.get(key) ?? canonicalPublicKey(key);
+    let npub = npubs.get(key);
     if (npub === undefined) {
-      npub = npubEncode(key);
+      npub = canonicalPublicKey(key) ?? npubEncode(key);
       npubs.set(key, npub);
     }
     return npub;

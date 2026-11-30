@@ -157,12 +157,17 @@ export function protectModels(models, inspect, conversationFor) {
  * own ID, which the gateway resolves; any other provider is refused there
  * (README: "gateway mode"). An Anthropic model sends its effort once, at
  * the top level: the gateway may serve it from a backend that takes one
- * effort per request, which refuses Pi's per-message effort markers. */
+ * effort per request and refuses Pi's per-message effort markers and inline
+ * tool_addition blocks. */
 const PROTOCOLS = {
   anthropic: {
     api: "anthropic-messages",
     path: "anthropic",
-    compat: { sendSessionAffinityHeaders: true, supportsMidConvoEffort: false },
+    compat: {
+      sendSessionAffinityHeaders: true,
+      supportsMidConvoEffort: false,
+      supportsMidConvoToolChanges: false,
+    },
   },
   openai: { api: "openai-responses", path: "openai/v1" },
 };

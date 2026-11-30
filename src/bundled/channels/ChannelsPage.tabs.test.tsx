@@ -797,6 +797,8 @@ it("moving the last side app adopts its guest before the dock exit finishes", as
     openExternal: vi.fn(async () => {}),
     setBounds: async () => {},
     setMediaSuspended: async () => {},
+    capture: async () => "",
+    input: async () => {},
     navigate: async (id, url) => {
       pages.set(id, url);
     },

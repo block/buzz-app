@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import type { Browser } from "../../../features/browser/api";
+import type { Browser, BrowserViewHandle } from "../../../features/browser/api";
 import { Button } from "../../../shared/design-system/ui/Button";
 import { Input } from "../../../shared/design-system/ui/Input";
 import type { CanvasViewProps, CanvasViewType } from "../view";
@@ -83,8 +83,26 @@ function HostPage({
   state,
   interactive,
   update,
+  offerPicture,
 }: CanvasViewProps<PageState> & { View: Browser["View"] }) {
   const frame = useRef<HTMLDivElement>(null);
+  const page = useRef<BrowserViewHandle>(null);
+  const offer = useRef(offerPicture);
+  offer.current = offerPicture;
+  useEffect(
+    () =>
+      offer.current?.(
+        async () => {
+          if (!page.current) throw new Error("This page is not showing now.");
+          return page.current.capture();
+        },
+        async (input) => {
+          if (!page.current) throw new Error("This page is not showing now.");
+          return page.current.input(input);
+        },
+      ),
+    [],
+  );
   // A new address from someone else is a new guest: the host view keeps the
   // address it was opened at.
   const [guest, setGuest] = useState({ url: state.url, opened: 0 });
@@ -138,7 +156,7 @@ function HostPage({
   }, []);
   return (
     <div ref={frame} className={styles.fill}>
-      <View key={guest.opened} url={guest.url} storage="canvas" />
+      <View key={guest.opened} ref={page} url={guest.url} storage="canvas" />
     </div>
   );
 }
@@ -147,6 +165,7 @@ function Page({
   state,
   interactive,
   update,
+  offerPicture,
   browser,
   addressable,
 }: CanvasViewProps<PageState> & {
@@ -165,6 +184,7 @@ function Page({
         state={state}
         interactive={interactive}
         update={update}
+        offerPicture={offerPicture}
       />
     );
   return (

@@ -15,6 +15,7 @@ import {
   type ScenePublish,
   type SceneRead,
 } from "./store";
+import type { CanvasInput, CanvasLooks } from "./looks";
 import type { CanvasViews } from "./view";
 
 const string = (args: Record<string, unknown>, key: string) => {
@@ -24,12 +25,45 @@ const string = (args: Record<string, unknown>, key: string) => {
   return value;
 };
 
+const MODIFIERS = ["shift", "control", "alt", "meta"] as const;
+
+/** What `canvas_act` was asked to do, or a throw saying what is missing. */
+function canvasInput(args: Record<string, unknown>): CanvasInput {
+  switch (args.action) {
+    case "click": {
+      const { x, y } = args;
+      if (
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        !(x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      )
+        throw new Error(
+          "A click needs x and y, each from 0 to 1 as a fraction of the view.",
+        );
+      return { type: "click", x, y };
+    }
+    case "text":
+      return { type: "text", text: string(args, "text") };
+    case "key": {
+      const held = Array.isArray(args.modifiers) ? args.modifiers : [];
+      return {
+        type: "key",
+        key: string(args, "key"),
+        modifiers: MODIFIERS.filter((modifier) => held.includes(modifier)),
+      };
+    }
+    default:
+      throw new Error("action is click, text or key.");
+  }
+}
+
 /** The agent reads and saves the scene as itself, on its own connection, so
  * the relay applies the agent's access to the channel, not its owner's. */
 export function canvasTools(
   views: CanvasViews,
   /** Shows the canvas beside the conversation when the owner is viewing it. */
   show: (channelId: string, rootId?: string) => boolean,
+  looks: Pick<CanvasLooks, "take" | "act">,
 ): AddedTool[] {
   const read =
     (client: BuzzClient): SceneRead =>
@@ -96,11 +130,92 @@ export function canvasTools(
   return [
     tool(
       "canvas_read",
-      "Read this conversation's canvas: the views on it, what each shows, which is in front, who is driving and the view types you can open. You never see pixels, only this description.",
+      "Read this conversation's canvas: the views on it, what each shows, which is in front, who is driving and the view types you can open. This is a description, not a picture.",
       {},
       [],
       async (client, context) =>
         report((await readScene(read(client), channel(context), views)).scene),
+    ),
+    tool(
+      "canvas_look",
+      "See one view on this conversation's canvas as a picture of what your owner sees now, their signed-in pages included. The canvas tells them you looked. Works only while your owner has the view showing in the desktop app.",
+      { id: { ...str, description: "Omit for the view in front." } },
+      [],
+      async (client, context, args) => {
+        const id = channel(context);
+        // Read as the agent first: the relay decides whether it may see this canvas.
+        const { scene } = await readScene(read(client), id, views);
+        const item = scene.items.find(
+          (item) =>
+            item.id === (typeof args.id === "string" ? args.id : scene.active),
+        );
+        if (!item) throw new Error("There is no such view on this canvas.");
+        client.signal?.throwIfAborted();
+        const picture = await looks.take(id, item.id, client.pubkey);
+        if (!picture)
+          throw new Error(
+            "There is no picture of that view: only a browser view your owner has showing in the desktop app can be seen. canvas_read describes it instead.",
+          );
+        const shows = views.get(item.type)?.describe(item.state);
+        return { ...picture, ...(shows && { text: shows }) };
+      },
+    ),
+    tool(
+      "canvas_act",
+      "Click, type or press a key in one view on this conversation's canvas, as your owner would, their signed-in pages included. The canvas tells them you acted. Works only while your owner has a browser view showing in the desktop app. Call canvas_look first to see where things are, and again to see the result.",
+      {
+        action: {
+          ...str,
+          enum: ["click", "text", "key"],
+          description:
+            "click: at x and y. text: types text where the cursor is, so click a field first. key: presses one key.",
+        },
+        x: {
+          type: "number",
+          description:
+            "For click: how far across the view, from 0 at its left edge to 1 at its right.",
+        },
+        y: {
+          type: "number",
+          description:
+            "For click: how far down the view, from 0 at its top edge to 1 at its bottom.",
+        },
+        text: { ...str, description: "For text: what to type." },
+        key: {
+          ...str,
+          description:
+            "For key: one character, or Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp or PageDown.",
+        },
+        modifiers: {
+          type: "array",
+          items: { ...str, enum: ["shift", "control", "alt", "meta"] },
+          description: "For key: keys held with it.",
+        },
+        id: { ...str, description: "Omit for the view in front." },
+      },
+      ["action"],
+      async (client, context, args) => {
+        const id = channel(context);
+        const { scene } = await readScene(read(client), id, views);
+        if (scene.driver && scene.driver !== client.pubkey)
+          throw new Error(
+            "Someone else is driving this canvas. Call canvas_drive to take the wheel first, and only when asked to.",
+          );
+        const item = scene.items.find(
+          (item) =>
+            item.id === (typeof args.id === "string" ? args.id : scene.active),
+        );
+        if (!item) throw new Error("There is no such view on this canvas.");
+        const input = canvasInput(args);
+        client.signal?.throwIfAborted();
+        const done = looks.act(id, item.id, client.pubkey, input);
+        if (!done)
+          throw new Error(
+            "That view cannot be acted in: only a browser view your owner has showing in the desktop app can.",
+          );
+        await done;
+        return "Done. Call canvas_look to see what the view shows now.";
+      },
     ),
     tool(
       "canvas_open",

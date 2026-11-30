@@ -10,11 +10,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { GaugeIcon } from "../../shared/design-system/icons";
+import type { BrowserViewHandle } from "./api";
 import { BrowserHostView } from "./BrowserHostView";
 import { BrowserAttachError, type BrowserPlatform } from "./platform";
 import { BrowserService } from "./service";
@@ -51,6 +53,8 @@ function fakePlatform(): BrowserPlatform {
       loading: false,
       error: null,
     })),
+    capture: vi.fn(async () => "cGljdHVyZQ=="),
+    input: vi.fn(async () => {}),
     detach: vi.fn(async () => {}),
     openExternal: vi.fn(async () => {}),
   };
@@ -302,9 +306,11 @@ it("hides for host popups marked after the browser is attached", async () => {
 
 it("hides while its tab is covered and shows when it is selected again", async () => {
   const platform = fakePlatform();
+  const page = createRef<BrowserViewHandle>();
   const view = render(
     <div data-testid="pane">
       <BrowserHostView
+        ref={page}
         url="https://example.com"
         platform={platform}
         sessions={new BrowserSessions(platform)}
@@ -322,6 +328,11 @@ it("hides while its tab is covered and shows when it is selected again", async (
       false,
     ),
   );
+  // Nobody can see the page, so nobody is given its picture.
+  await expect(page.current?.capture()).rejects.toThrow("not showing");
+  await expect(
+    page.current?.input({ type: "text", text: "hi" }),
+  ).rejects.toThrow("not showing");
   pane.removeAttribute("data-covered");
   pane.removeAttribute("inert");
   await waitFor(() =>
@@ -332,6 +343,15 @@ it("hides while its tab is covered and shows when it is selected again", async (
     ),
   );
   expect(platform.attach).toHaveBeenCalledTimes(1);
+  await expect(page.current?.capture()).resolves.toEqual({
+    data: "cGljdHVyZQ==",
+    type: "image/png",
+  });
+  await page.current?.input({ type: "key", key: "Enter" });
+  expect(platform.input).toHaveBeenCalledWith(expect.any(String), {
+    type: "key",
+    key: "Enter",
+  });
 });
 
 it("does not attach until its sliding pane has landed", async () => {

@@ -288,6 +288,8 @@ fn main() {
             "browser_navigate",
             "browser_action",
             "browser_status",
+            "browser_capture",
+            "browser_input",
             "mesh_compute_catalog",
             "mesh_compute_share",
             "mesh_compute_inventory",

@@ -2,9 +2,11 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect } from "react";
 import { afterEach, expect, it } from "vitest";
 import type { BuzzClient } from "../../buzz-mcp/client";
 import { CanvasPanel } from "./CanvasPanel";
+import { createCanvasLooks } from "./looks";
 import { createCanvasChannel } from "./store";
 import { memoryCanvasRelay } from "./testing";
 import { canvasTools } from "./tools";
@@ -36,6 +38,29 @@ function setup() {
       </button>
     ),
   });
+  const acts: unknown[] = [];
+  /** A view that can picture itself and be acted in, as the host's browser
+   * view can. */
+  views.register<null>({
+    type: "photo",
+    title: "Photo",
+    parse: () => null,
+    describe: () => "A photo.",
+    component: function Photo({ offerPicture }) {
+      useEffect(
+        () =>
+          offerPicture?.(
+            async () => ({ data: "cGhvdG8=", type: "image/png" }),
+            async (input) => {
+              acts.push(input);
+            },
+          ),
+        [offerPicture],
+      );
+      return <p>A picture</p>;
+    },
+  });
+  const looks = createCanvasLooks();
   const relay = memoryCanvasRelay();
   const seat = (viewer: string, label: string) => {
     const channel = createCanvasChannel({
@@ -49,13 +74,16 @@ function setup() {
           channel={channel}
           views={views}
           viewer={viewer}
-          name={(pubkey) => (pubkey === ADA ? "Ada" : "Ben")}
+          looks={looks.in(CHANNEL)}
+          name={(pubkey) =>
+            pubkey === ADA ? "Ada" : pubkey === BEN ? "Ben" : "Scout"
+          }
         />
       </section>,
     );
     return within(screen.getByRole("region", { name: label }));
   };
-  return { views, relay, seat };
+  return { views, relay, seat, looks, acts };
 }
 
 it("a follower sees what the driver does and can look around alone without changing it", async () => {
@@ -140,12 +168,16 @@ it("a video that has been playing is further along for someone who joins late", 
 });
 
 it("an agent opens and reads views, and waits its turn while a person drives", async () => {
-  const { views, relay, seat } = setup();
+  const { views, relay, seat, looks, acts } = setup();
   const shown: string[] = [];
-  const tools = canvasTools(views, (channelId) => {
-    shown.push(channelId);
-    return true;
-  });
+  const tools = canvasTools(
+    views,
+    (channelId) => {
+      shown.push(channelId);
+      return true;
+    },
+    looks,
+  );
   const client = {
     pubkey: AGENT,
     query: relay.read,
@@ -187,4 +219,38 @@ it("an agent opens and reads views, and waits its turn while a person drives", a
   expect((await call("canvas_drive", { drive: true })).driver).toBe(AGENT);
   await call("canvas_update", { id: "counter-1", state: { count: 8 } });
   expect(await ada.findByRole("button", { name: "Count 8" })).toBeVisible();
+
+  // It sees only a view its owner has showing, and the owner is told.
+  const look = tools.find((tool) => tool.name === "canvas_look");
+  const see = (args = {}) =>
+    look?.call(client, { channel: CHANNEL } as never, args);
+  await expect(see()).rejects.toThrow("There is no picture of that view");
+  await call("canvas_open", { type: "photo", state: {} });
+  expect(await ada.findByText("A picture")).toBeVisible();
+  expect(await see()).toEqual({
+    data: "cGhvdG8=",
+    type: "image/png",
+    text: "A photo.",
+  });
+  expect(await ada.findByText("Scout looked at this view.")).toBeVisible();
+  await expect(see({ id: "counter-1" })).rejects.toThrow(
+    "There is no picture of that view",
+  );
+
+  // It acts only in such a view, the owner is told, and a bad request does
+  // nothing.
+  const act = (args: object) =>
+    tools
+      .find((tool) => tool.name === "canvas_act")
+      ?.call(client, { channel: CHANNEL } as never, args as never);
+  await expect(act({ action: "click", x: 2, y: 0.5 })).rejects.toThrow(
+    "from 0 to 1",
+  );
+  await expect(
+    act({ action: "text", text: "hi", id: "counter-1" }),
+  ).rejects.toThrow("cannot be acted in");
+  expect(acts).toEqual([]);
+  await act({ action: "key", key: "c", modifiers: ["control", "hyper"] });
+  expect(acts).toEqual([{ type: "key", key: "c", modifiers: ["control"] }]);
+  expect(await ada.findByText("Scout acted in this view.")).toBeVisible();
 });

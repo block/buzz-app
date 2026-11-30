@@ -687,7 +687,15 @@ export function createArtifactStore(viewer: string, relay: string) {
         return readPage(query);
       },
       pageMatching(query) {
-        return readPage(query, query.membership);
+        const membership = query.membership;
+        if (
+          typeof membership?.index !== "string" ||
+          typeof membership.value !== "string"
+        )
+          return Promise.reject(
+            new Error("Artifact membership index and value are required"),
+          );
+        return readPage(query, membership);
       },
       subscribe(listener) {
         if (disposed) throw new Error("Artifact collection closed");

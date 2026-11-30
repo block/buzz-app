@@ -331,8 +331,14 @@ test("pages matching IDs in either index order within the collection scope", asy
       limit: 1,
       membership: { index: "search", value: "few" },
     };
+    const invalidMembership = await Promise.allSettled(
+      [undefined, null, { index: "search" }].map((membership) =>
+        c.pageMatching({ ...sparse, membership }),
+      ),
+    );
     return {
       pages,
+      invalidMembership: invalidMembership.map(({ status }) => status),
       sparse: (await c.pageMatching(sparse)).entries.map(
         ({ record }) => record.id,
       ),
@@ -372,6 +378,7 @@ test("pages matching IDs in either index order within the collection scope", asy
       },
     },
     sparse: ["c"],
+    invalidMembership: ["rejected", "rejected", "rejected"],
     empty: { entries: [] },
     noMembership: { entries: [] },
     noOrdering: { entries: [] },

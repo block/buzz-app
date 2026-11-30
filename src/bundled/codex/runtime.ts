@@ -322,8 +322,9 @@ type Lane = {
     signal: AbortSignal;
     restore(): Promise<void>;
     rejectedSpeechClosing?: Promise<void>;
-    /** Set by `end`: typed work queued before the close takes no seat. */
-    ending?: true;
+    /** Set by `end` to the seat's close: typed work queued before it takes
+     * no seat, and a new seat opens after it. */
+    ending?: Promise<void>;
     /** Ends the seat, and tells its owner why. */
     end(error: Error): void;
   };
@@ -1929,7 +1930,17 @@ export class CodexRuntime {
     );
     seat.signal.throwIfAborted();
     const entry = this.entry(agent.key, reads.scope);
-    const lane = laneFor(entry, key, settings.scope === "community");
+    let lane = laneFor(entry, key, settings.scope === "community");
+    // An ending seat closes after the typed work queued behind it; a rejoin
+    // waits for that instead of being refused.
+    const ending = lane.voice?.ending;
+    if (ending) {
+      await abortable(
+        ending.catch(() => {}),
+        seat.signal,
+      );
+      lane = laneFor(entry, key, settings.scope === "community");
+    }
     if (lane.voice || lane.voiceOpening)
       throw new Error("This conversation already has a voice seat");
     lane.voiceOpening = true;
@@ -2097,8 +2108,10 @@ export class CodexRuntime {
           loaded,
           signal,
           end(error) {
-            this.ending = true;
-            void close();
+            this.ending = close();
+            void this.ending.catch((failure) =>
+              console.error("Codex could not close the Huddle seat", failure),
+            );
             seat.ended(error);
           },
           restore: async () => {

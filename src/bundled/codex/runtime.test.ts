@@ -7894,6 +7894,81 @@ describe("voice seats", () => {
       ),
     ).toEqual(["thread-2"]);
   });
+  /** A seat ending on refused thread-1, with a queued mention running on
+   * thread-2 before the seat's close can finish. */
+  async function queuedBehindRefusal() {
+    const base = localStore({
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    } as unknown as Storage);
+    let forgetting: Promise<void> | undefined;
+    const held = vi.fn();
+    const store: AgentStore = {
+      ...base,
+      async set(key, value) {
+        if (forgetting) {
+          held();
+          await forgetting;
+        }
+        return base.set(key, value);
+      },
+    };
+    const f = await seated({}, () => {}, store);
+    await f.runtime.run(f.delivery("typed work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const gate = deferred<void>();
+    forgetting = gate.promise;
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(held).toHaveBeenCalled());
+    forgetting = undefined;
+    await f.runtime.run(f.delivery("queued follow-up"));
+    gate.resolve();
+    await vi.waitFor(() => expect(f.ended).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-2" });
+    return f;
+  }
+  it("lets a rejoin wait for the ending seat to close instead of refusing it", async () => {
+    const f = await queuedBehindRefusal();
+    let settled = false;
+    const rejoining = f.runtime
+      .voice(
+        { ...f.seat, signal: new AbortController().signal, ended: vi.fn() },
+        f.initial.agent,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    f.complete(1, "DONE");
+    const connection = await rejoining;
+    await connection.close();
+  });
+  it("runs the seat guard, not the close error, when an ending seat fails to close", async () => {
+    vi.mocked(openVoice).mockResolvedValueOnce({
+      input() {},
+      close: async () => {
+        throw new Error("media stuck");
+      },
+    });
+    const f = await queuedBehindRefusal();
+    const rejoining = f.runtime.voice(
+      { ...f.seat, signal: new AbortController().signal, ended: vi.fn() },
+      f.initial.agent,
+    );
+    f.complete(1, "DONE");
+    await expect(rejoining).rejects.toThrow(
+      "This conversation already has a voice seat",
+    );
+  });
+  it("ends a seat once when a queued turn on another thread is refused too", async () => {
+    const f = await queuedBehindRefusal();
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+    expect(f.ended).toHaveBeenCalledOnce();
+  });
   it("leaves a seat on another Codex thread when the provider refuses a thread", async () => {
     const f = await seated({ conversation: { channelId: "other" } }, (f) =>
       f.huddleChannels.add("other"),

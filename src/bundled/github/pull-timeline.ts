@@ -2,7 +2,7 @@
 // and what happened to it. The panel reads it on its own, never through the
 // pull request store, whose batched, polled snapshot it would slow and whose
 // change check its rotating media links would trip on every read.
-import type { GitHubCli } from "./gh";
+import { GitHubError, type GitHubCli } from "./gh";
 
 export type TimelineActor = Readonly<{
   login: string;
@@ -412,17 +412,38 @@ export function visibleItems(items: readonly TimelineItem[]) {
 }
 
 /** A comment's or review's body, read again for fresh media links. */
-export async function readBody(
+/** Reads the HTML bodies of up to 100 comments and reviews at once, by id. */
+export async function readBodies(
   gh: GitHubCli,
-  id: string,
+  ids: readonly string[],
   signal?: AbortSignal,
 ) {
-  const data = await gh<{ node?: { bodyHTML?: string } | null }>(
-    "query($id:ID!){node(id:$id){... on IssueComment{bodyHTML} ... on PullRequestReview{bodyHTML}}}",
-    { id },
-    signal,
-  );
-  return text(data.node?.bodyHTML) || undefined;
+  type Answer = { nodes?: ({ id?: string; bodyHTML?: string } | null)[] };
+  let data: Answer;
+  try {
+    data = await gh<Answer>(
+      "query($ids:[ID!]!){nodes(ids:$ids){... on IssueComment{id bodyHTML} ... on PullRequestReview{id bodyHTML}}}",
+      { ids },
+      signal,
+    );
+  } catch (error) {
+    // A deleted comment is an error for its own node alone; GitHub still
+    // answers the rest.
+    if (
+      !(error instanceof GitHubError) ||
+      typeof error.data !== "object" ||
+      !error.data
+    )
+      throw error;
+    data = error.data as Answer;
+  }
+  const bodies = new Map<string, string>();
+  for (const node of data.nodes ?? []) {
+    const id = text(node?.id);
+    const bodyHtml = text(node?.bodyHTML);
+    if (id && bodyHtml) bodies.set(id, bodyHtml);
+  }
+  return bodies;
 }
 
 /** Posts a top-level comment, as GitHub's comment box at the end does. */

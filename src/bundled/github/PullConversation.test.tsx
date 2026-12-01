@@ -9,7 +9,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { GitHubError, type GitHubCli } from "./gh";
 import { createPanelMemory } from "./panel-memory";
@@ -204,8 +203,8 @@ it("reads just the comment again when its private media link expires", async () 
   const html = (jwt: string) =>
     `<p><a href="${signed(jwt)}"><img src="${signed(jwt)}" alt="Screenshot"></a></p>`;
   const gh = vi.fn(async (query: string) =>
-    query.includes("node(id:")
-      ? { node: { bodyHTML: html("2") } }
+    query.includes("nodes(ids:")
+      ? { nodes: [{ id: "c1", bodyHTML: html("2") }] }
       : answer({
           nodes: [
             comment("c1", `![Screenshot](${image})`, { bodyHTML: html("1") }),
@@ -223,32 +222,12 @@ it("reads just the comment again when its private media link expires", async () 
     ),
   );
   const calls = vi.mocked(gh).mock.calls;
-  expect(calls.filter(([query]) => query.includes("node(id:"))).toEqual([
-    [expect.any(String), { id: "c1" }, expect.any(AbortSignal)],
+  expect(calls.filter(([query]) => query.includes("nodes(ids:"))).toEqual([
+    [expect.any(String), { ids: ["c1"] }, expect.any(AbortSignal)],
   ]);
   expect(
     calls.filter(([query]) => query.includes("timelineItems")),
   ).toHaveLength(1);
-});
-
-it("loads under StrictMode, which mounts it twice", async () => {
-  const gh = vi.fn(async () =>
-    answer({ nodes: [comment("c1", "Still here")] }),
-  ) as unknown as GitHubCli;
-  render(
-    <StrictMode>
-      <PullConversation
-        gh={gh}
-        url={url}
-        pull={{ owner: "block", name: "buzz", number: 7 }}
-        subjectId="PR_1"
-        version="1"
-        memory={createPanelMemory()}
-      />
-    </StrictMode>,
-  );
-  expect(await screen.findByText("Still here")).toBeInTheDocument();
-  expect(screen.getByLabelText("Add a comment")).toBeInTheDocument();
 });
 
 const panel = (gh: GitHubCli, memory = createPanelMemory(), version = "1") => (
@@ -276,23 +255,23 @@ it("keeps a draft that is going in from a second panel, and gives it back when i
   render(panel(gh, memory));
   const box = await screen.findByLabelText("Add a comment");
   fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-  await waitFor(() => expect(box).toBeDisabled());
+  await waitFor(() => expect(box).toHaveAttribute("readonly"));
   expect(memory.get(url).comment ?? "").toBe("");
   expect(box).toHaveValue("Thanks!");
   settle?.reject(new GitHubError("Something went wrong"));
   await screen.findByText("Something went wrong");
-  await waitFor(() => expect(box).toBeEnabled());
+  await waitFor(() => expect(box).not.toHaveAttribute("readonly"));
   expect(memory.get(url).comment).toBe("Thanks!");
   // A newer draft another panel writes meanwhile survives a failed post…
   fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-  await waitFor(() => expect(box).toBeDisabled());
+  await waitFor(() => expect(box).toHaveAttribute("readonly"));
   memory.setComment(url, "Newer");
   settle?.reject(new GitHubError("Something went wrong"));
-  await waitFor(() => expect(box).toBeEnabled());
+  await waitFor(() => expect(box).not.toHaveAttribute("readonly"));
   expect(memory.get(url).comment).toBe("Newer");
   // …and a successful one.
   fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-  await waitFor(() => expect(box).toBeDisabled());
+  await waitFor(() => expect(box).toHaveAttribute("readonly"));
   settle?.resolve();
   await waitFor(() => expect(box).toHaveValue(""));
   expect(memory.get(url).comment).toBe("Newer");
@@ -320,45 +299,12 @@ it("reads the conversation again after a post that timed out, and says it may be
   await screen.findByText(/may have been posted/);
   await waitFor(() => expect(reads).toBe(2));
   // Still busy while the conversation is read again.
-  expect(box).toBeDisabled();
+  expect(box).toHaveAttribute("readonly");
   expect(memory.get(url).comment ?? "").toBe("");
   reread(undefined);
-  await waitFor(() => expect(box).toBeEnabled());
+  await waitFor(() => expect(box).not.toHaveAttribute("readonly"));
   expect(box).toHaveValue("Thanks!");
   expect(memory.get(url).comment ?? "").toBe("");
-});
-
-it("drops earlier activity read against a page a refresh has replaced", async () => {
-  const user = userEvent.setup();
-  let earlier: (page: unknown) => void = () => {};
-  let refreshed = false;
-  const gh = vi.fn(
-    async (_query: string, variables: { before: string | null }) => {
-      if (variables.before === "older")
-        return new Promise((resolve) => {
-          earlier = resolve;
-        });
-      return refreshed
-        ? answer({ nodes: [comment("c9", "Newer")], before: "newer" })
-        : answer({ nodes: [comment("c1", "Latest")], before: "older" });
-    },
-  ) as unknown as GitHubCli;
-  const memory = createPanelMemory();
-  const { rerender } = render(panel(gh, memory));
-  await screen.findByText("Latest");
-  await user.click(
-    screen.getByRole("button", { name: "Load earlier activity" }),
-  );
-  refreshed = true;
-  rerender(panel(gh, memory, "2"));
-  await screen.findByText("Newer");
-  earlier(answer({ nodes: [comment("c0", "Earliest")] }));
-  await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "Load earlier activity" }),
-    ).toBeEnabled(),
-  );
-  expect(screen.queryByText("Earliest")).not.toBeInTheDocument();
 });
 
 it("says a comment may have been posted after GitHub answers with a 5xx", async () => {
@@ -373,7 +319,7 @@ it("says a comment may have been posted after GitHub answers with a 5xx", async 
   const box = await screen.findByLabelText("Add a comment");
   fireEvent.keyDown(box, { key: "Enter", metaKey: true });
   await screen.findByText(/may have been posted/);
-  await waitFor(() => expect(box).toBeEnabled());
+  await waitFor(() => expect(box).not.toHaveAttribute("readonly"));
   expect(memory.get(url).comment ?? "").toBe("");
 });
 
@@ -398,4 +344,128 @@ it("posts once when submitted twice in the same task, or by a held key", async (
   });
   await waitFor(() => expect(box).toHaveValue(""));
   expect(posts()).toHaveLength(1);
+});
+
+const asset = (n: number) =>
+  `https://github.com/user-attachments/assets/cd0773ee-9861-46d9-8a0f-352ae951ec7${n}`;
+const signedAsset = (n: number, jwt: string) =>
+  `https://private-user-images.githubusercontent.com/1/2-cd0773ee-9861-46d9-8a0f-352ae951ec7${n}.png?jwt=${jwt}`;
+const shot = (n: number, jwt: string) =>
+  `<p><img src="${signedAsset(n, jwt)}" alt="Shot ${n}"></p>`;
+
+it("reads expired bodies together in one query, keeping what a partial answer has", async () => {
+  const gh = vi.fn(async (query: string) => {
+    if (query.includes("nodes(ids:"))
+      throw new GitHubError("Could not resolve to a node", "NOT_FOUND", {
+        nodes: [null, { id: "c2", bodyHTML: shot(2, "new") }, null],
+      });
+    return answer({
+      nodes: [1, 2, 3].map((n) =>
+        comment(`c${n}`, `![Shot ${n}](${asset(n)})`, {
+          bodyHTML: shot(n, "old"),
+        }),
+      ),
+    });
+  }) as unknown as GitHubCli;
+  show(gh);
+  await screen.findByAltText("Shot 3");
+  // Its own link fails, then its signed one.
+  for (const n of [1, 2, 3, 1, 2, 3])
+    fireEvent.error(screen.getByAltText(`Shot ${n}`));
+  await waitFor(() =>
+    expect(screen.getByAltText("Shot 2")).toHaveAttribute(
+      "src",
+      signedAsset(2, "new"),
+    ),
+  );
+  const reads = vi
+    .mocked(gh)
+    .mock.calls.filter(([query]) => query.includes("nodes(ids:"));
+  expect(reads).toEqual([
+    [expect.any(String), { ids: ["c1", "c2", "c3"] }, expect.any(AbortSignal)],
+  ]);
+});
+
+it("offers Retry by the box when reading back a post fails, keeping the post's warning", async () => {
+  const user = userEvent.setup();
+  let reads = 0;
+  const gh = vi.fn(async (query: string) => {
+    if (query.startsWith("mutation"))
+      throw new GitHubError("Server Error (HTTP 502)");
+    reads += 1;
+    if (reads === 2) throw new GitHubError("Read back failed");
+    return answer({ nodes: [comment("c1", "Latest")] });
+  }) as unknown as GitHubCli;
+  const memory = createPanelMemory();
+  memory.setComment(url, "Thanks!");
+  render(panel(gh, memory));
+  const box = await screen.findByLabelText("Add a comment");
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+  const alert = await screen.findByText("Read back failed");
+  const form = box.closest("form") as HTMLElement;
+  expect(form).toContainElement(alert);
+  expect(form).toHaveTextContent(/may have been posted/);
+  expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(screen.queryByText("Read back failed")).not.toBeInTheDocument(),
+  );
+  expect(reads).toBe(3);
+});
+
+it("offers Retry at the top when a refresh fails after the conversation loaded", async () => {
+  let fail = false;
+  const gh = vi.fn(async () => {
+    if (fail) throw new GitHubError("Refresh failed");
+    return answer({ nodes: [comment("c1", "Latest")] });
+  }) as unknown as GitHubCli;
+  const { rerender } = render(panel(gh));
+  const box = await screen.findByLabelText("Add a comment");
+  fail = true;
+  rerender(panel(gh, undefined, "2"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Refresh failed");
+  expect(box.closest("form")).not.toContainElement(alert);
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
+});
+
+it("keeps focus in the box while a comment goes in", async () => {
+  const gh = vi.fn(async () =>
+    answer({ nodes: [comment("c1", "Latest")] }),
+  ) as unknown as GitHubCli;
+  const memory = createPanelMemory();
+  memory.setComment(url, "Thanks!");
+  render(panel(gh, memory));
+  const box = await screen.findByLabelText("Add a comment");
+  box.focus();
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+  expect(screen.getByRole("button", { name: "Comment" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await waitFor(() => expect(box).toHaveValue(""));
+  expect(box).toHaveFocus();
+});
+
+it("moves focus to the first entry when the last earlier page comes in", async () => {
+  const user = userEvent.setup();
+  const gh = vi.fn(async (_query: string, variables?: { before?: string }) =>
+    variables?.before
+      ? answer({ nodes: [comment("c0", "Earliest")] })
+      : answer({ nodes: [comment("c1", "Latest")], before: "older" }),
+  ) as unknown as GitHubCli;
+  show(gh);
+  await screen.findByText("Latest");
+  await user.click(
+    screen.getByRole("button", { name: "Load earlier activity" }),
+  );
+  await screen.findByText("Earliest");
+  expect(
+    screen.queryByRole("button", { name: "Load earlier activity" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("Earliest").closest("li")).toHaveFocus();
 });

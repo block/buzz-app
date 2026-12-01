@@ -856,7 +856,9 @@ function ObjectPanel({
                   )}
                   {!(gh && typeof loaded === "object" && loaded.checklist) && (
                     <p className={styles.conversationNote}>
-                      Sign in to the gh CLI to see the conversation here, or{" "}
+                      {gh
+                        ? "This conversation can't be read here, but you can "
+                        : "Sign in to the gh CLI to see the conversation here, or "}
                       <a
                         className={inlineStyles.link}
                         href={link}

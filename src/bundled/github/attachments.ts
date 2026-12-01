@@ -97,7 +97,8 @@ export function attachmentMetadata(html = ""): ReadonlyMap<string, Descriptor> {
       if (!kind) continue;
       const key = assetKey(url);
       const src =
-        url.hostname === "private-user-images.githubusercontent.com"
+        url.hostname === "private-user-images.githubusercontent.com" &&
+        url.searchParams.get("jwt")
           ? url.href
           : descriptors.get(key)?.src;
       descriptors.set(key, { kind, name, src });

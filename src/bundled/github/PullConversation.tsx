@@ -1,4 +1,12 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -17,7 +25,7 @@ import {
   addComment,
   mergeEarlier,
   mergeNewest,
-  readBody,
+  readBodies,
   readTimeline,
   visibleItems,
   type TimelineActor,
@@ -53,7 +61,9 @@ export function PullConversation({
   memory: PanelMemory;
 }) {
   const [page, setPage] = useState<TimelinePage>();
-  const [error, setError] = useState<string>();
+  // `afterPost` when the read after this panel's own post failed, which
+  // shows by the box.
+  const [error, setError] = useState<{ message: string; afterPost: boolean }>();
   const [reading, setReading] = useState(false);
   const [earlier, setEarlier] = useState(false);
   const { owner, name, number } = pull;
@@ -63,40 +73,65 @@ export function PullConversation({
   useEffect(() => {
     const controller = new AbortController();
     unmounted.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(batch.current.timer);
+      for (const settle of batch.current.waiting.values()) settle();
+      batch.current = {
+        queued: [],
+        waiting: new Map(),
+        reading: false,
+        timer: undefined,
+      };
+    };
   }, []);
   const live = useRef<AbortController>(undefined);
-  const newest = useCallback(async () => {
-    live.current?.abort();
-    const controller = new AbortController();
-    live.current = controller;
-    const closed = unmounted.current?.signal;
-    const signal = closed
-      ? AbortSignal.any([controller.signal, closed])
-      : controller.signal;
-    setReading(true);
-    try {
-      const read = await readTimeline(
-        gh,
-        { owner, name, number },
-        undefined,
-        signal,
-      );
-      if (signal.aborted) return;
-      setPage((shown) => mergeNewest(shown, read));
-      setError(undefined);
-    } catch (failure) {
-      // A failed read again keeps what is shown.
-      if (!signal.aborted) setError(readable(failure).message);
-    } finally {
-      if (!signal.aborted) setReading(false);
-    }
-  }, [gh, owner, name, number]);
+  const newest = useCallback(
+    async (afterPost = false) => {
+      live.current?.abort();
+      const controller = new AbortController();
+      live.current = controller;
+      const closed = unmounted.current?.signal;
+      const signal = closed
+        ? AbortSignal.any([controller.signal, closed])
+        : controller.signal;
+      setReading(true);
+      try {
+        const read = await readTimeline(
+          gh,
+          { owner, name, number },
+          undefined,
+          signal,
+        );
+        if (signal.aborted) return;
+        setPage((shown) => mergeNewest(shown, read));
+        setError(undefined);
+      } catch (failure) {
+        // A failed read again keeps what is shown.
+        if (!signal.aborted)
+          setError({ message: readable(failure).message, afterPost });
+      } finally {
+        if (!signal.aborted) setReading(false);
+      }
+    },
+    [gh, owner, name, number],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` names when to read again.
   useEffect(() => {
     void newest();
   }, [newest, version]);
+  const posted = useCallback(() => newest(true), [newest]);
   const earlierRead = useRef(false);
+  const earlierButton = useRef<HTMLButtonElement>(null);
+  const timeline = useRef<HTMLOListElement>(null);
+  // Set when the last page came in while its button had focus.
+  const refocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    if (!page?.before)
+      (timeline.current?.firstElementChild as HTMLElement | null)?.focus();
+  }, [page]);
   async function loadEarlier() {
     const from = page?.before;
     if (!from || earlierRead.current) return;
@@ -111,6 +146,8 @@ export function PullConversation({
         signal,
       );
       if (signal?.aborted) return;
+      refocus.current =
+        !read.before && document.activeElement === earlierButton.current;
       // A refresh that replaced the page during this read leaves it nothing
       // to join.
       setPage((shown) =>
@@ -118,63 +155,98 @@ export function PullConversation({
       );
       setError(undefined);
     } catch (failure) {
-      if (!signal?.aborted) setError(readable(failure).message);
+      if (!signal?.aborted)
+        setError({ message: readable(failure).message, afterPost: false });
     } finally {
       earlierRead.current = false;
       if (!signal?.aborted) setEarlier(false);
     }
   }
-  // One read per body at a time, however many of its media expired at once.
-  const bodies = useRef(new Map<string, Promise<void>>());
-  const refreshBody = useCallback(
-    (id: string) => {
-      let read = bodies.current.get(id);
-      if (!read) {
-        read = readBody(gh, id, unmounted.current?.signal)
-          .then((bodyHtml) => {
-            // An empty answer keeps the links shown.
-            if (!bodyHtml) return;
-            setPage(
-              (shown) =>
-                shown && {
-                  ...shown,
-                  items: shown.items.map((item) =>
-                    item.id === id && "bodyHtml" in item
-                      ? { ...item, bodyHtml }
-                      : item,
-                  ),
-                },
-            );
-          })
-          .finally(() => bodies.current.delete(id));
-        bodies.current.set(id, read);
+  // Bodies whose media expired, read together after a short wait (each
+  // media error arrives in its own task), 100 at a time, one read at a time.
+  // `waiting` settles each id's refresh, queued or being read.
+  const batch = useRef({
+    queued: [] as string[],
+    waiting: new Map<string, () => void>(),
+    reading: false,
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+  });
+  const readQueued = useCallback(async () => {
+    const state = batch.current;
+    state.timer = undefined;
+    if (state.reading || !state.queued.length) return;
+    const ids = state.queued.splice(0, 100);
+    state.reading = true;
+    const signal = unmounted.current?.signal;
+    try {
+      const read = await readBodies(gh, ids, signal);
+      // An empty answer keeps the links shown.
+      if (!signal?.aborted && read.size)
+        setPage(
+          (shown) =>
+            shown && {
+              ...shown,
+              items: shown.items.map((item) => {
+                const bodyHtml = read.get(item.id);
+                return bodyHtml && "bodyHtml" in item
+                  ? { ...item, bodyHtml }
+                  : item;
+              }),
+            },
+        );
+    } catch {
+      // The media keeps its links, and retries on its own.
+    } finally {
+      // An unmount has settled them already and begun afresh.
+      if (state === batch.current) {
+        state.reading = false;
+        for (const id of ids) {
+          state.waiting.get(id)?.();
+          state.waiting.delete(id);
+        }
+        void readQueued();
       }
-      return read;
-    },
-    [gh],
+    }
+  }, [gh]);
+  const refreshBody = useCallback(
+    (id: string) =>
+      new Promise<void>((resolve) => {
+        const state = batch.current;
+        const earlier = state.waiting.get(id);
+        state.waiting.set(id, () => {
+          earlier?.();
+          resolve();
+        });
+        if (earlier) return;
+        state.queued.push(id);
+        state.timer ??= setTimeout(() => void readQueued(), 50);
+      }),
+    [readQueued],
   );
   const items = page ? visibleItems(page.items) : [];
+  const notice = error && (
+    <div role="alert">
+      <p className={styles.pullActionError}>{error.message}</p>
+      <Button
+        size="sm"
+        loading={reading}
+        onClick={() => void newest(error.afterPost)}
+      >
+        Retry
+      </Button>
+    </div>
+  );
   return (
     <section className={styles.conversation} aria-label="Conversation">
       <h3 className={styles.conversationTitle}>Conversation</h3>
       <LoadingRegion
         pending={!page && reading}
         label="Loading conversation…"
-        feedback={
-          error && (
-            <div role="alert">
-              <p className={styles.pullActionError}>{error}</p>
-              {!page && (
-                <Button size="sm" onClick={() => void newest()}>
-                  Retry
-                </Button>
-              )}
-            </div>
-          )
-        }
+        feedback={!error?.afterPost && notice}
       >
         {page?.before && (
           <Button
+            ref={earlierButton}
             size="sm"
             loading={earlier}
             onClick={() => void loadEarlier()}
@@ -183,7 +255,7 @@ export function PullConversation({
           </Button>
         )}
         {!!items.length && (
-          <ol className={styles.timeline}>
+          <ol ref={timeline} className={styles.timeline}>
             {items.map((item) => (
               <TimelineEntry
                 key={item.id}
@@ -212,7 +284,8 @@ export function PullConversation({
               url={url}
               subjectId={subjectId}
               memory={memory}
-              posted={newest}
+              posted={posted}
+              readBack={error?.afterPost && notice}
             />
           </>
         ))}
@@ -279,7 +352,7 @@ const TimelineEntry = memo(function TimelineEntry({
   if (item.kind === "event" || item.kind === "commit") {
     const who = item.kind === "event" ? item.actor : item.author;
     return (
-      <li className={styles.timelineEvent}>
+      <li tabIndex={-1} className={styles.timelineEvent}>
         {item.kind === "commit" && (
           <GitCommitIcon size={14} aria-hidden="true" />
         )}
@@ -337,7 +410,7 @@ const TimelineEntry = memo(function TimelineEntry({
   const hasBody = !!item.body.trim();
   if (item.kind === "review" && !hasBody)
     return (
-      <li className={styles.timelineEvent}>
+      <li tabIndex={-1} className={styles.timelineEvent}>
         <span>
           <Name actor={item.author} /> {verb}
           {item.state === "COMMENTED" &&
@@ -350,7 +423,7 @@ const TimelineEntry = memo(function TimelineEntry({
     );
   const hidden = !!item.minimized && !shown;
   return (
-    <li className={styles.timelineCard}>
+    <li tabIndex={-1} className={styles.timelineCard}>
       <div className={styles.timelineHeader}>
         <Avatar
           src={item.author.avatar}
@@ -396,12 +469,15 @@ function CommentComposer({
   subjectId,
   memory,
   posted,
+  readBack,
 }: {
   gh: GitHubCli;
   url: string;
   subjectId: string;
   memory: PanelMemory;
   posted(): Promise<void>;
+  /** The failed read after a post, with its Retry. */
+  readBack?: ReactNode;
 }) {
   const [body, setBody] = useState(() => memory.get(url).comment ?? "");
   const [busy, setBusy] = useState(false);
@@ -468,7 +544,7 @@ function CommentComposer({
         <Textarea
           rows={3}
           value={body}
-          disabled={busy}
+          readOnly={busy}
           onChange={(change) => {
             setBody(change.target.value);
             memory.setComment(url, change.target.value);
@@ -490,12 +566,13 @@ function CommentComposer({
           {error}
         </p>
       )}
+      {readBack}
       <div className={styles.reviewActions}>
         <Button
           variant="prominent"
           type="submit"
           loading={busy}
-          disabled={!body.trim()}
+          disabled={busy || !body.trim()}
           focusableWhenDisabled
         >
           Comment

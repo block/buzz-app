@@ -362,6 +362,9 @@ export function ChannelInventory({
   const readAction = useChannelReadAction();
   const readWrite = readAction.state;
   const [rowFocus, setRowFocus] = useState<string>();
+  /** A row just moved from the sidebar stays in its new card, past that
+   * card's filter, until focus or the open conversation moves elsewhere. */
+  const [moved, setMoved] = useState<{ channelId: string; key: string }>();
   const pluginHiddenRows = useRef(new Map<string, object>());
   const kitState = useSyncExternalStore(
     queries.channelKit.subscribe,
@@ -1080,7 +1083,7 @@ export function ChannelInventory({
       ),
     sectionPreferences(preferences.data?.filters),
     current?.id,
-    waitingChannels,
+    moved ? new Set([...waitingChannels, moved.channelId]) : waitingChannels,
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );
@@ -1103,6 +1106,29 @@ export function ChannelInventory({
     },
     [queries, regions.managed],
   );
+  const movedId = moved?.channelId;
+  useEffect(() => {
+    if (!movedId) return;
+    // Its own menus and dialogs, which portal outside the row, don't count.
+    const leaves = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
+      const row = target?.closest?.("[data-card-row]");
+      if (
+        !row?.querySelector(`button[data-channel-id="${CSS.escape(movedId)}"]`)
+      )
+        setMoved(undefined);
+    };
+    document.addEventListener("focusin", leaves);
+    document.addEventListener("pointerdown", leaves);
+    return () => {
+      document.removeEventListener("focusin", leaves);
+      document.removeEventListener("pointerdown", leaves);
+    };
+  }, [movedId]);
+  // Opening any conversation lets the filter apply again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clears on change
+  useEffect(() => setMoved(undefined), [current?.id]);
   const focusChannelPlacement = (channelId: string) => {
     if (
       queries.channels.list().channels.find(({ id }) => id === channelId)
@@ -1122,9 +1148,11 @@ export function ChannelInventory({
       surface.focus();
     } else {
       closeRowMenu();
+      setMoved({ channelId, key: channelSectionKey(channelId) });
       focusChannelPlacement(channelId);
     }
     void saving.catch(() => {
+      setMoved((last) => (last?.channelId === channelId ? undefined : last));
       // The session exposes retry even after page/menu unmount. Restore a row
       // focus lost to rollback, but never steal focus from another control.
       if (
@@ -1935,6 +1963,13 @@ export function ChannelInventory({
     },
     before: (
       <>
+        <p role="status" className="sr-only">
+          {moved &&
+            `Moved to ${
+              orderedSections.find(({ key }) => key === moved.key)?.title ??
+              "its new section"
+            }.`}
+        </p>
         {/* The sidebar mounts the one automatic relay-recovery notice.
               Other failures need the user and keep their own message and Retry. */}
         {kitState.status === "error" && !kitState.transient && (

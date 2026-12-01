@@ -5049,6 +5049,70 @@ it("brings an expired row back under Active when a message leaves the order unch
   }
 });
 
+it("keeps a channel just moved into an Active card shown and focused until focus leaves it", async () => {
+  const day = 86400;
+  const now = Math.floor(Date.now() / 1000);
+  const sections = [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }];
+  let assignments: Record<string, string> = {};
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections,
+      assignments,
+      starred: [],
+      muted: [],
+      filters: { "section:laptop": "active" as const },
+      activeWindowSeconds: { "section:laptop": day },
+    }),
+    available: true,
+    write: async ({ channelId, sectionId }) => {
+      if (channelId && sectionId)
+        assignments = { ...assignments, [channelId]: sectionId };
+      return { sections, assignments };
+    },
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries, "ready", [
+    {
+      id: "alpha",
+      name: "alpha",
+      channelType: "stream",
+      lastActivityAt: now - 5 * day,
+    },
+    { id: "gamma", name: "gamma", channelType: "stream", lastActivityAt: now },
+  ]);
+  const user = userEvent.setup();
+  try {
+    render(h.view("gamma"));
+    const row = await screen.findByRole("button", { name: "alpha" });
+    fireEvent.keyDown(row, { key: "ContextMenu" });
+    await user.hover(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Laptop" }),
+    );
+    // Too quiet for Laptop's filter, it still lands there with focus on it.
+    await waitFor(() => {
+      const moved = screen.getByRole("button", { name: "alpha" });
+      expect(
+        document.querySelector('[data-sidebar-section="group:laptop"]'),
+      ).toContainElement(moved);
+      expect(moved).toHaveFocus();
+    });
+    expect(
+      screen
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Moved to Laptop."),
+    ).toBe(true);
+    // Once focus leaves it, the filter applies as usual.
+    act(() => screen.getByRole("button", { name: "gamma" }).focus());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "alpha" })).toBeNull(),
+    );
+  } finally {
+    preferences.dispose();
+  }
+});
+
 it("retries a workspace's failed All filter under its saved key", async () => {
   const saved = {
     sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],

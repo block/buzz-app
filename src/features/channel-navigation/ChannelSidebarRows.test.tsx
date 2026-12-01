@@ -6,25 +6,52 @@ import { ChannelSidebarRows } from "./ChannelSidebarRows";
 
 // Motion captures RAF at import; route it through the test-controlled clock.
 // A held frame stands in for an animation whose completion never arrives.
+// Frames run unless a test holds them, and a frame's id is the stub's own, so
+// cancelling one can never clear a timer. Motion asks for no new frame while
+// one is outstanding, so none may outlive its test.
 const frames = vi.hoisted(() => {
-  const frames = { held: [] as FrameRequestCallback[] | undefined };
+  const requested = new Map<number, FrameRequestCallback>();
+  let held: number[] | undefined;
+  let lastId = 0;
+  const run = (id: number) =>
+    window.setTimeout(() => {
+      const callback = requested.get(id);
+      requested.delete(id);
+      callback?.(performance.now());
+    }, 16);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    if (frames.held) return frames.held.push(callback);
-    return window.setTimeout(() => callback(performance.now()), 16);
+    lastId += 1;
+    requested.set(lastId, callback);
+    if (held) held.push(lastId);
+    else run(lastId);
+    return lastId;
   });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) =>
-    window.clearTimeout(id),
-  );
-  return frames;
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    requested.delete(id);
+  });
+  return {
+    hold() {
+      held ??= [];
+    },
+    release() {
+      held?.forEach(run);
+      held = undefined;
+    },
+    settle() {
+      held = undefined;
+      for (let round = 0; requested.size; round += 1) {
+        if (round === 10) throw new Error("frames requested after cleanup");
+        const callbacks = [...requested.values()];
+        requested.clear();
+        for (const callback of callbacks) callback(performance.now());
+      }
+    },
+  };
 });
 
-afterEach(async () => {
-  for (const callback of frames.held?.splice(0) ?? [])
-    window.setTimeout(() => callback(performance.now()), 16);
-  frames.held = undefined;
+afterEach(() => {
   cleanup();
-  // Do not strand Motion's captured frame callback when restoring real timers.
-  if (vi.isFakeTimers()) await vi.runOnlyPendingTimersAsync();
+  frames.settle();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -118,14 +145,12 @@ it("shows distant rows in their new order when a fade never finishes", async () 
   const echo = screen.getByRole("button", { name: "echo" });
   view.rerender(rows(promoted));
   await act(() => vi.advanceTimersByTimeAsync(200));
-  frames.held = [];
+  frames.hold();
   await act(() => vi.advanceTimersByTimeAsync(1000));
   expect(screen.getAllByRole("button").map((node) => node.textContent)).toEqual(
     promoted,
   );
-  for (const callback of frames.held.splice(0))
-    window.setTimeout(() => callback(performance.now()), 16);
-  frames.held = undefined;
+  frames.release();
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(echo.parentElement).toHaveStyle({ opacity: "1" });
 });

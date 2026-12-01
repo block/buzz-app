@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -358,4 +359,43 @@ it("drops earlier activity read against a page a refresh has replaced", async ()
     ).toBeEnabled(),
   );
   expect(screen.queryByText("Earliest")).not.toBeInTheDocument();
+});
+
+it("says a comment may have been posted after GitHub answers with a 5xx", async () => {
+  const gh = vi.fn(async (query: string) => {
+    if (query.startsWith("mutation"))
+      throw new GitHubError("Server Error (HTTP 502)");
+    return answer({ nodes: [comment("c1", "Latest")] });
+  }) as unknown as GitHubCli;
+  const memory = createPanelMemory();
+  memory.setComment(url, "Thanks!");
+  render(panel(gh, memory));
+  const box = await screen.findByLabelText("Add a comment");
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+  await screen.findByText(/may have been posted/);
+  await waitFor(() => expect(box).toBeEnabled());
+  expect(memory.get(url).comment ?? "").toBe("");
+});
+
+it("posts once when submitted twice in the same task, or by a held key", async () => {
+  const gh = vi.fn(async () =>
+    answer({ nodes: [comment("c1", "Latest")] }),
+  ) as unknown as GitHubCli;
+  const memory = createPanelMemory();
+  memory.setComment(url, "Thanks!");
+  render(panel(gh, memory));
+  const box = await screen.findByLabelText("Add a comment");
+  const posts = () =>
+    vi
+      .mocked(gh)
+      .mock.calls.filter(([query]) => String(query).startsWith("mutation"));
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true, repeat: true });
+  expect(posts()).toHaveLength(0);
+  // Both in one task, before React renders the first as busy.
+  act(() => {
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+  });
+  await waitFor(() => expect(box).toHaveValue(""));
+  expect(posts()).toHaveLength(1);
 });

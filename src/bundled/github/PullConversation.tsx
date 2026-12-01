@@ -9,7 +9,7 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { GitCommitIcon } from "../../shared/design-system/icons/index";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import inlineStyles from "../../shared/InlineReference.module.css";
-import type { GitHubCli } from "./gh";
+import { GitHubError, type GitHubCli } from "./gh";
 import { GitHubBody } from "./GitHubBody";
 import { readable } from "./object";
 import type { PanelMemory } from "./panel-memory";
@@ -408,6 +408,8 @@ function CommentComposer({
   const [error, setError] = useState<string>();
   const notify = useToastNotification();
   const alive = useRef(true);
+  // Taken before the first await, so a second submit in the same task waits.
+  const posting = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -415,7 +417,8 @@ function CommentComposer({
     };
   }, []);
   async function submit() {
-    if (busy || !body.trim()) return;
+    if (posting.current || !body.trim()) return;
+    posting.current = true;
     setBusy(true);
     setError(undefined);
     // Out of memory while it goes in, so no other panel on this pull request
@@ -424,10 +427,13 @@ function CommentComposer({
     try {
       await addComment(gh, subjectId, body);
     } catch (failure) {
-      // Our own deadline or abort says nothing of whether GitHub took it.
+      // Our own deadline or abort, or a 5xx (how GitHub reports a deadline
+      // overrun), says nothing of whether GitHub took it.
       const unanswered =
-        (failure instanceof Error || failure instanceof DOMException) &&
-        (failure.name === "TimeoutError" || failure.name === "AbortError");
+        ((failure instanceof Error || failure instanceof DOMException) &&
+          (failure.name === "TimeoutError" || failure.name === "AbortError")) ||
+        (failure instanceof GitHubError &&
+          /\bHTTP 5\d\d\b/.test(failure.message));
       // Back for the next panel, unless it may be in already or another
       // panel has started a draft.
       if (!unanswered && !memory.get(url).comment) memory.setComment(url, body);
@@ -439,11 +445,13 @@ function CommentComposer({
       );
       // Busy until the conversation shows whether it went in.
       await posted().catch(() => {});
+      posting.current = false;
       if (alive.current) setBusy(false);
       return;
     }
     if (!alive.current) return;
     setBody("");
+    posting.current = false;
     setBusy(false);
     notify("Comment posted", "success");
     await posted().catch(() => {});
@@ -466,7 +474,11 @@ function CommentComposer({
             memory.setComment(url, change.target.value);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            if (
+              event.key === "Enter" &&
+              (event.metaKey || event.ctrlKey) &&
+              !event.repeat
+            ) {
               event.preventDefault();
               void submit();
             }

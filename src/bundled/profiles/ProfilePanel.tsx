@@ -674,6 +674,7 @@ function ProfileDetails({
           <ProfileBackdrop src={picture} panelArtwork />
           <div className={styles.portrait}>
             <AgentAvatar
+              autoPlay={!displayAgent}
               session={session}
               agentPubkey={pubkey}
               channelId={context?.channelId}

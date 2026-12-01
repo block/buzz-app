@@ -68,6 +68,7 @@ if that desktop app is up and running.
 - **Left nav**: the icons at the top of the far left switch between
   **Messages**, **Agents** and any pages plugins add. Your communities are at
   the bottom, and your profile picture below them opens **Settings**.
+- In **Settings → Profile**, choose **Animated → Start camera → Record** to make an animated avatar. Choose **Done**, then save your profile. Opening a profile plays its animation when motion is enabled.
 - **Threads and tabs**: threads, profiles and link panels open by default as a
   sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs

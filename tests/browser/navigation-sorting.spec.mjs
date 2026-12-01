@@ -29,6 +29,31 @@ async function holdSidebarMotion(page) {
     // What a seek has shown. The app can start the next phase by itself, and
     // that phase must stay held until its own seek.
     const shown = new Set();
+    // Seeks whose animations do not exist yet.
+    const waiting = new Set();
+    const step = async () => {
+      for (const fraction of [0, 0.25, 0.5, 0.75]) {
+        for (const animation of animations)
+          if (animation.playState === "paused") {
+            shown.add(animation);
+            animation.currentTime =
+              Number(animation.effect.getTiming().duration) * fraction;
+          }
+        await new Promise(requestAnimationFrame);
+      }
+    };
+    const start = () => {
+      for (const seek of waiting) {
+        const found = animations.filter((animation) =>
+          animation.effect
+            .getKeyframes()
+            .some((frame) => seek.property in frame),
+        ).length;
+        if (found < seek.count) continue;
+        waiting.delete(seek);
+        seek.resolve(step());
+      }
+    };
     Element.prototype.animate = function (...args) {
       const animation = animate.apply(this, args);
       if (
@@ -40,13 +65,25 @@ async function holdSidebarMotion(page) {
         queueMicrotask(() => {
           animation.pause();
           animation.currentTime = 0;
+          // A waiting seek steps from the task that created its animation,
+          // however long the runner takes to look.
+          start();
         });
       }
       return animation;
     };
     return {
-      animations,
-      shown,
+      seek(property, count) {
+        return new Promise((resolve, reject) => {
+          const seek = { property, count, resolve };
+          waiting.add(seek);
+          start();
+          setTimeout(() => {
+            if (waiting.delete(seek))
+              reject(new Error(`Fewer than ${count} ${property} animations`));
+          }, 10_000);
+        });
+      },
       finish() {
         for (const animation of shown)
           if (animation.playState === "paused") animation.finish();
@@ -59,34 +96,16 @@ async function holdSidebarMotion(page) {
     };
   });
   return {
-    async seek(property, count = 1) {
-      await expect
-        .poll(
-          () =>
-            control.evaluate(
-              ({ animations }, property) =>
-                animations.filter((animation) =>
-                  animation.effect
-                    .getKeyframes()
-                    .some((frame) => property in frame),
-                ).length,
-              property,
-            ),
-          // The app bounds a held fade, so find it well inside that bound.
-          { intervals: [10, 20, 50] },
-        )
-        .toBeGreaterThanOrEqual(count);
-      await control.evaluate(async ({ animations, shown }) => {
-        for (const fraction of [0, 0.25, 0.5, 0.75]) {
-          for (const animation of animations)
-            if (animation.playState === "paused") {
-              shown.add(animation);
-              animation.currentTime =
-                Number(animation.effect.getTiming().duration) * fraction;
-            }
-          await new Promise(requestAnimationFrame);
-        }
-      });
+    seek: (property, count = 1) =>
+      control.evaluate((state, args) => state.seek(...args), [property, count]),
+    // Start a seek before triggering its motion. The app bounds a held fade,
+    // and a slow runner must not lose the fade to that bound before it looks.
+    async arm(property, count = 1) {
+      const armed = await control.evaluateHandle(
+        (state, args) => ({ shown: state.seek(...args) }),
+        [property, count],
+      );
+      return () => armed.evaluate(({ shown }) => shown);
     },
     finish: () => control.evaluate((state) => state.finish()),
     release: () => control.evaluate((state) => state.release()),
@@ -780,8 +799,9 @@ test.describe("distant channel motion", () => {
     });
     const motion = await holdSidebarMotion(page);
     try {
+      const fadeOut = await motion.arm("opacity");
       app.activity({ channel: id, kind: 45003 });
-      await motion.seek("opacity");
+      await fadeOut();
       await motion.finish();
       await expect(rows.first()).toHaveAttribute("data-channel-id", id);
       await motion.seek("opacity", 2);

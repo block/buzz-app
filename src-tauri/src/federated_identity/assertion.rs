@@ -2531,6 +2531,23 @@ mod tests {
         // The record stays marked as refused, so no later restore takes it.
         assert!(store.raw.lock().unwrap().is_some());
         assert!(host.restore().await.cleanup);
+        // A restore dropped while its read is pending (a cancelled relay
+        // request) doesn't forget the end either.
+        let (held, reading) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *store.read_gate.lock().unwrap() = Some((held, released));
+        let worker = host.clone();
+        let target = url.clone();
+        let restoring = tokio::spawn(async move {
+            let identity = IdentityHost::fixture();
+            let _ = worker.assertion_for_relay(&identity, &target).await;
+        });
+        tokio::task::spawn_blocking(move || reading.recv().unwrap())
+            .await
+            .unwrap();
+        restoring.abort();
+        assert!(restoring.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
         // A later read that finds storage busy too leaves the end standing:
         // requests go unsigned instead of waiting on a check.
         store.load_busy.store(true, Ordering::SeqCst);

@@ -150,6 +150,13 @@ struct State {
     snapshot: Snapshot,
     session: Option<Arc<Session>>,
     restored: bool,
+    /// A session known to have ended whose record could not be removed
+    /// (`Snapshot::cleanup`). Kept here, not only in the published snapshot,
+    /// because a restore clears the snapshot's flag while it runs: one that
+    /// is dropped midway (a cancelled request) must not forget the end.
+    /// Cleared only once a restore settles without a failed removal, or a
+    /// session is installed.
+    ended: bool,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
     restore_attempt: u64,
@@ -357,6 +364,7 @@ impl FederatedIdentity {
                 snapshot,
                 session: None,
                 restored: false,
+                ended: false,
                 restore_attempt: 0,
                 restore_retry_at: None,
                 closed: false,
@@ -594,6 +602,7 @@ impl FederatedIdentity {
         state.snapshot.expires_at = Some(session.record.expires_at.clone());
         state.snapshot.expiring = false;
         state.snapshot.cleanup = false;
+        state.ended = false;
         self.signed_in(state, session.record.email.clone());
         self.watch_expiry(&session, state.cancellation.clone());
         state.session = Some(session);
@@ -727,6 +736,7 @@ impl FederatedIdentity {
         state.snapshot.failure = Some(failure);
         state.snapshot.clock_offset = None;
         state.snapshot.cleanup = true;
+        state.ended = true;
         self.publish(&state);
     }
     /// Starts or ends a renewal's browser wait, and says so in the snapshot.
@@ -943,7 +953,7 @@ impl FederatedIdentity {
             }
         }
         // A session known to have ended, whose record could not be removed.
-        let ended = self.state().snapshot.cleanup;
+        let ended = self.state().ended;
         self.change_current(&revision, Status::Restoring, None);
         // Removing a stored session that has ended can fail. The end still
         // stands, and the failed removal is reported beside it as cleanup:
@@ -1053,6 +1063,7 @@ impl FederatedIdentity {
                 state.restored = failure.session_denied;
             }
         }
+        state.ended = cleanup.is_some();
         if let Some(code) = cleanup {
             // As `cleanup_failed` reports a retired session's removal; the
             // next restore tries the removal again.

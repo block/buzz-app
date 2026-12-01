@@ -539,6 +539,69 @@ test("conversation stepping enters rows past a card's edge, pinning each in turn
   await expect(pinned).toHaveCount(0);
 });
 
+test("a conversation moved into a full card pins under its edge with focus", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, app);
+  const dms = sidebar(page).getByRole("separator", {
+    name: "Resize Direct messages",
+  });
+  const moveTo = async (id, destination) => {
+    await row(page, id).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to…", exact: true }).hover();
+    await page.getByRole(destination.role, destination).click();
+  };
+  // Park the card's last conversation in a workspace of its own.
+  await dms.focus();
+  await dms.press("Enter");
+  await moveTo("dm-127", {
+    role: "menuitem",
+    name: "Create new…",
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", { name: "Move to new workspace" });
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Parking");
+  await dialog
+    .getByRole("button", { name: "Create and move", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await dms.focus();
+  await dms.press("Enter");
+  await expect(dms).not.toHaveAttribute(
+    "aria-valuenow",
+    (await dms.getAttribute("aria-valuemax")) ?? "",
+  );
+  // Back into the full card, it sorts far past the edge: it shows under the
+  // last row instead, with focus, and the card keeps its size.
+  const size = await dms.getAttribute("aria-valuenow");
+  await moveTo("dm-127", {
+    role: "menuitemradio",
+    name: "Direct messages",
+    exact: true,
+  });
+  // The copy leaving Parking fades out inert; the live row is the other one.
+  const moved = list(page).locator(
+    'button[data-channel-id="dm-127"]:not([inert] *)',
+  );
+  await expect(moved).toBeFocused();
+  await expect(
+    moved.locator("xpath=ancestor::*[@data-card-pinned]"),
+  ).toHaveCount(1);
+  await expect(moved).toBeInViewport();
+  await expect(dms).toHaveAttribute("aria-valuenow", size ?? "");
+  await expect(
+    sidebar(page).getByRole("status").filter({ hasText: "Moved to" }),
+  ).toHaveText("Moved to Direct messages.");
+  // Focus moving on lets the card clip it again.
+  await row(page, "dm-000").focus();
+  await expect(
+    list(page).locator('[data-card-clipped] button[data-channel-id="dm-127"]'),
+  ).toHaveCount(1);
+  await expect(moved).toHaveCount(0);
+});
+
 test("resizing, collapsed groups and new unread evidence update only the displayed roster", async ({
   page,
   app,

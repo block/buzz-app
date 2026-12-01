@@ -36,6 +36,7 @@ export function ChannelSidebarRow({
   dmVisualSpacing = false,
   wrapSelect,
   selected,
+  held = false,
   presenceDescription,
   sharedDescription,
   sharedAction,
@@ -65,6 +66,8 @@ export function ChannelSidebarRow({
   dmVisualSpacing?: boolean;
   wrapSelect?: ((trigger: ReactElement) => ReactNode) | undefined;
   selected?: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   presenceDescription?: string | undefined;
   sharedDescription?: string | undefined;
   sharedAction?: ReactNode;
@@ -142,6 +145,7 @@ export function ChannelSidebarRow({
       }
       data-working={working || undefined}
       aria-current={selected === channel.id ? "page" : undefined}
+      data-card-held={held || undefined}
       aria-describedby={presenceDescription ? presenceId : sharedDescription}
       onPointerEnter={() => onPrepare(channel.id)}
       onFocus={() => onPrepare(channel.id)}

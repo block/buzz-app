@@ -2398,6 +2398,7 @@ export function ChannelInventory({
                                   selected={
                                     composingMessage ? undefined : selected
                                   }
+                                  held={movedId === channel.id}
                                   onSelect={select}
                                   navigation={navigator}
                                   pendingClick={pendingChatClick}

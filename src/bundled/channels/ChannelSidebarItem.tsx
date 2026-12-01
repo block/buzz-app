@@ -73,6 +73,8 @@ type ItemProps = {
   session: RelaySession;
   working: boolean;
   selected: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
   onRename?: ((id: string) => boolean) | undefined;
@@ -183,6 +185,7 @@ function ChannelSidebarItemCore({
   profile,
   session,
   selected,
+  held,
   onSelect,
   navigation,
   onRename,
@@ -460,6 +463,7 @@ function ChannelSidebarItemCore({
         );
       }}
       selected={selected}
+      held={held}
       presenceDescription={
         presence === "unknown" ? undefined : `Presence: ${presence}`
       }

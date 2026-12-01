@@ -126,6 +126,17 @@ export function SidebarCardResize({
     saved.current = size;
     if (list.current && !stop.current) apply(list.current, size);
   }, [size, apply]);
+  // A row held in view (one just moved here) pins in the same commit, before
+  // the sidebar's own layout effects move focus to it: an inert row can't
+  // take focus. The observer below covers everything else.
+  const held = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const rows = list.current;
+    const next = rows?.querySelector(HELD) ?? null;
+    if (next === held.current) return;
+    held.current = next;
+    if (rows && !stop.current) apply(rows, saved.current);
+  });
   useEffect(() => {
     const rows = list.current;
     if (!rows) return;
@@ -167,7 +178,11 @@ export function SidebarCardResize({
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-channel-needs-you", "aria-current"],
+      attributeFilter: [
+        "data-channel-needs-you",
+        "aria-current",
+        "data-card-held",
+      ],
     });
     const sized =
       typeof ResizeObserver === "undefined"
@@ -415,11 +430,15 @@ function clip(list: HTMLElement, size: number | undefined): number {
   const end = ends[shown - 1] ?? 0;
   const rows = [...list.querySelectorAll<HTMLElement>("[data-card-row]")];
   // The open conversation never hides past the edge: it shows as one more row
-  // (or tile line) under the last one, until another is opened.
-  const open = rows.findIndex((row) =>
-    row.querySelector('[aria-current="page"]'),
-  );
-  const pinned = clipped && laidOut && open >= shown ? rows[open] : undefined;
+  // (or tile line) under the last one, until another is opened. A row held in
+  // view, one just moved here, takes that place first while it is held.
+  const past = (selector: string) => {
+    const index = rows.findIndex((row) => row.querySelector(selector));
+    return index >= shown ? index : -1;
+  };
+  const held = past(HELD);
+  const open = held >= 0 ? held : past('[aria-current="page"]');
+  const pinned = clipped && laidOut && open >= 0 ? rows[open] : undefined;
   let room = 0;
   if (pinned) {
     const top = list.getBoundingClientRect().top - list.scrollTop;
@@ -543,6 +562,8 @@ function setMaxHeight(list: HTMLElement, value: string) {
 }
 
 const watched = "[data-card-row], [data-channel-needs-you]";
+/** A conversation the sidebar holds in view past the card's edge. */
+const HELD = "[data-card-held]";
 
 type Waiting = { count: number; lowest: number };
 const none: Waiting = { count: 0, lowest: -1 };

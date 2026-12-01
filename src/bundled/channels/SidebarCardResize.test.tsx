@@ -43,10 +43,13 @@ function Card({
   rows,
   marks = {},
   open,
+  held,
 }: {
   rows: number;
   /** The row of the open conversation. */
   open?: number;
+  /** The row just moved into the card. */
+  held?: number;
   /** Unread on a row: a DM, a mention of you, ordinary channel backlog, or a
    * mention in a muted channel. */
   marks?: Record<number, Mark>;
@@ -68,6 +71,7 @@ function Card({
                 aria-current={
                   open === Number(row.slice(4)) ? "page" : undefined
                 }
+                data-card-held={held === Number(row.slice(4)) ? "" : undefined}
                 data-channel-id={row}
                 data-channel-type={
                   marks[Number(row.slice(4))] === "dm" ? "dm" : "stream"
@@ -450,6 +454,29 @@ it("pins the open conversation under the last row while it sorts past the edge",
   expect(pinned).not.toHaveAttribute("data-card-pinned");
   expect(pinned).toHaveAttribute("data-card-clipped");
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
+});
+
+it("pins a row just moved past the edge in place of the open one, before focus moves", () => {
+  const { rerender } = render(<Card rows={12} open={9} />);
+  const list = layOut();
+  resized();
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  expect(rows[9]).toHaveAttribute("data-card-pinned");
+  // Held in the same commit: focusable as soon as the render lands, with no
+  // observer frame in between, and the card's saved size untouched.
+  rerender(<Card rows={12} open={9} held={11} />);
+  expect(rows[11]).toHaveAttribute("data-card-pinned");
+  expect(rows[11]?.inert).toBe(false);
+  expect(rows[9]).toHaveAttribute("data-card-clipped");
+  expect(rows[11]?.style.getPropertyValue("--card-pin-top")).toBe(
+    `${7 * ROW}px`,
+  );
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
+  expect(saved()).toEqual({});
+  // Let go, the open conversation takes its place back.
+  rerender(<Card rows={12} open={9} />);
+  expect(rows[9]).toHaveAttribute("data-card-pinned");
+  expect(rows[11]).toHaveAttribute("data-card-clipped");
 });
 
 it("steps the keyboard from the card's own edge, not the pinned row", () => {

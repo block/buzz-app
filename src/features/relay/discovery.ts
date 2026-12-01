@@ -471,10 +471,55 @@ export class DiscoveryState {
     const event = this.metadata.get(id);
     return !!event && soloChannelMetadata(event);
   }
+  // The summary last built from a channel's signed events, keyed by its
+  // roster or else its metadata, with the access it was built for. Callers
+  // read summaries on every event batch, so an unchanged channel is not
+  // parsed again and keeps its identity.
+  private readonly summaries = new WeakMap<
+    RelayEvent,
+    {
+      roster: RelayEvent | undefined;
+      metadata: RelayEvent | undefined;
+      creation: RelayEvent | undefined;
+      joined: boolean;
+      cached: boolean;
+      summary: ChannelSummary;
+    }
+  >();
   get(id: string): ChannelSummary | undefined {
     const starting = this.starting.get(id);
     if (starting) return starting;
     if (!this.canAccess(id) || (!this.authorized(id) && !this.open(id))) return;
+    const roster = this.rosters.get(id);
+    const metadata = this.metadata.get(id);
+    const creation = this.creations.get(id);
+    const joined = this.authorized(id);
+    const cached = this.cached.has(id);
+    // Access passed above, so the channel has a roster or open metadata.
+    const key = (roster ?? metadata) as RelayEvent;
+    const last = this.summaries.get(key);
+    if (
+      last &&
+      last.roster === roster &&
+      last.metadata === metadata &&
+      last.creation === creation &&
+      last.joined === joined &&
+      last.cached === cached
+    )
+      return last.summary;
+    // Shared by every caller from now on, so no caller may change it.
+    const summary = Object.freeze(this.summarize(id));
+    this.summaries.set(key, {
+      roster,
+      metadata,
+      creation,
+      joined,
+      cached,
+      summary,
+    });
+    return summary;
+  }
+  private summarize(id: string): ChannelSummary {
     const event = this.metadata.get(id);
     // The relay tags a system roster too, so a roster that arrives before its
     // metadata (the full pass reads names later) never lists as a channel.

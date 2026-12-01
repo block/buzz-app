@@ -1,22 +1,22 @@
 import type { CSSProperties } from "react";
 import { MessageBody } from "../conversation/MessageBody";
 import type { ConversationExtensions } from "../conversation/contracts";
-import type { ChannelMessage, Profile } from "../relay/contracts";
-import type { RelaySession } from "../relay/session";
 import { MessageMarkdown } from "./MessageMarkdown";
+import type { MessageRowProps } from "./MessageRow";
 import { useReferenceDirectory } from "./ReferenceText";
-import styles from "./PluginMessageBody.module.css";
 
 /** A message's body alone, as its row would draw it, for plugin surfaces
  * such as table cells: no avatar, byline, bubble, actions or reactions. */
-export type MessageBodyProps = {
-  row: ChannelMessage;
-  session?: RelaySession | undefined;
-  scope?: string | undefined;
-  participantProfiles?: ReadonlyMap<string, Profile> | undefined;
-  media(url: string, size?: "small"): string | undefined;
-  onOpenLink(url: string): boolean;
-  canOpenLink?: ((target: string) => boolean) | undefined;
+export type MessageBodyProps = Pick<
+  MessageRowProps,
+  | "row"
+  | "session"
+  | "scope"
+  | "participantProfiles"
+  | "media"
+  | "onOpenLink"
+  | "canOpenLink"
+> & {
   /** Clamps the body to this many lines; omitted shows all of it. */
   lines?: number | undefined;
 };
@@ -46,12 +46,18 @@ export function PluginMessageBody({
       participantProfiles={participantProfiles}
     />
   );
-  const clamp =
+  // The legacy box model is the one every engine clamps across block children.
+  const clamp: CSSProperties | undefined =
     lines && lines > 0
-      ? ({ "--message-body-lines": Math.floor(lines) } as CSSProperties)
+      ? {
+          display: "-webkit-box",
+          WebkitBoxOrient: "vertical",
+          WebkitLineClamp: Math.floor(lines),
+          overflow: "hidden",
+        }
       : undefined;
   return (
-    <div className={clamp ? styles.clamped : undefined} style={clamp}>
+    <div style={clamp}>
       {extensions.messages ? (
         <MessageBody registry={extensions.messages} message={row}>
           {markdown}

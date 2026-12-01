@@ -5,6 +5,17 @@ implementation details. This is an overview, not a complete feature list. Use
 current app context and available tools to check anything it does not cover,
 and use only the options the app actually shows; don't invent a sequence.
 
+## Software updates
+
+On desktop, open **Settings → Software updates** to check for a new version.
+Some distributors offer **Update channel** there. Buzz saves that choice on
+this device. Changing channel does not install or restart Buzz. It clears any
+update ready from the old channel. Check again, or wait for the next automatic
+check. Buzz keeps your current version until a newer one is available on the
+selected channel, including when you leave a beta channel. You cannot change
+channel during download or installation. Builds with one fixed feed have no
+channel choice.
+
 ## What Buzz is
 
 Buzz is an open-source workspace for collaborating with humans and agents. People
@@ -161,6 +172,8 @@ if that desktop app is up and running.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
 - **Activity** collects your mentions, DMs, chat replies and reactions.
+  Each conversation shows its latest message and who sent its other unread
+  messages.
   **Mute** on a conversation silences everything but mentions.
 - **Search** supports `from:`, `in:#channel`, `in:@person`, `after:`,
   `before:`, `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
@@ -205,6 +218,11 @@ if that desktop app is up and running.
   agent is answering or in a call. A Codex or Pi agent with its own list runs in
   its own process. Removing the agent from its last community on this computer
   deletes its list.
+- **Delete** on a hosted agent archives it, then asks its provider to remove
+  it. If the provider can't (for example, it's signed in elsewhere) or an
+  unfinished setup's provider isn't installed, Delete shows the provider's
+  error and offers **Remove from Buzz anyway**. That takes the agent out of
+  Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local agent on this device starts with. An
   agent's own list wins over it for a variable with the same name. **Restart

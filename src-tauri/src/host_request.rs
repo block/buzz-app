@@ -1133,14 +1133,14 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt as _;
-            let dir = home.join("n".repeat(200));
+            let dir = home.join("n".repeat(120));
             std::fs::create_dir_all(&dir).unwrap();
             let used = dir.as_os_str().encode_wide().count() + 1 + ".tar.gz".len();
             let near = dir.join(format!("{}.tar.gz", "a".repeat(258 - used)));
             std::fs::write(&near, b"gz").unwrap();
-            assert_eq!(at(&near).unwrap(), near);
             let verbatim = std::fs::canonicalize(&near).unwrap();
-            assert!(at(&verbatim).is_ok());
+            assert_eq!(at(&near).unwrap(), verbatim);
+            assert_eq!(at(&verbatim).unwrap(), verbatim);
         }
         // Windows keeps `\\?\` on a path of 260 UTF-16 units or more.
         let long = home

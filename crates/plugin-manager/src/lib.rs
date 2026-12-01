@@ -447,7 +447,6 @@ const BUILDERLAB_FI_ROUTES: &[&str] = &[
     "v1/buzz/communities",
     "v1/buzz/communities/archive",
     "v1/buzz/communities/unarchive",
-    "v1/buzz/communities/delete",
     "v1/buzz/communities/transfer",
     "v1/buzz/known-communities/list",
     "v1/buzz/known-communities/add",
@@ -3184,6 +3183,14 @@ mod tests {
             super::apps_control_plane("https://builderlab.example"),
             None
         );
+    }
+
+    #[test]
+    fn builderlab_grants_leave_community_deletion_to_the_web() {
+        // Plugins act with the native session, so they never get deletion.
+        assert!(!super::BUILDERLAB_FI_ROUTES
+            .iter()
+            .any(|route| route.ends_with("communities/delete")));
     }
 
     #[test]

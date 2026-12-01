@@ -4408,7 +4408,17 @@ function Composer({
               className={styles.composerInput}
               panels={extensions?.linkPanels}
               canOpenLink={canOpenLink}
-              onOpenLink={onOpenLink}
+              onOpenLink={
+                onOpenLink && threadRootId
+                  ? (target) =>
+                      onOpenLink(target, {
+                        rootId: sourceRootId ?? threadRootId,
+                        ...(composerView && {
+                          view: { rootId: composerView.rootId },
+                        }),
+                      })
+                  : onOpenLink
+              }
             >
               <RichComposerInput
                 isEmptyForShortcuts={isEmptyForShortcuts}

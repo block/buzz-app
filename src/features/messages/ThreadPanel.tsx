@@ -2029,6 +2029,12 @@ function ThreadMessages({
     boundary,
     restSheet,
   ]);
+  // The rows last measured for a first older window that may not fill the
+  // screen. Reading the scroll height lays out every row, so a later commit
+  // measures again only when the rows or their geometry changed since.
+  const measuredFill = useRef<
+    readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
+  >(undefined);
   // The effect above re-pins only when thread data changes. A growing composer
   // shrinks this viewport, late media grows rows and a join error grows the end
   // spacer's preview lane; keep a bottom reader there.
@@ -2039,6 +2045,7 @@ function ThreadMessages({
     if (!element || !content || !end || typeof ResizeObserver === "undefined")
       return;
     const observer = new ResizeObserver(() => {
+      measuredFill.current = undefined;
       if (positioned.current && follow.current && !jumpingToLatest.current)
         followEnd(element);
     });
@@ -2583,11 +2590,6 @@ function ThreadMessages({
   // Only then can a quick-opening sheet draw the thread: read, positioned,
   // and with its reply box mounted if one is coming.
   const filled = useRef<string | undefined>(undefined);
-  // The rows last measured for that. Reading the scroll height lays out every
-  // row, so rows already measured are not measured again on later commits.
-  const measuredFill = useRef<
-    readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
-  >(undefined);
   const reveal = useSheetReveal();
   const placeholder = composerRoot ? replyPlaceholder(composerRoot) : undefined;
   useLayoutEffect(() => {

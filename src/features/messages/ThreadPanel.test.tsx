@@ -507,7 +507,7 @@ it("starts a single older page after scrolling through 80% of loaded history, ca
   h.scroll(2400);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
 });
-it("reads the next older page for a first window shorter than the screen, measuring each window's rows once", () => {
+it("reads the next older page for a first window shorter than the screen, measuring again only after its rows or geometry change", () => {
   const h = messagesHarness();
   h.snapshot.direction = "older";
   h.snapshot.canLoadMore = true;
@@ -522,12 +522,11 @@ it("reads the next older page for a first window shorter than the screen, measur
   for (let i = 0; i < 5; i++) h.rerenderProps();
   expect(reads).not.toHaveBeenCalled();
   expect(h.view.loadMore).not.toHaveBeenCalled();
-  // A shorter window is.
+  // A window that becomes shorter than the screen is, whether its rows or
+  // only its geometry changed.
   h.resize(900);
-  h.snapshot.replies = [
-    { ...row, id: "f".repeat(64), threadRootId: row.id, replyParentId: row.id },
-  ];
-  h.render();
+  h.deliverResize();
+  h.rerenderProps();
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.unmount();
 });

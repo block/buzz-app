@@ -674,10 +674,11 @@ test.describe("Inline", () => {
     await expect(profile(page)).toHaveCount(0);
     await expect(thread(page)).toBeVisible();
     expect((await address(page)).layer).toBeUndefined();
+    // Escape restores focus to the thread after the Profile starts closing.
+    await expect(thread(page)).toBeFocused();
     // A press in the top sheet closes nothing; each press on the conversation
-    // around the sheets closes the top one. Click the link to start the
-    // pointer sequence after the keyboard opening covered above.
-    await pullLink(thread(page)).click();
+    // around the sheets closes the top one.
+    await activate(pullLink(thread(page)));
     await pullHeading(github(page)).click();
     await expect(github(page)).toBeVisible();
     await page.mouse.click(...(await background(page)));

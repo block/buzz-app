@@ -194,7 +194,7 @@ export function HostedCommunities({
     setCommunities(nextCommunities);
     setQuotaState(nextQuota);
     setLoaded(true);
-    return { identity: nextIdentity, communities: nextCommunities };
+    return { identity: nextIdentity };
   }, [api]);
 
   const localRead = useRef(0);

@@ -3186,14 +3186,6 @@ mod tests {
     }
 
     #[test]
-    fn builderlab_grants_leave_community_deletion_to_the_web() {
-        // Plugins act with the native session, so they never get deletion.
-        assert!(!super::BUILDERLAB_FI_ROUTES
-            .iter()
-            .any(|route| route.ends_with("communities/delete")));
-    }
-
-    #[test]
     fn host_grants_follow_enabled_bundled_manifest() {
         let temp = tempfile::tempdir().unwrap();
         let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
@@ -3220,6 +3212,8 @@ mod tests {
                 "POST {base}v3/beekeeper/get-agent-session-messages"
             )));
             assert!(operations.contains(&format!("POST {base}v1/buzz/nsec-backups/status")));
+            // Plugins act with the native session, so community deletion stays on the web.
+            assert!(!operations.contains(&format!("POST {base}v1/buzz/communities/delete")));
             assert_eq!(operations.len(), super::BUILDERLAB_FI_ROUTES.len());
         }
         assert!(grants.commands.is_empty());

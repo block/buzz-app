@@ -26,6 +26,10 @@ import {
 } from "../features/messages/thread-preferences";
 
 import {
+  setExpandDetailsPreference,
+  useExpandDetailsPreference,
+} from "../features/messages/expand-details-preference";
+import {
   useFollowUpBehaviorPreference,
   setFollowUpBehaviorPreference,
 } from "../features/messages/follow-up-preference";
@@ -98,6 +102,7 @@ export function AppearanceSettings({
   const names = useNamePreference();
   const verifiedCommunity = useVerifiedCommunity(communities?.relay);
   const { placement, unsaved } = useThreadPlacementPreference();
+  const expandDetails = useExpandDetailsPreference();
   const increaseButton = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<HTMLButtonElement | null>(null);
   const resetRef = useCallback((node: HTMLButtonElement | null) => {
@@ -494,6 +499,12 @@ export function AppearanceSettings({
                 />
               }
             />
+            <SwitchPreferenceRow
+              label="Expand long messages"
+              description="Shows long messages whole in the conversation instead of as a brief with Show more."
+              checked={expandDetails.enabled}
+              onCheckedChange={setExpandDetailsPreference}
+            />
             {autocorrectAvailable && (
               <SwitchPreferenceRow
                 label="Allow automatic spelling correction"
@@ -671,6 +682,20 @@ export function AppearanceSettings({
               onClick={() => setThreadPlacementPreference(placement)}
             >
               Retry saving thread placement
+            </Button>
+          </ToastNotice>
+        )}
+        {active && expandDetails.unsaved && (
+          <ToastNotice
+            title="Long message preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device. Try again."
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setExpandDetailsPreference(expandDetails.enabled)}
+            >
+              Retry saving long message preference
             </Button>
           </ToastNotice>
         )}

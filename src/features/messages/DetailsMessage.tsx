@@ -11,6 +11,7 @@ import { behindModal } from "../../shared/design-system/overlayLayer";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { useComposerScope } from "./composer-overlay";
+import { useExpandDetailsPreference } from "./expand-details-preference";
 import styles from "./Messages.module.css";
 import { LayerAddressContext } from "./view-layer";
 
@@ -36,7 +37,8 @@ function holdsBack(clip: HTMLElement) {
  * In a thread or a view the address never names, such as media's comments, it
  * expands in place. In a conversation on a page that addresses its views'
  * layers, the view's `LayerReader` draws it from its id, over the view's
- * composer; elsewhere this row opens it in a dialog. */
+ * composer; elsewhere this row opens it in a dialog. With the viewer's Expand
+ * long messages preference on, it reads whole everywhere. */
 export function DetailsMessage({
   messageId,
   channelId,
@@ -63,7 +65,9 @@ export function DetailsMessage({
   const view = useComposerScope();
   const address = useContext(LayerAddressContext);
   const [local, setLocal] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [toggled, setExpanded] = useState(false);
+  const whole = useExpandDetailsPreference().enabled;
+  const expanded = whole || toggled;
   const inPlace = !!view && (!!view.local || view.rootId !== undefined);
   const addressed = !!address && !!view && !inPlace;
   const show = () =>
@@ -122,7 +126,7 @@ export function DetailsMessage({
       >
         {preview}
       </div>
-      {clipped && (
+      {clipped && !whole && (
         <span className={styles.detailsMore}>
           <Button
             ref={trigger}

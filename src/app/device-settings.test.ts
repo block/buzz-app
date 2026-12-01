@@ -29,6 +29,11 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "conversations.message_density", value: "default", saved: true },
     { key: "conversations.thread_placement", value: "inline", saved: true },
     {
+      key: "conversations.expand_long_messages",
+      value: false,
+      saved: true,
+    },
+    {
       key: "conversations.follow_up_behavior",
       value: "immediate",
       saved: true,

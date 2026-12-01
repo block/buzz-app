@@ -12,6 +12,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import { MediaAttachment } from "./MediaAttachment";
+import { setExpandDetailsPreference } from "./expand-details-preference";
 import { MessageRow } from "./MessageRow";
 
 const setPaused = (video: HTMLMediaElement, paused: boolean) =>
@@ -36,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -365,4 +367,14 @@ it("opens the reader's media menu on a right-click of the video it borrows", () 
   expect(
     screen.getByRole("menuitem", { name: "Copy video URL" }),
   ).toBeInTheDocument();
+});
+
+it("shows a details message whole while Expand long messages is on", () => {
+  setExpandDetailsPreference(true);
+  render(row([]));
+  expect(
+    screen.queryByRole("button", { name: "Show more" }),
+  ).not.toBeInTheDocument();
+  act(() => setExpandDetailsPreference(false));
+  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
 });

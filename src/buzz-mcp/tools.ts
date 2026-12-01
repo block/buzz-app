@@ -2744,15 +2744,23 @@ class Tools {
     };
   }
 
+  /** The standalone host's relay key lookup, made once per call however
+   * many reads need it. */
+  private relayAuthorLookup() {
+    const { relayAuthorLookup } = this.client;
+    return relayAuthorLookup && this.once("relay-author", relayAuthorLookup);
+  }
+
   /** The relay's key: rejects when it can't be learned now, or by
    * `deadline`; undefined when the relay has none. */
   async relayKey(deadline?: number): Promise<string | undefined> {
-    const { relayAuthor, relayAuthorLookup } = this.client;
-    if (relayAuthor !== undefined || !relayAuthorLookup) return relayAuthor;
-    if (deadline === undefined) return relayAuthorLookup();
+    const { relayAuthor } = this.client;
+    const lookup = this.relayAuthorLookup();
+    if (relayAuthor !== undefined || !lookup) return relayAuthor;
+    if (deadline === undefined) return lookup;
     const found = await within(
       deadline,
-      relayAuthorLookup().then((key) => ({ key })),
+      lookup.then((key) => ({ key })),
       undefined,
     );
     if (!found) throw new Error("The relay's key took too long");
@@ -2766,7 +2774,7 @@ class Tools {
    * gives neither can't tell; a relay with no self key archives no one. */
   async archivedIdentities(
     deadline: number,
-    lookup = this.client.relayAuthorLookup?.(),
+    lookup = this.relayAuthorLookup(),
   ): Promise<ReadonlySet<string> | undefined> {
     const client = this.client;
     if (!lookup && !("signingAuthority" in client)) return undefined;
@@ -2973,11 +2981,7 @@ class Tools {
       add(event.pubkey, profile.display_name, NAME_WEIGHT.displayName);
       add(event.pubkey, profile.name, NAME_WEIGHT.name);
     }
-    const { names: verifiedNames } = await this.verifiedNamesBy(
-      relayAuthorityOf(this.client.relayAuthor),
-      wanted,
-    );
-    for (const [pubkey, verified] of verifiedNames) {
+    for (const [pubkey, verified] of await this.verifiedNames(wanted)) {
       add(pubkey, verified.displayName, NAME_WEIGHT.verifiedDisplayName);
       add(pubkey, verified.username, NAME_WEIGHT.verifiedUsername);
       add(pubkey, verified.fullName, NAME_WEIGHT.verifiedFullName);
@@ -3106,13 +3110,16 @@ class Tools {
     const prose = content
       .replace(/^```[\s\S]*?^```/gm, " ")
       .replace(/`[^`\n]*`/g, " ");
-    if (!prose.includes("@") && !keys.size) return [];
+    // Only an @ that starts a word can name someone, so an email address or
+    // a URL reads no names.
+    const tags = [...prose.matchAll(/(^|\s)@/g)];
+    if (!tags.length && !keys.size) return [];
     const members = await this.members(channel);
-    if (prose.includes("@")) {
+    if (tags.length) {
       const byName = await this.aliases(members.map((member) => member.pubkey));
       const longest = [...byName.keys()].sort((a, b) => b.length - a.length);
       const unknown: string[] = [];
-      for (const match of prose.matchAll(/(^|\s)@/g)) {
+      for (const match of tags) {
         const rest = prose
           .slice((match.index ?? 0) + match[0].length)
           .toLowerCase();

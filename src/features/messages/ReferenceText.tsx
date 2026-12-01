@@ -1,3 +1,4 @@
+import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
@@ -50,9 +51,15 @@ export function ProfileMention({
   viewer,
   resolveName,
   onOpen,
+  signed = false,
+  handles,
 }: {
   text: string;
   target: string;
+  /** Bound from signed prose, not an explicit profile link. */
+  signed?: boolean;
+  /** Verified handles a frozen copy carries, ahead of live profiles. */
+  handles?: ReadonlyMap<string, string> | undefined;
   profiles: ReadonlyMap<string, Profile>;
   agents: AgentLibrary["identities"];
   viewer: string | undefined;
@@ -64,9 +71,27 @@ export function ProfileMention({
     !!key &&
     (agents.some((entry) => entry.pubkey === key) ||
       !!profiles.get(key)?.isAgent);
-  // A namesake-qualified span shows its name; its target is the key.
+  // A namesake-qualified span shows its name; its target is the key. Signed
+  // prose naming a handle this device verified for the key reads as written,
+  // unless someone else known holds that handle too: then the resolved name
+  // tells them apart. A handle only a forward claims is the forwarder's
+  // word, so it never labels the key; the key's own name does.
   const shown = text.slice(1).replace(/ \([a-f0-9]{64}\)$/i, "");
-  const label = key ? resolveName(key, shown) : shown;
+  const handle = shown.toLowerCase();
+  const verified = !!key && checkedHandle(profiles.get(key)) === handle;
+  const asWritten =
+    signed &&
+    verified &&
+    shown === text.slice(1) &&
+    ![...profiles].some(
+      ([id, profile]) => id !== key && profile.verified?.username === handle,
+    );
+  const claimed = !!key && !verified && handles?.get(key) === handle;
+  const label = !key
+    ? shown
+    : asWritten
+      ? shown
+      : resolveName(key, claimed ? key.slice(0, 10) : shown);
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (

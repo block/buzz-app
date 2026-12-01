@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const state = {
@@ -9,6 +11,7 @@ const state = {
   working: true,
 };
 let listeners: Array<(stats: typeof state) => void> = [];
+let onWorkerError: ((error: unknown, worker: unknown) => void) | undefined;
 const terminate = vi.fn(() => {
   state.managerState = "waiting";
   state.working = false;
@@ -20,6 +23,11 @@ const initialize = vi.fn(async () => {
 
 vi.mock("@pierre/diffs/worker", () => ({
   WorkerPoolManager: class {
+    constructor(poolOptions: {
+      onWorkerError?: (error: unknown, worker: unknown) => void;
+    }) {
+      onWorkerError = poolOptions.onWorkerError;
+    }
     isWorkingPool() {
       return state.working;
     }
@@ -49,6 +57,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetModules();
   listeners = [];
+  onWorkerError = undefined;
   terminate.mockClear();
   initialize.mockClear();
   state.managerState = "initialized";
@@ -61,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -95,5 +105,43 @@ it("resets the idle timer when a new view acquires the worker", async () => {
 
   // Still terminates after a full idle window if no task was submitted.
   vi.advanceTimersByTime(43_000);
+  expect(terminate).toHaveBeenCalledTimes(1);
+});
+
+it("falls back mounted views to the main thread on worker error", async () => {
+  const { highlightWorker, useHighlightWorker } = await import(
+    "./highlight-worker"
+  );
+  function Probe() {
+    const worker = useHighlightWorker();
+    return <output>{worker ? "worker" : "main"}</output>;
+  }
+  render(<Probe />);
+  expect(screen.getByRole("status").textContent).toBe("worker");
+
+  act(() => {
+    onWorkerError?.(new Error("boom"), {});
+  });
+  expect(screen.getByRole("status").textContent).toBe("main");
+  expect(terminate).toHaveBeenCalledTimes(1);
+  expect(highlightWorker()).toBeUndefined();
+});
+
+it("falls back mounted views when a busy worker wedges past the watchdog", async () => {
+  const { useHighlightWorker } = await import("./highlight-worker");
+  function Probe() {
+    const worker = useHighlightWorker();
+    return <output>{worker ? "worker" : "main"}</output>;
+  }
+  render(<Probe />);
+  expect(screen.getByRole("status").textContent).toBe("worker");
+
+  state.activeTasks = 1;
+  state.busyWorkers = 1;
+  act(() => {
+    for (const listener of listeners) listener({ ...state });
+    vi.advanceTimersByTime(15_000);
+  });
+  expect(screen.getByRole("status").textContent).toBe("main");
   expect(terminate).toHaveBeenCalledTimes(1);
 });

@@ -1,11 +1,14 @@
 import {
   type ComponentProps,
   type RefObject,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   getFiletypeFromFileName,
   getHighlighterIfLoaded,
@@ -18,7 +21,7 @@ import {
   WorkerPoolContext,
 } from "@pierre/diffs/react";
 import { bundledLanguages } from "./grammars";
-import { highlightWorker } from "./highlight-worker";
+import { useHighlightWorker } from "./highlight-worker";
 import { useColorMode } from "../../shared/color-mode";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
@@ -92,23 +95,10 @@ function useNearView(element: RefObject<HTMLElement | null>, active: boolean) {
   return near;
 }
 
-/** A short cache key for a patch's text: a 53-bit hash and its length, so
- * the worker's keys don't copy whole diffs. */
+/** A collision-resistant cache key for a patch's text, so the shared worker's
+ * cache never serves one file's highlighting under another file's header. */
 function textKey(text: string) {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    h1 = Math.imul(h1 ^ code, 2654435761);
-    h2 = Math.imul(h2 ^ code, 1597334677);
-  }
-  h1 =
-    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
-    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 =
-    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
-    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`;
+  return bytesToHex(sha256(utf8ToBytes(text)));
 }
 
 const languages = (files: FileDiffMetadata[]) => [
@@ -116,12 +106,13 @@ const languages = (files: FileDiffMetadata[]) => [
 ];
 
 /** @pierre/diffs' FileDiff, highlighted by the app's worker. Each new file
- * wakes the worker if it left while idle. */
+ * wakes the worker if it left while idle; if the worker fails, switching the
+ * key remounts onto the main thread. */
 function ReactFileDiff(props: ComponentProps<typeof PierreFileDiff>) {
-  const [workers] = useState(highlightWorker);
+  const workers = useHighlightWorker();
   return (
     <WorkerPoolContext.Provider value={workers}>
-      <PierreFileDiff {...props} />
+      <PierreFileDiff key={workers ? "worker" : "main"} {...props} />
     </WorkerPoolContext.Provider>
   );
 }
@@ -282,20 +273,57 @@ function PierreFile({
   viewType: "unified" | "split";
   visible: boolean;
 }) {
-  // A long diff draws only the files near view; the rest hold their place.
+  // A long diff draws only the files near view; the rest hold their place
+  // until the first render completes so WebKit never clamps scrollTop on a
+  // transient 0-px collapse between placeholder unmount and hydration.
   const section = useRef<HTMLElement>(null);
   const near = useNearView(section, visible);
+  const rendered = useRef(false);
+  const onFailureRef = useRef(onFailure);
+  onFailureRef.current = onFailure;
+  // Keep onPostRender referentially stable: @pierre/diffs compares options
+  // shallowly and force-rerenders the shadow DOM if callbacks change.
+  const onPostRender = useCallback(
+    (node: HTMLElement) => {
+      if (node.shadowRoot?.querySelector("[data-error-wrapper]"))
+        onFailureRef.current();
+      // Split code columns own their horizontal scrollports.
+      const columns = node.shadowRoot?.querySelectorAll("code") ?? [];
+      for (const [index, code] of Array.from(columns).entries()) {
+        code.tabIndex = 0;
+        code.setAttribute("role", "region");
+        code.setAttribute(
+          "aria-label",
+          `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
+        );
+      }
+      if (
+        !rendered.current &&
+        (file.lang === "text" ||
+          node.shadowRoot?.querySelector('[style*="--diffs-token"]'))
+      ) {
+        rendered.current = true;
+        requestAnimationFrame(() => {
+          if (section.current) section.current.style.minHeight = "";
+        });
+      }
+    },
+    [file.lang, file.name, viewType],
+  );
   return (
     <section
       ref={section}
       className={styles.file}
+      style={
+        rendered.current
+          ? undefined
+          : { minHeight: estimatedHeight(lines, viewType, hideHeader) }
+      }
       aria-label={filePath || file.name}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: File-level keyboard focus precedes inner code scrollports.
       tabIndex={0}
     >
-      {!near ? (
-        <div style={{ height: estimatedHeight(lines, viewType, hideHeader) }} />
-      ) : (
+      {near && (
         <ReactFileDiff
           fileDiff={file}
           options={{
@@ -306,20 +334,7 @@ function PierreFile({
             disableFileHeader: hideHeader,
             overflow: "scroll",
             tokenizeMaxLineLength: 2_000,
-            onPostRender: (node) => {
-              if (node.shadowRoot?.querySelector("[data-error-wrapper]"))
-                onFailure();
-              // Split code columns own their horizontal scrollports.
-              const columns = node.shadowRoot?.querySelectorAll("code") ?? [];
-              for (const [index, code] of Array.from(columns).entries()) {
-                code.tabIndex = 0;
-                code.setAttribute("role", "region");
-                code.setAttribute(
-                  "aria-label",
-                  `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
-                );
-              }
-            },
+            onPostRender,
           }}
         />
       )}

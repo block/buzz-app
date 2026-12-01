@@ -953,13 +953,8 @@ function MessageRowContent({
         )}
       </div>
     ) : row.audience === "details" ? (
-      // Details read as their brief, which opens into their own reader.
+      // Details read as their brief, and expand in place.
       <DetailsMessage
-        messageId={row.id}
-        channelId={row.channelId}
-        author={name}
-        createdAt={row.createdAt}
-        keepMounted={keepMounted}
         onExpand={onExpandDetails}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
         preview={
@@ -976,24 +971,7 @@ function MessageRowContent({
             edited={editedInBody && displayRow.edited}
           />
         }
-      >
-        <MessageMarkdown
-          directory={directory}
-          session={references}
-          scope={scope}
-          row={displayRow}
-          extensions={extensions}
-          media={media}
-          onOpenLink={openLink}
-          canOpenLink={canOpenLink}
-          participantProfiles={participantProfiles}
-        />
-        <MessageAttachments
-          {...attachmentList}
-          groups={attachmentGroups}
-          reader
-        />
-      </DetailsMessage>
+      />
     ) : (
       <MessageMarkdown
         directory={directory}

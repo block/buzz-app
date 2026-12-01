@@ -1,19 +1,7 @@
-import {
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { formatItemTimestamp } from "../../shared/datetime";
-import { behindModal } from "../../shared/design-system/overlayLayer";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { useComposerScope } from "./composer-overlay";
 import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
-import { LayerAddressContext } from "./view-layer";
 
 const HEADING = /^H[1-6]$/;
 
@@ -33,75 +21,39 @@ function holdsBack(clip: HTMLElement) {
   );
 }
 
-/** A details message reads in the chat as its opening brief, and opens whole.
- * In a thread or a view the address never names, such as media's comments, it
- * expands in place. In a conversation on a page that addresses its views'
- * layers, the view's `LayerReader` draws it from its id, over the view's
- * composer; elsewhere this row opens it in a dialog. The latest one from the
- * viewer's own agent opens whole unless the setting says otherwise, stays open
- * as newer messages arrive, and then folds and expands in place. */
+/** A details message reads in the chat as its opening brief, and expands and
+ * folds in place, in a channel as in a thread. The latest one from the
+ * viewer's own agent starts expanded unless the setting says otherwise, and
+ * stays so as newer messages arrive. */
 export function DetailsMessage({
-  messageId,
-  channelId,
-  author,
-  createdAt,
   preview,
-  keepMounted,
   onExpand,
   latestOwn = false,
-  children,
 }: {
-  messageId: string;
-  channelId: string;
-  author: string;
-  createdAt: number;
-  /** The whole message as the chat renders it; only its brief shows. */
+  /** The whole message as the chat renders it; only its brief shows until it
+   * expands. */
   preview: ReactNode;
-  /** Pins the row in a virtualized list while it draws the reader. */
-  keepMounted?: ((messageId: string) => () => void) | undefined;
-  /** Expanding or folding in place, which is reading intent. */
+  /** Expanding or folding, which is reading intent. */
   onExpand?: (() => void) | undefined;
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
-  /** The reader's body. */
-  children: ReactNode;
 }) {
-  const view = useComposerScope();
-  const address = useContext(LayerAddressContext);
   const opens = useDetailsDisplayPreference().display === "open";
   // Once the latest, it stays open while on screen: a newer message never
   // folds the one being read.
   const [wasLatest, setWasLatest] = useState(latestOwn);
   if (latestOwn && !wasLatest) setWasLatest(true);
-  const open = opens && wasLatest;
-  const [local, setLocal] = useState(false);
   // Until it is folded or expanded, it follows the setting.
   const [toggled, setToggled] = useState<boolean>();
-  const expanded = toggled ?? open;
-  const inPlace =
-    open || (!!view && (!!view.local || view.rootId !== undefined));
-  const addressed = !!address && !!view && !inPlace;
-  const show = () =>
-    inPlace
-      ? toggle(true)
-      : addressed
-        ? address.show({ messageId, channelId, rootId: view.rootId })
-        : setLocal(true);
-  const close = () => setLocal(false);
+  const expanded = toggled ?? (opens && wasLatest);
   const toggle = (next: boolean) => {
     onExpand?.();
     setToggled(next);
   };
-  useEffect(
-    () => (local ? keepMounted?.(messageId) : undefined),
-    [local, keepMounted, messageId],
-  );
-  const trigger = useRef<HTMLButtonElement>(null);
   const clip = useRef<HTMLDivElement>(null);
-  const scroll = useRef<HTMLElement>(null);
   const [clipped, setClipped] = useState(false);
   // Expanded, nothing is held back; the toggle stays for Show less. One that
-  // starts open offers it when there is more than its brief.
+  // starts expanded offers it when there is more than its brief.
   useLayoutEffect(() => {
     const element = clip.current;
     if (!element) return;
@@ -118,8 +70,6 @@ export function DetailsMessage({
     observer?.observe(element);
     return () => observer?.disconnect();
   }, [expanded]);
-  const time = formatItemTimestamp(createdAt, { withTime: true });
-  const reader = <div className={styles.detailsReader}>{children}</div>;
   return (
     <div className={styles.detailsPreview} data-clipped={clipped || undefined}>
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Show more is the keyboard path; this only widens the pointer target. */}
@@ -137,7 +87,7 @@ export function DetailsMessage({
             !getSelection()?.isCollapsed
           )
             return;
-          show();
+          toggle(true);
         }}
       >
         {preview}
@@ -145,41 +95,14 @@ export function DetailsMessage({
       {clipped && (
         <span className={styles.detailsMore}>
           <Button
-            ref={trigger}
             variant="link"
             size="inline"
-            {...(inPlace
-              ? { "aria-expanded": expanded }
-              : { "aria-haspopup": "dialog" as const })}
-            onClick={expanded ? () => toggle(false) : show}
+            aria-expanded={expanded}
+            onClick={() => toggle(!expanded)}
           >
             {expanded ? "Show less" : "Show more"}
           </Button>
         </span>
-      )}
-      {local && (
-        <Dialog
-          open
-          onOpenChange={(next) => {
-            if (!next) close();
-          }}
-          title={author}
-          description={time}
-          bodyLayout="flex"
-          finalFocus={trigger}
-          // Media opened from the message is over it, and closes first.
-          onEscape={() => behindModal(scroll.current)}
-        >
-          <section
-            ref={scroll}
-            className={styles.detailsDialogScroll}
-            aria-label="Message"
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: The scroll owner must support keyboard scrolling.
-            tabIndex={0}
-          >
-            {reader}
-          </section>
-        </Dialog>
       )}
     </div>
   );

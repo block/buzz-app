@@ -21,10 +21,6 @@ afterEach(() => {
 
 const details = (content: string, latestOwn: boolean) => (
   <DetailsMessage
-    messageId="root"
-    channelId="channel"
-    author="Quinn"
-    createdAt={1}
     latestOwn={latestOwn}
     preview={
       <div>
@@ -33,9 +29,7 @@ const details = (content: string, latestOwn: boolean) => (
         ))}
       </div>
     }
-  >
-    <p>{content}</p>
-  </DetailsMessage>
+  />
 );
 const long = "Findings brief\n\nMore of the findings follow.";
 
@@ -46,7 +40,6 @@ it("opens your agent's latest details message whole, and folds it in place", () 
   fireEvent.click(less);
   const more = screen.getByRole("button", { name: "Show more" });
   expect(more).toHaveAttribute("aria-expanded", "false");
-  // Out of a thread, it still expands in place rather than in a dialog.
   fireEvent.click(more);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
@@ -60,10 +53,12 @@ it("keeps it open when a newer message arrives", () => {
 
 it("collapses earlier details messages, and the latest when set to", () => {
   const view = render(details(long, false));
-  expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
-    "aria-haspopup",
-    "dialog",
-  );
+  const more = screen.getByRole("button", { name: "Show more" });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  // In a channel as in a thread, it expands in place, not in a dialog.
+  fireEvent.click(more);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
   view.unmount();
   setDetailsDisplayPreference("collapsed");
   render(details(long, true));

@@ -117,7 +117,12 @@ const MAX_REPOSITORIES = 40;
 const MAX_REPOSITORIES_PER_OWNER = 5;
 const MAX_PLUGINS_PER_REPOSITORY = 8;
 const MAX_MANIFEST_BYTES = 256 * 1024;
-const CONCURRENT_READS = 4;
+// The host runs two Git reads at a time, each with its own fetch and a deadline.
+const CONCURRENT_READS = 2;
+// One tree and one manifest for each repository.
+const MAX_READS_PER_REFRESH = MAX_REPOSITORIES * 2;
+const MAX_CACHED_MANIFESTS = 200;
+const manifests = new WeakMap<object, Map<string, string>>();
 
 // Everything below comes from whoever announced the repository, and ends up in an install address.
 const OWNER = /^[0-9a-f]{64}$/;
@@ -480,6 +485,13 @@ export async function loadCommunity(
     })
     .slice(0, MAX_REPOSITORIES);
   const profiles = session.profiles?.snapshot();
+  let reads = MAX_READS_PER_REFRESH;
+  const read = (input: { owner: string; dtag: string; path?: string }) => {
+    if (reads-- <= 0) throw new Error("Read limit reached");
+    return git.read(input, signal);
+  };
+  const known = manifests.get(git) ?? new Map<string, string>();
+  manifests.set(git, known);
   const found = await pooled(
     repositories,
     CONCURRENT_READS,
@@ -489,17 +501,27 @@ export async function loadCommunity(
       if (!dtag) return [];
       const listings: (Listing | null)[] = [];
       try {
-        const tree = await git.read({ owner, dtag }, signal);
+        const tree = await read({ owner, dtag });
         const commit = tree.head;
         const branch = tree.branch;
         if (!commit || !branch) return [];
         // One at a time: the pool, not the repository, sets how many reads run at once.
         for (const folder of pluginFolders(tree.files)) {
           const path = folder ? `${folder}/manifest.json` : "manifest.json";
-          // A read at a commit also builds that commit's full diff, which can exceed the
-          // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
-          const read = await git.read({ owner, dtag, path }, signal);
-          const manifest = read.head === commit ? read.file?.content : null;
+          const cacheKey = `${owner}/${dtag}/${commit}/${path}`;
+          let manifest = known.get(cacheKey);
+          if (!manifest) {
+            // A read at a commit also builds that commit's full diff, which can exceed the
+            // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
+            const file = await read({ owner, dtag, path });
+            manifest =
+              (file.head === commit && file.file?.content) || undefined;
+            if (manifest && manifest.length <= MAX_MANIFEST_BYTES) {
+              if (known.size >= MAX_CACHED_MANIFESTS)
+                known.delete(known.keys().next().value as string);
+              known.set(cacheKey, manifest);
+            }
+          }
           if (!manifest) continue;
           listings.push(
             communityListing({

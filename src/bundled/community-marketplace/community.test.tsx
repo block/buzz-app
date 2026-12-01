@@ -505,7 +505,7 @@ describe("loadCommunity", () => {
     ).toBe(`${ORIGIN}/git/${OWNER}/shelf`);
   });
 
-  it("caps repositories per member and in all, reads four at a time, and puts yours first", async () => {
+  it("caps repositories per member and in all, reads two at a time, and puts yours first", async () => {
     const files = { "manifest.json": manifest(), "plugin.js": "" };
     const flood = Array.from({ length: 30 }, (_, index) => ({
       dtag: `spam-${index}`,
@@ -526,7 +526,51 @@ describe("loadCommunity", () => {
     expect(
       listings.filter((listing) => listing.source.repository.includes(OWNER)),
     ).toHaveLength(5);
-    expect(running.most).toBe(4);
+    expect(running.most).toBe(2);
+  });
+
+  it("reads a manifest once per commit, so a refresh only re-reads each tree", async () => {
+    const files = { "manifest.json": manifest(), "plugin.js": "" };
+    const { relay, read } = relayWith([
+      { dtag: "one", files },
+      { dtag: "two", files },
+    ]);
+    const manifestReads = () =>
+      read.mock.calls.filter(([input]) => input.path).length;
+    expect(await load(relay)).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(await load(relay)).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(manifestReads()).toBe(2);
+  });
+
+  it("does not remember a manifest read after HEAD moved", async () => {
+    const files = { "manifest.json": manifest(), "plugin.js": "" };
+    const { relay, read } = relayWith([
+      { dtag: "one", files, movedAfterTree: true },
+    ]);
+    expect(await load(relay)).toHaveLength(0);
+    expect(await load(relay)).toHaveLength(0);
+    expect(read.mock.calls.filter(([input]) => input.path)).toHaveLength(2);
+  });
+
+  it("stops reading after a fixed number of reads in one refresh, keeping what it has", async () => {
+    const repos = Array.from({ length: 40 }, (_, index) => ({
+      owner: index.toString(16).padStart(4, "0").padEnd(64, "0"),
+      dtag: "shelf",
+      files: Object.fromEntries(
+        [0, 1, 2, 3].flatMap((plugin) => [
+          [`p${plugin}/manifest.json`, manifest()],
+          [`p${plugin}/plugin.js`, ""],
+        ]),
+      ),
+      at: 1_800_000_000 + index,
+    }));
+    const { relay, read } = relayWith(repos);
+    const listings = await load(relay);
+    expect(read).toHaveBeenCalledTimes(80);
+    expect(listings.length).toBeGreaterThan(50);
+    expect(listings.length).toBeLessThanOrEqual(64);
   });
 
   it("skips a manifest over the size cap without reading it, and more than eight plugins in one repository", async () => {

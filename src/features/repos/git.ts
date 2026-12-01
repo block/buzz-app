@@ -111,6 +111,14 @@ export async function gitReadText(response: Response) {
   }
 }
 
+const usableBranch = (branch: unknown) =>
+  branch === undefined ||
+  branch === null ||
+  (typeof branch === "string" &&
+    branch.length > 0 &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is rejected.
+    !/[\u0000-\u001f\u007f]/.test(branch));
+
 export function repoGitHost(
   request: (body: GitRead, signal: AbortSignal) => Promise<Response>,
 ): RepoGit {
@@ -143,10 +151,6 @@ export function repoGitHost(
         !value ||
         (value.head !== null && !gitHash.test(value.head)) ||
         (body.commit && value.head !== body.commit) ||
-        (value.branch !== undefined &&
-          value.branch !== null &&
-          (typeof value.branch !== "string" ||
-            !/^[A-Za-z0-9._/-]{1,200}$/.test(value.branch))) ||
         !Array.isArray(value.commits) ||
         value.commits.length > 100 ||
         value.commits.some(
@@ -183,6 +187,7 @@ export function repoGitHost(
               typeof value.file.content !== "string")))
       )
         throw new Error("Invalid repository response");
+      if (!usableBranch(value.branch)) value.branch = null;
       return value;
     },
   };

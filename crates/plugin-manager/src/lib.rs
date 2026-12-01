@@ -689,7 +689,9 @@ fn is_bundled(id: &str) -> bool {
     bundled_manifests().iter().any(|manifest| manifest.id == id)
 }
 fn is_reserved(id: &str) -> bool {
-    BUILT_IN.contains(&id) || is_bundled(id)
+    BUILT_IN.contains(&id)
+        || is_bundled(id)
+        || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -2193,6 +2195,52 @@ mod tests {
             assert_eq!(
                 release.artifact().err().as_deref(),
                 Some("Invalid plugin artifact")
+            );
+        }
+    }
+
+    #[test]
+    fn retired_install_ids_are_reserved_so_they_cannot_be_installed_again() {
+        for (old_id, _) in super::RETIRED_INSTALLS {
+            assert!(super::is_reserved(old_id));
+            let release = Release {
+                bytes: serde_json::to_vec(&serde_json::json!({
+                    "manifest": { "id": old_id, "name": "Retired", "apiVersion": 1 },
+                    "code": "export function apply() {}"
+                }))
+                .unwrap(),
+                signature: None,
+            };
+            assert_eq!(
+                release.artifact().err().as_deref(),
+                Some("Invalid plugin artifact")
+            );
+
+            let source = tempfile::tempdir().unwrap();
+            fs::write(
+                source.path().join("manifest.json"),
+                format!(r#"{{"id":"{old_id}","name":"Retired","apiVersion":1}}"#),
+            )
+            .unwrap();
+            fs::write(
+                source.path().join("plugin.js"),
+                "export function apply() {}",
+            )
+            .unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let manager = Manager::open(Some(home.path().into()), "retired", false).unwrap();
+            assert!(manager.install(source.path()).is_err());
+            assert!(manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .iter()
+                .all(|plugin| plugin.manifest.id != *old_id));
+            assert!(
+                !manager.storage_root().join("registry.json").exists()
+                    || !fs::read_to_string(manager.storage_root().join("registry.json"))
+                        .unwrap()
+                        .contains(old_id)
             );
         }
     }

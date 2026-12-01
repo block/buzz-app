@@ -1411,6 +1411,57 @@ describe("Add your plugin", () => {
     ).toBe(true);
   });
 
+  it("offers a new check when the repository or branch is edited after one succeeded", async () => {
+    const { dialog, submit } = await openDialog();
+    await submit("octo/plug");
+    expect(within(dialog).getByText("Plug")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Check" })).toBeNull();
+    const [repository, ref] = within(dialog).getAllByRole(
+      "textbox",
+    ) as HTMLInputElement[];
+    fireEvent.change(repository!, { target: { value: "octo/other" } });
+    expect(within(dialog).queryByText("Plug")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Check" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    });
+    await flush();
+    fireEvent.change(ref!, { target: { value: "dev" } });
+    expect(within(dialog).queryByRole("link")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Check" })).toBeTruthy();
+  });
+
+  it("drops a check that finishes after the input changed", async () => {
+    const base = submitHost();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const host = {
+      ...base,
+      request: vi.fn(async (input: Parameters<typeof base.request>[0]) => {
+        if (input.url === "https://api.github.com/repos/octo/plug") await gate;
+        return base.request(input);
+      }),
+    };
+    const { dialog, submit } = await openDialog(host);
+    await submit("octo/plug");
+    expect(
+      within(dialog).getByText(/Checking that the repository/),
+    ).toBeTruthy();
+    const [repository] = within(dialog).getAllByRole(
+      "textbox",
+    ) as HTMLInputElement[];
+    fireEvent.change(repository!, { target: { value: "octo/plug2" } });
+    await act(async () => release());
+    await flush();
+    expect(within(dialog).queryByText("Plug")).toBeNull();
+    expect(
+      within(dialog).queryByText(/Checking that the repository/),
+    ).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Check" })).toBeTruthy();
+  });
+
   it("checks the repository anonymously, then links to a pull request and a prefilled issue", async () => {
     const { dialog, submit, host } = await openDialog();
     await submit("octo/plug");

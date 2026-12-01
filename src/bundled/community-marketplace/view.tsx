@@ -704,12 +704,20 @@ export function createViews(
     const [repository, setRepository] = useState("");
     const [ref, setRef] = useState("");
     const [state, setState] = useState<AddState>({ step: "idle" });
+    const latest = React.useRef(0);
     const busy = state.step === "checking";
+    const edit = (set: (value: string) => void) => (value: string) => {
+      latest.current++;
+      set(value);
+      setState({ step: "idle" });
+    };
     const run = async () => {
+      const request = ++latest.current;
       const input = parseSourceInput(repository, ref);
       if (!input) return setState({ step: "invalid" });
       setState({ step: "checking" });
       const checked = await checkSource(ctx.host, input);
+      if (request !== latest.current) return;
       if (!checked.ok)
         return setState({ step: "rejected", message: checked.message });
       const key = sourceKey(checked.source).toLowerCase();
@@ -828,7 +836,7 @@ export function createViews(
                 spellCheck={false}
                 autoCapitalize="off"
                 autoComplete="off"
-                onChange={(event) => setRepository(event.target.value)}
+                onChange={(event) => edit(setRepository)(event.target.value)}
               />
             </label>
             <label className="bm-field">
@@ -839,7 +847,7 @@ export function createViews(
                 spellCheck={false}
                 autoCapitalize="off"
                 autoComplete="off"
-                onChange={(event) => setRef(event.target.value)}
+                onChange={(event) => edit(setRef)(event.target.value)}
               />
             </label>
             <div className="bm-check" role="status" aria-live="polite">

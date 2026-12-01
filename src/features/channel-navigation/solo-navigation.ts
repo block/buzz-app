@@ -503,17 +503,54 @@ export class SoloNavigationService extends Service implements SoloNavigation {
       ? { source: region.source, binding }
       : undefined;
   }
+  private orderedVisibleRegions(): readonly SoloRegion[] {
+    const visible = this.value.regions.filter(
+      (item) => !item.hidden && item.reason !== "disabled",
+    );
+    const scope = this.value.binding?.scope ?? this.session?.scope;
+    if (!scope) return visible;
+    const saved = readView<unknown>(scope, "channel-sidebar", null);
+    const order =
+      saved &&
+      typeof saved === "object" &&
+      "contributionOrder" in saved &&
+      Array.isArray(saved.contributionOrder)
+        ? saved.contributionOrder.filter(
+            (key): key is string => typeof key === "string",
+          )
+        : [];
+    if (!order.length) return visible;
+    const position = new Map(order.map((key, index) => [key, index]));
+    return visible
+      .map((region, index) => ({ region, index }))
+      .sort(
+        (a, b) =>
+          (position.get(`solo-region:${a.region.key}`) ??
+            Number.MAX_SAFE_INTEGER) -
+            (position.get(`solo-region:${b.region.key}`) ??
+              Number.MAX_SAFE_INTEGER) || a.index - b.index,
+      )
+      .map(({ region }) => region);
+  }
   async openCreatedWorkspace(workspaceId: string): Promise<boolean> {
-    const candidates = this.value.regions.filter(
+    const visible = this.orderedVisibleRegions();
+    const primary = visible.find((item) => item.source);
+    const compositionOwner = primary?.source?.composeWorkspaces
+      ? primary
+      : undefined;
+    const candidates = visible.filter(
       (item) =>
         typeof item.source?.openWorkspace === "function" &&
-        !item.hidden &&
-        item.reason !== "disabled",
+        (!item.source.composeWorkspaces || item === compositionOwner),
     );
     const binding = this.value.binding;
     const ready = binding ? candidates.find((item) => !item.reason) : undefined;
     const region =
-      ready ?? candidates.find((item) => item.source?.composeWorkspaces);
+      ready ??
+      (compositionOwner &&
+      typeof compositionOwner.source?.openWorkspace === "function"
+        ? compositionOwner
+        : undefined);
     const source = region?.source;
     if (!source?.openWorkspace) return false;
     if (!binding || region?.reason)

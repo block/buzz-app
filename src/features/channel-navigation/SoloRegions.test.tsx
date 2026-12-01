@@ -4012,3 +4012,75 @@ it("moves independent workspaces across their visible neighbors when the region 
     "dms",
   ]);
 });
+
+it("derives ordered workspace groups once per preference snapshot across many independent workspace rows", async () => {
+  const { deriveIndependentWorkspaceGroups } = await import(
+    "./WorkspaceComposition"
+  );
+  const count = 120;
+  const sections = Array.from({ length: count }, (_, index) => ({
+    id: `ws-${index}`,
+    name: `Workspace ${index}`,
+    order: index,
+  }));
+  const sectionOrder = [
+    "pages",
+    "starred",
+    "solo",
+    ...[...sections].reverse().map((section) => `group:${section.id}`),
+    "channels",
+    "dms",
+  ];
+  const saved = {
+    sections,
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder,
+  };
+  const first = deriveIndependentWorkspaceGroups(saved);
+  const second = deriveIndependentWorkspaceGroups(saved);
+  expect(second).toBe(first);
+  expect(first.groups.map((group) => group.id)).toEqual(
+    [...sections].reverse().map((section) => section.id),
+  );
+  expect(first.byId.get("ws-0")?.name).toBe("Workspace 0");
+  expect(first.byId.get(`ws-${count - 1}`)?.name).toBe(
+    `Workspace ${count - 1}`,
+  );
+  const updated = { ...saved, sectionOrder: [...sectionOrder].reverse() };
+  const next = deriveIndependentWorkspaceGroups(updated);
+  expect(next).not.toBe(first);
+  expect(next.groups.map((group) => group.id)).toEqual(
+    sections.map((section) => section.id),
+  );
+
+  const h = fixture();
+  const snap = { status: "ready" as const, data: saved };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  await h.register({
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return (
+        <>
+          {first.groups.map((group) => (
+            <Workspace key={group.id} id={group.id} />
+          ))}
+        </>
+      );
+    },
+  });
+  const view = mount(h);
+  expect(view.container.querySelectorAll("[data-solo-workspace]")).toHaveLength(
+    count,
+  );
+  expect(screen.getByRole("button", { name: "Workspace 0" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: `Workspace ${count - 1}` }),
+  ).toBeVisible();
+});

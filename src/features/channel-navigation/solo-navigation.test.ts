@@ -691,25 +691,84 @@ it("exposes independentWorkspaces and routes new workspaces to an active non-com
     h.service.openCreatedWorkspace("created-workspace"),
   ).resolves.toBe(false);
 
-  const composingOpen = vi.fn(async () => {});
-  const composing = await h.register(
+  // A secondary composeWorkspaces source does not own workspace composition, so
+  // even with openWorkspace it must not block host draft creation.
+  const secondaryComposingOpen = vi.fn(async () => {});
+  const secondaryComposing = await h.register(
     {
       order: 1,
-      id: "composing",
+      id: "secondary-composing",
       composeWorkspaces: true,
-      openWorkspace: composingOpen,
+      openWorkspace: secondaryComposingOpen,
     },
-    "composing",
+    "secondary-composing",
   );
-  composing.update({
+  secondaryComposing.update({
+    status: "unavailable",
+    binding: secondaryComposing.binding(),
+    revision: 2,
+  });
+  await expect(
+    h.service.openCreatedWorkspace("created-workspace"),
+  ).resolves.toBe(false);
+  expect(secondaryComposingOpen).not.toHaveBeenCalled();
+
+  // Only the primary composing owner retains the unready selection error.
+  const primaryComposingOpen = vi.fn(async () => {});
+  const primaryComposing = await h.register(
+    {
+      order: -2,
+      id: "primary-composing",
+      composeWorkspaces: true,
+      openWorkspace: primaryComposingOpen,
+    },
+    "primary-composing",
+  );
+  primaryComposing.update({
     status: "loading",
-    binding: composing.binding(),
+    binding: primaryComposing.binding(),
     revision: 2,
   });
   await expect(
     h.service.openCreatedWorkspace("created-workspace"),
   ).rejects.toThrow("Workspace selection is not ready");
-  expect(composingOpen).not.toHaveBeenCalled();
+  expect(primaryComposingOpen).not.toHaveBeenCalled();
+});
+
+it("ignores an unavailable secondary composing source when another source owns workspace composition", async () => {
+  const h = fixture();
+  const secondaryOpen = vi.fn(async () => {});
+  await h.register({ order: 0, id: "owner", composeWorkspaces: true }, "owner");
+  const secondary = await h.register(
+    {
+      order: 1,
+      id: "secondary",
+      composeWorkspaces: true,
+      openWorkspace: secondaryOpen,
+    },
+    "secondary",
+  );
+  secondary.update({
+    status: "unavailable",
+    binding: secondary.binding(),
+    revision: 2,
+  });
+  await expect(
+    h.service.openCreatedWorkspace("created-workspace"),
+  ).resolves.toBe(false);
+  expect(secondaryOpen).not.toHaveBeenCalled();
+
+  // Even when ready, a secondary composing source without workspace controls
+  // does not take over host workspace selection.
+  secondary.update({
+    status: "ready",
+    binding: secondary.binding(),
+    revision: 3,
+  });
+  await expect(
+    h.service.openCreatedWorkspace("created-workspace"),
+  ).resolves.toBe(false);
+  expect(secondaryOpen).not.toHaveBeenCalled();
 });
 
 it("prefers a ready openWorkspace source over an earlier unready one and allows composing sources without openWorkspace", async () => {

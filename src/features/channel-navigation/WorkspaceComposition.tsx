@@ -41,7 +41,10 @@ import {
   PlusIcon,
   TrashIcon,
 } from "../../shared/design-system/icons";
-import { workspaceSectionOrder } from "../relay/sidebar-preferences";
+import {
+  workspaceSectionOrder,
+  type SidebarPreferences,
+} from "../relay/sidebar-preferences";
 import { WorkspaceSettings } from "../solo/WorkspaceSettings";
 import { SoloDisclosure } from "./SoloDisclosure";
 import { RegionDestinationContext } from "./SoloDestination";
@@ -96,6 +99,61 @@ const emptyPreferencesSnapshot: ReturnType<
   status: "idle",
 };
 const readEmptyPreferences = () => emptyPreferencesSnapshot;
+
+type WorkspaceGroup = SidebarPreferences["sections"][number];
+type DerivedWorkspaceGroups = Readonly<{
+  order: readonly string[];
+  groups: readonly WorkspaceGroup[];
+  byId: ReadonlyMap<string, WorkspaceGroup>;
+  groupIds: ReadonlySet<string>;
+}>;
+
+const emptyDerivedWorkspaceGroups: DerivedWorkspaceGroups = {
+  order: [],
+  groups: [],
+  byId: new Map(),
+  groupIds: new Set(),
+};
+
+const derivedWorkspaceGroupsCache = new WeakMap<
+  SidebarPreferences,
+  DerivedWorkspaceGroups
+>();
+
+/** Derive ordered workspace groups once per preference snapshot for all independent rows. */
+export function deriveIndependentWorkspaceGroups(
+  data: SidebarPreferences | undefined,
+): DerivedWorkspaceGroups {
+  if (!data) return emptyDerivedWorkspaceGroups;
+  const cached = derivedWorkspaceGroupsCache.get(data);
+  if (cached) return cached;
+  const order = workspaceSectionOrder(data);
+  const byId = new Map<string, WorkspaceGroup>();
+  const groupIds = new Set<string>();
+  const groups: WorkspaceGroup[] = [];
+  if (data.sectionOrder) {
+    const sectionsById = new Map<string, WorkspaceGroup>();
+    for (const item of data.sections) sectionsById.set(item.id, item);
+    for (const key of order) {
+      if (!key.startsWith("group:")) continue;
+      const match = sectionsById.get(key.slice(6));
+      if (!match || groupIds.has(match.id)) continue;
+      groups.push(match);
+      byId.set(match.id, match);
+      groupIds.add(match.id);
+    }
+  } else {
+    for (const item of data.sections) {
+      if (groupIds.has(item.id)) continue;
+      groups.push(item);
+      byId.set(item.id, item);
+      groupIds.add(item.id);
+    }
+  }
+  const derived: DerivedWorkspaceGroups = { order, groups, byId, groupIds };
+  derivedWorkspaceGroupsCache.set(data, derived);
+  return derived;
+}
 
 /** Ordinary chats remain available in task views that group by status or time. */
 export function RegionChats({ all = false }: { all?: boolean }) {
@@ -372,15 +430,10 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
   removeOpenRef.current = removeOpen;
   contextOpenRef.current = contextMenuOpen;
   const sectionKey = host?.sectionKey;
-  const order = workspaceSectionOrder(snapshot.data);
-  const sections = snapshot.data?.sections ?? [];
-  const groups = snapshot.data?.sectionOrder
-    ? order.flatMap((key) => sections.filter(({ id }) => key === `group:${id}`))
-    : sections;
-  const groupIndex = props.id
-    ? groups.findIndex((group) => group.id === props.id)
-    : -1;
-  const section = groupIndex >= 0 ? groups[groupIndex] : undefined;
+  const { order, groups, byId, groupIds } = deriveIndependentWorkspaceGroups(
+    snapshot.data,
+  );
+  const section = props.id ? byId.get(props.id) : undefined;
   const rendered = Boolean(
     destination &&
       host &&
@@ -470,7 +523,6 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
       : undefined;
   const hasInteractiveDecoration = !!leading || accessory != null;
   const orderWritable = preferences.sectionOrderWritable;
-  const groupIds = new Set(groups.map((group) => group.id));
   const visibleIds =
     overflowMenuOpen || contextMenuOpen
       ? visibleRegionWorkspaceIds(sectionKey, groupIds)

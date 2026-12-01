@@ -2,6 +2,7 @@ import { readSubthread } from "../../features/relay/subthread";
 import {
   mcpFingerprint,
   mcpGeneration,
+  mcpPaused,
   startList,
 } from "../../features/agents/mcp-servers";
 import { type ClaudeReads, claudeChanged, claudeSnapshot } from "./inherited";
@@ -2615,6 +2616,7 @@ export class ClaudeRuntime {
                     )
                   ).servers.map((i) => i.name),
                 ),
+                strictMcp: mcpPaused(entry.config),
               }
             : {}),
           hook: (session, event, input) =>

@@ -51,6 +51,7 @@ export type DocsPageProps = {
   query: string;
   trash: boolean;
   searchRef: RefObject<HTMLElement | null>;
+  loaded: boolean;
   loading: boolean;
   showRefresh: boolean;
   more: boolean;
@@ -75,6 +76,7 @@ export function DocsPage({
   query,
   trash,
   searchRef,
+  loaded,
   loading,
   showRefresh,
   more,
@@ -105,8 +107,8 @@ export function DocsPage({
         b.event.created_at - a.event.created_at ||
         a.event.id.localeCompare(b.event.id),
     );
-  const emptyTrash = trash && !loading && !error && !entries.length && !query;
-  const showPlaceholders = loading && !entries.length && !error;
+  const emptyTrash =
+    trash && (loaded || !loading) && !error && !entries.length && !query;
   const active = items.find((item) => item.id === selected);
   return (
     <div className={styles.page}>
@@ -195,44 +197,48 @@ export function DocsPage({
                 statusVisibility="screen-reader"
                 label="Loading docs…"
               >
-                {emptyTrash ? (
-                  <EmptyState icon={null} title="Trash is empty" />
-                ) : (
-                  <ul
-                    className={styles.docGrid}
-                    aria-label={trash ? "Trash" : "Docs"}
-                  >
-                    {!trash && !query && (
-                      <li>
-                        <SurfaceButton
-                          className={styles.newDoc}
-                          aria-label="New doc"
-                          title="New doc"
-                          onClick={create}
-                        >
-                          <PlusIcon size={20} aria-hidden="true" />
-                        </SurfaceButton>
-                      </li>
-                    )}
-                    {showPlaceholders &&
-                      ["first", "second", "third"].map((slot) => (
-                        <li key={slot} aria-hidden="true">
-                          <div className={styles.thumbnail} />
-                          <div className={styles.loadingTitlePlaceholder} />
+                {(showPending) =>
+                  emptyTrash ? (
+                    <EmptyState icon={null} title="Trash is empty" />
+                  ) : (
+                    <ul
+                      className={styles.docGrid}
+                      aria-label={trash ? "Trash" : "Docs"}
+                    >
+                      {!trash && !query && (
+                        <li>
+                          <SurfaceButton
+                            className={styles.newDoc}
+                            aria-label="New doc"
+                            title="New doc"
+                            onClick={create}
+                          >
+                            <PlusIcon size={20} aria-hidden="true" />
+                          </SurfaceButton>
                         </li>
+                      )}
+                      {showPending &&
+                        !entries.length &&
+                        !error &&
+                        ["first", "second", "third"].map((slot) => (
+                          <li key={slot} aria-hidden="true">
+                            <div className={styles.thumbnail} />
+                            <div className={styles.loadingTitlePlaceholder} />
+                          </li>
+                        ))}
+                      {visible.map((doc) => (
+                        <DocPreview
+                          key={docKey(doc)}
+                          doc={doc}
+                          title={title(doc)}
+                          author={author(doc)}
+                          href={docUrl(doc, community)}
+                          onOpen={() => open(doc)}
+                        />
                       ))}
-                    {visible.map((doc) => (
-                      <DocPreview
-                        key={docKey(doc)}
-                        doc={doc}
-                        title={title(doc)}
-                        author={author(doc)}
-                        href={docUrl(doc, community)}
-                        onOpen={() => open(doc)}
-                      />
-                    ))}
-                  </ul>
-                )}
+                    </ul>
+                  )
+                }
               </LoadingRegion>
               {!loading && !error && query && !visible.length && (
                 <p className={styles.noMatches} role="status">

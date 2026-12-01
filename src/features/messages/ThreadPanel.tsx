@@ -2030,11 +2030,13 @@ function ThreadMessages({
     restSheet,
   ]);
   // The rows last measured for a first older window that may not fill the
-  // screen. Reading the scroll height lays out every row, so a later commit
-  // measures again only when the rows or their geometry changed since.
+  // screen. Reading the scroll height lays out every row, so a commit measures
+  // only new rows; a geometry change measures from the resize observer below,
+  // which runs after layout, so its read lays nothing out again.
   const measuredFill = useRef<
     readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
   >(undefined);
+  const fillAfterResize = useRef<(() => void) | undefined>(undefined);
   // The effect above re-pins only when thread data changes. A growing composer
   // shrinks this viewport, late media grows rows and a join error grows the end
   // spacer's preview lane; keep a bottom reader there.
@@ -2045,9 +2047,9 @@ function ThreadMessages({
     if (!element || !content || !end || typeof ResizeObserver === "undefined")
       return;
     const observer = new ResizeObserver(() => {
-      measuredFill.current = undefined;
       if (positioned.current && follow.current && !jumpingToLatest.current)
         followEnd(element);
+      fillAfterResize.current?.();
     });
     observer.observe(element);
     observer.observe(content);
@@ -2598,27 +2600,36 @@ function ThreadMessages({
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    if (
-      filled.current !== messageId &&
+    const fill = () => {
+      if (
+        filled.current === messageId ||
+        olderAnchor.current ||
+        !element.clientHeight
+      )
+        return false;
+      measuredFill.current = [snapshot.root, snapshot.replies];
+      if (element.scrollHeight - element.clientHeight >= element.clientHeight)
+        return false;
+      filled.current = messageId;
+      captureOlderAnchor(element, true);
+      void view.loadMore();
+      return true;
+    };
+    const eligible =
       !revealSelected &&
       !snapshot.seeking &&
-      !olderAnchor.current &&
       snapshot.direction === "older" &&
       snapshot.status === "ready" &&
-      snapshot.canLoadMore &&
+      snapshot.canLoadMore;
+    fillAfterResize.current = eligible ? fill : undefined;
+    if (
+      eligible &&
       (!measuredFill.current ||
         measuredFill.current[0] !== snapshot.root ||
         measuredFill.current[1] !== snapshot.replies) &&
-      element.clientHeight > 0
-    ) {
-      measuredFill.current = [snapshot.root, snapshot.replies];
-      if (element.scrollHeight - element.clientHeight < element.clientHeight) {
-        filled.current = messageId;
-        captureOlderAnchor(element, true);
-        void view.loadMore();
-        return;
-      }
-    }
+      fill()
+    )
+      return;
     if (
       reveal &&
       (snapshot.status === "ready" || snapshot.status === "error") &&

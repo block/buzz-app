@@ -522,11 +522,11 @@ it("reads the next older page for a first window shorter than the screen, measur
   for (let i = 0; i < 5; i++) h.rerenderProps();
   expect(reads).not.toHaveBeenCalled();
   expect(h.view.loadMore).not.toHaveBeenCalled();
-  // A window that becomes shorter than the screen is, whether its rows or
-  // only its geometry changed.
+  // A window that becomes shorter than the screen is, even when only its
+  // geometry changed in a commit that the resize observer reports after it.
   h.resize(900);
-  h.deliverResize();
   h.rerenderProps();
+  h.deliverResize();
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.unmount();
 });

@@ -3800,7 +3800,9 @@ function Composer({
         const markdown = composerMarkdown(captured);
         // Solo chats the sharing prompt below offers to open up are its own;
         // other links are asked about first, before any chat is broadened.
-        const sharing = new Set(chatLinkIds(markdown, channels()));
+        const sharing = new Set(
+          linkSharing.handles(chatLinkIds(markdown, channels())),
+        );
         const blocked =
           here && session.viewer
             ? inaccessibleLinks(

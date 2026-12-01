@@ -12203,6 +12203,7 @@ it("leaves your own Solo chat links to the sharing prompt and asks only about th
         private: true,
         visibility: "private",
         members: [me],
+        creator: me,
         viewerMembership: { pubkey: me, joined: true },
       },
     ],

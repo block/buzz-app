@@ -157,7 +157,7 @@ export type ModelRouter = Readonly<{
 }>;
 
 const ROUTE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const EMPTY: HarnessRoutes = Object.freeze({ routes: freezeArray([]) });
+const EMPTY: HarnessRoutes = Object.freeze({ routes: Object.freeze([]) });
 
 // The active routers, kept here so every model menu can read them without a
 // service in its props, as `recommended.ts` keeps this launch's setup.

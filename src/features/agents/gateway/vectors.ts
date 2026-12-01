@@ -11,7 +11,6 @@ import type {
   GatewayProfile,
   TurnContext,
 } from "./contract";
-import { freezeArray } from "../../../shared/freeze-array.ts";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 /** A neutral header profile: deployed names come only from the build's
@@ -28,7 +27,7 @@ export const VECTOR_PROFILE: GatewayProfile = Object.freeze({
     message_id: "x-gw-ctx-message-id",
     thread_id: "x-gw-ctx-thread-id",
   }),
-  reserved_prefixes: freezeArray(["x-gw-ctx-"]),
+  reserved_prefixes: Object.freeze(["x-gw-ctx-"]),
 });
 export const VECTOR_IDENTITY: GatewayIdentity = Object.freeze({
   community_id: "22222222-2222-4222-8222-222222222222",

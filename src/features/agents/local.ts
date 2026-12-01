@@ -1,4 +1,3 @@
-import { freezeArray } from "../../shared/freeze-array.ts";
 /** One agent this machine keeps, in any community. Names never grant control;
  * Agents owns its key and runtime. */
 export type LocalAgent = Readonly<{
@@ -34,7 +33,7 @@ export type LocalAgents = {
 
 const unavailable: LocalAgentsSnapshot = Object.freeze({
   status: "unavailable",
-  agents: freezeArray([]),
+  agents: Object.freeze([]),
 });
 
 /** Names and mentions are composed before Agents exists; this lets them

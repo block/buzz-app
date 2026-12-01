@@ -4,6 +4,7 @@ import { keypair, roster, scriptedTransport } from "./testing";
 import type { LiveCallbacks } from "./live";
 import { memorySlug } from "../agents/memory";
 import type { MemoryListing, MemoryReader } from "../agents/memory";
+import { isStableArray } from "../../shared/freeze-array";
 const viewer = keypair(),
   relay = keypair(),
   agent = keypair();
@@ -56,7 +57,7 @@ it("is lazy, exact-key, unsupported for self/malformed/unsupported hosts and ind
   await view.refresh();
   expect(read.mock.calls[0]?.[0]).toBe(agent.pubkey);
   expect(view.snapshot()).toEqual({ status: "ready", listing });
-  expect(Object.isFrozen(view.snapshot().listing?.entries)).toBe(true);
+  expect(isStableArray(view.snapshot().listing?.entries ?? [])).toBe(true);
   view.dispose();
   expect(view.snapshot().listing).toBeUndefined();
   const unsupported = harness().session.agentMemories.open(agent.pubkey);

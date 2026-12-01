@@ -25,11 +25,11 @@ export function metadataName(event: RelayEvent): string | undefined {
   return name;
 }
 
-const noMembers: readonly string[] = freezeArray([]);
+const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
 function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
-  return freezeArray(
+  return Object.freeze(
     [
       ...new Set(
         roster.tags.flatMap(([name, value, , hint]) =>

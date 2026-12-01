@@ -33,7 +33,7 @@ export type GatewayDescriptor = Readonly<{
  * provider (a pass-through for its own requests, apart from `pi`'s base for
  * its built-in models). Kept explicit rather than generalized to
  * `pi-<provider>` until more pass-through providers follow this pattern. */
-export const UPSTREAM_KEYS = freezeArray([
+export const UPSTREAM_KEYS = Object.freeze([
   "claude-code",
   "goose",
   "codex",
@@ -48,7 +48,7 @@ export type UpstreamKey = (typeof UPSTREAM_KEYS)[number];
  * the harnesses' own session headers. Native holds the same list; the shared
  * vectors pin both. */
 export const PROTECTED_HEADERS = Object.freeze({
-  exact: freezeArray([
+  exact: Object.freeze([
     "connection",
     "keep-alive",
     "proxy-connection",
@@ -74,7 +74,7 @@ export const PROTECTED_HEADERS = Object.freeze({
     "x-claude-code-session-id",
     "agent-session-id",
   ]),
-  families: freezeArray([
+  families: Object.freeze([
     "x-amz-",
     "anthropic-",
     "x-stainless-",

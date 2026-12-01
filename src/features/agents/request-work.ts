@@ -33,8 +33,9 @@ export function isSettledWork(entry: Pick<RequestWork, "state">): boolean {
   return ["done", "ended", "superseded", "stopped"].includes(entry.state);
 }
 
-// Snapshot record arrays are frozen and replaced on change, and every mounted
-// row asks about the same channels: index each array's agents once.
+// Snapshot record arrays are published through freezeArray (immutable by
+// contract, not engine-frozen in production) and replaced on change, and every
+// mounted row asks about the same channels: index each array's agents once.
 const recordAgents = new WeakMap<object, Map<string, string[]>>();
 function channelAgents(records: Snapshot["records"], channelId: string) {
   if (!isStableArray(records))

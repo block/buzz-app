@@ -330,7 +330,7 @@ const EVIDENCE_LOW_EVENTS = 3072;
 const EVIDENCE_LOW_BYTES = 6 * 1024 * 1024;
 const eventBytes = (event: RelayEvent) =>
   new TextEncoder().encode(JSON.stringify(event)).byteLength;
-const noMentions = Object.freeze({ content: "", mentions: freezeArray([]) });
+const noMentions = Object.freeze({ content: "", mentions: Object.freeze([]) });
 /** A message body as a preview shows it: a details message's brief, as the
  * chat shows it before it opens, and any other body whole. */
 const previewBody = (content: string, audience: string | undefined) =>

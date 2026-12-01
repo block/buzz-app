@@ -198,7 +198,10 @@ export type ChannelStoreOptions = {
   clock?: MessageClock;
   notifyListener?: (listener: () => void) => void;
 };
-const EMPTY_ROWS: readonly ChannelMessage[] = freezeArray([]);
+const EMPTY_ROWS: readonly ChannelMessage[] = Object.freeze([]);
+const noOpenDirectory: ReturnType<
+  NonNullable<ChannelQueries["openDirectory"]>
+> = Object.freeze([]);
 
 const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
   a === b ||
@@ -245,7 +248,7 @@ const REFERENCE_RETRY = 30_000;
 const DISCOVERY_CONFIRM_LIMIT = 128;
 const UNAVAILABLE: ChannelList = Object.freeze({
   status: "unavailable",
-  channels: freezeArray([]),
+  channels: Object.freeze([]),
 });
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -3134,9 +3137,6 @@ export function createChannelStore(
         pages?: ReturnType<NonNullable<ChannelQueries["openDirectory"]>>;
       }
     | undefined;
-  const noOpenDirectory: ReturnType<
-    NonNullable<ChannelQueries["openDirectory"]>
-  > = freezeArray([]);
   function latestPublicMetadata(
     events: readonly RelayEvent[],
     previous?: ReadonlyMap<string, RelayEvent>,

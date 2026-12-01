@@ -1,4 +1,3 @@
-import { freezeArray } from "../../shared/freeze-array.ts";
 /** One automatic recovery owner for a relay session's background reads.
  *
  * Each source reports whether it currently shows a failure. While any source
@@ -80,7 +79,7 @@ export function reauthorizedOnce(
   check();
   return stop;
 }
-export const RECOVERY_DELAYS_MS = freezeArray([
+export const RECOVERY_DELAYS_MS = Object.freeze([
   1_000, 2_000, 4_000, 8_000, 16_000, 30_000,
 ]);
 /** Recovery shows its notice only once it lasts this long, so a socket blip,

@@ -2,7 +2,6 @@ import { viewerMember } from "./membership.ts";
 import type { EventTemplate } from "nostr-tools";
 import type { ChannelSummary } from "./contracts.ts";
 import { newer, type RelayEvent } from "./events.ts";
-import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type ChannelLifecycleAction =
   | "archive"
@@ -228,7 +227,7 @@ export function lifecycleOffer(
     : settings;
 }
 
-const noOwners: readonly string[] = freezeArray([]);
+const noOwners: readonly string[] = Object.freeze([]);
 
 /** Owners whose verified agent profile could grant the viewer more: none
  * where nothing is offered or a direct role already permits Delete or, if

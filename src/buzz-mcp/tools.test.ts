@@ -899,19 +899,50 @@ it("sends with the names people gave themselves when the relay's key or verified
         ),
       },
     ]) {
+      let settled = false;
       const sent = callTool(stalled, { channel: "chan", root }, "send", {
         audience: "everyone",
         text: "@Bob hi",
+      }).finally(() => {
+        settled = true;
       });
       await vi.advanceTimersByTimeAsync(4_999);
       expect(stops.some((stop) => stop.aborted)).toBe(false);
-      await vi.advanceTimersByTimeAsync(5_001);
+      expect(settled).toBe(false);
+      // Names and the archive check share one deadline, not one each: the
+      // send ends just past it, not a second five seconds later.
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toBe(true);
       expect(await sent).toMatch(/^sent /);
       expect(published.at(-1)?.tags).toContainEqual(["p", bob]);
     }
     // The stalled verified read is stopped at the deadline, not left open.
     expect(stops).toHaveLength(1);
     expect(stops[0]?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("still refuses an archived recipient when the relay's key takes part of the send's deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = archivedPeople();
+    const slow = {
+      ...client,
+      relayAuthorLookup: () =>
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve(client.signingAuthority), 2_000),
+        ),
+    };
+    const sent = callTool(slow, { channel: "chan", root }, "send", {
+      audience: "everyone",
+      text: "@Bob hi",
+    });
+    const refused = expect(sent).rejects.toThrow("is archived");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await refused;
+    expect(client.publish).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }

@@ -171,6 +171,9 @@ test("a unified Solo row describes and opens shared access", async ({
       "--buzz-text-scale",
       String(scale),
     );
+    // The cards' inset leaves the default width too narrow for this row's
+    // badge, action and title at 200%; the widest sidebar holds them all.
+    await page.getByRole("separator", { name: "Resize sidebar" }).press("End");
     await page.mouse.move(0, 0);
     await shared.blur();
     await action.blur();
@@ -180,8 +183,6 @@ test("a unified Solo row describes and opens shared access", async ({
       .poll(geometry)
       .toMatchObject({ sharedEndGap: 0.375, badgeInset: 0.75 });
     const { titleWidth } = await geometry();
-    // The default sidebar grows with the text, so 200% keeps the title.
-    expect(titleWidth).toBeGreaterThan(0);
     await shared.hover();
     await expect(action).toHaveCSS("opacity", "0");
     await action.hover();

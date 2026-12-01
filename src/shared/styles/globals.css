@@ -404,15 +404,10 @@
     /* The sidebar sits on the window's tint, a small gap from the
        conversation's card, tighter than the panel gap at the app's edge. */
     margin-inline-end: var(--space-1);
-    /* Coupled to ResizableSidebar's bounds, which are pixels at 100% text and
-       grow with larger text. The conversation keeps its 336px minimum; the
-       scaled minimum yields to it, never below the 100% minimum. */
-    --sidebar-scale: max(1, var(--buzz-text-scale, 1));
-    --sidebar-min-width: calc(220px * var(--sidebar-scale));
-    --sidebar-cap: max(220px, calc(100% - 336px));
-    width: calc(260px * var(--sidebar-scale));
-    min-width: min(var(--sidebar-min-width), var(--sidebar-cap));
-    max-width: var(--sidebar-cap);
+    /* Coupled to the sidebar's persisted pixel width and resize limits. */
+    width: 260px;
+    min-width: 220px;
+    max-width: max(220px, calc(100% - 336px));
   }
   .shell-sidebar > *,
   .shell-sidebar-default > * {
@@ -423,7 +418,7 @@
     > :is(.shell-sidebar, .shell-sidebar-default) {
     flex: none;
     /* Clamp against the stable shell, not the animated navigation track. */
-    --sidebar-cap: max(220px, calc(100cqi - 336px));
+    max-width: max(220px, calc(100cqi - 336px));
   }
   @media (prefers-reduced-motion: reduce) {
     .shell-navigation[data-sidebar-collapsible] {
@@ -503,8 +498,8 @@
   @media (max-width: 650px) {
     .shell-sidebar,
     .shell-sidebar-default {
-      --sidebar-cap: 220px;
-      width: var(--sidebar-min-width);
+      width: 220px;
+      max-width: 220px;
     }
     .shell-navigation {
       display: none;
@@ -519,11 +514,9 @@
       background-color: var(--bg-app);
       box-shadow: var(--shadow-panel);
     }
-    /* The drawer covers the conversation, so its width grows with larger
-       text up to the window's edge. */
     .shell-navigation .shell-sidebar,
     .shell-navigation .shell-sidebar-default {
-      --sidebar-cap: min(var(--sidebar-min-width), calc(100vw - 1rem));
+      max-width: 220px;
       margin-inline-end: 0;
     }
     .shell-navigation-content > hr {

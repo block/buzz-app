@@ -65,11 +65,7 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
     for (const width of [220, 260, 520]) {
       if (width === 260) await resize.dblclick();
       else await resize.press(width === 220 ? "Home" : "End");
-      // The sidebar's widths grow with the text.
-      await expect(resize).toHaveAttribute(
-        "aria-valuenow",
-        String(Math.round(width * scale)),
-      );
+      await expect(resize).toHaveAttribute("aria-valuenow", String(width));
       // Measure at rest: the double-click leaves the pointer where a heading
       // can land and reveal its actions.
       await page.mouse.move(0, 0);

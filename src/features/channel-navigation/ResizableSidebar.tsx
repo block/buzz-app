@@ -1,9 +1,4 @@
-import {
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import {
   readView,
   subscribeView,
@@ -13,10 +8,7 @@ import {
 import { ResizeHandle } from "../panels/ResizeHandle";
 import styles from "./ResizableSidebar.module.css";
 
-/** Pixel bounds at 100% text, coupled to `.shell-sidebar` in globals.css.
- * Saved widths use the same unit; the sidebar draws them scaled by the text
- * size, so a width saved at 100% is proportionally wider at 200% and exactly
- * restored back at 100%. */
+/** Pixel bounds coupled to `.shell-sidebar` in globals.css. */
 export const SIDEBAR_DEFAULT_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 520;
@@ -26,23 +18,6 @@ export function clampSidebarWidth(width: number) {
     SIDEBAR_MAX_WIDTH,
     Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)),
   );
-}
-
-// The appearance service sets the scale inline on the root element. Only
-// larger text widens the sidebar; smaller text keeps the 100% widths.
-function readTextScale() {
-  const scale = Number.parseFloat(
-    document.documentElement.style.getPropertyValue("--buzz-text-scale"),
-  );
-  return Number.isFinite(scale) ? Math.max(1, scale) : 1;
-}
-function subscribeTextScale(onChange: () => void) {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["style"],
-  });
-  return () => observer.disconnect();
 }
 
 // The width shares the sidebar's saved view record with the channel list's
@@ -117,32 +92,23 @@ export function ResizableSidebar({
     update();
     return stop;
   }, [scope]);
-  const scale = useSyncExternalStore(
-    subscribeTextScale,
-    readTextScale,
-    () => 1,
-  );
   const resize = (next: number) => {
     const clamped = clampSidebarWidth(next);
     if (clamped === width) return;
     saveSidebarWidth(scope, clamped);
     setView({ scope, width: readSidebarWidth(scope) });
   };
-  // The handle works in drawn pixels; the saved width stays at 100% text.
   return (
     <>
-      <div
-        className={`${className} ${styles.sidebar}`}
-        style={{ width: width * scale }}
-      >
+      <div className={`${className} ${styles.sidebar}`} style={{ width }}>
         {children}
       </div>
       <ResizeHandle
         key={scope}
-        width={width * scale}
-        setWidth={(drawn) => resize(drawn / scale)}
-        min={Math.round(SIDEBAR_MIN_WIDTH * scale)}
-        max={Math.round(SIDEBAR_MAX_WIDTH * scale)}
+        width={width}
+        setWidth={resize}
+        min={SIDEBAR_MIN_WIDTH}
+        max={SIDEBAR_MAX_WIDTH}
         reset={() => resize(SIDEBAR_DEFAULT_WIDTH)}
         label="Resize sidebar"
         className={styles.handle}

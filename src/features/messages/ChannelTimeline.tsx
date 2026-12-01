@@ -49,6 +49,7 @@ import {
   publicMessageNeighbor,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
+import { renderedOncePerRender } from "./rendered-once-per-render";
 import type {
   Attachment,
   ChannelMessage,
@@ -2672,7 +2673,7 @@ function Timeline({
           startMargin={size.edgeHeight}
           {...(initialCache.current ? { cache: initialCache.current } : {})}
         >
-          {(row, index) => {
+          {renderedOncePerRender((row, index) => {
             const disclosure = disclosures.get(row.id);
             const hidden = foldedActivity.has(row.id);
             const previousRow =
@@ -2848,7 +2849,7 @@ function Timeline({
                 </ActivityExpansion>
               </Fragment>
             );
-          }}
+          })}
         </Virtualizer>
       )}
       {!rows.length &&

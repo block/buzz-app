@@ -15,22 +15,35 @@ const ROWS = "button[data-channel-id], button[data-solo-channel-id]";
 const rowId = (row: HTMLElement) =>
   row.dataset.channelId ?? row.dataset.soloChannelId;
 
+/** What a card makes inert past its edge (SidebarCardResize). */
+const CLIPPED = "[data-card-clipped]";
+
 /**
  * Rendered sidebar conversations in document order. Sorting, sections, filters
  * and collapse are already applied by what the sidebar renders; rows in a
  * collapsed section (`inert`) or the inactive All/Solo/Team pane (`hidden`) are
- * skipped. An inert or hidden ancestor outside the list, such as a collapsed
- * sidebar, does not count: the order still exists and can be stepped through.
+ * skipped. Rows past a card's edge are inert only to keep focus out; they are
+ * still in the order, and opening one pins it under the edge. An inert or
+ * hidden ancestor outside the list, such as a collapsed sidebar, does not
+ * count: the order still exists and can be stepped through.
  */
 export function conversationRows(root: ParentNode = document) {
   const list = root.querySelector<HTMLElement>(
     `nav[aria-label="${CONVERSATION_LIST_LABEL}"]`,
   );
   if (!list) return [];
-  return [...list.querySelectorAll<HTMLButtonElement>(ROWS)].filter((row) => {
-    const blocked = row.closest("[hidden], [inert]");
-    return !row.disabled && !(blocked && list.contains(blocked));
-  });
+  const blocked = (row: HTMLElement) => {
+    for (
+      let node = row.closest("[hidden], [inert]");
+      node && list.contains(node);
+      node = node.parentElement?.closest("[hidden], [inert]") ?? null
+    )
+      if (node.hasAttribute("hidden") || !node.matches(CLIPPED)) return true;
+    return false;
+  };
+  return [...list.querySelectorAll<HTMLButtonElement>(ROWS)].filter(
+    (row) => !row.disabled && !blocked(row),
+  );
 }
 
 /**
@@ -71,7 +84,7 @@ export function adjacentConversation(
  * Opens a neighbouring conversation by activating its own row, so it takes the
  * exact path of a click: saved selection, navigation intent, staleness guards
  * and Solo's immediate activation. Scrolls the sidebar list, and nothing above
- * it, just far enough to show the row.
+ * it, just far enough to show the row, or where it pins past a card's edge.
  */
 export function stepConversation(
   direction: "previous" | "next",
@@ -82,7 +95,17 @@ export function stepConversation(
   const list = row.closest("nav");
   if (list) {
     const frame = list.getBoundingClientRect();
-    const box = row.getBoundingClientRect();
+    // A row past a card's edge opens pinned one row under the card's rows.
+    const clipped = row.closest<HTMLElement>(CLIPPED);
+    const card = clipped?.closest("[data-card-rows]");
+    const box = card
+      ? {
+          top: card.getBoundingClientRect().bottom,
+          bottom:
+            card.getBoundingClientRect().bottom +
+            (clipped?.getBoundingClientRect().height ?? 0),
+        }
+      : row.getBoundingClientRect();
     if (box.top < frame.top) list.scrollTop -= frame.top - box.top;
     else if (box.bottom > frame.bottom)
       list.scrollTop += box.bottom - frame.bottom;

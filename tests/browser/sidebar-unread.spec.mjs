@@ -493,6 +493,52 @@ test("at default card heights the edge cue leads to the card's badge for rows pa
   await expect(badge).toHaveCount(0);
 });
 
+test("conversation stepping enters rows past a card's edge, pinning each in turn", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  // The Direct messages card's last shown row and the two clipped after it.
+  const card = row(page, "dm-030").locator(
+    "xpath=ancestor::*[@data-card-rows]",
+  );
+  const ids = await card.evaluate((rows) => {
+    const all = [...rows.querySelectorAll("[data-card-row]")];
+    const first = all.findIndex((r) => r.hasAttribute("data-card-clipped"));
+    return all
+      .slice(first - 1, first + 2)
+      .map((r) => r.querySelector("button[data-channel-id]").dataset.channelId);
+  });
+  const [edge, first, second] = ids.map((id) => row(page, id));
+  const pinned = card.locator("[data-card-pinned]");
+  const current = (button) =>
+    expect(button).toHaveAttribute("aria-current", "page");
+  await edge.click();
+  await current(edge);
+  await expect(pinned).toHaveCount(0);
+  await page.keyboard.press("Alt+ArrowDown");
+  await current(first);
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned.locator("button").first()).toHaveAttribute(
+    "data-channel-id",
+    ids[1],
+  );
+  await expect(first).toBeInViewport();
+  await page.keyboard.press("Alt+ArrowDown");
+  await current(second);
+  await expect(pinned.locator("button").first()).toHaveAttribute(
+    "data-channel-id",
+    ids[2],
+  );
+  await expect(second).toBeInViewport();
+  // Stepping back above the edge releases the pin; nothing extra stays.
+  await page.keyboard.press("Alt+ArrowUp");
+  await page.keyboard.press("Alt+ArrowUp");
+  await current(edge);
+  await expect(pinned).toHaveCount(0);
+});
+
 test("resizing, collapsed groups and new unread evidence update only the displayed roster", async ({
   page,
   app,

@@ -155,3 +155,43 @@ it("recognises terminals and text fields outside the composer", () => {
   focus("#button");
   expect(inFieldOutsideComposer()).toBe(false);
 });
+
+it("steps into rows past a card's edge, but not past a collapsed section", () => {
+  document.body.innerHTML = `<nav aria-label="Subscribed channels">
+    <div data-card-rows="">
+      <div data-card-row=""><button data-channel-id="a" aria-current="page"></button></div>
+      <div data-card-row="" data-card-clipped="" inert><button data-channel-id="b"></button></div>
+      <div data-card-row="" data-card-clipped="" inert><button data-channel-id="c">${needs}</button></div>
+    </div>
+    <div inert><div data-card-row="" data-card-clipped="" inert><button data-channel-id="closed"></button></div></div>
+    <div hidden data-card-clipped=""><button data-channel-id="pane"></button></div>
+    <button data-channel-id="d"></button>
+  </nav>`;
+  expect(conversationRows().map(id)).toEqual(["a", "b", "c", "d"]);
+  expect(step("next")).toBe("b");
+  expect(step("next", true)).toBe("c");
+});
+
+it("scrolls to where a row past a card's edge pins", () => {
+  document.body.innerHTML = `<nav aria-label="Subscribed channels">
+    <div data-card-rows="">
+      <div data-card-row=""><button data-channel-id="a" aria-current="page"></button></div>
+      <div data-card-row="" data-card-clipped="" inert><button data-channel-id="b"></button></div>
+    </div>
+  </nav>`;
+  const nav = document.querySelector("nav") as HTMLElement;
+  const card = document.querySelector("[data-card-rows]") as HTMLElement;
+  const clipped = document.querySelector("[data-card-clipped]") as HTMLElement;
+  const rect = (top: number, bottom: number) =>
+    ({ top, bottom, height: bottom - top }) as DOMRect;
+  vi.spyOn(nav, "getBoundingClientRect").mockReturnValue(rect(0, 100));
+  vi.spyOn(card, "getBoundingClientRect").mockReturnValue(rect(20, 90));
+  // Laid out far below, where the card clips it.
+  vi.spyOn(clipped, "getBoundingClientRect").mockReturnValue(rect(400, 430));
+  const clicked = vi.fn();
+  clipped.querySelector("button")?.addEventListener("click", clicked);
+  nav.scrollTop = 0;
+  stepConversation("next", false);
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(nav.scrollTop).toBe(20);
+});

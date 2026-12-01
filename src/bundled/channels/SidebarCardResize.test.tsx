@@ -7,12 +7,16 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readView, writeView } from "../../shared/view-state";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 
 const ROW = 32;
 afterEach(cleanup);
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 /** Reports from the card's size observer, as a width change would send. */
 let resized: () => void = () => {};
 beforeEach(() => {
@@ -455,4 +459,140 @@ it("steps the keyboard from the card's own edge, not the pinned row", () => {
   fireEvent.keyDown(screen.getByLabelText("Resize Work"), { key: "ArrowUp" });
   expect(saved()).toEqual({ "group:work": 6 });
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
+});
+
+it("settles where the pointer lets go, even before a frame draws its last move", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+    frames.push(run);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  render(<Card rows={5} />);
+  layOut();
+  const grip = screen.getByLabelText("Resize Work");
+  fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientY: 160 });
+  fireEvent.pointerMove(window, { pointerId: 1, clientY: 60 });
+  fireEvent.pointerUp(window, { pointerId: 1, clientY: 60 });
+  expect(saved()).toEqual({ "group:work": 2 });
+});
+
+it("counts each arrow press while the card still glides to the last one", () => {
+  render(<Card rows={9} />);
+  const list = layOut();
+  // Mid-glide, the edge hasn't moved yet from where it started.
+  Object.defineProperty(list, "offsetHeight", {
+    get: () => 9 * ROW,
+    configurable: true,
+  });
+  const grip = screen.getByLabelText("Resize Work");
+  fireEvent.keyDown(grip, { key: "ArrowUp" });
+  fireEvent.keyDown(grip, { key: "ArrowUp" });
+  expect(saved()).toEqual({ "group:work": 7 });
+  expect(grip).toHaveAttribute("aria-valuetext", "7 of 9 conversations");
+  for (const _ of Array.from({ length: 8 })) {
+    fireEvent.keyDown(grip, { key: "ArrowUp" });
+  }
+  // At the top stop, more presses change nothing.
+  expect(saved()).toEqual({ "group:work": 1 });
+});
+
+it("counts rows where they land while a live reorder slides them", () => {
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m42: number;
+      constructor(transform: string) {
+        this.m42 = Number(/translateY\((-?[\d.]+)px\)/.exec(transform)?.[1]);
+      }
+    },
+  );
+  const restore = layOutAhead();
+  try {
+    render(<Card rows={9} />);
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+    // Rows six and seven swap places across the seven-row edge.
+    for (const [index, offset] of [
+      [6, ROW],
+      [7, -ROW],
+    ] as const) {
+      const row = rows[index] as HTMLElement;
+      row.dataset.moving = "";
+      row.style.transform = `translateY(${offset}px)`;
+      row.getBoundingClientRect = () =>
+        ({
+          top: index * ROW + offset,
+          bottom: (index + 1) * ROW + offset,
+        }) as DOMRect;
+    }
+    resized();
+    const grip = screen.getByLabelText("Resize Work");
+    expect(grip).toHaveAttribute("aria-valuenow", "7");
+  } finally {
+    restore();
+  }
+});
+
+function TwoCards({ first }: { first: boolean }) {
+  const [a, setA] = useState<number>();
+  const [b, setB] = useState<number>();
+  const card = (
+    label: string,
+    size: number | undefined,
+    set: (n: number) => void,
+  ) => (
+    <SidebarCardResize
+      label={label}
+      size={size}
+      onResize={set}
+      onToggle={() => {}}
+    >
+      {Array.from({ length: 5 }, (_, index) => `${label}-${index}`).map(
+        (id) => (
+          <div key={id} data-card-row="">
+            <button type="button" data-channel-id={id}>
+              {id}
+            </button>
+          </div>
+        ),
+      )}
+    </SidebarCardResize>
+  );
+  return (
+    <nav>
+      {first && card("A", a, setA)}
+      {card("B", b, setB)}
+    </nav>
+  );
+}
+
+it("leaves space another card holds when a card that held it goes away", () => {
+  const restore = layOutAhead();
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return (
+        Number.parseFloat(this.style.maxHeight) ||
+        this.querySelectorAll("[data-card-row]").length * ROW
+      );
+    });
+  try {
+    const { rerender } = render(<TwoCards first />);
+    const nav = document.querySelector("nav") as HTMLElement;
+    const shrink = (label: string) => {
+      const grip = screen.getByLabelText(`Resize ${label}`);
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientY: 160 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientY: 64 });
+      fireEvent.pointerUp(window, { pointerId: 1, clientY: 64 });
+    };
+    shrink("A");
+    shrink("B");
+    const held = nav.style.getPropertyValue("--sidebar-hold-end");
+    expect(held).not.toBe("");
+    rerender(<TwoCards first={false} />);
+    expect(nav.style.getPropertyValue("--sidebar-hold-end")).toBe(held);
+  } finally {
+    height.mockRestore();
+    restore();
+  }
 });

@@ -83,28 +83,39 @@ export function SidebarCardResize({
   const list = useRef<HTMLDivElement>(null);
   const handle = useRef<HTMLHRElement>(null);
   const stop = useRef<() => void>(undefined);
+  // This card, as the owner of space held at the end of the sidebar's list.
+  const [owner] = useState(() => ({}));
   // The list a finished drag still holds space at the end of, until it lets go.
   const holding = useRef<HTMLElement>(undefined);
   useEffect(
     () => () => {
       stop.current?.();
-      // Gone mid-release, the card gives the space back at once.
-      if (holding.current) dropHoldEnd(holding.current);
+      // Gone mid-release, the card gives back the space it still holds, never
+      // space another card's drag holds since.
+      if (holding.current) dropHoldEnd(holding.current, owner);
     },
-    [],
+    [owner],
   );
   const [count, setCount] = useState(0);
   // Rows the card shows now, for assistive technology.
   const [shown, setShown] = useState(0);
+  // The size the card last settled on or was stepped to, ahead of any glide:
+  // keyboard steps count from here, never from the edge mid-animation.
+  const committed = useRef(0);
   // Conversations past the edge that wait on you, and the lowest one's row.
   const [waiting, setWaiting] = useState<Waiting>(none);
   const apply = useCallback((rows: HTMLElement, size: number | undefined) => {
-    setShown(clip(rows, size));
-    const next = waitingPastEdge(rows);
+    const next = clip(rows, size);
+    // Unclipped, as before the card is laid out, every row shows.
+    committed.current = rows.style.maxHeight
+      ? next
+      : rows.querySelectorAll("[data-card-row]").length;
+    setShown(next);
+    const past = waitingPastEdge(rows);
     setWaiting((previous) =>
-      previous.count === next.count && previous.lowest === next.lowest
+      previous.count === past.count && previous.lowest === past.lowest
         ? previous
-        : next,
+        : past,
     );
   }, []);
   const saved = useRef(size);
@@ -229,23 +240,26 @@ export function SidebarCardResize({
             }
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();
-            // Step one whole row from where the shown rows end now, not counting
-            // a pinned one.
-            const pinned = unpin(rows);
+            // Step one whole row (or tile line) from the size the card last
+            // committed to, so presses during the glide each count and the
+            // glide heads on from wherever the edge is. A pinned row doesn't
+            // count.
+            unpin(rows);
             const ends = stops(rows);
             const [first, last] = [ends[0], ends.at(-1)];
             if (first === undefined || last === undefined) return;
-            const current = pinned
-              ? (ends[shown - 1] ?? rows.offsetHeight)
-              : rows.offsetHeight;
+            const current =
+              ends[Math.min(committed.current, ends.length) - 1] ?? first;
             const target = through(
               ends,
               event.key === "ArrowUp"
                 ? (ends.filter((end) => end < current - 1).at(-1) ?? first)
                 : (ends.find((end) => end > current + 1) ?? last),
             );
-            if (target === size) apply(rows, size);
-            else onResize(target);
+            // At either end, a press changes nothing.
+            if (through(ends, current) === target) return apply(rows, size);
+            committed.current = Math.min(target, ends.length);
+            onResize(target);
           }}
           onPointerDown={(event) => {
             const rows = list.current;
@@ -268,13 +282,16 @@ export function SidebarCardResize({
             const startScroll = surface.scrollTop;
             // Blank space the list already holds at its end from an earlier
             // drag; shrinking adds to it, so the nav above never slides down.
-            keepHoldEnd(surface);
+            keepHoldEnd(surface, owner);
             const held = holdEnd(surface);
             let pointerY = startY;
             // How far the list has auto-scrolled under the pointer.
             let carried = 0;
             let next = start;
             let frame: number | undefined;
+            // Where the edge follows the pointer to, with any auto-scroll.
+            const edgeAt = () =>
+              Math.min(max, Math.max(min, start + pointerY - startY + carried));
             // Near or past the list's bottom edge, the edge keeps moving and
             // the list scrolls with it, faster the further in, so the grip
             // stays under the pointer; near the top, the same upward. The
@@ -300,10 +317,7 @@ export function SidebarCardResize({
                 const pixel = window.devicePixelRatio || 1;
                 carried = Math.round(exact * pixel) / pixel;
               } else velocity = 0;
-              next = Math.min(
-                max,
-                Math.max(min, start + pointerY - startY + carried),
-              );
+              next = edgeAt();
               rows.style.maxHeight = `${next}px`;
               setHoldEnd(surface, held + Math.max(0, start - next));
               if (!moving && wanted === 0) {
@@ -322,6 +336,12 @@ export function SidebarCardResize({
             };
             const finish = (event: Event) => {
               if ("pointerId" in event && event.pointerId !== pointerId) return;
+              // Settle from where the pointer let go, even when no frame has
+              // drawn its last move yet.
+              if (event.type === "pointerup") {
+                pointerY = (event as PointerEvent).clientY;
+                next = edgeAt();
+              }
               // Released, the list glides onto the nearest whole row. Dragged
               // to the bottom, it keeps showing every row as new ones arrive.
               // A click without a drag (half of a double-click) changes nothing.
@@ -344,7 +364,7 @@ export function SidebarCardResize({
               stop.current = undefined;
               if (frame !== undefined) cancelAnimationFrame(frame);
               holding.current = surface;
-              releaseHoldEnd(surface);
+              releaseHoldEnd(surface, owner);
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", finish);
               window.removeEventListener("pointercancel", finish);
@@ -442,16 +462,21 @@ function setHoldEnd(surface: HTMLElement, height: number) {
 
 const holdProperty = "--sidebar-hold-end";
 const releasing = new WeakMap<HTMLElement, () => void>();
+/** The card whose drag last took the held space; only it gives it back. */
+const holders = new WeakMap<HTMLElement, object>();
 
-/** Stop letting go of the held space and give it all back. */
-function dropHoldEnd(surface: HTMLElement) {
-  keepHoldEnd(surface);
+/** Stop letting go of the space `owner` holds and give it all back. */
+function dropHoldEnd(surface: HTMLElement, owner: object) {
+  if (holders.get(surface) !== owner) return;
+  keepHoldEnd(surface, owner);
   setHoldEnd(surface, 0);
+  holders.delete(surface);
 }
 
-/** Stop letting go of the held space, while a drag needs it. */
-function keepHoldEnd(surface: HTMLElement) {
+/** Stop letting go of the held space, while `owner`'s drag needs it. */
+function keepHoldEnd(surface: HTMLElement, owner: object) {
   releasing.get(surface)?.();
+  holders.set(surface, owner);
 }
 
 /**
@@ -459,8 +484,8 @@ function keepHoldEnd(surface: HTMLElement) {
  * once the card has settled. The list never gets shorter than what shows, so
  * nothing on screen moves.
  */
-function releaseHoldEnd(surface: HTMLElement) {
-  keepHoldEnd(surface);
+function releaseHoldEnd(surface: HTMLElement, owner: object) {
+  keepHoldEnd(surface, owner);
   const trim = () => {
     const hold = holdEnd(surface);
     const needed = Math.ceil(
@@ -480,6 +505,7 @@ function releaseHoldEnd(surface: HTMLElement) {
     surface.removeEventListener("scroll", trim);
     surface.removeEventListener("transitionend", settled);
     releasing.delete(surface);
+    if (holders.get(surface) === owner) holders.delete(surface);
   };
   surface.addEventListener("scroll", trim, { passive: true });
   surface.addEventListener("transitionend", settled);
@@ -548,13 +574,25 @@ function waitingPastEdge(list: HTMLElement): Waiting {
  */
 function stops(list: HTMLElement) {
   const top = list.getBoundingClientRect().top - list.scrollTop;
+  // A row sliding to a new place counts where it lands, not where the slide
+  // has it now, so a live reorder never changes how many rows show.
   const tops = [...list.querySelectorAll<HTMLElement>("[data-card-row]")].map(
-    (row) => row.getBoundingClientRect().top - top,
+    (row) => row.getBoundingClientRect().top - top - slideOffset(row),
   );
   return tops.map((own, index) => {
     const next = tops.find((other, later) => later > index && other > own + 1);
     return Math.round(next ?? list.scrollHeight);
   });
+}
+
+/** How far a sliding row's transform has it from its place. */
+function slideOffset(row: HTMLElement) {
+  if (!("moving" in row.dataset) || typeof DOMMatrixReadOnly === "undefined")
+    return 0;
+  const transform = getComputedStyle(row).transform;
+  return transform && transform !== "none"
+    ? new DOMMatrixReadOnly(transform).m42
+    : 0;
 }
 
 /** How many rows show when the list ends at `end`, ALL when every one does. */

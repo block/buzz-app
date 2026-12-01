@@ -145,6 +145,9 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await expect(unfiled).toBeVisible();
   const teamSummary = team.locator("summary");
   await teamSummary.click();
+  // A renamable heading's click waits out a double-click before it collapses,
+  // and Enter cancels that wait, so let the collapse land first.
+  await expect(unfiled).toBeHidden();
   await expect(teamSummary.getByText("Team", { exact: true })).toHaveCSS(
     "color",
     await ink("text-navigation-unread"),

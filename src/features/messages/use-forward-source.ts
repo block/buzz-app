@@ -89,6 +89,7 @@ export function useForwardSource(
   const [result, setResult] = useState<{
     session: RelaySession;
     key: string;
+    found: boolean;
     row?: ChannelMessage;
     stopped: boolean;
   }>();
@@ -116,10 +117,14 @@ export function useForwardSource(
             if (state.ready || !failed) remember(session, key, state.ready);
             done();
           }
+          const row = state.ready ? state.message : undefined;
+          // Cards need only whether the source exists; only the live readers
+          // that show or copy the message hold it.
           setResult({
             session,
             key,
-            ...(state.ready && state.message ? { row: state.message } : {}),
+            found: !!row,
+            ...(live && row ? { row } : {}),
             stopped: state.stopped,
           });
         };
@@ -133,7 +138,7 @@ export function useForwardSource(
           view.dispose();
         };
       } catch {
-        setResult({ session, key, stopped: true });
+        setResult({ session, key, found: false, stopped: true });
         done();
         return () => {};
       }
@@ -150,7 +155,7 @@ export function useForwardSource(
     reference,
     row: readable ? current?.row : undefined,
     /** The source exists, possibly from an earlier read this session. */
-    found: readable && (current ? !!current.row : remembered === true),
+    found: readable && (current ? current.found : remembered === true),
     unavailable:
       reference.state === "withheld" ||
       (reference.state === "found" &&

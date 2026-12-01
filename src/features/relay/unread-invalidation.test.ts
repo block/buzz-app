@@ -281,6 +281,15 @@ it("keeps read-state and freshness invalidation global", async () => {
   expect(h.unread.snapshot(at(h.targets, 1))).toBe(before[1]);
   expect(h.unread.activity("c0")).toBe(activity);
   expect(activityChanges).not.toHaveBeenCalled();
+  // A save that changes no read state, like most of a publication pass, and
+  // a sync health change recompute nothing and notify only health listeners.
+  readChanges.mockClear();
+  h.reset();
+  await h.reads.learnHomes({});
+  expect(readChanges).not.toHaveBeenCalled();
+  h.reads.stale();
+  expect(readChanges).toHaveBeenCalledOnce();
+  expect(h.state).not.toHaveBeenCalled();
   h.owner.stale();
   expect(
     h.targets.map((target) => h.unread.snapshot(target).freshness),

@@ -2030,8 +2030,15 @@ export function createUnread({
     for (const key of localBases.keys())
       if (!live.has(key)) localBases.delete(key);
   }
-  const stopRead = reads.subscribe(publish);
-  const stopLocal = reads.subscribe(endCoveredLocal);
+  // Projections and local marks read no sync health: a health change alone,
+  // such as each step of a publication pass, rebuilds nothing.
+  let readVersion = reads.version();
+  const stopRead = reads.subscribe(() => {
+    if (reads.version() === readVersion) return;
+    readVersion = reads.version();
+    publish();
+    endCoveredLocal();
+  });
   const stopProfiles = profiles?.subscribe(() => {
     const owner = profiles.owner;
     if (
@@ -3931,7 +3938,6 @@ export function createUnread({
       membershipListeners.clear();
       for (const stop of [...handles]) stop();
       stopRead();
-      stopLocal();
       stopProfiles?.();
       stopFollows();
       stopChannels();

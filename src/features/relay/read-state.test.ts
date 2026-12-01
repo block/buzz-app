@@ -289,7 +289,12 @@ describe("durable read-state owner", () => {
     });
     const result = await owner.read("room", 12, () => true);
     expect(result).toMatchObject({ durability: "saved", sync: "pending" });
+    // Publishing changes no read state, so it rebuilds no projection.
+    const shown = owner.version();
+    const state = owner.state();
     await owner.flush();
+    expect(owner.version()).toBe(shown);
+    expect(owner.state()).toBe(state);
     expect(owner.snapshot().status).toBe("reconciled");
     expect(f.journal()?.pending).toBeUndefined();
     expect(f.host.publish).toHaveBeenCalledTimes(1);

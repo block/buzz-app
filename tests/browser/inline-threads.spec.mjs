@@ -1,13 +1,6 @@
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
-import {
-  anchor,
-  clickRow,
-  end,
-  expectAnchor,
-  open,
-  settle,
-} from "./timeline.mjs";
+import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
 // visit. Only real history events, layout around a composer and the composer's
@@ -48,7 +41,7 @@ const history = (page) =>
   page.getByRole("region", { name: "Channel message history" });
 const filler = "More of it follows here. ".repeat(30);
 /** A peer's details message: in `root`'s thread, or the channel's own. */
-const details = (app, text, root) =>
+const details = (app, text, root, attachments = []) =>
   app.append(
     "primary",
     "alpha",
@@ -57,7 +50,7 @@ const details = (app, text, root) =>
     false,
     root?.id,
     undefined,
-    [["audience", "details"]],
+    [["audience", "details"], ...attachments],
   );
 const showMore = (scope, text) =>
   scope
@@ -260,7 +253,7 @@ test.describe("Inline", () => {
     await expect(sheet(page)).toHaveCount(0);
   });
 
-  test("a thread sheet opens around the fixed composer and draws its thread in one frame", async ({
+  test("a thread sheet keeps its composer fixed and accepts replies during the entrance", async ({
     page,
     app,
   }) => {
@@ -269,8 +262,7 @@ test.describe("Inline", () => {
     for (let index = 0; index < 30; index++) app.reply(long.id, false, false);
     const composer = page.locator("[data-message-composer]").first();
     const before = await composer.boundingBox();
-    // The thread's reads land well after the open motion ends, as a slow
-    // relay's would.
+    // Delay the read so the thread starts with no reply box.
     await page.route("**/query", async (route) => {
       const filters = route.request().postDataJSON();
       if (filters.some((filter) => filter["#e"]?.includes(long.id)))
@@ -280,6 +272,19 @@ test.describe("Inline", () => {
     // Every frame from the click on: whether the thread shows, and what of
     // it is there to show.
     await page.evaluate(() => {
+      // Hold the entrance at its first frame. A slow animation must never
+      // delay the reply box. Close must also be reachable from that frame.
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) {
+        const animation = animate.apply(this, args);
+        if (this.matches("[data-details-sheet-surface]")) {
+          animation.pause();
+          animation.currentTime = 0;
+          Element.prototype.animate = animate;
+          window.__sheetEntrance = animation;
+        }
+        return animation;
+      };
       const frames = [];
       window.__sheetFrames = frames;
       const sample = () => {
@@ -308,7 +313,13 @@ test.describe("Inline", () => {
       requestAnimationFrame(sample);
     });
     await clickRow(page, viewThread(page, long));
-    await expect(reply(sheet(page))).toBeFocused();
+    const editor = reply(sheet(page));
+    await expect(editor).toBeFocused();
+    expect(await page.evaluate(() => window.__sheetEntrance?.playState)).toBe(
+      "paused",
+    );
+    await page.keyboard.type("Ready to reply");
+    await expect(editor).toHaveText("Ready to reply");
     // Focus can land before the next frame is sampled: wait for the frames
     // after the thread first shows.
     await expect
@@ -333,6 +344,8 @@ test.describe("Inline", () => {
     for (const frame of frames.slice(0, first))
       if (frame.composerTop !== undefined)
         expect(Math.abs(frame.composerTop - before.y)).toBeLessThan(1);
+    await close(sheet(page)).click();
+    await expect(sheet(page)).toHaveCount(0);
   });
 
   test("a thread sheet starts at its header's edge and fades into its own surface", async ({
@@ -384,114 +397,31 @@ test.describe("Inline", () => {
     ).toBe("none");
   });
 
-  test("details keep the conversation in place on open and let the latest message scroll above the sheet", async ({
+  test("details in the channel expand in place under its composer", async ({
     page,
     app,
   }) => {
     await open(page, app);
-    details(app, "Channel findings");
+    details(app, "Channel findings", undefined, [
+      [
+        "imeta",
+        "url https://primary.example/media/report.pdf",
+        "m application/pdf",
+        "filename report.pdf",
+      ],
+    ]);
     const timeline = page.locator("[data-channel-timeline]");
-    const latest = timeline
-      .locator("[data-message-id]")
-      .filter({ hasText: "Channel findings" });
-    const opener = showMore(timeline, "Channel findings");
-    await expect(opener).toBeInViewport();
-    await end(page);
-    const before = await anchor(page);
-    await clickRow(page, opener);
-    const reader = detailsSheet(page);
-    await expect(reader).toBeVisible();
-    await expect(reader).toBeFocused();
-    await settle(page);
-    await expectAnchor(page, before);
-    const historyBox = await history(page).boundingBox();
-    const readerBox = await reader.boundingBox();
-    const latestBottom = async () => {
-      const box = await latest.boundingBox();
-      return box.y + box.height;
-    };
-    expect(await latestBottom()).toBeGreaterThan(readerBox.y);
-    const exposedY = (historyBox.y + readerBox.y) / 2;
-    await page.mouse.move(historyBox.x + historyBox.width / 2, exposedY);
-    await page.mouse.wheel(0, historyBox.height);
-    await expect.poll(latestBottom).toBeLessThanOrEqual(readerBox.y);
-    await settle(page);
-    await expect(reader).toBeVisible();
-    expect(await latestBottom()).toBeLessThanOrEqual(readerBox.y);
-    // The composer stays usable above the reader.
-    const composer = page.getByRole("textbox", { name: "Message #Alpha" });
-    await composer.click();
-    await composer.pressSequentially("Thanks");
-    await expect(reader).toBeVisible();
-    await page.goBack();
-    await expect(reader).toHaveCount(0);
-    await settle(page);
-    await expectAnchor(page, before);
-    await page.goForward();
-    await expect(detailsSheet(page)).toBeVisible();
-    await page.reload();
-    await expect(reader).toBeVisible();
-    await settle(page);
-    const reloadedHistory = await history(page).boundingBox();
-    const reloadedReader = await reader.boundingBox();
-    // The gutter of the exposed history still dismisses the sheet.
-    await page.mouse.click(
-      (reloadedHistory.x + reloadedReader.x) / 2,
-      (reloadedHistory.y + reloadedReader.y) / 2,
-    );
-    await expect(reader).toHaveCount(0);
-    await page.goForward();
-    await expect(detailsSheet(page)).toHaveCount(0);
-    // With the latest message above the sheet, a new one lands there too.
-    await clickRow(page, showMore(timeline, "Channel findings"));
-    await expect(reader).toBeVisible();
-    await settle(page);
-    const openReader = await reader.boundingBox();
-    await page.mouse.move(
-      historyBox.x + historyBox.width / 2,
-      (historyBox.y + openReader.y) / 2,
-    );
-    await page.mouse.wheel(0, historyBox.height);
-    await expect.poll(latestBottom).toBeLessThanOrEqual(openReader.y);
-    await settle(page);
-    app.append("primary", "alpha", "Arrives above the sheet", true, false);
-    const arrived = timeline
-      .locator("[data-message-id]")
-      .filter({ hasText: "Arrives above the sheet" });
-    await expect(arrived).toBeVisible();
-    await expect
-      .poll(async () => {
-        const box = await arrived.boundingBox();
-        return box.y + box.height;
-      })
-      .toBeLessThanOrEqual(openReader.y);
-    await settle(page);
-    await expect(reader).toBeVisible();
-    // A drag from one message into the one above, which selects text,
-    // keeps it open. The sheet tells a drag from a click by how far the
-    // pointer moved, so this checks no selection: Linux Chromium in CI does
-    // not extend this drag's selection, while macOS Chromium and WebKit do.
-    const text = await arrived
-      .getByText("Arrives above the sheet", { exact: true })
-      .boundingBox();
-    const above = await latest
-      .getByText("Channel findings", { exact: true })
-      .boundingBox();
-    await page.mouse.move(text.x + text.width - 2, text.y + text.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(above.x + 4, above.y + above.height / 2, {
-      steps: 8,
-    });
-    await page.mouse.up();
-    await expect(reader).toBeVisible();
-    // A press beside a short message, in the history the sheet dims,
-    // dismisses it as the scrim did.
-    const row = await arrived.boundingBox();
-    await page.mouse.click(
-      Math.min(row.x + row.width - 24, text.x + text.width + 160),
-      text.y + text.height / 2,
-    );
-    await expect(reader).toHaveCount(0);
+    await expandsInPlace(page, timeline, "Channel findings");
+    // Its attachments stay under it, in the row's own list.
+    await expect(
+      timeline
+        .locator("[data-message-id]")
+        .filter({ hasText: "Channel findings" })
+        .getByText("report.pdf"),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha" }),
+    ).toBeVisible();
   });
 
   test("Move to side panel hands the thread, its draft and the reply it answers to a tab", async ({
@@ -595,33 +525,5 @@ test.describe("Inline", () => {
     } finally {
       release();
     }
-  });
-});
-
-test.describe("Sending", () => {
-  test.use({ productionBroker: false, sendChannels: ["alpha"] });
-
-  test("a send from the composer closes the details read over it", async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    details(app, "Channel findings");
-    await showMore(
-      page.locator("[data-channel-timeline]"),
-      "Channel findings",
-    ).click();
-    await expect(detailsSheet(page)).toBeVisible();
-    const composer = page.getByRole("textbox", { name: "Message #Alpha" });
-    await composer.click();
-    await composer.pressSequentially("Thanks, merging");
-    await composer.press("Enter");
-    await expect(detailsSheet(page)).toHaveCount(0);
-    await expect(
-      page.locator("[data-channel-timeline]").getByText("Thanks, merging"),
-    ).toBeVisible();
-    // Like ✕, the send retired the visit: Forward does not reopen it.
-    await page.goForward();
-    await expect(detailsSheet(page)).toHaveCount(0);
   });
 });

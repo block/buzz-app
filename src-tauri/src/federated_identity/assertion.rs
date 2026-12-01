@@ -2601,4 +2601,48 @@ mod tests {
         assert!(!snapshot.cleanup);
         assert!(snapshot.unconfirmed());
     }
+    /// A removal that fails while a restore of the same revision runs (a
+    /// session denied, then signing in again) keeps the end it reports: the
+    /// restore settling on a failed read doesn't drop it.
+    #[tokio::test]
+    async fn a_removal_that_fails_during_a_restore_keeps_the_end() {
+        use super::super::tests::{host, record, Memory};
+        let store = Arc::new(Memory::default());
+        let session = record();
+        *store.raw.lock().unwrap() = Some(session.raw.clone());
+        let host = host(store.clone());
+        {
+            let mut state = host.state();
+            host.install_session(&mut state, session);
+            state.restored = true;
+        }
+        // The session is denied and retired; its removal waits its turn.
+        let (retired, revision) = host.retire(Status::ReauthenticationRequired, None);
+        let retired = retired.unwrap();
+        host.state().restored = false;
+        // Signing in again restores first, and that restore's read is held.
+        let (held, loading) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *store.load_gate.lock().unwrap() = Some((held, released));
+        let worker = host.clone();
+        let restoring = tokio::spawn(async move { worker.restore().await });
+        tokio::task::spawn_blocking(move || loading.recv().unwrap())
+            .await
+            .unwrap();
+        // Meanwhile removing the denied session's record fails.
+        store.busy.store(true, Ordering::SeqCst);
+        host.remove_retired(retired, &revision).await;
+        assert!(host.snapshot().cleanup);
+        // Then the restore's read finds storage busy too.
+        store.load_busy.store(true, Ordering::SeqCst);
+        release.send(()).unwrap();
+        let snapshot = restoring.await.unwrap();
+        assert!(snapshot.cleanup);
+        assert!(host.state().ended);
+        assert!(!snapshot.unconfirmed());
+        // The next restore, storage still busy, still reports the end.
+        let snapshot = host.restore().await;
+        assert!(snapshot.cleanup);
+        assert!(!snapshot.unconfirmed());
+    }
 }

@@ -13,6 +13,8 @@ pub(super) struct Memory {
     pub(super) busy: AtomicBool,
     /// `load` finds secure storage busy.
     pub(super) load_busy: AtomicBool,
+    /// Holds the next load before it checks `load_busy`.
+    pub(super) load_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
     reads: AtomicUsize,
 }
 impl Store for Memory {
@@ -46,6 +48,10 @@ impl Store for Memory {
         Ok(())
     }
     fn load(&self) -> Result<store::LoadedRecord, &'static str> {
+        if let Some((held, release)) = self.load_gate.lock().unwrap().take() {
+            held.send(()).unwrap();
+            release.recv().unwrap();
+        }
         if self.load_busy.load(Ordering::SeqCst) {
             return Err("storage-busy");
         }

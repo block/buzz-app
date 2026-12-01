@@ -154,10 +154,13 @@ struct State {
     /// (`Snapshot::cleanup`). Kept here, not only in the published snapshot,
     /// because a restore clears the snapshot's flag while it runs: one that
     /// is dropped midway (a cancelled request) must not forget the end.
-    /// Set by `cleanup_failed`. Cleared wherever the snapshot's flag is cleared
-    /// except the start of a restore: a retirement (sign-out, erase, a new
-    /// sign-in), a session installed, or a restore that settles without a
-    /// failed removal. A retirement's own removal sets it again if it fails.
+    /// Set by `cleanup_failed`, and by a restore that settles with a failed
+    /// removal. Cleared wherever the snapshot's flag is cleared except the
+    /// start of a restore: a retirement (sign-out, erase, a new sign-in), a
+    /// session installed, or a restore that settles without a failed removal
+    /// (here or in a `cleanup_failed` that ran meanwhile). A retirement's own
+    /// removal sets it again if it fails. Outside a restore it always equals
+    /// `Snapshot::cleanup`; tests check that at every `publish`.
     ended: bool,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
@@ -528,6 +531,11 @@ impl FederatedIdentity {
         }
     }
     fn publish(&self, state: &State) {
+        #[cfg(test)]
+        assert!(
+            state.snapshot.status == Status::Restoring || state.ended == state.snapshot.cleanup,
+            "the known end and the snapshot's cleanup flag disagree"
+        );
         self.0.changes.send_replace(state.snapshot.clone());
     }
     /// Records the clock offset the latest refusal's response suggested, or
@@ -1066,7 +1074,10 @@ impl FederatedIdentity {
                 state.restored = failure.session_denied;
             }
         }
-        state.ended = cleanup.is_some();
+        // This restore cleared the snapshot's flag when it began, so a set one
+        // is a removal for this revision that failed meanwhile, outside
+        // `operation` (`recheck`, a refused assertion): that end stands too.
+        state.ended = cleanup.is_some() || state.snapshot.cleanup;
         if let Some(code) = cleanup {
             // As `cleanup_failed` reports a retired session's removal; the
             // next restore tries the removal again.

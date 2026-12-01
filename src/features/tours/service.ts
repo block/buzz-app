@@ -1,4 +1,5 @@
 import { Service, type Context } from "@deepseek-ai/cordis";
+import { isBundledOwner } from "../../plugins/provenance";
 import type { Seen } from "../seen/service";
 
 /** "welcome" introduces Buzz to someone new to it; "whats-new" explains a
@@ -10,7 +11,8 @@ export type TourDeclaration = {
    * key shows an updated tour again. */
   key: string;
   kind: TourKind;
-  /** Higher goes first when several are due. 0 by default. */
+  /** Higher goes first among Buzz's own tours, or among other plugins'.
+   * 0 by default. */
   priority?: number | undefined;
 };
 
@@ -21,7 +23,9 @@ export type TourDeclaration = {
  */
 export interface Tours {
   /** Declares a tour when its plugin starts, before it can show, so someone
-   * new to Buzz never gets this build's news later. Returns the undo. */
+   * new to Buzz never gets this build's news later. Tours from plugins that
+   * don't ship with Buzz go after Buzz's own, whatever their priority. It's
+   * removed with the plugin, or by the returned function. */
   declare(tour: TourDeclaration): () => void;
   /** Asks for a declared tour's turn while it can show; the returned function
    * withdraws the request. A tour keeps its turn for the day, so one withdrawn
@@ -74,7 +78,10 @@ export class ToursService extends Service implements Tours {
   /** Without native identity, as in development builds, no account is ever
    * new here, so welcome tours never show. */
   private readonly identity: Identity | undefined;
-  private readonly declared = new Map<string, TourDeclaration>();
+  private readonly declared = new Map<
+    string,
+    TourDeclaration & { builtIn: boolean }
+  >();
   /** The declared tours asking now. */
   private readonly requests = new Set<string>();
   /** The tour given a day's turn, and that day, until it ends. */
@@ -107,16 +114,21 @@ export class ToursService extends Service implements Tours {
     });
   }
 
-  declare = (tour: TourDeclaration): (() => void) => {
-    const entry = { ...tour };
-    this.declared.set(entry.key, entry);
-    this.refresh();
-    return () => {
-      if (this.declared.get(entry.key) !== entry) return;
-      this.declared.delete(entry.key);
-      this.update();
-    };
-  };
+  declare(tour: TourDeclaration): () => void {
+    const owner = this.ctx.pluginOwner;
+    // The app itself has no owner; a plugin's is marked if it ships with Buzz.
+    const entry = { ...tour, builtIn: !owner || isBundledOwner(owner) };
+    const remove = this.ctx.effect(() => {
+      this.declared.set(entry.key, entry);
+      this.refresh();
+      return () => {
+        if (this.declared.get(entry.key) !== entry) return;
+        this.declared.delete(entry.key);
+        this.update();
+      };
+    });
+    return () => void remove();
+  }
 
   request = (key: string): (() => void) => {
     const token = Symbol(key);
@@ -177,13 +189,16 @@ export class ToursService extends Service implements Tours {
     this.settling = undefined;
     const day = dayKey(new Date());
     if (this.holder || this.seen.has(day) !== false) return;
-    let next: TourDeclaration | undefined;
+    let next: (TourDeclaration & { builtIn: boolean }) | undefined;
     for (const key of this.requests) {
       const tour = this.declared.get(key);
       if (
         tour &&
         this.due(key) &&
-        (!next || (tour.priority ?? 0) > (next.priority ?? 0))
+        (!next ||
+          (tour.builtIn && !next.builtIn) ||
+          (tour.builtIn === next.builtIn &&
+            (tour.priority ?? 0) > (next.priority ?? 0)))
       )
         next = tour;
     }

@@ -141,3 +141,30 @@ it("keeps the day's turn across a restart, and lets it go the next day", async (
   vi.advanceTimersByTime(16 * 3_600_000);
   expect(again.current()).toBe(sidebar.key);
 });
+
+it("puts Buzz's own tours before other plugins' tours", async () => {
+  const { bundledOwner } = await import("../../plugins/provenance");
+  const root = new Context();
+  roots.push(root);
+  const tours = new ToursService(root, seenFor().seen);
+  const outside = root.extend({
+    pluginOwner: { id: "example.plugin", revision: "one" },
+  });
+  const bundled = root.extend({
+    pluginOwner: bundledOwner({ id: "buzz.channels", revision: "bundled" }),
+  });
+  await outside
+    .plugin((ctx) => {
+      ctx.tours?.declare({
+        key: "example.plugin/hi",
+        kind: "whats-new",
+        priority: 9,
+      });
+    })
+    .await();
+  await bundled.plugin((ctx) => void ctx.tours?.declare(sidebar)).await();
+  tours.request("example.plugin/hi");
+  tours.request(sidebar.key);
+  vi.advanceTimersByTime(1_000);
+  expect(tours.current()).toBe(sidebar.key);
+});

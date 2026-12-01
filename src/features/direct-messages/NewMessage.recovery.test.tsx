@@ -491,7 +491,7 @@ it("keeps a failed message in Back history when only the outbox holds it", async
   await waitFor(() => expect(outbox.snapshot()[0]?.delivery).toBe("failed"));
   page.unmount();
   // The disposable draft view is gone; the durable outbox entry remains.
-  writeView(scope, "direct-message:new-draft", null);
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
   const passThrough = vi.fn<PageNavigation["passThrough"]>(() => () => {});
   t.mount(owner, undefined, { passThrough } as unknown as PageNavigation);
   await waitFor(() =>
@@ -1425,13 +1425,20 @@ function attachable(t: ReturnType<typeof setup>) {
     );
   return {
     owner,
+    // The shown draft's files, kept under whom it is for.
     get files() {
-      return attachmentDraft(
-        owner.session,
-        `${scope}:direct-message:new-draft`,
-        channel,
-        true,
+      const people = readView<{ pubkey: string }[]>(
+        scope,
+        "direct-message:draft-for",
+        [],
       );
+      const key = people.length
+        ? `direct-message:draft:${people
+            .map((person) => person.pubkey)
+            .sort()
+            .join(".")}`
+        : "direct-message:new-draft";
+      return attachmentDraft(owner.session, `${scope}:${key}`, channel, true);
     },
     view,
     uploadForNewChat,

@@ -60,16 +60,16 @@ import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
-const draftKey = NEW_MESSAGE_DRAFT;
 const recoveryKey = "direct-message:new";
-/** Where the draft to `people` waits while the page shows another. */
-const waitingKey = ([first, ...rest]: readonly Recipient[]) =>
+/** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
+ * which only earlier builds saved, keeps the page's former single key. */
+const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
   first
     ? newMessageDraftKeyFor([
         first.pubkey,
         ...rest.map((person) => person.pubkey),
       ])
-    : undefined;
+    : NEW_MESSAGE_DRAFT;
 
 type Pending = {
   id: string;
@@ -200,6 +200,22 @@ export function NewMessage({
   // draft view is gone or it carries only attachments.
   const held = useRef(false);
   const holds = useCallback(() => held.current, []);
+  const [recipients, setRecipients] = useState(() =>
+    savedRecipients(scope, session.viewer),
+  );
+  // Whom the shown draft is for, which names where it is kept: its To, or
+  // while To is emptied to replace someone, the recipients it last had.
+  const [draftFor, setDraftFor] = useState(() =>
+    recipients.length
+      ? recipients
+      : validRecipients(
+          readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, []),
+          session.viewer,
+        ),
+  );
+  const draftKey = draftKeyFor(draftFor);
+  const shownKey = useRef(draftKey);
+  shownKey.current = draftKey;
   const draftEdited = usePassThroughUntilDrafted(
     visit,
     session,
@@ -207,19 +223,6 @@ export function NewMessage({
     draftKey,
     { held: holds },
   );
-  const [recipients, setRecipients] = useState(() =>
-    savedRecipients(scope, session.viewer),
-  );
-  // Whom the shown draft is for: its To, or while To is emptied to replace
-  // someone, the recipients it last had, so it waits for them if another
-  // draft shows instead.
-  const draftFor = useRef<Recipient[] | undefined>(undefined);
-  draftFor.current ??= recipients.length
-    ? recipients
-    : validRecipients(
-        readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, []),
-        session.viewer,
-      );
   // Recipients keep the facts they were chosen with; their labels follow the
   // current verification and otherwise the current profile name, falling back
   // to those facts.
@@ -285,15 +288,7 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
-  // A draft's files, which move with it while it waits.
-  const files = useCallback(
-    (key: string) =>
-      attachmentDraft(session, `${scope}:${key}`, draftChannel, true, [
-        scope,
-        `${key}:files`,
-      ]),
-    [session, scope, draftChannel],
-  );
+  const keeping = { session, scope, channel: draftChannel };
   // Once per sent message: this page and another mount can both see it
   // acknowledged, and a second pass would clear the draft that returned.
   const retired = useRef<string | undefined>(undefined);
@@ -301,12 +296,13 @@ export function NewMessage({
     (id: string) => {
       if (retired.current === id) return;
       retired.current = id;
-      clearAttachmentDraft(session, `${scope}:${draftKey}`);
+      clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
-      draftFor.current = [];
-      setRestoredDraft(mentionDraft(""));
+      setDraftFor([]);
+      // The page opens on a new message, never on the one sent.
+      setRestoredDraft(undefined);
       setDraftRevision((revision) => revision + 1);
     },
     [session, scope, draftEdited],
@@ -332,23 +328,42 @@ export function NewMessage({
       try {
         await outbox?.ready();
         if (!active) return;
+        // Earlier builds kept the page's one draft under a single key; it
+        // moves once to its recipients, unless they have a draft already.
+        const legacyFor = savedRecipients(scope, session.viewer);
+        if (legacyFor.length)
+          try {
+            moveDraft(
+              { session, scope, channel: draftChannel },
+              NEW_MESSAGE_DRAFT,
+              draftKeyFor(legacyFor),
+            );
+          } catch {
+            /* It stays, still listed in Drafts & sent for them. */
+          }
         const saved =
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
         if (saved) {
           const editable =
             session.directMessages.delivery(saved.id) === "failed";
-          setRecipients(
-            editable
-              ? validRecipients(
-                  readView(scope, "direct-message:recipients", saved.people),
-                  session.viewer,
-                )
-              : saved.people,
-          );
+          const people = editable
+            ? validRecipients(
+                readView(scope, "direct-message:recipients", saved.people),
+                session.viewer,
+              )
+            : saved.people;
+          const owner = people.length
+            ? people
+            : validRecipients(
+                readView(scope, NEW_MESSAGE_DRAFT_FOR, saved.people),
+                session.viewer,
+              );
+          setRecipients(people);
+          setDraftFor(owner);
           setRestoredDraft(
             editable
-              ? mentionDraft(readView(scope, draftKey, saved.draft))
+              ? mentionDraft(readView(scope, draftKeyFor(owner), saved.draft))
               : saved.draft,
           );
         }
@@ -366,7 +381,7 @@ export function NewMessage({
       active = false;
       attempt.current?.abort();
     };
-  }, [outbox, session.viewer, session.directMessages, scope]);
+  }, [outbox, session, scope, draftChannel]);
   function validateAgents() {
     const controlled = new Set(
       session.agentChoices
@@ -389,76 +404,44 @@ export function NewMessage({
         "A selected agent is no longer available. Remove it or refresh its details and try again.",
       );
   }
-  // The page shows one draft, to the people in To. Every other one waits
-  // under its recipients, listed in Drafts & sent, until To holds them again.
-  // The shown draft follows edits to To, so a wrong recipient can be
-  // replaced, unless its new recipients already have a waiting draft, which
-  // then shows instead while the shown one waits for whom it was for. A
-  // choice to message someone, or to start a new message, leaves an
-  // addressed draft waiting; a draft to nobody yet is addressed to them.
+  // Each draft is kept under its recipients, listed in Drafts & sent, and the
+  // page shows the one to the people in To. Choosing someone to message, or
+  // to start a new message, shows their draft, or an empty one. Editing To
+  // shows the new recipients' draft too, or when they have none, takes the
+  // shown draft to them, so a wrong recipient can be replaced. While To is
+  // emptied to do that, the draft stays where it is. A draft to nobody yet,
+  // which only earlier builds kept, goes to whoever is chosen first unless
+  // they have their own, and otherwise returns with a new message.
   function change(people: Recipient[], chosen = false) {
     if (locked || attempt.current) return;
-    const shownFor = recipients.length ? recipients : (draftFor.current ?? []);
-    const drafted = hasDraftContent(
-      mentionDraft(readView<unknown>(scope, draftKey, null)),
-      files(draftKey).snapshot().length,
-    );
-    let swap = false;
-    if (keyFor(people) !== keyFor(recipients)) {
-      const next = waitingKey(people);
-      const waiting = next ? readView<unknown>(scope, next, null) : null;
-      swap =
-        (!!next && (waiting !== null || files(next).snapshot().length > 0)) ||
-        (chosen &&
-          drafted &&
-          shownFor.length > 0 &&
-          keyFor(people) !== keyFor(shownFor));
-      if (swap) {
-        const shown = readView<unknown>(scope, draftKey, null);
-        const parked = waitingKey(shownFor);
-        try {
-          if (drafted) {
-            // Never in place of another waiting draft: each set of recipients
-            // keeps one, and a draft to nobody yet has nowhere to wait.
-            if (
-              !parked ||
-              readView<unknown>(scope, parked, null) !== null ||
-              files(parked).snapshot().length
-            )
-              throw new Unkept();
-            if (files(draftKey).snapshot().length)
-              transferAttachmentDraft(files(draftKey), files(parked));
-            // Files alone still leave a record, so Drafts & sent lists it.
-            if (!writeView(scope, parked, shown ?? mentionDraft("")))
-              throw new Error("The draft could not be kept.");
-          }
-          if (next && files(next).snapshot().length)
-            transferAttachmentDraft(files(next), files(draftKey));
-          if (waiting === null) clearView(scope, draftKey);
-          else if (!writeView(scope, draftKey, waiting))
-            throw new Error("The draft could not be opened.");
-          if (next) clearView(scope, next);
-        } catch (reason) {
-          setError(
-            reason instanceof Unkept
-              ? "Choose who this draft is for, or clear it, before opening another."
-              : "Your draft couldn’t be kept for its recipients. Try again.",
-          );
-          return;
-        }
-        draftEdited(undefined);
-        setRestoredDraft(undefined);
-        setDraftRevision((revision) => revision + 1);
+    const next = people.length || chosen ? people : draftFor;
+    const to = draftKeyFor(next);
+    if (to !== draftKey) {
+      try {
+        if (!written(keeping, to) && (!chosen || !draftFor.length))
+          moveDraft(keeping, draftKey, to);
+        // Files alone left behind still get a record, so Drafts & sent
+        // lists them.
+        else if (
+          written(keeping, draftKey) &&
+          readView<unknown>(scope, draftKey, null) === null &&
+          !writeView(scope, draftKey, mentionDraft(""))
+        )
+          throw new Error("The draft could not be kept.");
+      } catch {
+        setError("Your draft couldn’t be kept for its recipients. Try again.");
+        return;
       }
+      draftEdited(undefined);
+      setRestoredDraft(undefined);
+      // The composer shows the draft anew; only a later request focuses it,
+      // so editing To keeps the caret there.
+      setComposerFocus(0);
     }
-    draftFor.current = swap || people.length || !drafted ? people : shownFor;
+    setDraftFor(next);
     setRecipients(people);
     writeView(scope, "direct-message:recipients", people.map(recipientView));
-    writeView(
-      scope,
-      NEW_MESSAGE_DRAFT_FOR,
-      draftFor.current.map(recipientView),
-    );
+    writeView(scope, NEW_MESSAGE_DRAFT_FOR, next.map(recipientView));
     setError("");
     setUploadFailed(false);
   }
@@ -784,7 +767,7 @@ export function NewMessage({
       <DraftMentionRoster.Provider value={roster}>
         <MessageComposer
           evidenceOwner={hostComposerProvenance}
-          key={`${ready ? "ready" : "hydrating"}:${draftRevision}`}
+          key={`${ready ? "ready" : "hydrating"}:${draftKey}:${draftRevision}`}
           session={session}
           scope={scope}
           extensions={extensions}
@@ -822,8 +805,46 @@ export function NewMessage({
     </section>
   );
 }
-/** The shown draft has no free place to wait while another shows. */
-class Unkept extends Error {}
+type Keeping = { session: RelaySession; scope: string; channel: string };
+/** A draft's files, which move with it. */
+const keptFiles = ({ session, scope, channel }: Keeping, key: string) =>
+  attachmentDraft(session, `${scope}:${key}`, channel, true, [
+    scope,
+    `${key}:files`,
+  ]);
+/** Whether the draft kept at `key` holds anything written or attached. */
+function written(keeping: Keeping, key: string) {
+  return hasDraftContent(
+    mentionDraft(readView<unknown>(keeping.scope, key, null)),
+    keptFiles(keeping, key).snapshot().length,
+  );
+}
+/** Moves the draft at `from` to `to`, which holds none, or leaves both. */
+function moveDraft(keeping: Keeping, from: string, to: string) {
+  const { scope } = keeping;
+  if (from === to) return;
+  // Nothing written leaves nothing behind either.
+  if (!written(keeping, from)) return void clearView(scope, from);
+  if (written(keeping, to)) throw new Error("Another draft is kept there.");
+  // Files alone still leave a record, so Drafts & sent lists them.
+  if (
+    !writeView(
+      scope,
+      to,
+      readView<unknown>(scope, from, null) ?? mentionDraft(""),
+    )
+  )
+    throw new Error("The draft could not be kept.");
+  try {
+    const moving = keptFiles(keeping, from);
+    if (moving.snapshot().length)
+      transferAttachmentDraft(moving, keptFiles(keeping, to));
+  } catch (reason) {
+    clearView(scope, to);
+    throw reason;
+  }
+  clearView(scope, from);
+}
 const empty: readonly never[] = [];
 const emptySnapshot = () => empty;
 const noSubscribe = () => () => {};

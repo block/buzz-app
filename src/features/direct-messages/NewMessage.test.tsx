@@ -893,7 +893,7 @@ it("stays out of Back history until a message is written, whoever it addresses",
 });
 
 it("stays in Back history once a message is written, even if it cannot be saved", async () => {
-  const draftStorageKey = `buzz-view.v1:${JSON.stringify([scope, "direct-message:new-draft"])}`;
+  const draftStorageKey = `buzz-view.v1:${JSON.stringify([scope, `direct-message:draft:${people[0]?.pubkey}`])}`;
   const setItem = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
     this: Storage,
@@ -1002,15 +1002,15 @@ it("shows selected recipient artwork without opening or sending, and updates it 
   const t = setup();
   const view = t.mount();
   await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
-  const editor = screen.getByRole("textbox");
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  const editor = () => screen.getByRole("textbox");
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 1",
   );
   await t.user.click(
     await screen.findByRole("option", { name: "Person 2, Agent" }),
   );
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 1, Person 2",
   );
@@ -1026,13 +1026,12 @@ it("shows selected recipient artwork without opening or sending, and updates it 
   await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
   expect(artwork()?.querySelector('[title="Person 1"]')).toBeNull();
   expect(artwork()?.querySelector('[title="Person 2"]')).toBeInTheDocument();
-  expect(screen.getByRole("textbox")).toBe(editor);
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "Message Person 2",
   );
   await t.user.click(screen.getByRole("button", { name: "Remove Person 2" }));
-  expect(editor.querySelector("[data-placeholder]")).toHaveAttribute(
+  expect(editor().querySelector("[data-placeholder]")).toHaveAttribute(
     "data-placeholder",
     "",
   );
@@ -1192,25 +1191,57 @@ it("keeps a draft for whom it was while its recipient is replaced", async () => 
   );
 });
 
-it("never hides an earlier build's draft to nobody behind another", async () => {
+it("moves an earlier build's single draft under its recipients", async () => {
   const t = setup();
-  const third = people[2];
-  if (!third) throw new Error("No people");
+  const first = people[0];
+  if (!first) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  writeView(scope, "direct-message:new-draft", "Legacy");
+  writeView(scope, "direct-message:recipients", [
+    { pubkey: first.pubkey, name: first.name },
+  ]);
+  t.mount();
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Legacy"),
+  );
+  expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
+  expect(
+    mentionDraft(readView(scope, `direct-message:draft:${first.pubkey}`, null))
+      .text,
+  ).toBe("Legacy");
+});
+
+it("addresses an earlier build's draft to nobody, or keeps it for a new message", async () => {
+  const t = setup();
+  const now = Date.now();
+  const [, , third, fourth] = people;
+  if (!third || !fourth) throw new Error("No people");
   writeView(scope, "direct-message:new-draft", "Old");
   writeView(scope, `direct-message:draft:${third.pubkey}`, "For three");
-  t.mount();
+  const view = t.mount();
   await waitFor(() =>
     expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
   );
+  // Someone with a draft of their own shows it; the old one returns with a
+  // new message.
   await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Choose who this draft is for",
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
   );
-  expect(screen.getByRole("textbox")).toHaveTextContent("Old");
-  // Someone without a draft takes it.
+  view.readdress([], now + 1);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
+  );
+  // Someone without one takes it.
   await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
   await screen.findByRole("button", { name: "Remove Person 4" });
   expect(screen.getByRole("textbox")).toHaveTextContent("Old");
+  expect(
+    mentionDraft(readView(scope, `direct-message:draft:${fourth.pubkey}`, null))
+      .text,
+  ).toBe("Old");
+  expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
 });
 
 it("keeps a held message's recipients when opened from another person", async () => {

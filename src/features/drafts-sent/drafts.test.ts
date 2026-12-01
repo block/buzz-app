@@ -68,7 +68,7 @@ it("reads actual scoped drafts without touching any original records", () => {
 
 it("lists new direct messages' drafts by recipients, with no channel yet", () => {
   const other = "c".repeat(64);
-  // The New message page's draft, and one waiting while it shows.
+  // An earlier build's single draft, and one kept under its recipients.
   saved("direct-message:new-draft", "To Scout");
   saved("direct-message:recipients", [{ pubkey: scout, name: "Scout" }]);
   saved(`direct-message:draft:${scout}.${other}`, "To both");
@@ -95,16 +95,8 @@ it("lists new direct messages' drafts by recipients, with no channel yet", () =>
       text: "To Scout",
     },
   ]);
-  // While To is emptied to replace someone, it's listed for whom it was.
-  saved("direct-message:recipients", []);
-  saved("direct-message:draft-for", [{ pubkey: other, name: "Other" }]);
-  expect(
-    readDrafts(session, NOW).entries.find(
-      ({ id }) => id === "direct-message:new-draft",
-    )?.recipients,
-  ).toEqual([other]);
   // A draft to nobody yet has no one to list it under.
-  saved("direct-message:draft-for", []);
+  saved("direct-message:recipients", []);
   expect(readDrafts(session, NOW).entries.map(({ id }) => id)).toEqual([
     `direct-message:draft:${scout}.${other}`,
   ]);

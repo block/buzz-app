@@ -85,7 +85,7 @@ it("removes a disabled plugin action and refuses to open a stale selection", asy
     title: "Docs",
     matches: () => true,
     component: () => null,
-    composerLinkMenu: { label: "Open in Docs" },
+    linkMenu: { label: "Open in Docs" },
   };
   let panel: RegisteredPanel | undefined = registered;
   const onOpenLink = vi.fn(() => true);

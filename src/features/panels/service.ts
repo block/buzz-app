@@ -93,8 +93,8 @@ export type Panel = Readonly<{
     label: string;
     eligible(channel: ChannelSummary, session: RelaySession): boolean;
   }>;
-  /** Optional action in the composer link menu when this panel handles the URL. */
-  composerLinkMenu?: Readonly<{
+  /** Optional context menu action for links to this panel. */
+  linkMenu?: Readonly<{
     label: string;
     icon?: ComponentType;
   }>;
@@ -247,10 +247,10 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
-    const { composerLinkMenu, ...definition } = panel;
-    let linkMenu: Panel["composerLinkMenu"];
-    if (composerLinkMenu !== undefined) {
-      const { label, icon } = composerLinkMenu ?? {};
+    const { linkMenu, ...definition } = panel;
+    let menuAction: Panel["linkMenu"];
+    if (linkMenu !== undefined) {
+      const { label, icon } = linkMenu ?? {};
       if (
         typeof label !== "string" ||
         !label.trim() ||
@@ -259,9 +259,9 @@ export class PanelsService extends Service implements Panels {
         (icon !== undefined && typeof icon !== "function")
       )
         throw new Error(
-          "A composer link menu action needs a short, plain-text label and optional icon component",
+          "A link menu action needs a short, plain-text label and optional icon component",
         );
-      linkMenu = Object.freeze({ label, ...(icon && { icon }) });
+      menuAction = Object.freeze({ label, ...(icon && { icon }) });
     }
     if (
       panel.channelPlacement !== undefined &&
@@ -281,7 +281,7 @@ export class PanelsService extends Service implements Panels {
       throw new Error("A panel's deferUntilShown must be a boolean");
     this.panels.register(this.ctx, {
       ...definition,
-      ...(linkMenu && { composerLinkMenu: linkMenu }),
+      ...(menuAction && { linkMenu: menuAction }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
         channelMenu: Object.freeze({ ...panel.channelMenu }),

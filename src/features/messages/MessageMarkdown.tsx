@@ -595,6 +595,7 @@ function PreparedMessageMarkdown({
         label={label}
         directoryLabel={channelLinkLabel(url, directory.channels)}
         registry={extensions?.links}
+        panels={extensions?.linkPanels}
         onOpenLink={onOpenLink}
         canOpenLink={canOpenLink}
         session={session}

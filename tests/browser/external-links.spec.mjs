@@ -220,12 +220,13 @@ test("GitHub API errors offer prominent external opening before retry", async ({
 
 // Browser-only: actual _blank handoff through the portaled menu, plugin precedence,
 // keyboard focus return and rendered menu geometry; clipboard failure matrices stay in Vitest.
-test("message link context menus bypass the pane and return keyboard focus", async ({
+test("message link context menus open a pull request in the browser or GitHub pane", async ({
   page,
   context,
   app,
 }, testInfo) => {
   const target = `${github}?view=all`;
+  const comment = `${github}#issuecomment-42`;
   for (const destination of [github, ordinary]) {
     await context.route(`${destination}**`, (route) =>
       route.fulfill({
@@ -246,7 +247,11 @@ test("message link context menus bypass the pane and return keyboard focus", asy
   });
   await page.goto(app.origin);
   await openMessages(page);
-  app.append("primary", "alpha", `[Review this PR](${target}) ${ordinary}`);
+  app.append(
+    "primary",
+    "alpha",
+    `[Review this PR](${target}) [Review comment](${comment}) ${ordinary}`,
+  );
   await expect(link(page, target)).toBeAttached();
   await end(page);
   const anchor = page.getByRole("link", {
@@ -271,6 +276,7 @@ test("message link context menus bypass the pane and return keyboard focus", asy
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Open in browser",
     "Copy link",
+    "Open in GitHub",
   ]);
   await expect(external).toHaveAttribute("href", target);
   await expect(panel).toHaveCount(0);
@@ -310,11 +316,29 @@ test("message link context menus bypass the pane and return keyboard focus", asy
   await page.keyboard.press("Escape");
   await expect(anchor).toBeFocused();
   await expect(menu).toHaveCount(0);
+  await page.keyboard.press("Shift+F10");
+  const openGitHub = menu.getByRole("menuitem", { name: "Open in GitHub" });
+  await expect(menu).toBeFocused();
+  await expect(openGitHub).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(openGitHub).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
   await expect(
     panel.getByRole("heading", { name: "A useful change #1" }),
   ).toBeVisible();
   expect(context.pages()).toHaveLength(1);
+
+  await page.getByRole("link", { name: "Review comment", exact: true }).click({
+    button: "right",
+  });
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "Open in browser",
+    "Copy link",
+  ]);
+  await expect(external).toHaveAttribute("href", comment);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
 
   await link(page, ordinary).filter({ visible: true }).focus();
   await page.keyboard.press("Shift+F10");

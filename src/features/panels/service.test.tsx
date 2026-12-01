@@ -289,7 +289,7 @@ it("validates and freezes launcher metadata without changing target resolution",
     }
     const launcher = { icon: "/icon.png", target: "" };
     const channelMenu = { label: "Usage", eligible: () => true };
-    for (const composerLinkMenu of [
+    for (const linkMenu of [
       null,
       {},
       { label: " " },
@@ -298,9 +298,9 @@ it("validates and freezes launcher metadata without changing target resolution",
       { label: "Open\u202eSite" },
       { label: "Open Site", icon: {} },
     ]) {
-      expect(() =>
-        ctx.panels.register({ ...base, composerLinkMenu } as never),
-      ).toThrow("composer link menu");
+      expect(() => ctx.panels.register({ ...base, linkMenu } as never)).toThrow(
+        "link menu",
+      );
     }
     let label = "Open Notes";
     const icon = () => null;
@@ -308,7 +308,7 @@ it("validates and freezes launcher metadata without changing target resolution",
       ...base,
       launcher,
       channelMenu,
-      composerLinkMenu: {
+      linkMenu: {
         get label() {
           return label;
         },
@@ -327,8 +327,8 @@ it("validates and freezes launcher metadata without changing target resolution",
   expect(Object.isFrozen(panels.snapshot()[0]?.launcher)).toBe(true);
   expect(panels.snapshot()[0]?.channelMenu?.label).toBe("Usage");
   expect(Object.isFrozen(panels.snapshot()[0]?.channelMenu)).toBe(true);
-  expect(panels.snapshot()[0]?.composerLinkMenu?.label).toBe("Open Notes");
-  expect(Object.isFrozen(panels.snapshot()[0]?.composerLinkMenu)).toBe(true);
+  expect(panels.snapshot()[0]?.linkMenu?.label).toBe("Open Notes");
+  expect(Object.isFrozen(panels.snapshot()[0]?.linkMenu)).toBe(true);
   expect(panels.resolve("")).toBeUndefined();
   await fiber.dispose();
   expect(panels.snapshot()).toEqual([]);

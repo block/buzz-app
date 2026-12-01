@@ -1,10 +1,4 @@
-import {
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { writeClipboardText } from "../../shared/clipboard";
 import {
   ArrowUpRightIcon,
@@ -17,17 +11,15 @@ import {
   MenuLinkItem,
   MenuPopup,
   MenuRoot,
-  MenuSeparator,
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import { ContributionBoundary } from "../conversation/ContributionBoundary";
+import { LinkPanelMenuItem } from "../conversation/LinkPanelMenuItem";
 import type { Panels, RegisteredPanel } from "../panels/service";
 import { safeLinkUrl } from "../relay/message-content";
 import { isApplePlatform } from "../shortcuts/format";
 import { composerLinkUrl } from "./composer-link";
 import { messageLinkParts } from "./message-link-parts";
 
-const noSubscription = () => () => {};
 type LinkTarget = { link: Element; url: string };
 
 /** Preview chips store their Markdown source, while formatted link labels are
@@ -110,18 +102,6 @@ export function ComposerLinkMenu({
     setOpen(false);
   }
   const web = target && safeLinkUrl(target.url);
-  const resolvePanel = () =>
-    active && target ? panels?.resolve(target.url) : undefined;
-  const panel = useSyncExternalStore(
-    (active && target && panels?.subscribe) || noSubscription,
-    resolvePanel,
-    resolvePanel,
-  );
-  const action =
-    target && web && onOpenLink && canOpenLink?.(target.url)
-      ? panel?.composerLinkMenu
-      : undefined;
-  const PanelIcon = action?.icon;
   const openAt = (destination: LinkTarget, rect: DOMRect) => {
     opening.current = undefined;
     setTarget({
@@ -299,29 +279,15 @@ export function ComposerLinkMenu({
               </MenuIcon>
               Copy link
             </MenuItem>
-            {action && panel && (
-              <>
-                <MenuSeparator />
-                <MenuItem
-                  onClick={() => {
-                    opening.current = panel;
-                  }}
-                >
-                  <MenuIcon>
-                    {PanelIcon ? (
-                      <ContributionBoundary
-                        fallback={<ArrowUpRightIcon size={16} />}
-                        resetIdentity={PanelIcon}
-                      >
-                        <PanelIcon />
-                      </ContributionBoundary>
-                    ) : (
-                      <ArrowUpRightIcon size={16} />
-                    )}
-                  </MenuIcon>
-                  {action.label}
-                </MenuItem>
-              </>
+            {web && panels && onOpenLink && (
+              <LinkPanelMenuItem
+                panels={panels}
+                url={target.url}
+                canOpenLink={canOpenLink}
+                onOpen={(requested) => {
+                  opening.current = requested;
+                }}
+              />
             )}
           </MenuPopup>
         </MenuRoot>

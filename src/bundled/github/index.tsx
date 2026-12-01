@@ -95,7 +95,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.panels.register({
     id: "object",
     title: "GitHub",
-    composerLinkMenu: {
+    linkMenu: {
       label: "Open in GitHub",
       icon: () => <GithubLogoIcon size={16} />,
     },

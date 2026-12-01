@@ -206,3 +206,26 @@ it("cancels a drag across workspaces without replacing sidebar content or its de
   resize("Home");
   expect(readView("drag-b", "channel-sidebar", null)).toEqual({ width: 220 });
 });
+
+it("draws the saved width scaled by larger text and saves it at 100%", async () => {
+  const scope = "text-scale";
+  writeView(scope, "channel-sidebar", { width: 300 });
+  render(sidebar(scope));
+  expect(column()).toHaveStyle({ width: "300px" });
+  const root = document.documentElement.style;
+  root.setProperty("--buzz-text-scale", "2");
+  // The scale arrives through a style mutation, observed asynchronously.
+  await act(() => Promise.resolve());
+  expect(column()).toHaveStyle({ width: "600px" });
+  const handle = screen.getByRole("separator", { name: "Resize sidebar" });
+  expect(handle).toHaveAttribute("aria-valuemin", "440");
+  expect(handle).toHaveAttribute("aria-valuemax", "1040");
+  resize("Home");
+  expect(readView(scope, "channel-sidebar", null)).toEqual({ width: 220 });
+  expect(column()).toHaveStyle({ width: "440px" });
+  // Smaller text keeps the 100% widths.
+  root.setProperty("--buzz-text-scale", "0.8");
+  await act(() => Promise.resolve());
+  expect(column()).toHaveStyle({ width: "220px" });
+  root.removeProperty("--buzz-text-scale");
+});

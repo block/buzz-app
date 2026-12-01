@@ -3148,7 +3148,9 @@ class Tools {
         const name = longest.find(
           (candidate) =>
             rest.startsWith(candidate) &&
-            /^($|[\s,;.!?:)\]}])/.test(rest.slice(candidate.length)),
+            /^($|[\s,;!?:)\]}]|\.(?![a-z0-9_-]))/.test(
+              rest.slice(candidate.length),
+            ),
         );
         const found = name ? bestNamed(byName.get(name)) : [];
         if (found.length === 1) keys.add(found[0] as string);

@@ -121,7 +121,8 @@ export function profileMentionParts(
     const fits = (name: string) =>
       !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
       !(
-        text[i + 1 + name.length] === "-" && usernames.has(name.toLowerCase())
+        /^(-|\.[\p{L}\p{N}_-])/u.test(text.slice(i + 1 + name.length)) &&
+        usernames.has(name.toLowerCase())
       ) &&
       !spansSeam(i, i + 1 + name.length);
     const named = candidates.find(

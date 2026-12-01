@@ -259,6 +259,11 @@ it("binds a verified handle to its holder over a tagged namesake, in any case", 
   // even when the handle's holder is the only person tagged.
   expect(bound("@asmith-jones")).toEqual([]);
   expect(bound("@asmith-jones", { mentions: [alice] })).toEqual([]);
+  // So does a period followed by more of the word, but not one ending a sentence.
+  expect(bound("@asmith.jones", { mentions: [alice] })).toEqual([]);
+  expect(bound("Ask @asmith.", { mentions: [alice] })).toEqual([
+    { text: "@asmith", target: profileTarget(alice) },
+  ]);
   // An exact hyphenated handle still binds its holder; a longer word does not.
   const hyphenated = new Map<string, Profile>([
     [

@@ -24,6 +24,8 @@ export type SavedHead = {
 };
 export interface HeadPersistence {
   read(): Promise<SavedHead[]>;
+  /** Changes when this cache starts a clear, before later saves can use it. */
+  readonly startupCacheGeneration?: number;
   readStartup?(): Promise<SavedStartup | undefined>;
   writeStartup?(patch: SavedStartup): Promise<void>;
   /** Signed kind 0 and verified-profile (30382) events mirrored from the profile directory. */
@@ -48,6 +50,7 @@ const STARTUP = "startup";
 const MIRROR = ":profiles";
 const STARTUP_BUDGET = `!budget${MIRROR}`;
 type StartupRow = { key: string; bytes: number; savedAt: number };
+type StartupBudget = { rows?: StartupRow[] };
 /** Optional profile mirrors give way before any saved roster. */
 const mirror = (row: { key: string }) => Number(row.key.endsWith(MIRROR));
 /** The largest row saved; a larger one is not written at all. */
@@ -86,6 +89,18 @@ function deleteHead(store: IDBObjectStore, key: string) {
 
 /** `handler` must issue follow-up requests synchronously (IDB auto-commits). */
 type Then = <R>(request: IDBRequest<R>, handler: (result: R) => void) => void;
+function writeStartupBudget(store: IDBObjectStore, rows: StartupRow[]) {
+  // Version 2 writers see an oversized mirror at the end of their eviction
+  // order. They remove it without charging other rows for its bytes.
+  store.put({
+    key: STARTUP_BUDGET,
+    bytes: MAX_BYTES + 1,
+    savedAt: Number.NEGATIVE_INFINITY,
+    data: {},
+    rows,
+  });
+}
+
 function readStartupBudget(
   store: IDBObjectStore,
   then: Then,
@@ -93,7 +108,7 @@ function readStartupBudget(
   updated: StartupRow | undefined,
   ready: (rows: StartupRow[]) => void,
 ) {
-  const budget: IDBRequest<{ rows?: StartupRow[] } | undefined> =
+  const budget: IDBRequest<StartupBudget | undefined> =
     store.get(STARTUP_BUDGET);
   then(store.getAllKeys(), (keys) => {
     const rows = budget.result?.rows;
@@ -141,6 +156,7 @@ export function createHeadPersistence(
 ): HeadPersistence {
   const scope = `${viewer}:${relay}`;
   const profiles = `${scope}${MIRROR}`;
+  let startupCacheGeneration = 0;
   let closed = false;
   let opening: Promise<IDBDatabase> | undefined;
   function database() {
@@ -192,15 +208,7 @@ export function createHeadPersistence(
       if (total > MAX_BYTES) store.delete(row.key);
       else kept.push(row);
     }
-    // Version 2 writers see an oversized mirror at the end of their eviction
-    // order. They remove it without charging other rows for its bytes.
-    store.put({
-      key: STARTUP_BUDGET,
-      bytes: MAX_BYTES + 1,
-      savedAt: Number.NEGATIVE_INFINITY,
-      data: {},
-      rows: kept,
-    });
+    writeStartupBudget(store, kept);
   }
   async function transact<T>(
     mode: IDBTransactionMode,
@@ -265,6 +273,9 @@ export function createHeadPersistence(
     });
   }
   return {
+    get startupCacheGeneration() {
+      return startupCacheGeneration;
+    },
     readStartup: () =>
       transact(
         "readonly",
@@ -403,13 +414,25 @@ export function createHeadPersistence(
         });
       }),
     clear: async () => {
+      startupCacheGeneration++;
       await transact(
         "readwrite",
-        (store, done) => {
+        (store, done, then) => {
           store.delete(scope);
           store.delete(profiles);
-          store.delete(STARTUP_BUDGET);
-          done(undefined);
+          then(
+            store.get(STARTUP_BUDGET),
+            (budget: StartupBudget | undefined) => {
+              if (Array.isArray(budget?.rows))
+                writeStartupBudget(
+                  store,
+                  budget.rows.filter(
+                    (row) => row?.key !== scope && row?.key !== profiles,
+                  ),
+                );
+              done(undefined);
+            },
+          );
         },
         STARTUP,
       );

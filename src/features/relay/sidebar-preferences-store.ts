@@ -127,7 +127,9 @@ export function createSidebarPreferencesStore({
     scheduleReconciliation();
   }
   let confirmed: SidebarPreferences | undefined;
-  let savedPreferences: { value: string; at: number } | undefined;
+  let savedPreferences:
+    | { value: string; at: number; cacheGeneration: number | undefined }
+    | undefined;
   let readFailure: string | undefined;
   let readTransient = false;
   // Retain writer routing through failed reads and cache clears until reconciled.
@@ -345,15 +347,17 @@ export function createSidebarPreferencesStore({
     if (persistence?.writeStartup && !confirmed.workspaceMigrationPending) {
       const value = JSON.stringify(confirmed);
       const at = Date.now();
+      const cacheGeneration = persistence.startupCacheGeneration;
       const age = at - (savedPreferences?.at ?? 0);
       // Restore expires saved preferences, so an unchanged projection still
       // renews its save after an interval.
       if (
         value !== savedPreferences?.value ||
+        cacheGeneration !== savedPreferences?.cacheGeneration ||
         age < 0 ||
         age >= PREFERENCES_RESAVE_MS
       ) {
-        const saving = { value, at };
+        const saving = { value, at, cacheGeneration };
         savedPreferences = saving;
         void persistence
           .writeStartup({ preferences: { savedAt: at, data: confirmed } })

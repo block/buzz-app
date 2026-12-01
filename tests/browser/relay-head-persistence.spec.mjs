@@ -61,6 +61,7 @@ test("startup saves read only the value being patched after importing the versio
     });
 
     const persistence = createHeadPersistence("viewer-a", relay);
+    const other = createHeadPersistence("viewer-b", relay);
     const measure = async (save) => {
       const reads = [];
       const prototype = IDBObjectStore.prototype;
@@ -109,6 +110,15 @@ test("startup saves read only the value being patched after importing the versio
         (value) => value.length,
       );
 
+      await other.writeStartup(roster(2));
+      await other.writeProfiles(["other"]);
+      const scopedClearReads = await measure(() => other.clear());
+      const clearedStartup = await other.readStartup();
+      const clearedProfiles = await other.readProfiles();
+      const afterScopedClearReads = await measure(() =>
+        persistence.writeProfiles(["required"]),
+      );
+
       await v2((store) => {
         // Version 2 writes the existing key and prunes from the full store.
         store.put(row(scope, roster(6)));
@@ -133,6 +143,10 @@ test("startup saves read only the value being patched after importing the versio
         mirrorReads,
         clearedReads,
         afterClear,
+        scopedClearReads,
+        clearedStartup,
+        clearedProfiles,
+        afterScopedClearReads,
         rebuildReads,
         profiles: await persistence.readProfiles(),
         startupSize: (await persistence.readStartup()).discovery.events[0]
@@ -140,6 +154,7 @@ test("startup saves read only the value being patched after importing the versio
       };
     } finally {
       persistence.close();
+      other.close();
     }
   });
   const scope = "viewer-a:https://example.org";
@@ -153,6 +168,10 @@ test("startup saves read only the value being patched after importing the versio
   expect(result.mirrorReads).toEqual([]);
   expect(result.clearedReads).toEqual([]);
   expect(result.afterClear).toEqual([8, 5 * 1024 * 1024]);
+  expect(result.scopedClearReads).toEqual([]);
+  expect(result.clearedStartup).toBeUndefined();
+  expect(result.clearedProfiles).toEqual([]);
+  expect(result.afterScopedClearReads).toEqual([]);
   expect(result.rebuildReads).toEqual([scope]);
   expect(result.profiles).toEqual(["required"]);
   expect(result.startupSize).toBe(6 * 1024 * 1024);

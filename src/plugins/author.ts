@@ -193,6 +193,7 @@ export type {
   MessageAction,
   IdentityMark,
   ThreadLabeler,
+  ThreadLabelSupport,
   ThreadRename,
   OutgoingMessage,
   SendGate,

@@ -161,6 +161,13 @@ if that desktop app is up and running.
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
+- **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
+  **More message actions (⋯)** in a writable Solo chat you own, then choose
+  **Link PR to chat**. A message with several distinct PRs lists them in a
+  **Pull requests** submenu. Its status replaces the sidebar chat icon; reopen
+  the menu to unlink it. Repeated links to the same PR count once. This
+  works with **Open GitHub links in Buzz** off. A chat links one PR; choosing
+  another replaces it.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
@@ -416,6 +423,10 @@ computer running Buzz, then select **Retry upload**.
   stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,
   switch accounts, or ask an admin for access.
+- **Asked to sign in again after a wake or a short outage**: if Buzz couldn't
+  check a saved sign-in, it keeps it and tries again, and the notice says when
+  secure storage or the clock needs attention. The first **Sign in again**
+  checks the saved sign-in once more before it opens the browser.
 
 ### A conversation change didn't send
 

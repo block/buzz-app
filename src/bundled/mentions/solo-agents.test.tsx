@@ -2408,6 +2408,11 @@ it("in a DM, names directory namesakes by owner and puts the viewer's verified a
       [wesSol, "Wes’s Sol"],
     ]),
   );
+  // His complete agent list lacks it, so it may be an old copy.
+  const result = publish.mock.lastCall?.[0] as CompletionResult;
+  expect(result.items.find((item) => item.id === mine)?.detail).toContain(
+    "Not in your Agents list",
+  );
   names.dispose();
 });
 

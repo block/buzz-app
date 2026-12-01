@@ -31,14 +31,24 @@ async function holdSidebarMotion(page) {
     const shown = new Set();
     // Seeks whose animations do not exist yet.
     const waiting = new Set();
+    const fractions = [0, 0.25, 0.5, 0.75];
+    const show = (fraction) => {
+      for (const animation of animations)
+        if (animation.playState === "paused") {
+          shown.add(animation);
+          animation.currentTime =
+            Number(animation.effect.getTiming().duration) * fraction;
+        }
+      // A reader that cannot wait for a frame reads the step here.
+      window.dispatchEvent(new Event("sidebarmotionstep"));
+    };
     const step = async () => {
-      for (const fraction of [0, 0.25, 0.5, 0.75]) {
-        for (const animation of animations)
-          if (animation.playState === "paused") {
-            shown.add(animation);
-            animation.currentTime =
-              Number(animation.effect.getTiming().duration) * fraction;
-          }
+      // The app bounds a held fade, and WebKit on Linux can take longer than
+      // that bound to deliver the first frames after an opacity animation
+      // starts. Show every step in this task, then again for a frame each.
+      for (const fraction of fractions) show(fraction);
+      for (const fraction of fractions) {
+        show(fraction);
         await new Promise(requestAnimationFrame);
       }
     };
@@ -783,7 +793,7 @@ test.describe("distant channel motion", () => {
         frames: [],
         done: false,
       };
-      const sample = () => {
+      const read = () => {
         const state = window.distantMotion;
         const style = getComputedStyle(row);
         const m = new DOMMatrixReadOnly(style.transform);
@@ -793,8 +803,13 @@ test.describe("distant channel motion", () => {
           scale: m.a,
           translation: m.m42,
         });
-        if (!state.done) requestAnimationFrame(sample);
       };
+      const sample = () => {
+        read();
+        if (!window.distantMotion.done) requestAnimationFrame(sample);
+      };
+      // Frames can be far apart, so also read each step the hold makes.
+      window.addEventListener("sidebarmotionstep", read);
       sample();
     });
     const motion = await holdSidebarMotion(page);

@@ -67,7 +67,7 @@ const initial: readonly ChannelSummary[] = [
   { id: "solo", name: "Solo", members: [viewer, peer], channelType: "solo" },
 ];
 
-async function setup() {
+async function setup(saved?: ReadJournal, loadReadsLater = false) {
   let roster = initial;
   const rosterListeners = new Set<() => void>();
   const channels: ChannelQueries = {
@@ -86,7 +86,7 @@ async function setup() {
     ensure() {},
     loadOlder() {},
   };
-  let journal: ReadJournal | undefined;
+  let journal = saved;
   let floor = 0;
   const stored = new Map<string, RelayEvent>();
   const reader = {
@@ -109,7 +109,7 @@ async function setup() {
       close() {},
     },
   });
-  await reads.ready;
+  if (!loadReadsLater) await reads.ready;
   let choices: ThreadFollows = new Map();
   const followListeners = [new Set<() => void>(), new Set<() => void>()];
   const follows = (index: number): ThreadFollowStorage => ({
@@ -436,6 +436,37 @@ it("matches a rebuild as the evidence cap evicts the oldest rows", async () => {
   }
   expect(h.same().items.length).toBeGreaterThan(0);
 }, 60_000);
+
+it("matches a rebuild when the saved read marks load after the Inbox was first read", async () => {
+  const h = await setup(
+    {
+      ...newReadJournal(),
+      state: { frontiers: { room: BASE + 1 }, overrides: {} },
+    },
+    true,
+  );
+  const read = event(peer, "room", BASE + 1, mention);
+  const unread = event(peer, "room", BASE + 2, mention);
+  h.accept(read, unread, event(peer, "side", BASE + 3));
+  const counts = () =>
+    h.incremental.capability
+      .inbox()
+      .items.filter((item) => item.channelId === "room")
+      .map((item) => [item.messageId, item.unreadCount]);
+  const listener = vi.fn();
+  h.incremental.capability.subscribeInbox(listener);
+  expect(counts()).toEqual([
+    [unread.id, 1],
+    [read.id, 1],
+  ]);
+  await h.reads.ready;
+  await vi.waitFor(() => expect(listener).toHaveBeenCalled());
+  expect(counts()).toEqual([
+    [unread.id, 1],
+    [read.id, 0],
+  ]);
+  h.same();
+});
 
 it("keeps the snapshot and untouched rows when nothing they show changed", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

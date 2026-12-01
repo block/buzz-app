@@ -62,8 +62,13 @@ export function PullConversation({
 }) {
   const [page, setPage] = useState<TimelinePage>();
   // `afterPost` when the read after this panel's own post failed, which
-  // shows by the box.
-  const [error, setError] = useState<{ message: string; afterPost: boolean }>();
+  // shows by the box; `earlier` when "Load earlier activity" failed, which
+  // its own button retries.
+  const [error, setError] = useState<{
+    message: string;
+    afterPost: boolean;
+    earlier?: boolean;
+  }>();
   const [reading, setReading] = useState(false);
   const [earlier, setEarlier] = useState(false);
   const { owner, name, number } = pull;
@@ -158,7 +163,11 @@ export function PullConversation({
       setError(undefined);
     } catch (failure) {
       if (!signal?.aborted)
-        setError({ message: readable(failure).message, afterPost: false });
+        setError({
+          message: readable(failure).message,
+          afterPost: false,
+          earlier: true,
+        });
     } finally {
       earlierRead.current = false;
       if (!signal?.aborted) setEarlier(false);
@@ -234,13 +243,15 @@ export function PullConversation({
   const notice = error && (
     <div role="alert">
       <p className={styles.pullActionError}>{error.message}</p>
-      <Button
-        size="sm"
-        loading={reading}
-        onClick={() => void newest(error.afterPost)}
-      >
-        Retry
-      </Button>
+      {!error.earlier && (
+        <Button
+          size="sm"
+          loading={reading}
+          onClick={() => void newest(error.afterPost)}
+        >
+          Retry
+        </Button>
+      )}
     </div>
   );
   return (

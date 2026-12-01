@@ -40,3 +40,10 @@ it("takes a private-user-images link as signed only with a jwt", () => {
     signedUrl(asset, attachmentMetadata(`<img src="${unsigned}">`)),
   ).toBeUndefined();
 });
+
+it("takes signed links only from media sources", () => {
+  const metadata = attachmentMetadata(
+    `<a href="${signed}">Screenshot.png</a><img src="${asset}" data-canonical-src="${signed}">`,
+  );
+  expect(signedUrl(asset, metadata)).toBeUndefined();
+});

@@ -157,6 +157,10 @@
   row-gap: var(--space-1);
   overflow-wrap: anywhere;
 }
+.thumbnailText [dir="auto"],
+.previewTitle {
+  text-align: start;
+}
 .thumbnailExcerpt {
   zoom: 0.625;
 }

@@ -44,6 +44,7 @@ import {
   LinkInteractiveContext,
   LinkLabelContext,
   LinkContentContext,
+  LinkSessionContext,
   LinkPreviewContext,
   LinkThreadTabContext,
   type LinkPreview,
@@ -607,7 +608,11 @@ export function MessageLink({
                 <LinkAccessibleNameContext
                   value={interactive ? setAccessibleName : undefined}
                 >
-                  {result}
+                  <LinkSessionContext
+                    value={active && interactive ? host : undefined}
+                  >
+                    {result}
+                  </LinkSessionContext>
                 </LinkAccessibleNameContext>
               </LinkPreviewContext>
             </LinkDescriptionContext>

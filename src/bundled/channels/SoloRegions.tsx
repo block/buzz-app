@@ -5,6 +5,7 @@ import {
 } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   WorkspaceCompositionContext,
+  RegionWorkspaceHostContext,
   RegionWorkspace,
   RegionChats,
   RegionChatList,
@@ -28,6 +29,7 @@ import {
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import { SidebarSection } from "./SidebarSection";
 import styles from "./Channels.module.css";
+import rowStyles from "./SoloWorkspaces.module.css";
 import { orderContributedSidebarSections } from "./sidebar-sections";
 import type { useSidebarView } from "./useSidebarView";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -364,6 +366,14 @@ function RegionFrame({
       {composing && <RegionChats all />}
     </>
   );
+  const workspaceHost = useMemo(
+    () => ({
+      sectionKey,
+      collapsed: sidebar.collapsed,
+      toggle: sidebar.toggle,
+    }),
+    [sectionKey, sidebar.collapsed, sidebar.toggle],
+  );
   const body =
     source &&
     binding &&
@@ -390,7 +400,12 @@ function RegionFrame({
                     Chats: RegionChats,
                     ChatList: RegionChatList,
                   }
-                : destinationUi
+                : source.composeWorkspaces
+                  ? destinationUi
+                  : {
+                      ...destinationUi,
+                      Workspace: RegionWorkspace,
+                    }
             }
           />
         )}
@@ -422,9 +437,17 @@ function RegionFrame({
           headerActions={headerActions}
           headerNotice={headerNotice}
         >
-          <RegionChannelGroups session={session}>
-            {contents}
-          </RegionChannelGroups>
+          {/* Source-owned rows outside a host destination read the sidebar
+              row measurements from the region, as destinations do. */}
+          <div className={rowStyles.sidebarContents}>
+            <RegionChannelGroups session={session}>
+              <RegionWorkspaceHostContext
+                value={source?.composeWorkspaces ? undefined : workspaceHost}
+              >
+                {contents}
+              </RegionWorkspaceHostContext>
+            </RegionChannelGroups>
+          </div>
         </SidebarSection>
         {composing ? null : ordinary}
       </div>

@@ -269,26 +269,47 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
-  const retire = useCallback(() => {
-    clearAttachmentDraft(session, `${scope}:${draftKey}`);
-    retiring.current = undefined;
-    draftEdited(undefined);
-    setRecipients([]);
-    // A draft to nobody yet that waited while this one was shown returns.
-    const unaddressed = waitingKey([]);
-    const waiting = readView<unknown>(scope, unaddressed, null);
-    let returned = false;
-    try {
-      if (waiting !== null && writeView(scope, draftKey, waiting)) {
-        clearView(scope, unaddressed);
-        returned = true;
+  // A draft's files, which move with it while it waits.
+  const files = useCallback(
+    (key: string) =>
+      attachmentDraft(session, `${scope}:${key}`, draftChannel, true, [
+        scope,
+        `${key}:files`,
+      ]),
+    [session, scope, draftChannel],
+  );
+  // Once per sent message: this page and another mount can both see it
+  // acknowledged, and a second pass would clear the draft that returned.
+  const retired = useRef<string | undefined>(undefined);
+  const retire = useCallback(
+    (id: string) => {
+      if (retired.current === id) return;
+      retired.current = id;
+      clearAttachmentDraft(session, `${scope}:${draftKey}`);
+      retiring.current = undefined;
+      draftEdited(undefined);
+      setRecipients([]);
+      // A draft to nobody yet that waited while this one was shown returns.
+      const unaddressed = waitingKey([]);
+      const waiting = readView<unknown>(scope, unaddressed, null);
+      let returned = false;
+      try {
+        if (files(unaddressed).snapshot().length) {
+          transferAttachmentDraft(files(unaddressed), files(draftKey));
+          returned = true;
+        }
+        if (waiting !== null && writeView(scope, draftKey, waiting)) {
+          clearView(scope, unaddressed);
+          returned = true;
+        }
+      } catch {
+        /* What could not return keeps waiting. */
       }
-    } catch {
-      /* It keeps waiting. */
-    }
-    setRestoredDraft(returned ? undefined : mentionDraft(""));
-    setDraftRevision((revision) => revision + 1);
-  }, [session, scope, draftEdited]);
+      setRestoredDraft(returned ? undefined : mentionDraft(""));
+      setDraftRevision((revision) => revision + 1);
+    },
+    [session, scope, files, draftEdited],
+  );
   useLayoutEffect(() => {
     const confirmed = pending && session.directMessages.delivery(pending.id);
     if (pending) {
@@ -297,9 +318,10 @@ export function NewMessage({
           ? pending.id
           : undefined;
     } else if (retiring.current) {
+      const id = retiring.current;
       // A different mount may have completed acknowledgement while this page
       // restored its recovery payload. Never leave that payload as a fresh draft.
-      retire();
+      retire(id);
     }
   }, [pending, session.directMessages, retire]);
 
@@ -377,11 +399,6 @@ export function NewMessage({
     if (locked || attempt.current) return;
     if (keyFor(people) !== keyFor(recipients)) {
       const next = waitingKey(people);
-      const files = (key: string) =>
-        attachmentDraft(session, `${scope}:${key}`, draftChannel, true, [
-          scope,
-          `${key}:files`,
-        ]);
       const shown = readView<unknown>(scope, draftKey, null);
       const drafted = hasDraftContent(
         mentionDraft(shown),
@@ -398,7 +415,8 @@ export function NewMessage({
           if (drafted) {
             if (files(draftKey).snapshot().length)
               transferAttachmentDraft(files(draftKey), files(parked));
-            if (shown !== null && !writeView(scope, parked, shown))
+            // Files alone still leave a record, so Drafts & sent lists it.
+            if (!writeView(scope, parked, shown ?? mentionDraft("")))
               throw new Error("The draft could not be kept.");
           }
           if (files(next).snapshot().length)
@@ -584,7 +602,7 @@ export function NewMessage({
       setLegacy(undefined);
       // The page can stay mounted (Settings open), so never leave the sent
       // message as an editable draft that could be published again.
-      retire();
+      retire(current.id);
       onStarted(current.channelId, current.id);
     } catch (reason) {
       if (!controller.signal.aborted && preparingFiles) setUploadFailed(true);

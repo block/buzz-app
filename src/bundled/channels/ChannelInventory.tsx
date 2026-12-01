@@ -233,6 +233,55 @@ const emptySidebarSections: SidebarSections = {
 };
 
 /** Channel data, actions and notices; the primary sidebar owns their framing. */
+/** Where focus goes when a conversation's row is gone from its card: the
+ * card's last row still showing, which sat above it, or its heading when the
+ * card is collapsed or shows none. Undefined once the card itself is gone. */
+function cardFocusFallback(
+  list: HTMLElement | null | undefined,
+  sectionKey: string,
+) {
+  const card = list?.querySelector<HTMLElement>(
+    `[data-sidebar-section="${CSS.escape(sectionKey)}"]`,
+  );
+  if (!card) return;
+  return (
+    activeChannelRows(card)
+      .filter((row) => row.getClientRects().length)
+      .at(-1) ??
+    card.querySelector<HTMLElement>(
+      ":is(details > summary, button[aria-expanded]:not([aria-haspopup]))",
+    ) ??
+    undefined
+  );
+}
+
+/** Release a row held in view once focus or a pointer goes anywhere but that
+ * row or the menus and dialogs it opened, which portal outside it. */
+function useReleaseOnLeave(channelId: string | undefined, release: () => void) {
+  const latest = useRef(release);
+  latest.current = release;
+  useEffect(() => {
+    if (!channelId) return;
+    const leaves = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
+      const row = target?.closest?.("[data-card-row]");
+      if (
+        !row?.querySelector(
+          `button[data-channel-id="${CSS.escape(channelId)}"]`,
+        )
+      )
+        latest.current();
+    };
+    document.addEventListener("focusin", leaves);
+    document.addEventListener("pointerdown", leaves);
+    return () => {
+      document.removeEventListener("focusin", leaves);
+      document.removeEventListener("pointerdown", leaves);
+    };
+  }, [channelId]);
+}
+
 export function ChannelInventory({
   relay,
   navigator,
@@ -365,6 +414,9 @@ export function ChannelInventory({
   /** A row just moved from the sidebar stays in its new card, past that
    * card's filter, until focus or the open conversation moves elsewhere. */
   const [moved, setMoved] = useState<{ channelId: string; key: string }>();
+  /** A row whose menu or dialog is open stays in view past its card's edge,
+   * so the menu never hangs off a hidden row and focus comes back to it. */
+  const [actingOn, setActingOn] = useState<string>();
   const pluginHiddenRows = useRef(new Map<string, object>());
   const kitState = useSyncExternalStore(
     queries.channelKit.subscribe,
@@ -446,6 +498,25 @@ export function ChannelInventory({
     newMessage(target.route?.params) !== undefined;
   const preparingDm = composingMessage ? handoff?.preparingDm : undefined;
   const regions = useSoloNavigation(queries);
+  const channelSectionKey = useCallback(
+    (channelId: string) => {
+      const data = queries.sidebarPreferences.snapshot().data;
+      const sectionId = regions.managed.has(channelId)
+        ? undefined
+        : data?.assignments[channelId];
+      const channel = queries.channels
+        .list()
+        .channels.find((row) => row.id === channelId);
+      return data?.starred.includes(channelId)
+        ? "starred"
+        : sectionId
+          ? `group:${sectionId}`
+          : channel
+            ? sidebarHome(channel)
+            : "channels";
+    },
+    [queries, regions.managed],
+  );
   const archiveConnected = useSyncExternalStore(
     queries.live.subscribe,
     () => queries.live.snapshot().status === "connected",
@@ -864,14 +935,16 @@ export function ChannelInventory({
     const row =
       rows.find(
         (row) => row.dataset.channelId === id && row.getClientRects().length,
-      ) ?? rows.find((row) => row.getClientRects().length);
+      ) ??
+      cardFocusFallback(sidebar.list.current, channelSectionKey(id)) ??
+      rows.find((row) => row.getClientRects().length);
     (
       row ??
       sidebar.list.current
         ?.closest("aside")
         ?.querySelector<HTMLButtonElement>("button")
     )?.focus({ preventScroll: true });
-  }, [lifecycleDialog, sidebar.list, slotsMounted]);
+  }, [channelSectionKey, lifecycleDialog, sidebar.list, slotsMounted]);
   const select = useCallback(
     (id: string) => {
       const parts = splitPartition(scope);
@@ -1079,48 +1152,15 @@ export function ChannelInventory({
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );
-  const channelSectionKey = useCallback(
-    (channelId: string) => {
-      const data = queries.sidebarPreferences.snapshot().data;
-      const sectionId = regions.managed.has(channelId)
-        ? undefined
-        : data?.assignments[channelId];
-      const channel = queries.channels
-        .list()
-        .channels.find((row) => row.id === channelId);
-      return data?.starred.includes(channelId)
-        ? "starred"
-        : sectionId
-          ? `group:${sectionId}`
-          : channel
-            ? sidebarHome(channel)
-            : "channels";
-    },
-    [queries, regions.managed],
-  );
   const movedId = moved?.channelId;
-  useEffect(() => {
-    if (!movedId) return;
-    // Its own menus and dialogs, which portal outside the row, don't count.
-    const leaves = (event: Event) => {
-      const target = event.target as Element | null;
-      if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
-      const row = target?.closest?.("[data-card-row]");
-      if (
-        !row?.querySelector(`button[data-channel-id="${CSS.escape(movedId)}"]`)
-      )
-        setMoved(undefined);
-    };
-    document.addEventListener("focusin", leaves);
-    document.addEventListener("pointerdown", leaves);
-    return () => {
-      document.removeEventListener("focusin", leaves);
-      document.removeEventListener("pointerdown", leaves);
-    };
-  }, [movedId]);
+  useReleaseOnLeave(movedId, () => setMoved(undefined));
+  useReleaseOnLeave(actingOn, () => setActingOn(undefined));
   // Opening any conversation lets the filter apply again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears on change
-  useEffect(() => setMoved(undefined), [current?.id]);
+  useEffect(() => {
+    setMoved(undefined);
+    setActingOn(undefined);
+  }, [current?.id]);
   const focusChannelPlacement = (channelId: string) => {
     if (
       queries.channels.list().channels.find(({ id }) => id === channelId)
@@ -1547,6 +1587,7 @@ export function ChannelInventory({
     ) => {
       readAction.reset();
       removedRowFocus.current = undefined;
+      setActingOn(channel.id);
       openMenu(channel, sectionKey, anchor, triggerId);
     },
     [openMenu, readAction.reset],
@@ -1638,13 +1679,9 @@ export function ChannelInventory({
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
-      const sectionKey = channelSectionKey(channelId);
-      if (!sidebar.collapsed.includes(sectionKey)) return;
-      return list?.querySelector<HTMLElement>(
-        `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, button[aria-expanded]:not([aria-haspopup]))`,
-      );
+      return cardFocusFallback(list, channelSectionKey(channelId));
     },
-    [channelSectionKey, sidebar.collapsed, sidebar.list],
+    [channelSectionKey, sidebar.list],
   );
   const rowMenuFinalFocus = useCallback(
     (channelId: string) =>
@@ -2398,7 +2435,11 @@ export function ChannelInventory({
                                   selected={
                                     composingMessage ? undefined : selected
                                   }
-                                  held={movedId === channel.id}
+                                  held={
+                                    movedId === channel.id ||
+                                    actingOn === channel.id ||
+                                    lifecycleDialog?.channel.id === channel.id
+                                  }
                                   onSelect={select}
                                   navigation={navigator}
                                   pendingClick={pendingChatClick}

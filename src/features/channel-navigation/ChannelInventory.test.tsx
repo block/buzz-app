@@ -5113,6 +5113,37 @@ it("keeps a channel just moved into an Active card shown and focused until focus
   }
 });
 
+it("holds a row in view while its menu is open and gives focus back to it", async () => {
+  const h = fixture(undefined, "ready", [
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "gamma", name: "gamma", channelType: "stream" },
+  ]);
+  render(h.view("gamma"));
+  const row = await screen.findByRole("button", { name: "alpha" });
+  expect(row).not.toHaveAttribute("data-card-held");
+  row.focus();
+  fireEvent.keyDown(row, { key: "ContextMenu" });
+  await screen.findByRole("menu", { name: /Actions for alpha/ });
+  // Held while the menu is open, so its card pins it past the edge. The open
+  // menu hides the rest of the page from assistive technology, so query it.
+  const alpha = () =>
+    document.querySelector<HTMLElement>('button[data-channel-id="alpha"]');
+  expect(alpha()).toHaveAttribute("data-card-held");
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("menu", { name: /Actions for alpha/ }),
+    ).toBeNull(),
+  );
+  // Still held with focus back on it, until focus moves on.
+  await waitFor(() => expect(alpha()).toHaveFocus());
+  expect(alpha()).toHaveAttribute("data-card-held");
+  act(() => screen.getByRole("button", { name: "gamma" }).focus());
+  expect(alpha()).not.toHaveAttribute("data-card-held");
+});
+
 it("retries a workspace's failed All filter under its saved key", async () => {
   const saved = {
     sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],

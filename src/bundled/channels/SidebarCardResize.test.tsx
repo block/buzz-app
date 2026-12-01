@@ -315,6 +315,36 @@ it("never counts a muted conversation past the edge", () => {
   ).toBeInTheDocument();
 });
 
+it("hands focus to the grip when a focused badge goes because its unread was read elsewhere", async () => {
+  const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
+  layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  const badge = screen.getByRole("button", {
+    name: "Show 1 unread conversation below in Work",
+  });
+  badge.focus();
+  rerender(<Card rows={5} />);
+  await act(async () => {});
+  expect(badge).not.toBeInTheDocument();
+  expect(grip).toHaveFocus();
+});
+
+it("leaves focus the user moved when a badge goes", async () => {
+  const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
+  layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  screen
+    .getByRole("button", { name: "Show 1 unread conversation below in Work" })
+    .focus();
+  const elsewhere = screen.getByRole("button", { name: "Row 0" });
+  elsewhere.focus();
+  rerender(<Card rows={5} />);
+  await act(async () => {});
+  expect(elsewhere).toHaveFocus();
+});
+
 it("hands focus to the grip when the badge is used from the keyboard", () => {
   render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();

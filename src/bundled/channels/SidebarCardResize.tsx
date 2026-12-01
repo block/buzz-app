@@ -104,6 +104,26 @@ export function SidebarCardResize({
   const committed = useRef(0);
   // Conversations past the edge that wait on you, and the lowest one's row.
   const [waiting, setWaiting] = useState<Waiting>(none);
+  // The pill had focus when it went away (its last unread was read elsewhere):
+  // focus moves to the grip beside it, or the card's last row, or its heading.
+  const pillFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (waiting.count > 0 || !pillFocused.current) return;
+    pillFocused.current = false;
+    const lost = document.activeElement;
+    if (lost && lost !== document.body && !lost.closest("[inert]")) return;
+    const rows = list.current;
+    (
+      handle.current ??
+      [...(rows?.querySelectorAll<HTMLElement>("[data-card-row]") ?? [])]
+        .filter((row) => !row.inert && row.getClientRects().length)
+        .at(-1)
+        ?.querySelector<HTMLElement>("button") ??
+      rows
+        ?.closest("[data-sidebar-section]")
+        ?.querySelector<HTMLElement>("details > summary")
+    )?.focus({ preventScroll: true });
+  }, [waiting.count]);
   const apply = useCallback((rows: HTMLElement, size: number | undefined) => {
     const next = clip(rows, size);
     // Unclipped, as before the card is laid out, every row shows.
@@ -205,6 +225,13 @@ export function SidebarCardResize({
         {waiting.count > 0 && (
           <div className={styles.cardWaiting} data-card-waiting="">
             <Button
+              onFocus={() => {
+                pillFocused.current = true;
+              }}
+              onBlur={(event) => {
+                // Removal blurs without a next target; a move elsewhere has one.
+                if (event.relatedTarget) pillFocused.current = false;
+              }}
               variant="prominent"
               size="xs"
               shape="capsule"

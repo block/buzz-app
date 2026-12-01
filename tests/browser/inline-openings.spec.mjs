@@ -675,9 +675,9 @@ test.describe("Inline", () => {
     await expect(thread(page)).toBeVisible();
     expect((await address(page)).layer).toBeUndefined();
     // A press in the top sheet closes nothing; each press on the conversation
-    // around the sheets closes the top one. The sheet is still moving when its
-    // heading shows, so the click waits for it to come to rest.
-    await activate(pullLink(thread(page)));
+    // around the sheets closes the top one. The closing Profile can return
+    // focus to the thread between separate focus and keypress calls.
+    await pullLink(thread(page)).press("Enter");
     await pullHeading(github(page)).click();
     await expect(github(page)).toBeVisible();
     await page.mouse.click(...(await background(page)));

@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -437,52 +438,60 @@ function messagePullMenu(
   );
 }
 
-it("lists each distinct PR in a message and replaces or unlinks the chat's association with browser opening selected", async () => {
+async function openMessagePulls() {
+  const trigger = screen.getByRole("menuitem", { name: "Pull requests" });
+  await waitFor(() =>
+    expect(trigger).not.toHaveAttribute("aria-disabled", "true"),
+  );
+  await userEvent.click(trigger);
+  return screen.findByRole("menu", { name: "Pull requests" });
+}
+
+it("keeps a large message's distinct PRs in a submenu and replaces or unlinks the chat's association with browser opening selected", async () => {
   setOpenGitHubLinksInBuzz(false);
   const value = relayWith([{ id: chat, channelType: "solo" }]);
   const pulls = fakePulls();
   const other = "https://github.com/block/buzz-app/pull/8";
+  const urls = Array.from(
+    { length: 100 },
+    (_, i) => `https://github.com/block/buzz-app/pull/${i + 7}`,
+  );
   render(
     messagePullMenu(
       value,
       pulls,
-      pullMessage(`${pull}\n${other}\n[review](${pull}#discussion_r1)`),
+      pullMessage(`${urls.join("\n")}\n[review](${pull}#discussion_r1)`),
     ),
   );
-  expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+  expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+  const submenu = await openMessagePulls();
+  expect(within(submenu).getAllByRole("menuitem")).toHaveLength(100);
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link buzz-app#7 to chat" }),
   );
-  expect(
-    await screen.findByRole("menuitem", {
-      name: "Unlink buzz-app#7 from chat",
-    }),
-  ).toBeEnabled();
+  await waitFor(() => expect(pulls.get(chat)?.url).toBe(pull));
   expect(value.publish).toHaveBeenLastCalledWith(
     expect.objectContaining({
       content: JSON.stringify({ version: 1, url: pull }),
     }),
     expect.anything(),
   );
+  await openMessagePulls();
+  expect(
+    screen.getByRole("menuitem", { name: "Unlink buzz-app#7 from chat" }),
+  ).toBeEnabled();
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link buzz-app#8 to chat" }),
   );
-  expect(
-    await screen.findByRole("menuitem", {
-      name: "Unlink buzz-app#8 from chat",
-    }),
-  ).toBeEnabled();
+  await waitFor(() => expect(pulls.get(chat)?.url).toBe(other));
+  await openMessagePulls();
   expect(
     screen.getByRole("menuitem", { name: "Link buzz-app#7 to chat" }),
   ).toBeEnabled();
-  expect(pulls.get(chat)?.url).toBe(other);
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Unlink buzz-app#8 from chat" }),
   );
-  expect(
-    await screen.findByRole("menuitem", { name: "Link buzz-app#8 to chat" }),
-  ).toBeEnabled();
-  expect(pulls.get(chat)).toBeUndefined();
+  await waitFor(() => expect(pulls.get(chat)).toBeUndefined());
   expect(value.publish).toHaveBeenLastCalledWith(
     expect.objectContaining({
       content: JSON.stringify({ version: 1, url: null }),
@@ -496,18 +505,21 @@ it("keeps a failed message-menu save retryable without changing the linked PR", 
   const pulls = fakePulls();
   value.publish.mockRejectedValueOnce(new Error("Save refused"));
   render(messagePullMenu(value, pulls));
+  await openMessagePulls();
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link PR to chat" }),
   );
   expect(await screen.findByText("Save refused")).toBeVisible();
   expect(pulls.get(chat)).toBeUndefined();
+  await openMessagePulls();
   await userEvent.click(
     screen.getByRole("menuitem", { name: "Link PR to chat" }),
   );
+  await waitFor(() => expect(pulls.get(chat)?.url).toBe(pull));
+  await openMessagePulls();
   expect(
-    await screen.findByRole("menuitem", { name: "Unlink PR from chat" }),
+    screen.getByRole("menuitem", { name: "Unlink PR from chat" }),
   ).toBeEnabled();
-  expect(pulls.get(chat)?.url).toBe(pull);
 });
 
 it("prevents a second message-menu save while publication is pending", async () => {
@@ -519,44 +531,48 @@ it("prevents a second message-menu save while publication is pending", async () 
   });
   value.publish.mockImplementationOnce(() => gate);
   render(messagePullMenu(value, pulls));
-  const action = screen.getByRole("menuitem", { name: "Link PR to chat" });
+  await openMessagePulls();
   try {
-    fireEvent.click(action);
-    await waitFor(() =>
-      expect(action).toHaveAttribute("aria-disabled", "true"),
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Link PR to chat" }),
     );
-    fireEvent.click(action);
+    const trigger = screen.getByRole("menuitem", { name: "Pull requests" });
+    expect(trigger).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(trigger);
+    expect(
+      screen.queryByRole("menuitem", { name: "Link PR to chat" }),
+    ).not.toBeInTheDocument();
     expect(value.publish).toHaveBeenCalledOnce();
     expect(pulls.get(chat)).toBeUndefined();
     await act(async () => {
       complete();
       await gate;
     });
+    await openMessagePulls();
     expect(
-      await screen.findByRole("menuitem", { name: "Unlink PR from chat" }),
+      screen.getByRole("menuitem", { name: "Unlink PR from chat" }),
     ).toBeEnabled();
   } finally {
     complete();
   }
 });
 
-it("rejects stale, disconnected and cached message-menu clicks before signing", () => {
-  const value = relayWith([{ id: chat, channelType: "solo" }]);
-  const pulls = fakePulls();
-  render(messagePullMenu(value, pulls));
-  const action = screen.getByRole("menuitem", { name: "Link PR to chat" });
-  const snapshot = value.relay.snapshot();
-  const initial = { ...snapshot };
+it("rejects stale, disconnected and cached message-menu clicks before signing", async () => {
   for (const change of [
     { cached: true },
     { status: "disconnected" },
-    { session: { ...value.session } },
+    { session: {} },
   ]) {
-    Object.assign(snapshot, initial, { cached: undefined }, change);
+    const value = relayWith([{ id: chat, channelType: "solo" }]);
+    const view = render(messagePullMenu(value, fakePulls()));
+    await openMessagePulls();
+    const action = screen.getByRole("menuitem", { name: "Link PR to chat" });
+    Object.assign(value.relay.snapshot(), change);
     fireEvent.click(action);
+    expect(value.sign).not.toHaveBeenCalled();
+    expect(value.publish).not.toHaveBeenCalled();
+    view.unmount();
   }
-  expect(value.sign).not.toHaveBeenCalled();
-  expect(value.publish).not.toHaveBeenCalled();
 });
 
 it("offers message-menu PR actions only for owned writable Solo chats with link storage", () => {

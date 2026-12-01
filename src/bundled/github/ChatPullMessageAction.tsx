@@ -4,8 +4,18 @@ import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import type { RelayData } from "../../features/relay/service";
 import { ownSolo } from "../../features/solo/labels";
-import { LinkIcon, LinkBreakIcon } from "../../shared/design-system/icons";
-import { MenuItem, MenuIcon } from "../../shared/design-system/ui/Menu";
+import {
+  GitPullRequestIcon,
+  LinkIcon,
+  LinkBreakIcon,
+} from "../../shared/design-system/icons";
+import {
+  MenuItem,
+  MenuIcon,
+  MenuSubmenu,
+  MenuSubmenuTrigger,
+  MenuSubmenuPopup,
+} from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { parseGitHubReference } from "./references";
 import { useSoloPull } from "./SoloPull";
@@ -64,7 +74,7 @@ export function ChatPullMessageAction({
     !!connection.cached ||
     connection.session !== session;
   const urls = messagePulls(message);
-  return urls.map((url) => {
+  const items = urls.map((url) => {
     const remove = linked === url;
     const Icon = remove ? LinkBreakIcon : LinkIcon;
     const ref = parseGitHubReference(url);
@@ -115,4 +125,15 @@ export function ChatPullMessageAction({
       </MenuItem>
     );
   });
+  return (
+    <MenuSubmenu>
+      <MenuSubmenuTrigger disabled={saving || unavailable}>
+        <MenuIcon>
+          <GitPullRequestIcon size={16} aria-hidden="true" />
+        </MenuIcon>
+        Pull requests
+      </MenuSubmenuTrigger>
+      <MenuSubmenuPopup aria-label="Pull requests">{items}</MenuSubmenuPopup>
+    </MenuSubmenu>
+  );
 }

@@ -118,8 +118,8 @@ if that desktop app is up and running.
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
 - **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
-  **More message actions (⋯)** in a writable Solo chat you own and choose
-  **Link PR to chat**. Its status replaces the sidebar chat icon; reopen the
+  **More message actions (⋯)** in a writable Solo chat you own, then choose
+  **Pull requests → Link PR to chat**. Its status replaces the sidebar chat icon; reopen the
   menu to unlink it. A message with several PRs lists each separately. This
   works with **Open GitHub links in Buzz** off. A chat links one PR; choosing
   another replaces it.

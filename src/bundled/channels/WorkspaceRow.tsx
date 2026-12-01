@@ -83,7 +83,13 @@ export function WorkspaceRow({
     if (!element) return;
     const measure = () => setRowWidth(element.getBoundingClientRect().width);
     measure();
-    const observer = new ResizeObserver(measure);
+    // The observer reports the new width itself; reading it again would lay
+    // out anything an earlier callback changed.
+    const observer = new ResizeObserver((entries) => {
+      const width = entries.at(-1)?.borderBoxSize?.[0]?.inlineSize;
+      if (width === undefined) measure();
+      else setRowWidth(width);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -133,21 +139,29 @@ export function WorkspaceRow({
   // The box starts at the history's top, beside its scrollbar. It wakes
   // reading whenever it shows, moves, floats, docks or hides. A reader can
   // show its history later, as a thread does once loaded, or replace it.
-  const [geometry, setGeometry] = useState<CSSProperties>();
+  const [geometry, setGeometry] = useState<{
+    top: string;
+    scrollbar: string;
+  }>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: docking or floating changes what covers the rows, so reading wakes.
   useLayoutEffect(() => {
     const container = row.current;
     const frame = reader.current;
     if (!shown || !container || !frame) return;
     let scroller: HTMLElement | null = null;
+    // The place this run last gave the box. A resize that leaves it there,
+    // as the observer's first report after a measure does, changes nothing
+    // the box covers, so it neither renders the row nor wakes reading.
+    let placed: string | undefined;
     const measure = () => {
       if (!scroller?.isConnected) return find();
       const outer = container.getBoundingClientRect();
       const history = scroller.getBoundingClientRect();
-      setGeometry({
-        "--aside-top": `${history.top - outer.top}px`,
-        "--aside-scrollbar": `${scroller.offsetWidth - scroller.clientWidth}px`,
-      } as CSSProperties);
+      const top = `${history.top - outer.top}px`;
+      const scrollbar = `${scroller.offsetWidth - scroller.clientWidth}px`;
+      if (placed === `${top} ${scrollbar}`) return;
+      placed = `${top} ${scrollbar}`;
+      setGeometry({ top, scrollbar });
       readingPositioned(scroller);
     };
     // A removed history reports one last resize, so only a reader without
@@ -158,6 +172,7 @@ export function WorkspaceRow({
       resize.disconnect();
       appear.disconnect();
       scroller = frame.querySelector<HTMLElement>("[data-message-scroller]");
+      placed = undefined;
       if (!scroller) {
         appear.observe(frame, { childList: true, subtree: true });
         return;
@@ -251,7 +266,13 @@ export function WorkspaceRow({
           hidden={!open}
           tabIndex={docked ? undefined : -1}
           onKeyDown={floating ? keydown : undefined}
-          style={{ ...geometry, inlineSize: asideWidth }}
+          style={
+            {
+              "--aside-top": geometry?.top,
+              "--aside-scrollbar": geometry?.scrollbar,
+              inlineSize: asideWidth,
+            } as CSSProperties
+          }
         >
           {aside}
         </div>

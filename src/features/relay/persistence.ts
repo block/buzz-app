@@ -10,8 +10,9 @@ export type SavedStartup = {
   /** The verified-profile authority last observed, `null` once disabled, so
    * a cached session can show saved verified names before discovery. */
   verifiedProfiles?: unknown;
-  preferences?: { savedAt: number; data: SidebarPreferences };
+  preferences?: SavedPreferences;
 };
+type SavedPreferences = { savedAt: number; data: SidebarPreferences };
 /** Signed wire records only. The owner re-verifies before displaying cached history.
  * A cache hit is never authority for current membership or freshness. No keys/tokens are persisted. */
 export type SavedHead = {
@@ -28,6 +29,7 @@ export interface HeadPersistence {
   readonly startupCacheGeneration?: number;
   readStartup?(): Promise<SavedStartup | undefined>;
   writeStartup?(patch: SavedStartup): Promise<void>;
+  restoreMissingPreferences?(preferences: SavedPreferences): Promise<void>;
   /** Signed kind 0 and verified-profile (30382) events mirrored from the profile directory. */
   readProfiles?(): Promise<unknown[]>;
   /** Saves `events`, then the `optional` events that fit in the room the
@@ -49,7 +51,12 @@ const STORE = "heads";
 const STARTUP = "startup";
 const MIRROR = ":profiles";
 const STARTUP_BUDGET = `!budget${MIRROR}`;
-type StartupRow = { key: string; bytes: number; savedAt: number };
+type StartupRow = {
+  key: string;
+  bytes: number;
+  savedAt: number;
+  hasPreferences?: boolean;
+};
 type StartupBudget = { rows?: StartupRow[] };
 /** Optional profile mirrors give way before any saved roster. */
 const mirror = (row: { key: string }) => Number(row.key.endsWith(MIRROR));
@@ -143,10 +150,18 @@ function readStartupBudget(
     // Read legacy values once. Keep key order so equal timestamps evict
     // the same rows as a full store read.
     for (const rowKey of missing)
-      then(store.get(rowKey), ({ bytes, savedAt }: StartupRow) => {
-        known.set(rowKey, { key: rowKey, bytes, savedAt });
-        if (--pending === 0) finish();
-      });
+      then(
+        store.get(rowKey),
+        ({ bytes, savedAt, data }: StartupRow & { data?: SavedStartup }) => {
+          known.set(rowKey, {
+            key: rowKey,
+            bytes,
+            savedAt,
+            hasPreferences: !!data?.preferences,
+          });
+          if (--pending === 0) finish();
+        },
+      );
   });
 }
 
@@ -209,6 +224,19 @@ export function createHeadPersistence(
       else kept.push(row);
     }
     writeStartupBudget(store, kept);
+  }
+  function saveStartup(store: IDBObjectStore, then: Then, data: SavedStartup) {
+    const bytes = byteSize(data);
+    if (bytes > MAX_BYTES) return;
+    const updated = { key: scope, bytes, savedAt: Date.now() };
+    store.put({ ...updated, data });
+    readStartupBudget(
+      store,
+      then,
+      scope,
+      { ...updated, hasPreferences: !!data.preferences },
+      (rows) => evict(store, rows),
+    );
   }
   async function transact<T>(
     mode: IDBTransactionMode,
@@ -287,17 +315,42 @@ export function createHeadPersistence(
         "readwrite",
         (store, done, then) =>
           then(store.get(scope), (row) => {
-            const data = { ...row?.data, ...patch };
-            const bytes = byteSize(data);
-            if (bytes <= MAX_BYTES) {
-              const updated = { key: scope, bytes, savedAt: Date.now() };
-              store.put({ ...updated, data });
-              readStartupBudget(store, then, scope, updated, (rows) =>
-                evict(store, rows),
-              );
-            }
+            saveStartup(store, then, { ...row?.data, ...patch });
             done(undefined);
           }),
+        STARTUP,
+      ),
+    restoreMissingPreferences: (preferences) =>
+      transact(
+        "readwrite",
+        (store, done, then) => {
+          const key = store.getKey(scope);
+          then(
+            store.get(STARTUP_BUDGET),
+            (budget: StartupBudget | undefined) => {
+              if (key.result === undefined) {
+                saveStartup(store, then, { preferences });
+                done(undefined);
+                return;
+              }
+              if (
+                Array.isArray(budget?.rows) &&
+                budget.rows.some(
+                  (row) => row?.key === scope && row.hasPreferences === true,
+                )
+              ) {
+                done(undefined);
+                return;
+              }
+              // An older writer discards the budget. Check only this scope.
+              then(store.get(scope), (row: { data?: SavedStartup }) => {
+                if (!row.data?.preferences)
+                  saveStartup(store, then, { ...row.data, preferences });
+                done(undefined);
+              });
+            },
+          );
+        },
         STARTUP,
       ),
     readProfiles: () =>

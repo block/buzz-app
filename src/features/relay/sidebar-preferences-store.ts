@@ -342,7 +342,7 @@ export function createSidebarPreferencesStore({
   };
   // Both optimistic families overlay one confirmed snapshot. A completion only
   // replaces its own fields; mute stays confirmed-only for notification policy.
-  const project = () => {
+  const project = (refreshed = false) => {
     if (!confirmed) return;
     if (persistence?.writeStartup && !confirmed.workspaceMigrationPending) {
       const value = JSON.stringify(confirmed);
@@ -364,6 +364,14 @@ export function createSidebarPreferencesStore({
           .catch(() => {
             if (savedPreferences === saving) savedPreferences = undefined;
           });
+      } else if (refreshed && persistence.restoreMissingPreferences) {
+        // Another connection can evict or clear the saved copy.
+        void persistence
+          .restoreMissingPreferences({
+            savedAt: savedPreferences.at,
+            data: confirmed,
+          })
+          .catch(() => {});
       }
     }
     publish({
@@ -440,7 +448,7 @@ export function createSidebarPreferencesStore({
             readFailure = undefined;
             creationUncertain = false;
             confirmed = data;
-            project();
+            project(true);
             return;
           } catch (error) {
             if (!current()) return;

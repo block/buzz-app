@@ -98,6 +98,14 @@ test("startup saves read only the value being patched after importing the versio
       const mirrorReads = await measure(() =>
         persistence.writeProfiles(["required"]),
       );
+      const preferences = {
+        savedAt: Date.now(),
+        data: { sections: [], assignments: {}, starred: [], muted: [] },
+      };
+      await persistence.writeStartup({ preferences });
+      const unchangedPreferenceReads = await measure(() =>
+        persistence.restoreMissingPreferences(preferences),
+      );
 
       await v2((store) => {
         store.delete(otherScope);
@@ -141,6 +149,7 @@ test("startup saves read only the value being patched after importing the versio
         importReads,
         startupReads,
         mirrorReads,
+        unchangedPreferenceReads,
         clearedReads,
         afterClear,
         scopedClearReads,
@@ -166,6 +175,7 @@ test("startup saves read only the value being patched after importing the versio
   ]);
   expect(result.startupReads).toEqual([scope]);
   expect(result.mirrorReads).toEqual([]);
+  expect(result.unchangedPreferenceReads).toEqual([]);
   expect(result.clearedReads).toEqual([]);
   expect(result.afterClear).toEqual([8, 5 * 1024 * 1024]);
   expect(result.scopedClearReads).toEqual([]);
@@ -175,6 +185,64 @@ test("startup saves read only the value being patched after importing the versio
   expect(result.rebuildReads).toEqual([scope]);
   expect(result.profiles).toEqual(["required"]);
   expect(result.startupSize).toBe(6 * 1024 * 1024);
+});
+
+test("an unchanged sidebar refresh recovers preferences cleared by another connection", async ({
+  page,
+  context,
+  sourceOrigin,
+}) => {
+  const url = `${sourceOrigin}/sidebar-cache-test`;
+  await context.route(url, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+  );
+  await page.goto(url);
+  const result = await page.evaluate(async () => {
+    const { createHeadPersistence } = await import(
+      "/src/features/relay/persistence.ts"
+    );
+    const { createSidebarPreferencesStore } = await import(
+      "/src/features/relay/sidebar-preferences-store.ts"
+    );
+    const relay = "https://example.org";
+    const persistence = createHeadPersistence("viewer", relay);
+    const peer = createHeadPersistence("viewer", relay);
+    const data = {
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: { alpha: "work" },
+      starred: [],
+      muted: [],
+    };
+    const live = createSidebarPreferencesStore({
+      available: true,
+      read: async () => structuredClone(data),
+      persistence,
+    });
+    try {
+      await live.queries.refresh();
+      const before = (await peer.readStartup()).preferences?.data.assignments;
+      await peer.clear();
+      await live.queries.refresh();
+      const afterClear = (await peer.readStartup())?.preferences?.data
+        .assignments;
+
+      await peer.clear();
+      await peer.writeStartup({ verifiedProfiles: null });
+      await live.queries.refresh();
+      const afterRecreate = await peer.readStartup();
+      return { before, afterClear, afterRecreate };
+    } finally {
+      live.dispose();
+      persistence.close();
+      peer.close();
+    }
+  });
+  expect(result.before).toEqual({ alpha: "work" });
+  expect(result.afterClear).toEqual({ alpha: "work" });
+  expect(result.afterRecreate).toMatchObject({
+    verifiedProfiles: null,
+    preferences: { data: { assignments: { alpha: "work" } } },
+  });
 });
 
 test("cached heads preserve the budget through an aborted save and version 2 cleanup", async ({

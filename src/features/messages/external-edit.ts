@@ -41,7 +41,20 @@ export function lendDraftBody(
     },
     { mode, authored: true },
   );
-  return { body, recipients: [...recipients.values()] };
+  const lent = [...recipients.values()];
+  // `@Sam` followed by "Westerman" reads back as `@Sam Westerman` when both
+  // are mentioned: a round trip must not move a mention to someone else.
+  const count = (draft: MentionDraft) => {
+    const counts = new Map<string, number>();
+    for (const { pubkey } of draft.recipients)
+      counts.set(pubkey, (counts.get(pubkey) ?? 0) + 1);
+    return counts;
+  };
+  const back = count(returnedDraftBody(body, lent, mode));
+  for (const [pubkey, mentions] of count(draft))
+    if ((back.get(pubkey) ?? 0) < mentions)
+      return "A mention in this draft would read back as someone else's. Edit the text after it, then try again.";
+  return { body, recipients: lent };
 }
 
 /** `markdown` as the composer's own blocks and marks. Only the lent

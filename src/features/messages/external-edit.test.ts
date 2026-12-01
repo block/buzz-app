@@ -140,6 +140,16 @@ describe("lending a draft", () => {
       back("@Sam @sam", [sam, { pubkey: "d".repeat(64), name: "sam" }]),
     ],
     [
+      "a mention that would read back as someone else's",
+      {
+        text: "@Sam Westerman @Sam Westerman",
+        recipients: [
+          { ...sam, start: 0, end: 4 },
+          { ...samW, start: 15, end: 29 },
+        ],
+      },
+    ],
+    [
       "a mention that is still being resolved",
       { ...back("@Li"), pending: [{ id: "1", name: "Li", start: 0, end: 3 }] },
     ],

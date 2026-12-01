@@ -2030,13 +2030,15 @@ export function createUnread({
     for (const key of localBases.keys())
       if (!live.has(key)) localBases.delete(key);
   }
-  // Projections and local marks read no sync health: a health change alone,
-  // such as each step of a publication pass, rebuilds nothing.
+  // Sync health changes do not invalidate projections. Legacy reminders
+  // without a saved cover can use evidence that arrived since the last check.
   let readVersion = reads.version();
   const stopRead = reads.subscribe(() => {
-    if (reads.version() === readVersion) return;
-    readVersion = reads.version();
-    publish();
+    const version = reads.version();
+    if (version !== readVersion) {
+      readVersion = version;
+      publish();
+    } else if (!localBases.size) return;
     endCoveredLocal();
   });
   const stopProfiles = profiles?.subscribe(() => {

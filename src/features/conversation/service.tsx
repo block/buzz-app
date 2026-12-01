@@ -43,6 +43,7 @@ import type {
   LinkPreviewSettings,
   MessageRenderer,
   IdentityMark,
+  ThreadLabeler,
   MessageAction,
   ContributionReader,
   PageTabsProps,
@@ -130,6 +131,10 @@ export type Conversation = {
   readonly messageOpenActions?: true;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
+  threadLabels: ContributionReader<ThreadLabeler>;
+  /** Names thread tabs; see `ThreadLabeler`. Hosts without it lack this
+   * method, so plugins call it as `registerThreadLabel?.()`. */
+  registerThreadLabel(labeler: ThreadLabeler): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
   /** Publishes a message a send gate kept, as the same event the composer
@@ -263,6 +268,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly actionEntries;
   readonly identityMarks;
   private readonly identityMarkEntries;
+  readonly threadLabels;
+  private readonly threadLabelEntries;
   readonly sendGates;
   private readonly sendGateEntries;
   private readonly tabEntries;
@@ -360,6 +367,12 @@ export class ConversationService extends Service implements Conversation {
     this.identityMarks = {
       snapshot: identityMarks.snapshot,
       subscribe: identityMarks.subscribe,
+    };
+    const threadLabels = createContributions<ThreadLabeler>(ctx);
+    this.threadLabelEntries = threadLabels;
+    this.threadLabels = {
+      snapshot: threadLabels.snapshot,
+      subscribe: threadLabels.subscribe,
     };
     const sendGates = createContributions<SendGate>(ctx);
     this.sendGateEntries = sendGates;
@@ -493,6 +506,20 @@ export class ConversationService extends Service implements Conversation {
   registerIdentityMark(value: IdentityMark) {
     validate(value);
     this.identityMarkEntries.register(this.ctx, value);
+  }
+  registerThreadLabel(value: ThreadLabeler) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.label !== "function" ||
+      typeof value.subscribe !== "function"
+    )
+      throw new Error(
+        "A thread labeler needs an id, title, label and subscribe",
+      );
+    this.threadLabelEntries.register(this.ctx, value);
   }
   registerSendGate(value: SendGate) {
     if (

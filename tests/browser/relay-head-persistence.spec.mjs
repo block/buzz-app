@@ -98,14 +98,6 @@ test("startup saves read only the value being patched after importing the versio
       const mirrorReads = await measure(() =>
         persistence.writeProfiles(["required"]),
       );
-      const preferences = {
-        savedAt: Date.now(),
-        data: { sections: [], assignments: {}, starred: [], muted: [] },
-      };
-      await persistence.writeStartup({ preferences });
-      const unchangedPreferenceReads = await measure(() =>
-        persistence.restoreMissingPreferences(preferences),
-      );
 
       await v2((store) => {
         store.delete(otherScope);
@@ -149,7 +141,6 @@ test("startup saves read only the value being patched after importing the versio
         importReads,
         startupReads,
         mirrorReads,
-        unchangedPreferenceReads,
         clearedReads,
         afterClear,
         scopedClearReads,
@@ -175,7 +166,6 @@ test("startup saves read only the value being patched after importing the versio
   ]);
   expect(result.startupReads).toEqual([scope]);
   expect(result.mirrorReads).toEqual([]);
-  expect(result.unchangedPreferenceReads).toEqual([]);
   expect(result.clearedReads).toEqual([]);
   expect(result.afterClear).toEqual([8, 5 * 1024 * 1024]);
   expect(result.scopedClearReads).toEqual([]);
@@ -205,6 +195,7 @@ test("an unchanged sidebar refresh recovers preferences cleared by another conne
       "/src/features/relay/sidebar-preferences-store.ts"
     );
     const relay = "https://example.org";
+    const scope = `viewer:${relay}`;
     const persistence = createHeadPersistence("viewer", relay);
     const peer = createHeadPersistence("viewer", relay);
     const data = {
@@ -218,9 +209,70 @@ test("an unchanged sidebar refresh recovers preferences cleared by another conne
       read: async () => structuredClone(data),
       persistence,
     });
+    let legacy;
+    const startup = (mode, run) =>
+      new Promise((resolve, reject) => {
+        const tx = legacy.transaction("startup", mode);
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        run(tx.objectStore("startup"));
+      });
+    const measureRefresh = async () => {
+      const prototype = IDBObjectStore.prototype;
+      const readMethods = ["get", "getAll", "openCursor"];
+      const writeMethods = ["put", "add", "delete", "clear"];
+      const methods = [...readMethods, ...writeMethods];
+      const originals = methods.map((method) => prototype[method]);
+      let reads = 0;
+      let writes = 0;
+      for (const [index, method] of methods.entries()) {
+        prototype[method] = function (...args) {
+          if (this.name === "startup") {
+            if (writeMethods.includes(method)) writes++;
+            else if (method !== "get" || args[0] !== "!budget:profiles")
+              reads++;
+          }
+          return originals[index].apply(this, args);
+        };
+      }
+      try {
+        await live.queries.refresh();
+        await startup("readonly", (store) => store.getKey(scope));
+        return { reads, writes };
+      } finally {
+        for (const [index, method] of methods.entries())
+          prototype[method] = originals[index];
+      }
+    };
     try {
       await live.queries.refresh();
-      const before = (await peer.readStartup()).preferences?.data.assignments;
+      const before = (await peer.readStartup())?.preferences;
+      legacy = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("buzz-channel-heads-v1", 2);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const healthy = await measureRefresh();
+
+      const newer = {
+        preferences: {
+          savedAt: before.savedAt + 1,
+          data: { ...data, assignments: { beta: "work" } },
+        },
+      };
+      await startup("readwrite", (store) => {
+        store.put({
+          key: scope,
+          data: newer,
+          bytes: JSON.stringify(newer).length,
+          savedAt: newer.preferences.savedAt,
+        });
+        // Version 2 eviction drops the oversized budget row.
+        store.delete("!budget:profiles");
+      });
+      const fallback = await measureRefresh();
+      const afterLegacyWrite = (await peer.readStartup())?.preferences;
+
       await peer.clear();
       await live.queries.refresh();
       const afterClear = (await peer.readStartup())?.preferences?.data
@@ -230,14 +282,26 @@ test("an unchanged sidebar refresh recovers preferences cleared by another conne
       await peer.writeStartup({ verifiedProfiles: null });
       await live.queries.refresh();
       const afterRecreate = await peer.readStartup();
-      return { before, afterClear, afterRecreate };
+      return {
+        before: before.data.assignments,
+        healthy,
+        fallback,
+        afterLegacyWrite,
+        newer: newer.preferences,
+        afterClear,
+        afterRecreate,
+      };
     } finally {
+      legacy?.close();
       live.dispose();
       persistence.close();
       peer.close();
     }
   });
   expect(result.before).toEqual({ alpha: "work" });
+  expect(result.healthy).toEqual({ reads: 0, writes: 0 });
+  expect(result.fallback).toEqual({ reads: 1, writes: 0 });
+  expect(result.afterLegacyWrite).toEqual(result.newer);
   expect(result.afterClear).toEqual({ alpha: "work" });
   expect(result.afterRecreate).toMatchObject({
     verifiedProfiles: null,

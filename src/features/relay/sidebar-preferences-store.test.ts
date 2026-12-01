@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import type { HeadPersistence } from "./persistence";
 import { createRelaySession } from "./session";
 import { createSidebarPreferencesStore } from "./sidebar-preferences-store";
 import { flush, keypair, scriptedTransport } from "./testing";
@@ -46,6 +47,48 @@ const data: SidebarPreferences = {
   starred: ["beta"],
   muted: [],
 };
+
+it("saves changed preferences and retries failures without saving an unchanged projection", async () => {
+  let current = data;
+  const writeStartup = vi
+    .fn<NonNullable<HeadPersistence["writeStartup"]>>()
+    .mockResolvedValue(undefined)
+    .mockRejectedValueOnce(new Error("Cache unavailable"));
+  const store = createSidebarPreferencesStore({
+    available: true,
+    read: async () => structuredClone(current),
+    persistence: {
+      read: async () => [],
+      write: async () => {},
+      remove: async () => {},
+      retain: async () => {},
+      clear: async () => {},
+      close: () => {},
+      writeStartup,
+    },
+  });
+  try {
+    await store.queries.refresh();
+    await store.queries.refresh();
+    expect(writeStartup).toHaveBeenCalledTimes(2);
+    await store.queries.refresh();
+    expect(writeStartup).toHaveBeenCalledTimes(2);
+
+    current = { ...data, muted: ["alpha"] };
+    await store.queries.refresh();
+    expect(writeStartup).toHaveBeenCalledTimes(3);
+    expect(writeStartup).toHaveBeenLastCalledWith({
+      preferences: { savedAt: expect.any(Number), data: current },
+    });
+
+    store.clear();
+    await store.queries.refresh();
+    expect(writeStartup).toHaveBeenCalledTimes(4);
+  } finally {
+    store.dispose();
+  }
+});
+
 function setup(
   decode = vi.fn(async (): Promise<SidebarPreferences> => data),
   write?: SidebarAssignmentMutator,

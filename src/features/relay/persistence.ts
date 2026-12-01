@@ -46,6 +46,7 @@ const DB = "buzz-channel-heads-v1";
 const STORE = "heads";
 const STARTUP = "startup";
 const MIRROR = ":profiles";
+const STARTUP_BUDGET = `!budget${MIRROR}`;
 type StartupRow = { key: string; bytes: number; savedAt: number };
 /** Optional profile mirrors give way before any saved roster. */
 const mirror = (row: { key: string }) => Number(row.key.endsWith(MIRROR));
@@ -130,19 +131,59 @@ export function createHeadPersistence(
   }
   /** `handler` must issue follow-up requests synchronously (IDB auto-commits). */
   type Then = <R>(request: IDBRequest<R>, handler: (result: R) => void) => void;
+  function readStartupBudget(
+    store: IDBObjectStore,
+    then: Then,
+    key: string,
+    updated: StartupRow | undefined,
+    ready: (rows: StartupRow[]) => void,
+  ) {
+    const budget: IDBRequest<{ rows: StartupRow[] } | undefined> =
+      store.get(STARTUP_BUDGET);
+    then(store.getAllKeys(), (keys) => {
+      const known = new Map(budget.result?.rows.map((row) => [row.key, row]));
+      if (updated) known.set(key, updated);
+      // A version 2 clear can remove a data row without updating the budget.
+      const liveKeys = keys.filter(
+        (rowKey): rowKey is string =>
+          typeof rowKey === "string" &&
+          rowKey !== STARTUP_BUDGET &&
+          (rowKey !== key || updated !== undefined),
+      );
+      const finish = () =>
+        ready(liveKeys.flatMap((rowKey) => known.get(rowKey) ?? []));
+      const missing = liveKeys.filter((rowKey) => !known.has(rowKey));
+      let pending = missing.length;
+      if (!pending) finish();
+      // Read legacy values once. Keep key order so equal timestamps evict
+      // the same rows as a full store read.
+      for (const rowKey of missing)
+        then(store.get(rowKey), ({ bytes, savedAt }: StartupRow) => {
+          known.set(rowKey, { key: rowKey, bytes, savedAt });
+          if (--pending === 0) finish();
+        });
+    });
+  }
   /** Keep the startup store, across identities, within its byte budget.
    * Optional profile mirrors give way before any saved roster. */
-  function prune(store: IDBObjectStore, then: Then) {
-    then(store.getAll(), (rows: StartupRow[]) => evict(store, rows));
-  }
   function evict(store: IDBObjectStore, rows: StartupRow[]) {
     let total = 0;
+    const kept: StartupRow[] = [];
     for (const row of rows.sort(
       (a, b) => mirror(a) - mirror(b) || b.savedAt - a.savedAt,
     )) {
       total += row.bytes;
       if (total > MAX_BYTES) store.delete(row.key);
+      else kept.push(row);
     }
+    // Version 2 writers see an oversized mirror at the end of their eviction
+    // order. They remove it without charging other rows for its bytes.
+    store.put({
+      key: STARTUP_BUDGET,
+      bytes: MAX_BYTES + 1,
+      savedAt: Number.NEGATIVE_INFINITY,
+      rows: kept,
+    });
   }
   async function transact<T>(
     mode: IDBTransactionMode,
@@ -221,8 +262,11 @@ export function createHeadPersistence(
             const data = { ...row?.data, ...patch };
             const bytes = byteSize(data);
             if (bytes <= MAX_BYTES) {
-              store.put({ key: scope, data, bytes, savedAt: Date.now() });
-              prune(store, then);
+              const updated = { key: scope, bytes, savedAt: Date.now() };
+              store.put({ ...updated, data });
+              readStartupBudget(store, then, scope, updated, (rows) =>
+                evict(store, rows),
+              );
             }
             done(undefined);
           }),
@@ -239,9 +283,8 @@ export function createHeadPersistence(
       transact(
         "readwrite",
         (store, done, then) =>
-          then(store.getAll(), (rows: StartupRow[]) => {
+          readStartupBudget(store, then, profiles, undefined, (others) => {
             // Rows outranking this newest mirror in `evict` keep their room.
-            const others = rows.filter((row) => row.key !== profiles);
             const room =
               MAX_BYTES -
               others.reduce(
@@ -348,6 +391,7 @@ export function createHeadPersistence(
         (store, done) => {
           store.delete(scope);
           store.delete(profiles);
+          store.delete(STARTUP_BUDGET);
           done(undefined);
         },
         STARTUP,

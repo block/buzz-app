@@ -125,6 +125,7 @@ export function createSidebarPreferencesStore({
     scheduleReconciliation();
   }
   let confirmed: SidebarPreferences | undefined;
+  let savedPreferences: { value: string } | undefined;
   let readFailure: string | undefined;
   let readTransient = false;
   // Retain writer routing through failed reads and cache clears until reconciled.
@@ -339,12 +340,20 @@ export function createSidebarPreferencesStore({
   // replaces its own fields; mute stays confirmed-only for notification policy.
   const project = () => {
     if (!confirmed) return;
-    if (!confirmed.workspaceMigrationPending)
-      void persistence
-        ?.writeStartup?.({
-          preferences: { savedAt: Date.now(), data: confirmed },
-        })
-        .catch(() => {});
+    if (persistence?.writeStartup && !confirmed.workspaceMigrationPending) {
+      const value = JSON.stringify(confirmed);
+      if (value !== savedPreferences?.value) {
+        const saving = { value };
+        savedPreferences = saving;
+        void persistence
+          .writeStartup({
+            preferences: { savedAt: Date.now(), data: confirmed },
+          })
+          .catch(() => {
+            if (savedPreferences === saving) savedPreferences = undefined;
+          });
+      }
+    }
     publish({
       // A field-only confirmation cannot recover a failed full read. Any
       // concurrent read made stale by a write must leave recovery available.
@@ -1143,6 +1152,7 @@ export function createSidebarPreferencesStore({
       invalidation = reconciled = 0;
       scheduled = false;
       confirmed = undefined;
+      savedPreferences = undefined;
       pendingSorts.clear();
       latestSort.clear();
       failedSorts.clear();

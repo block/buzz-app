@@ -447,7 +447,7 @@ it.each([false, true])(
     act(() => {
       editor.insertText("Keep conversation open");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(editor).toHaveValue(""));
     expect(rows()).toHaveLength(dm ? 1 : 2);
     expect(screen.getByRole("textbox")).toBe(editor);
@@ -3699,10 +3699,10 @@ it.each([true, false])(
       fireEvent.change(editor, { target: { value: "Respond to this" } });
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeEnabled(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => {
       const alerts = screen.queryAllByRole("alert").map((el) => el.textContent);
       const failed = h.owner.session.outbox
@@ -3746,9 +3746,9 @@ it("Inbox Solo chat activity shared with a person sends without a tag", async ()
   expect(editor).toHaveValue("No tag needed");
   // Alice is a member, so the viewer isn't alone with agents.
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled(),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   await waitFor(() => expect(h.published).toHaveLength(1));
   expect(h.published[0]?.tags.filter(([name]) => name === "p")).toEqual([]);
 });
@@ -5167,7 +5167,7 @@ it("a failed send keeps its draft and its row", async () => {
   act(() => {
     editor.insertText("Retain failed response");
   });
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   await screen.findByText("Send rejected");
   expect(rows()).toHaveLength(2);
   expect(rows()).toContain(row);

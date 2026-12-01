@@ -3046,6 +3046,9 @@ function Composer({
     // while unfocused: a retained editor keeps its caret when focused later.
     input.current?.setSelectionRange(seed.text.length, seed.text.length);
   });
+  // A thread's composer sits beside the channel's: distinct names let screen
+  // readers and voice control tell the two Send buttons apart.
+  const sendLabel = threadRootId ? "Send reply" : "Send message";
   // Alone in a Solo chat, a send addresses agents; with people it is a conversation.
   const needsRecipient = (requireMention || solo) && !withPeople;
   const recipientHint = routing
@@ -4721,7 +4724,7 @@ function Composer({
                   void send(true);
                 }}
                 style={editing.target ? undefined : accentButtonStyle}
-                aria-label={editing.target ? "Save changes" : "Send message"}
+                aria-label={editing.target ? "Save changes" : sendLabel}
                 aria-describedby={
                   !editing.target && forwarded.disclosure
                     ? forwardDisclosureId
@@ -4734,7 +4737,7 @@ function Composer({
                       ? "Wait for compaction to finish, or interrupt it."
                       : untagged
                         ? recipientHint
-                        : "Send message"
+                        : sendLabel
                 }
                 focusableWhenDisabled={
                   untagged || (!editing.target && compacting) || undefined

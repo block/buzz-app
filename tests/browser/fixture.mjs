@@ -2896,6 +2896,9 @@ export const test = base.extend({
         },
         signRelay: (template) => finalizeEvent(template, relayKey),
         ownerAgent,
+        // Signs as the viewer's own agent, when the fixture has one.
+        signOwnerAgent: (template) =>
+          ownerAgentKey ? finalizeEvent(template, ownerAgentKey) : undefined,
         setArchivedIdentities(keys) {
           identityArchives = sign(
             13535,

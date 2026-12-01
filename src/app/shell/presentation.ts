@@ -50,7 +50,7 @@ const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.agents/agents", RobotIcon],
   ["buzz.workflows/workflows", LightningIcon],
   ["buzz.relay-notes/notes", NoteIcon],
-  ["com.squareup.docs/docs", NoteIcon],
+  ["buzz.docs/docs", NoteIcon],
 ]);
 /** Every primary app is a row in the Messages sidebar's Plugins card,
  * whatever placement it registered. Messages itself is the sidebar, so it

@@ -344,6 +344,7 @@ it("follows the selected community to its own sign-in server, else the build's",
       identityOrigin: "https://peer.example",
       apiBasePath: "/goose/",
       organization: "Example",
+      communityHosts: ["peer.example", "*.peer.example"],
     },
   });
   const forCommunity = vi.fn((origin: string) =>
@@ -385,6 +386,9 @@ it("follows the selected community to its own sign-in server, else the build's",
   // Told apart from the build's by host.
   expect(session.providerName).toBe("Example");
   expect(agents.providerName).toBe("peer.example");
+  // New communities are created under its wildcard host; the build's has none.
+  expect(agents.hostSuffix).toBe("peer.example");
+  expect(session.hostSuffix).toBeUndefined();
   expect(session.snapshot().account?.subject).toBe("build");
   // Its calls go out through the plugin's own identity, naming the community.
   expect(build.request).toHaveBeenLastCalledWith({

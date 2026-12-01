@@ -200,6 +200,27 @@ it("offers browser sign-in when no Builderlab session exists", async () => {
   expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/list");
 });
 
+it("names the server it acts on and creates under its host", async () => {
+  render(
+    <HostedCommunities
+      api={brokerApi}
+      active={() => true}
+      server="app.staging.example"
+      hostSuffix="communities.staging.example"
+    />,
+  );
+  expect(
+    await screen.findByRole("region", { name: "Communities" }),
+  ).toHaveTextContent("app.staging.example");
+  const input = await openCreate();
+  expect(
+    screen.getByRole("dialog", { name: "Create community" }),
+  ).toHaveAccessibleDescription(
+    "Choose your community’s address on app.staging.example.",
+  );
+  expect(input).toHaveAccessibleDescription(".communities.staging.example");
+});
+
 it("connects the Buzz identity when the account has none", async () => {
   routes["/api/builderlab/identity"] = () => ({
     error: { code: "missing_mapping", setup_needed: true },

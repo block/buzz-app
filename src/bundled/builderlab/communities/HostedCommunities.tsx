@@ -139,6 +139,8 @@ export function HostedCommunities({
   const [listQuery, setListQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(initialCreate);
   const needle = listQuery.trim().toLowerCase();
+  // Confirmations name the server too; the page header is dimmed behind them.
+  const where = server ? ` on ${server}` : "";
   const [quotaState, setQuotaState] = useState<Quota | null>(null);
   // This device's key: undefined while loading, null when it could not be read.
   const [local, setLocal] = useState<string | null>();
@@ -840,7 +842,8 @@ export function HostedCommunities({
       <ManagementHeader
         navigation={navigation}
         id="hosted-communities-title"
-        title={server ? `Communities · ${server}` : "Communities"}
+        title="Communities"
+        subtitle={server}
         align="end"
         actions={
           <Button
@@ -1148,7 +1151,7 @@ export function HostedCommunities({
                                                 }
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Unarchive ${name}?`,
+                                                    title: `Unarchive ${name}${where}?`,
                                                     description:
                                                       "This address will become connectable again. Connections closed during archival will not reconnect automatically.",
                                                     action: "Unarchive",
@@ -1216,7 +1219,7 @@ export function HostedCommunities({
                                                 disabled={busy || !community.id}
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Archive ${name}?`,
+                                                    title: `Archive ${name}${where}?`,
                                                     description:
                                                       "New and existing connections stop and the address stays reserved. Archiving can’t be undone from here without unarchiving, and the community keeps counting toward your quota — it isn’t deleted.",
                                                     action: "Archive",
@@ -1449,7 +1452,7 @@ export function HostedCommunities({
       )}
       {transfer && (
         <TransferDialog
-          name={transfer.name ?? transfer.slug ?? "this community"}
+          name={`${transfer.name ?? transfer.slug ?? "this community"}${where}`}
           busy={busy}
           failure={failure}
           close={() => setTransfer(null)}

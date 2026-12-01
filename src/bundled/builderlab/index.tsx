@@ -326,7 +326,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       <div className="flex flex-col gap-3">
         <ManagementHeader
           navigation={navigation}
-          title={`Communities · ${server}`}
+          title="Communities"
+          subtitle={server}
         />
         {state.status !== "pending" && (
           <p className="text-body-sm text-secondary">

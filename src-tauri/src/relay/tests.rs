@@ -2109,8 +2109,14 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost/{encoded}"),
         format!("http://buzz-media.localhost/{encoded}"),
         format!("buzz-media://localhost/{encoded}?channel=c"),
+        format!("buzz-media://localhost/{encoded}?cache=no-store"),
+        format!("http://buzz-media.localhost/{encoded}?cache=no-store"),
     ] {
-        assert!(download_target(&url).is_some(), "{url}");
+        assert_eq!(
+            download_target(&url).as_ref().map(Url::as_str),
+            Some(target.as_str()),
+            "{url}"
+        );
     }
     for url in [
         format!("buzz-media://evil.test/{encoded}"),
@@ -2119,6 +2125,7 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost:123/{encoded}"),
         format!("buzz-media://localhost/{encoded}?q=1"),
         format!("buzz-media://localhost/{encoded}?channel=c&q=1"),
+        format!("buzz-media://localhost/{encoded}?cache=reload"),
         format!("buzz-media://localhost/{encoded}#fragment"),
         format!("buzz-media://u:p@localhost/{encoded}"),
         format!(

@@ -2050,7 +2050,7 @@ fn window_origin(url: &Url) -> Option<tauri::http::HeaderValue> {
 }
 
 /// Decode only the custom scheme URLs emitted by convertFileSrc, optionally
-/// with the `channel` that shows the image. The media URL is independently
+/// with the image's cache policy. The media URL is independently
 /// checked before any authenticated request is made.
 pub(crate) fn download_target(source: &str) -> Option<Url> {
     let url = Url::parse(source).ok()?;
@@ -2063,7 +2063,9 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query_pairs().any(|(key, _)| key != "channel")
+        || url
+            .query_pairs()
+            .any(|(key, value)| key != "channel" && (key != "cache" || value != "no-store"))
         || url.fragment().is_some()
     {
         return None;

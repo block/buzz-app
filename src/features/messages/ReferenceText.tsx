@@ -14,6 +14,25 @@ import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
+/** Each directory snapshot's verified usernames, with how many people hold
+ * each, built once per snapshot rather than once per chip. */
+const handleHolders = new WeakMap<
+  ReadonlyMap<string, Profile>,
+  ReadonlyMap<string, number>
+>();
+function holdersOf(profiles: ReadonlyMap<string, Profile>) {
+  let holders = handleHolders.get(profiles);
+  if (!holders) {
+    const counts = new Map<string, number>();
+    for (const profile of profiles.values()) {
+      const username = profile.verified?.username;
+      if (username) counts.set(username, (counts.get(username) ?? 0) + 1);
+    }
+    handleHolders.set(profiles, counts);
+    holders = counts;
+  }
+  return holders;
+}
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** A mention chip's contents. The icon stays with the first character, so a
@@ -83,9 +102,8 @@ export function ProfileMention({
     signed &&
     verified &&
     shown === text.slice(1) &&
-    ![...profiles].some(
-      ([id, profile]) => id !== key && profile.verified?.username === handle,
-    );
+    // The holder counts once; anyone else known with the handle shares it.
+    (holdersOf(profiles).get(handle) ?? 0) <= 1;
   const claimed = !!key && !verified && handles?.get(key) === handle;
   const label = !key
     ? shown

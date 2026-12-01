@@ -5,21 +5,28 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { Mark, Node as EditorNode } from "prosemirror-model";
 import type { RootContent } from "mdast";
+import { TextSelection, type Transaction } from "prosemirror-state";
 import {
+  composerMarkdownContext,
   composerSchema as schema,
   projectComposerDocument,
+  readComposerSnapshot,
 } from "./composer-document";
 import { composerLinkUrl } from "./composer-link";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
 import { composerMarkdown } from "./composer-markdown";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import {
+  MAX_MARKDOWN_LENGTH,
+  safeMessageUrl,
+  scanMarkdown,
+} from "../relay/message-content";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 
 /** Use the existing editor schema; unsupported syntax remains editable source. */
-export function documentEditorDraft(markdown: string) {
+export function documentEditorDraft(markdown: string, renderImages = false) {
   if (markdown.length > MAX_MARKDOWN_LENGTH) return mentionDraft(markdown);
   const scan = scanMarkdown(markdown);
-  const { tooDeep } = scan;
+  const { definitions, tooDeep } = scan;
   if (tooDeep) return mentionDraft(markdown);
   const tree = fromMarkdown(markdown, {
     extensions: [gfmStrikethrough(), gfmTable()],
@@ -58,6 +65,35 @@ export function documentEditorDraft(markdown: string) {
         : text(node.value, [schema.marks.code.create()]);
     if (node.type === "break")
       return [schema.nodes.hard_break.create(null, null, marks)];
+    if (renderImages) {
+      // The editor keeps the whole link when it wraps a single image.
+      const image =
+        (node.type === "link" || node.type === "linkReference") &&
+        node.children.length === 1
+          ? node.children[0]
+          : node;
+      if (image?.type === "image" || image?.type === "imageReference") {
+        const source = raw(node);
+        const url = safeMessageUrl(
+          image.type === "image"
+            ? image.url
+            : (definitions.get(image.identifier.toLowerCase()) ?? ""),
+        );
+        if (url && !/[\r\n]/.test(source))
+          return [
+            schema.nodes.markdown_image.create(
+              {
+                source,
+                url,
+                alt: image.alt ?? "",
+                title: image.type === "image" ? image.title : null,
+              },
+              null,
+              marks,
+            ),
+          ];
+      }
+    }
     const mark =
       node.type === "strong"
         ? schema.marks.bold
@@ -167,6 +203,39 @@ export function documentEditorDraft(markdown: string) {
   );
   doc.check();
   return projectComposerDocument(doc).draft;
+}
+
+/** Preview the image just completed in formatted editing. */
+export function applyDocumentImageInput(tr: Transaction) {
+  const { $from, empty } = tr.selection;
+  const before = $from.nodeBefore;
+  if (!empty || $from.parent.type.spec.code || !before?.text?.includes("!["))
+    return false;
+
+  const projection = projectComposerDocument(tr.doc);
+  const context = composerMarkdownContext(tr.doc, projection);
+  const end = projection.source($from.pos);
+  const minimum = end - before.text.length;
+  const { images, tooDeep } = scanMarkdown(context.text);
+  const match =
+    !tooDeep &&
+    images.find(
+      (image) =>
+        image.type === "image" &&
+        image.position?.end.offset === end &&
+        (image.position.start.offset ?? -1) >= minimum,
+    );
+  const start = match ? match.position?.start.offset : undefined;
+  if (start === undefined) return false;
+
+  const image = documentEditorDraft(context.text.slice(start, end), true);
+  const doc = readComposerSnapshot(image.document, "document");
+  const atom = doc?.firstChild?.firstChild;
+  if (atom?.type !== schema.nodes.markdown_image) return false;
+  const from = $from.pos - (end - start);
+  tr.replaceWith(from, $from.pos, atom.mark(before.marks));
+  tr.setSelection(TextSelection.create(tr.doc, from + atom.nodeSize));
+  return true;
 }
 
 /** CommonMark document structure; bounded-parser fallbacks stay exact source. */

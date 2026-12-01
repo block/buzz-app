@@ -279,6 +279,7 @@ export function DocRevisionPreview({
           <Markdown
             content={revision.markdown}
             scale="document"
+            images={{ session: workspace.session }}
             session={workspace.session}
           />
         ) : (

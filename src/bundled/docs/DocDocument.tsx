@@ -887,6 +887,7 @@ export function DocDocument({
           >
             <DocEditor
               ref={editor}
+              session={workspace.session}
               source={source}
               onSourceChange={setSource}
               toolbarTarget={toolbarTarget}

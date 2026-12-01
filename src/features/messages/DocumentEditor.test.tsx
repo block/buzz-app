@@ -540,6 +540,35 @@ function replaceMarkdown(h: ReturnType<typeof mount>, value: string) {
   return richInput();
 }
 
+it("previews typed and pasted images while retaining their Markdown source", async () => {
+  const markdown = "![Chart](https://images.example/chart.png)";
+  const images = {};
+  const h = mount({ images }, { initialValue: "" });
+  act(() => h.ref.current?.focusEnd());
+  await userEvent.setup().keyboard(markdown.replace("[", "[["));
+  expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+  expect(h.change).toHaveBeenLastCalledWith(markdown);
+
+  const copied = copySelection(richInput());
+  expect(copied.text).toBe(markdown);
+  for (const html of ["", copied.html]) {
+    h.rerender({ source: true, images });
+    fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
+      target: { value: "Before:" },
+    });
+    h.rerender({ source: false, images });
+    act(() => h.ref.current?.focusEnd());
+    pasteDocument(richInput(), copied.text, html);
+    expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+    expect(h.change).toHaveBeenLastCalledWith(`Before:${markdown}`);
+  }
+
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `Before:${markdown}`,
+  );
+});
+
 const clipboardTree = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(clipboardTree)

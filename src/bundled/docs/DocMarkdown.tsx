@@ -22,6 +22,7 @@ export function DocMarkdown({
       <SafeMarkdown
         content={text}
         scale="document"
+        images={{ session }}
         session={session}
         openLink={(url) => {
           const doc = parseDocUrl(url);

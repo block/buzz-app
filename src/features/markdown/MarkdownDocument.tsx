@@ -22,11 +22,13 @@ import { MessageLink } from "../conversation/MessageLink";
 import { labelText } from "../messages/label-text";
 import { recentResults } from "../messages/markdown-preparation";
 import type { RelaySession } from "../relay/session";
+import { safeMessageUrl } from "../relay/message-content";
 import {
   CodeFence,
   flushOverflowChecks,
   observeTableOverflowBatched,
 } from "./code-blocks";
+import type { MarkdownImageOptions } from "./image-options";
 import { isGfmOnlySyntax, parseGfm, remarkCachedTree } from "./parse-cache";
 import type { MarkdownProfile } from "./profiles";
 import styles from "./Markdown.module.css";
@@ -39,6 +41,8 @@ export type MarkdownCapabilities = Readonly<{
   /** Routes links through `MessageLink`; without it links open externally. */
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  /** Enables HTTPS images, using the session for authenticated relay media. */
+  images?: MarkdownImageOptions | undefined;
   /** Plugin code-block renderers; without them blocks stay plain. */
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
   /** A copy action on code blocks. */
@@ -56,6 +60,38 @@ type CodeCapabilities = Readonly<{
 
 const LinkCapabilitiesContext = createContext<LinkCapabilities>({});
 const CodeCapabilitiesContext = createContext<CodeCapabilities>({});
+const ImageCapabilitiesContext = createContext<
+  MarkdownImageOptions | undefined
+>(undefined);
+
+export function MarkdownImage({
+  src,
+  alt,
+  title,
+  images,
+}: {
+  src?: string | undefined;
+  alt?: string | undefined;
+  title?: string | undefined;
+  images?: MarkdownImageOptions | undefined;
+}) {
+  const safe = images && src ? safeMessageUrl(src) : undefined;
+  const source = safe && (images?.session ? images.session.media(safe) : safe);
+  return source ? (
+    <img
+      className={styles.image}
+      src={source}
+      alt={alt ?? ""}
+      title={title}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      draggable={false}
+    />
+  ) : alt ? (
+    <span className={styles.imageAlt}>{alt}</span>
+  ) : null;
+}
 
 const SCALES: Record<HeadingScale, string | undefined> = {
   message: styles.message,
@@ -98,8 +134,17 @@ export const sharedComponents: Components = {
       </MessageLink>
     );
   },
-  img: ({ alt }) =>
-    alt ? <span className={styles.imageAlt}>{alt}</span> : null,
+  img: function SharedImage({ src, alt, title }) {
+    const images = useContext(ImageCapabilitiesContext);
+    return (
+      <MarkdownImage
+        src={typeof src === "string" ? src : undefined}
+        alt={alt}
+        title={title}
+        images={images}
+      />
+    );
+  },
   pre: function SharedCode(props) {
     const { codeBlocks, copy } = useContext(CodeCapabilitiesContext);
     return <CodeFence {...props} copy={copy} registry={codeBlocks} />;
@@ -221,6 +266,8 @@ export function MarkdownDocument({
   const session = capabilities?.session;
   const codeBlocks = capabilities?.codeBlocks;
   const copy = capabilities?.copy;
+  const showImages = capabilities?.images !== undefined;
+  const imageSession = capabilities?.images?.session;
   const linkCaps = useMemo<LinkCapabilities>(
     () => ({ openLink, session }),
     [openLink, session],
@@ -228,6 +275,10 @@ export function MarkdownDocument({
   const codeCaps = useMemo<CodeCapabilities>(
     () => ({ codeBlocks, copy }),
     [codeBlocks, copy],
+  );
+  const imageCaps = useMemo<MarkdownImageOptions | undefined>(
+    () => (showImages ? { session: imageSession } : undefined),
+    [showImages, imageSession],
   );
   return (
     <div
@@ -237,12 +288,14 @@ export function MarkdownDocument({
     >
       <LinkCapabilitiesContext value={linkCaps}>
         <CodeCapabilitiesContext value={codeCaps}>
-          <MarkdownDocumentBody
-            content={content}
-            profile={profile}
-            urlTransform={urlTransform}
-            components={components}
-          />
+          <ImageCapabilitiesContext value={imageCaps}>
+            <MarkdownDocumentBody
+              content={content}
+              profile={profile}
+              urlTransform={urlTransform}
+              components={components}
+            />
+          </ImageCapabilitiesContext>
         </CodeCapabilitiesContext>
       </LinkCapabilitiesContext>
     </div>

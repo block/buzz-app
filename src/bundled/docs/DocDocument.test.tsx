@@ -719,6 +719,43 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
   }
 });
 
+it("shows HTTPS images in a saved doc and while editing its Markdown", async () => {
+  const remote = "https://images.example/diagram.png";
+  const proxy = "https://media.example/authorized.png";
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    media: (url) => (url === remote ? url : proxy),
+  }));
+  const media = `${f.origin}/media/${"a".repeat(64)}.png`;
+  const report = "https://example.com/report";
+  const markdown = `[![Diagram](${remote})](${report})\n\n![Relay image][relay]\n\n![Unsafe](javascript:alert%281%29)\n\n[relay]: ${media}`;
+  const doc = f.seed("Images", markdown);
+  const props = { address: doc, workspace: f.workspace, onOpen: vi.fn() };
+  const view = render(<DocDocument {...props} view={{ edit: false }} />);
+
+  expect(await screen.findByRole("img", { name: "Diagram" })).toHaveAttribute(
+    "src",
+    remote,
+  );
+  expect(screen.getByRole("link", { name: "Diagram" })).toHaveAttribute(
+    "href",
+    report,
+  );
+  expect(screen.getByRole("img", { name: "Relay image" })).toHaveAttribute(
+    "src",
+    proxy,
+  );
+  expect(screen.getByText("Unsafe")).toBeVisible();
+  expect(screen.queryByRole("img", { name: "Unsafe" })).toBeNull();
+
+  view.rerender(<DocDocument {...props} view={{ edit: true }} />);
+  const editor = screen.getByRole("textbox", { name: "Doc body" });
+  expect(within(editor).getByRole("img", { name: "Diagram" })).toBeVisible();
+  expect(
+    within(editor).getByRole("img", { name: "Relay image" }),
+  ).toBeVisible();
+});
+
 it("does not let an older head replace a newer one after a slow authority read", async () => {
   const f = await fixture();
   const older = await f.edit(f.viewer, f.doc, {

@@ -1019,6 +1019,26 @@ describe("Markdown profile mentions", () => {
     owned.dispose();
   });
 
+  it("labels a handle only cached here by the person's name, not the handle", () => {
+    const html = render("@asmith please look", {
+      patch: { mentions: [smith] },
+      participantProfiles: new Map([
+        [
+          smith,
+          {
+            name: "Alice Canonical",
+            verified: {
+              displayName: "Alice Canonical",
+              username: "asmith",
+              status: "cached",
+            },
+          } as Profile,
+        ],
+      ]),
+    });
+    expect(html).toContain('data-mention-name="Alice Canonical"');
+  });
+
   it("preserves authored punctuation markers without creating extra profile controls", () => {
     const literal = "\uFFFC0\uE0010\uFFFC";
     const encoded = "&#65532;1&#57345;0&#65532;";

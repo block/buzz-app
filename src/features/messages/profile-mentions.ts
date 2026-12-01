@@ -125,8 +125,10 @@ export function profileMentionParts(
     // A verified handle, in any case, names its holders ahead of a namesake's
     // other name, as send resolves it; only a longer name, in any case,
     // outranks it. A handle people share stays as ambiguous as any shared name.
+    // A hyphen continues a username, as send reads it, so `@asmith-jones`
+    // names no `asmith`.
     const handle = [...handles.keys()]
-      .filter(reads)
+      .filter((name) => reads(name) && text[i + 1 + name.length] !== "-")
       .sort((a, b) => b.length - a.length)[0];
     // A longer name outranks the handle. Unqualified names bind in their own
     // case only, so one written in another case stays plain, whole.

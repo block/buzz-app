@@ -255,6 +255,8 @@ it("binds a verified handle to its holder over a tagged namesake, in any case", 
       { text: "@asmith jones", target: profileTarget(other) },
     ]);
   }
+  // A hyphen continues a username, so a longer handle-like word binds no one.
+  expect(bound("@asmith-jones")).toEqual([]);
   // A cached verification may be stale, so it gives the handle no lead.
   expect(
     profileMentionParts(

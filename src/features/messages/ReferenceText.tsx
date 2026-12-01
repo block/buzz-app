@@ -105,11 +105,21 @@ export function ProfileMention({
     // The holder counts once; anyone else known with the handle shares it.
     (holdersOf(profiles).get(handle) ?? 0) <= 1;
   const claimed = !!key && !verified && handles?.get(key) === handle;
+  // A username only cached here may be stale, so it isn't the fallback name.
+  const unchecked =
+    !!key && !verified && profiles.get(key)?.verified?.username === handle;
   const label = !key
     ? shown
     : asWritten
       ? shown
-      : resolveName(key, claimed ? key.slice(0, 10) : shown);
+      : resolveName(
+          key,
+          claimed
+            ? key.slice(0, 10)
+            : unchecked
+              ? (profiles.get(key)?.name ?? shown)
+              : shown,
+        );
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (

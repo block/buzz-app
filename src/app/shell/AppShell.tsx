@@ -4,7 +4,7 @@ import { PageNavigation } from "./PageNavigation";
 import {
   navigationOwner,
   orderPages,
-  pagePlacement,
+  listsInSidebar,
   legacySidebarAvailable,
 } from "./presentation";
 import {
@@ -265,9 +265,7 @@ function AppShellContent({
   // sidebar subtree instead of re-rendering every row on each click.
   const navigation = useMemo(() => {
     // Sidebars retain their documented app-link and creation slots.
-    const sidebarPages = orderPages(
-      pages.filter((page) => pagePlacement(page) === "sidebar"),
-    );
+    const sidebarPages = orderPages(pages.filter(listsInSidebar));
     const content = sidebar
       ? sidebar(
           sidebarPages.length > 0 && (

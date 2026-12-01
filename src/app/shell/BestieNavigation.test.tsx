@@ -176,33 +176,28 @@ async function fixture(firstAgent = false) {
   };
 }
 
-it("shows the creation invitation in the dock, then follows the configured Bestie avatar", async () => {
+it("shows the creation invitation in navigation, then follows the configured Bestie avatar", async () => {
   const f = await fixture();
   render(
     <BestieNavigationProvider pages={[page]} relay={f.relay}>
-      <PageNavigation
-        pages={[page]}
-        selected={page.key}
-        onSelect={() => {}}
-        placement="dock"
-      />
+      <PageNavigation pages={[page]} selected={page.key} onSelect={() => {}} />
     </BestieNavigationProvider>,
   );
-  const invitation = await screen.findByRole("tab", {
+  const invitation = await screen.findByRole("button", {
     name: "Create an agent",
   });
   expect(invitation.querySelector("img")).not.toBeNull();
-  expect(invitation).toHaveAttribute("aria-selected", "true");
+  expect(invitation).toHaveAttribute("aria-current", "page");
   act(() => setDefaultAgent(scope, pollen));
-  const pollenTab = await screen.findByRole("tab", { name: "Pollen" });
-  expect(pollenTab.querySelector("img")).toHaveAttribute(
+  const pollenRow = await screen.findByRole("button", { name: "Pollen" });
+  expect(pollenRow.querySelector("img")).toHaveAttribute(
     "src",
     portrait.preview,
   );
   act(() => setDefaultAgent(scope, fizz));
-  const fizzTab = await screen.findByRole("tab", { name: "Fizz" });
-  expect(fizzTab.querySelector("img")).toBeNull();
-  expect(fizzTab).toHaveTextContent("F");
+  const fizzRow = await screen.findByRole("button", { name: "Fizz" });
+  expect(fizzRow.querySelector("img")).toBeNull();
+  expect(fizzRow).toHaveTextContent("F");
 });
 
 it("shows the Bestie's published profile picture over its agent definition art", async () => {
@@ -212,15 +207,10 @@ it("shows the Bestie's published profile picture over its agent definition art",
   setDefaultAgent(scope, pollen);
   render(
     <BestieNavigationProvider pages={[page]} relay={f.relay}>
-      <PageNavigation
-        pages={[page]}
-        selected={page.key}
-        onSelect={() => {}}
-        placement="dock"
-      />
+      <PageNavigation pages={[page]} selected={page.key} onSelect={() => {}} />
     </BestieNavigationProvider>,
   );
-  const tab = await screen.findByRole("tab", { name: "Pollen" });
+  const tab = await screen.findByRole("button", { name: "Pollen" });
   // The definition's art covers the wait for the profile it asked for.
   expect(tab.querySelector("img")).toHaveAttribute("src", portrait.preview);
   await waitFor(() =>
@@ -230,7 +220,7 @@ it("shows the Bestie's published profile picture over its agent definition art",
     f.publishProfile(pollen, { name: "Pollen", picture: published.url }),
   );
   expect(
-    screen.getByRole("tab", { name: "Pollen" }).querySelector("img"),
+    screen.getByRole("button", { name: "Pollen" }).querySelector("img"),
   ).toHaveAttribute("src", published.preview);
 });
 
@@ -241,20 +231,15 @@ it("shows initials once the Bestie's published profile drops its picture", async
   setDefaultAgent(scope, pollen);
   render(
     <BestieNavigationProvider pages={[page]} relay={f.relay}>
-      <PageNavigation
-        pages={[page]}
-        selected={page.key}
-        onSelect={() => {}}
-        placement="dock"
-      />
+      <PageNavigation pages={[page]} selected={page.key} onSelect={() => {}} />
     </BestieNavigationProvider>,
   );
-  await screen.findByRole("tab", { name: "Pollen" });
+  await screen.findByRole("button", { name: "Pollen" });
   act(() =>
     f.publishProfile(pollen, { name: "Pollen", picture: published.url }),
   );
   act(() => f.publishProfile(pollen, { name: "Pollen" }));
-  const tab = screen.getByRole("tab", { name: "Pollen" });
+  const tab = screen.getByRole("button", { name: "Pollen" });
   expect(tab.querySelector("img")).toBeNull();
   expect(tab).toHaveTextContent("P");
 });
@@ -264,15 +249,10 @@ it("asks again for the Bestie's profile after a cache shrink cancels the read", 
   setDefaultAgent(scope, pollen);
   render(
     <BestieNavigationProvider pages={[page]} relay={f.relay}>
-      <PageNavigation
-        pages={[page]}
-        selected={page.key}
-        onSelect={() => {}}
-        placement="dock"
-      />
+      <PageNavigation pages={[page]} selected={page.key} onSelect={() => {}} />
     </BestieNavigationProvider>,
   );
-  await screen.findByRole("tab", { name: "Pollen" });
+  await screen.findByRole("button", { name: "Pollen" });
   await waitFor(() =>
     expect(f.ensured).toHaveBeenCalledWith([pollen], "background"),
   );

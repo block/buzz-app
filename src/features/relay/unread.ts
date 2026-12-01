@@ -1989,7 +1989,7 @@ export function createUnread({
                 ? {
                     moreUnread: Object.freeze({
                       count: more.length,
-                      senders: Object.freeze(
+                      senders: freezeArray(
                         [...moreSenders.values()]
                           .sort((a, b) => b.count - a.count)
                           .map(({ sender }) => Object.freeze(sender)),

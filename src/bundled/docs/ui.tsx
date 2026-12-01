@@ -21,7 +21,7 @@ export function useDocImages(session: RelaySession, channel?: string) {
     () => ({
       session: {
         media: (url: string, size?: "small") =>
-          session.media(url, size, channel),
+          session.media(url, size, channel ?? null),
       },
     }),
     [session, channel],

@@ -724,7 +724,7 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
   const remote = "https://images.example/diagram.png";
   const proxy = "https://media.example/authorized.png";
   const mediaPath = `/media/${"a".repeat(64)}.png`;
-  const scopedProxy = (channel?: string) =>
+  const scopedProxy = (channel?: string | null) =>
     channel ? `${proxy}?channel=${channel}` : proxy;
   const f = await workspaceFixture(undefined, (session) => ({
     ...session,

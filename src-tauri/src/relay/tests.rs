@@ -2495,6 +2495,36 @@ fn media_requests_name_the_channel_that_shows_them() {
 }
 
 #[tokio::test]
+async fn draft_media_requests_bypass_the_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = thumbnail_server("404 Not Found");
+    let url = base
+        .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
+        .unwrap();
+    cache
+        .put(&url, None, cache.ticket(), "image/webp", b"already cached")
+        .unwrap();
+    let target = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
+    let encoded =
+        percent_encoding::utf8_percent_encode(&target, percent_encoding::NON_ALPHANUMERIC);
+    let request =
+        tauri::http::Request::get(format!("buzz-media://localhost/{encoded}?cache=no-store"))
+            .body(Vec::new())
+            .unwrap();
+    let mut request = media_request(&request).unwrap();
+    // Use the local server after validating the request against an HTTPS relay URL.
+    request.url = url;
+    let response = serve_media_request(&cache, &host, None, request)
+        .await
+        .unwrap();
+    assert_eq!(response.body(), b"jpeg");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(paths.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn only_whole_inline_images_that_fit_an_entry_are_saved() {
     let host = IdentityHost::fixture();
     let (base, _) = thumbnail_server("404 Not Found");

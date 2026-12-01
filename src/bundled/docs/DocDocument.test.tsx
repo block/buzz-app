@@ -509,12 +509,12 @@ async function historyFixture(deleted = false) {
   else await waitFor(() => expect(f.title).toHaveValue("New plan"));
   return { ...f, current };
 }
-async function previewOriginal() {
+async function previewOriginal(name = /^Plan/) {
   fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Revision history" }),
   );
-  fireEvent.click(await screen.findByRole("menuitem", { name: /^Plan/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
   const preview = await screen.findByRole("dialog", {
     name: "Revision preview",
   });
@@ -699,6 +699,7 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
       text={`[the **thread**](${message}) and [target page](<${docUrl(doc, f.origin)}>) and [unsafe](javascript:alert(1))\n\n| Item | Status |\n| --- | --- |\n| Plan | Ready |`}
       community={f.origin}
       session={f.session}
+      channel={doc.channel}
       onOpen={openPage}
       openLink={openLink}
     />,
@@ -719,16 +720,26 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
   }
 });
 
-it("shows HTTPS images in a saved doc and while editing its Markdown", async () => {
+it("shows HTTPS images and scopes relay media in every saved doc view", async () => {
   const remote = "https://images.example/diagram.png";
   const proxy = "https://media.example/authorized.png";
+  const mediaPath = `/media/${"a".repeat(64)}.png`;
+  const scopedProxy = (channel?: string) =>
+    channel ? `${proxy}?channel=${channel}` : proxy;
   const f = await workspaceFixture(undefined, (session) => ({
     ...session,
-    media: (url) => (url === remote ? url : proxy),
+    media: (url, _size, channel) =>
+      url.endsWith(mediaPath) ? scopedProxy(channel) : url,
   }));
-  const media = `${f.origin}/media/${"a".repeat(64)}.png`;
+  const media = `${f.origin}${mediaPath}`;
   const report = "https://example.com/report";
-  const markdown = `[![Diagram](${remote})](${report})\n\n![Relay image][relay]\n\n![Unsafe](javascript:alert%281%29)\n\n[relay]: ${media}`;
+  const markdown = [
+    `[![Diagram](${remote})](${report})`,
+    "![Relay image][relay]",
+    "![Unsafe](javascript:alert%281%29)",
+    "![Insecure](http://images.example/diagram.png)",
+    `[relay]: ${media}`,
+  ].join("\n\n");
   const doc = f.seed("Images", markdown);
   const props = { address: doc, workspace: f.workspace, onOpen: vi.fn() };
   const view = render(<DocDocument {...props} view={{ edit: false }} />);
@@ -743,17 +754,27 @@ it("shows HTTPS images in a saved doc and while editing its Markdown", async () 
   );
   expect(screen.getByRole("img", { name: "Relay image" })).toHaveAttribute(
     "src",
-    proxy,
+    scopedProxy(doc.channel),
   );
   expect(screen.getByText("Unsafe")).toBeVisible();
   expect(screen.queryByRole("img", { name: "Unsafe" })).toBeNull();
+  expect(screen.getByText("Insecure")).toBeVisible();
+  expect(screen.queryByRole("img", { name: "Insecure" })).toBeNull();
 
-  view.rerender(<DocDocument {...props} view={{ edit: true }} />);
+  view.rerender(<DocDocument {...props} />);
   const editor = screen.getByRole("textbox", { name: "Doc body" });
-  expect(within(editor).getByRole("img", { name: "Diagram" })).toBeVisible();
+  expect(within(editor).getByRole("img", { name: "Diagram" })).toHaveAttribute(
+    "src",
+    remote,
+  );
   expect(
     within(editor).getByRole("img", { name: "Relay image" }),
-  ).toBeVisible();
+  ).toHaveAttribute("src", scopedProxy(doc.channel));
+
+  const preview = await previewOriginal(/^Images/);
+  expect(
+    within(preview).getByRole("img", { name: "Relay image" }),
+  ).toHaveAttribute("src", scopedProxy(doc.channel));
 });
 
 it("does not let an older head replace a newer one after a slow authority read", async () => {

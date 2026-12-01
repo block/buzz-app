@@ -569,6 +569,18 @@ it("previews typed and pasted images while retaining their Markdown source", asy
   );
 });
 
+it("leaves an image selection intact when opening the link tool", async () => {
+  const h = mount(
+    { images: {} },
+    { initialValue: "![Chart](https://images.example/chart.png)" },
+  );
+  selectText(richInput());
+  await userEvent.click(screen.getByRole("button", { name: "Link" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+  expect(h.change).not.toHaveBeenCalled();
+});
+
 const clipboardTree = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(clipboardTree)

@@ -286,6 +286,7 @@ export function NewDocDocument({
           <DocEditor
             ref={editor}
             session={workspace.session}
+            channel={accepted?.doc.channel}
             value={markdown}
             editing
             disabled={false}

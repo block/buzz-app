@@ -30,7 +30,7 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "conversations.thread_placement", value: "inline", saved: true },
     {
       key: "conversations.expand_long_messages",
-      value: false,
+      value: "none",
       saved: true,
     },
     {

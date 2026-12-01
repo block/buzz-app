@@ -499,11 +499,29 @@ export function AppearanceSettings({
                 />
               }
             />
-            <SwitchPreferenceRow
-              label="Expand long messages"
-              description="Shows long messages whole in the conversation instead of as a brief with Show more."
-              checked={expandDetails.enabled}
-              onCheckedChange={setExpandDetailsPreference}
+            <PreferenceRow
+              title="Expand long messages"
+              subtitle="Long messages show whole in the conversation instead of as a brief with Show more."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Expand long messages"
+                  value={expandDetails.expand}
+                  groups={[
+                    {
+                      label: "Expand",
+                      options: [
+                        { value: "none", label: "None" },
+                        { value: "all", label: "All" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "none" || value === "all")
+                      setExpandDetailsPreference(value);
+                  }}
+                />
+              }
             />
             {autocorrectAvailable && (
               <SwitchPreferenceRow
@@ -693,7 +711,7 @@ export function AppearanceSettings({
             <Button
               type="button"
               size="sm"
-              onClick={() => setExpandDetailsPreference(expandDetails.enabled)}
+              onClick={() => setExpandDetailsPreference(expandDetails.expand)}
             >
               Retry saving long message preference
             </Button>

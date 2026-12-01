@@ -3,16 +3,19 @@ import type { DeviceSetting } from "../../shared/device-settings";
 
 const preferenceKey = "buzz-expand-details.v1";
 const changedEvent = "buzz-expand-details-changed";
-let unsavedPreference: boolean | undefined;
+let unsavedPreference: ExpandDetails | undefined;
 
-/** Device-local choice to show details messages whole in the conversation
- * instead of as their brief behind Show more. */
-export function expandDetailsPreference(): boolean {
+/** Which details messages open whole in the conversation instead of as their
+ * brief behind Show more. Only `all` for now; narrower choices can join it. */
+export type ExpandDetails = "none" | "all";
+
+/** Device-local; read when a details message first renders. */
+export function expandDetailsPreference(): ExpandDetails {
   if (unsavedPreference !== undefined) return unsavedPreference;
   try {
-    return localStorage.getItem(preferenceKey) === "on";
+    return localStorage.getItem(preferenceKey) === "all" ? "all" : "none";
   } catch {
-    return false;
+    return "none";
   }
 }
 function subscribe(listener: () => void) {
@@ -29,18 +32,18 @@ function subscribe(listener: () => void) {
   };
 }
 export function useExpandDetailsPreference() {
-  const enabled = useSyncExternalStore(subscribe, expandDetailsPreference);
+  const expand = useSyncExternalStore(subscribe, expandDetailsPreference);
   // Saving the same active choice changes recovery state, not its behavior.
   const unsaved = useSyncExternalStore(
     subscribe,
     () => unsavedPreference !== undefined,
   );
-  return { enabled, unsaved };
+  return { expand, unsaved };
 }
-export function setExpandDetailsPreference(enabled: boolean): void {
-  unsavedPreference = enabled;
+export function setExpandDetailsPreference(value: ExpandDetails): void {
+  unsavedPreference = value;
   try {
-    localStorage.setItem(preferenceKey, enabled ? "on" : "off");
+    localStorage.setItem(preferenceKey, value);
     unsavedPreference = undefined;
   } catch {
     // Retain the active choice and its recovery state across settings remounts.
@@ -48,12 +51,13 @@ export function setExpandDetailsPreference(enabled: boolean): void {
   window.dispatchEvent(new Event(changedEvent));
 }
 
-/** Showing details messages whole, as a device setting. */
+/** Which details messages open whole, as a device setting. */
 export const expandDetailsSetting: DeviceSetting = {
   key: "conversations.expand_long_messages",
   description:
-    "Shows long messages whole in the conversation instead of as a brief with Show more.",
-  schema: { type: "boolean" },
+    "Which long messages show whole in the conversation instead of as a brief with Show more: none or all.",
+  schema: { type: "string", enum: ["none", "all"] },
+  applies: "Messages shown after the change; ones on screen keep their state.",
   read: () => ({
     value: expandDetailsPreference(),
     unsaved:
@@ -61,5 +65,5 @@ export const expandDetailsSetting: DeviceSetting = {
         ? null
         : "This choice is active, but could not be saved on this device.",
   }),
-  write: (value) => setExpandDetailsPreference(value as boolean),
+  write: (value) => setExpandDetailsPreference(value as ExpandDetails),
 };

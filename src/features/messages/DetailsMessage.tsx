@@ -11,7 +11,7 @@ import { behindModal } from "../../shared/design-system/overlayLayer";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { useComposerScope } from "./composer-overlay";
-import { useExpandDetailsPreference } from "./expand-details-preference";
+import { expandDetailsPreference } from "./expand-details-preference";
 import styles from "./Messages.module.css";
 import { LayerAddressContext } from "./view-layer";
 
@@ -38,7 +38,7 @@ function holdsBack(clip: HTMLElement) {
  * expands in place. In a conversation on a page that addresses its views'
  * layers, the view's `LayerReader` draws it from its id, over the view's
  * composer; elsewhere this row opens it in a dialog. With the viewer's Expand
- * long messages preference on, it reads whole everywhere. */
+ * long messages preference set to all, it starts whole. */
 export function DetailsMessage({
   messageId,
   channelId,
@@ -65,9 +65,9 @@ export function DetailsMessage({
   const view = useComposerScope();
   const address = useContext(LayerAddressContext);
   const [local, setLocal] = useState(false);
-  const [toggled, setExpanded] = useState(false);
-  const whole = useExpandDetailsPreference().enabled;
-  const expanded = whole || toggled;
+  const [expanded, setExpanded] = useState(
+    () => expandDetailsPreference() === "all",
+  );
   const inPlace = !!view && (!!view.local || view.rootId !== undefined);
   const addressed = !!address && !!view && !inPlace;
   const show = () =>
@@ -126,7 +126,7 @@ export function DetailsMessage({
       >
         {preview}
       </div>
-      {clipped && !whole && (
+      {clipped && (
         <span className={styles.detailsMore}>
           <Button
             ref={trigger}

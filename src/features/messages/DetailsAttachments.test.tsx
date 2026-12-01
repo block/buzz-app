@@ -369,12 +369,11 @@ it("opens the reader's media menu on a right-click of the video it borrows", () 
   ).toBeInTheDocument();
 });
 
-it("shows a details message whole while Expand long messages is on", () => {
-  setExpandDetailsPreference(true);
+it("shows a details message whole when Expand long messages is all", () => {
+  setExpandDetailsPreference("all");
   render(row([]));
+  expect(screen.getByText("More of the findings follow.")).toBeVisible();
   expect(
     screen.queryByRole("button", { name: "Show more" }),
   ).not.toBeInTheDocument();
-  act(() => setExpandDetailsPreference(false));
-  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
 });

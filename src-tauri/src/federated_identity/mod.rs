@@ -158,10 +158,19 @@ struct State {
     /// removal. Cleared wherever the snapshot's flag is cleared except the
     /// start of a restore: a retirement (sign-out, erase, a new sign-in), a
     /// session installed, or a restore that settles without a failed removal
-    /// (here or in a `cleanup_failed` that ran meanwhile). A retirement's own
-    /// removal sets it again if it fails. Outside a restore it always equals
-    /// `Snapshot::cleanup`; tests check that at every `publish`.
+    /// of its own. A `cleanup_failed` that ran meanwhile still stands if
+    /// that restore left the record unresolved (a read or check that
+    /// failed); not once it found the record gone or replaced, or removed
+    /// it, nor after (`removed`). A retirement's own removal sets it again
+    /// if it fails. Outside a restore it always equals `Snapshot::cleanup`,
+    /// which only an Unavailable status carries; tests check both at every
+    /// `publish`.
     ended: bool,
+    /// The revision whose retired record a restore found gone or replaced,
+    /// or removed. A removal of that record that fails afterwards, outside
+    /// `operation` (`recheck`, a refused assertion), reports one that is no
+    /// longer stored, so `cleanup_failed` drops it.
+    removed: Option<String>,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
     restore_attempt: u64,
@@ -370,6 +379,7 @@ impl FederatedIdentity {
                 session: None,
                 restored: false,
                 ended: false,
+                removed: None,
                 restore_attempt: 0,
                 restore_retry_at: None,
                 closed: false,
@@ -532,10 +542,18 @@ impl FederatedIdentity {
     }
     fn publish(&self, state: &State) {
         #[cfg(test)]
-        assert!(
-            state.snapshot.status == Status::Restoring || state.ended == state.snapshot.cleanup,
-            "the known end and the snapshot's cleanup flag disagree"
-        );
+        {
+            assert!(
+                state.snapshot.status == Status::Restoring || state.ended == state.snapshot.cleanup,
+                "the known end and the snapshot's cleanup flag disagree"
+            );
+            // Only `cleanup_failed` and a restore that settles with a failed
+            // removal set the flag, and both report Unavailable.
+            assert!(
+                !state.snapshot.cleanup || state.snapshot.status == Status::Unavailable,
+                "cleanup is reported beside a status that settles the session"
+            );
+        }
         self.0.changes.send_replace(state.snapshot.clone());
     }
     /// Records the clock offset the latest refusal's response suggested, or
@@ -739,7 +757,10 @@ impl FederatedIdentity {
     /// Removing `revision`'s retired session from storage failed.
     fn cleanup_failed(&self, revision: &str, failure: &'static str) {
         let mut state = self.state();
-        if state.closed || state.snapshot.revision != revision {
+        if state.closed
+            || state.snapshot.revision != revision
+            || state.removed.as_deref() == Some(revision)
+        {
             return;
         }
         state.snapshot.status = Status::Unavailable;
@@ -963,14 +984,19 @@ impl FederatedIdentity {
                 return revision;
             }
         }
-        // A session known to have ended, whose record could not be removed.
-        let ended = self.state().ended;
         self.change_current(&revision, Status::Restoring, None);
+        // A session known to have ended, whose record could not be removed.
+        // Read after the flag is cleared: `ended` keeps a removal that fails
+        // in between, which the snapshot's flag then reports.
+        let ended = self.state().ended;
         // Removing a stored session that has ended can fail. The end still
         // stands, and the failed removal is reported beside it as cleanup:
         // the record keeps its refusal mark (or is denied again), so it is
         // never restored, and requests don't wait for it to be confirmed.
         let mut cleanup = None;
+        // The record is gone: none is stored, this restore removed it, or it
+        // was replaced before this restore could.
+        let mut gone = false;
         let result = async {
             let (raw, refusal) = match self.storage(|store| store.load()).await {
                 Ok(loaded) => loaded,
@@ -983,6 +1009,7 @@ impl FederatedIdentity {
                 Err(failure) => return Err(failure),
             };
             let Some(raw) = raw else {
+                gone = true;
                 return Ok(None);
             };
             if raw.len() > 64 * 1024 {
@@ -1006,7 +1033,11 @@ impl FederatedIdentity {
                 issued_at: 0,
             });
             if refused {
-                cleanup = self.remove_ended(session).await?;
+                cleanup = self
+                    .remove_ended(session)
+                    .await
+                    .inspect_err(|_| gone = true)?;
+                gone = cleanup.is_none();
                 return Ok(None);
             }
             let checked = self.verify(&session.record).await;
@@ -1022,7 +1053,11 @@ impl FederatedIdentity {
                     })))
                 }
                 Err(failure) if failure.session_denied => {
-                    cleanup = self.remove_ended(session).await?;
+                    cleanup = self
+                        .remove_ended(session)
+                        .await
+                        .inspect_err(|_| gone = true)?;
+                    gone = cleanup.is_none();
                     Err(failure)
                 }
                 Err(failure) => Err(failure),
@@ -1059,7 +1094,10 @@ impl FederatedIdentity {
                 self.install_session(&mut state, session);
                 self.reread_signed_out(&mut state);
             }
-            Ok(None) => state.snapshot.status = Status::SignedOut,
+            Ok(None) => {
+                state.snapshot.status = Status::SignedOut;
+                state.snapshot.failure = None;
+            }
             Err(failure) => {
                 if failure.session_denied {
                     self.signal(SessionChange::Expired);
@@ -1074,9 +1112,17 @@ impl FederatedIdentity {
                 state.restored = failure.session_denied;
             }
         }
-        // This restore cleared the snapshot's flag when it began, so a set one
-        // is a removal for this revision that failed meanwhile, outside
-        // `operation` (`recheck`, a refused assertion): that end stands too.
+        // This restore cleared the snapshot's flag when it began. Still set,
+        // it is a removal for this revision that failed meanwhile, outside
+        // `operation` (`recheck`, a refused assertion). That end stands while
+        // this restore left the record unresolved (a read or check that
+        // failed), but not once the record is gone: then it, and one of
+        // those removals that fails after this, reports a record no longer
+        // stored. A removal of this restore's own that failed is `cleanup`.
+        if gone {
+            state.snapshot.cleanup = false;
+            state.removed = Some(revision.clone());
+        }
         state.ended = cleanup.is_some() || state.snapshot.cleanup;
         if let Some(code) = cleanup {
             // As `cleanup_failed` reports a retired session's removal; the
@@ -1539,7 +1585,12 @@ impl FederatedIdentity {
                 if let Some(raw) = store.read()? {
                     let record: Record =
                         serde_json::from_slice(&raw).map_err(|_| "storage-corrupt")?;
-                    store.remove(&raw, &record.revision)?;
+                    // Replaced or removed since the read: by another copy,
+                    // whose record stays, or by a removal still pending.
+                    match store.remove(&raw, &record.revision) {
+                        Err("session-changed") => {}
+                        removed => removed?,
+                    }
                 }
                 Ok(())
             })

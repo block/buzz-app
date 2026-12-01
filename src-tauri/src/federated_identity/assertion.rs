@@ -2645,4 +2645,468 @@ mod tests {
         assert!(snapshot.cleanup);
         assert!(!snapshot.unconfirmed());
     }
+
+    /// Every way a restore can settle while a denied session's removal runs
+    /// outside `operation` (from `recheck` or a refused assertion), crossed
+    /// with when that removal finishes and how. Each cell checks the end,
+    /// the cleanup flag, the failure and the status the settle leaves, then
+    /// what the next sign-in finds once another copy has saved its session
+    /// and storage is busy, directly or after a sign-out. An end stands only
+    /// while the retired record may still be stored: a removal failed, and
+    /// nothing since found the record gone or replaced, or removed it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_restore_settle_keeps_an_end_only_while_its_record_may_remain() {
+        use ends::{Cell, Path, Removal, Settle, Then};
+        let mut wrong = Vec::new();
+        let mut cells = 0;
+        for path in [Path::Recheck, Path::Assertion] {
+            for removal in Removal::ALL {
+                for settle in Settle::ALL {
+                    for then in [Then::SignIn, Then::SignOut] {
+                        cells += 1;
+                        let cell = Cell {
+                            path,
+                            removal,
+                            settle,
+                            then,
+                        };
+                        let run = tokio::spawn(cell.run());
+                        let limit = std::time::Duration::from_secs(20);
+                        match tokio::time::timeout(limit, run).await {
+                            Ok(Ok(Ok(()))) => {}
+                            Ok(Ok(Err(why))) => wrong.push(format!("{cell:?}: {why}")),
+                            Ok(Err(panic)) => {
+                                wrong.push(format!("{cell:?}: panicked: {}", ends::message(panic)))
+                            }
+                            Err(_) => wrong.push(format!("{cell:?}: timed out")),
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cells, 220);
+        assert!(
+            wrong.is_empty(),
+            "{} of {cells} cells wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+    /// A sign-out with no session removes whatever record is stored. One
+    /// replaced or removed since its read is not a failed removal: nothing
+    /// is reported as left to clean up, so requests aren't sent unsigned
+    /// and "Try again" can't delete the other copy's record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_out_that_finds_the_record_replaced_reports_no_cleanup() {
+        use super::super::tests::{host, record, Memory};
+        let store = Arc::new(Memory::default());
+        *store.raw.lock().unwrap() = Some(record().raw.clone());
+        let host = host(store.clone());
+        host.state().restored = true;
+        let (held, reading) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *store.read_gate.lock().unwrap() = Some((held, released));
+        let worker = host.clone();
+        let signing_out = tokio::spawn(async move { worker.sign_out(None).await });
+        tokio::task::spawn_blocking(move || reading.recv().unwrap())
+            .await
+            .unwrap();
+        let newer = record();
+        *store.raw.lock().unwrap() = Some(newer.raw.clone());
+        release.send(()).unwrap();
+        let snapshot = signing_out.await.unwrap();
+        assert!(snapshot.status == Status::SignedOut);
+        assert_eq!(snapshot.failure, None);
+        assert!(!snapshot.cleanup);
+        assert!(!host.state().ended);
+        assert_eq!(store.raw.lock().unwrap().as_deref(), Some(&*newer.raw));
+    }
+    mod ends {
+        use super::super::super::tests::{adapter_with_status, at_adapter, record, Memory};
+        use super::super::super::{Session, Status};
+        use crate::identity::IdentityHost;
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        use std::sync::Arc;
+        use url::Url;
+        type Slot = std::sync::Mutex<Option<super::super::super::agent::grant::tests::Gate>>;
+
+        /// What denied the session, then removed its record outside `operation`.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(super) enum Path {
+            Recheck,
+            Assertion,
+        }
+        /// When the denied session's removal finishes, and how.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(super) enum Removal {
+            /// Removed before the restore began.
+            Done,
+            /// Failed before the restore began: the end is known when it starts.
+            Before,
+            /// Removed while the restore's read was held.
+            Succeeds,
+            /// Failed while the restore's read was held.
+            Fails,
+            /// Failed after the restore settled, finding the item's lock held.
+            Late,
+        }
+        impl Removal {
+            pub(super) const ALL: [Self; 5] = [
+                Self::Done,
+                Self::Before,
+                Self::Succeeds,
+                Self::Fails,
+                Self::Late,
+            ];
+        }
+        /// What storage and the adapter answer the restore.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(super) enum Settle {
+            /// The read finds storage busy.
+            Busy,
+            /// The item can't be read as a record.
+            Corrupt,
+            /// No record is stored.
+            Empty,
+            /// The retired record, marked refused; removing it succeeds.
+            RefusedRemoved,
+            /// The retired record, marked refused; removing it fails.
+            RefusedKept,
+            /// The retired record, marked refused, which another copy
+            /// replaces before the restore can remove it.
+            Replaced,
+            /// Another copy's session, which the adapter confirms.
+            Found,
+            /// An expired record, denied; removing it succeeds.
+            DeniedRemoved,
+            /// An expired record, denied; removing it fails.
+            DeniedKept,
+            /// Another copy's session; the adapter can't be reached.
+            Unreachable,
+            /// The restore is dropped while its read is held.
+            Cancelled,
+        }
+        impl Settle {
+            pub(super) const ALL: [Self; 11] = [
+                Self::Busy,
+                Self::Corrupt,
+                Self::Empty,
+                Self::RefusedRemoved,
+                Self::RefusedKept,
+                Self::Replaced,
+                Self::Found,
+                Self::DeniedRemoved,
+                Self::DeniedKept,
+                Self::Unreachable,
+                Self::Cancelled,
+            ];
+        }
+        /// What happens once the restore settles.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(super) enum Then {
+            /// Another copy signs in; this one's sign-in finds storage busy.
+            SignIn,
+            /// This copy signs out first, then the same.
+            SignOut,
+        }
+        #[derive(Clone, Copy, Debug)]
+        pub(super) struct Cell {
+            pub(super) path: Path,
+            pub(super) removal: Removal,
+            pub(super) settle: Settle,
+            pub(super) then: Then,
+        }
+        /// What a settled cell should hold.
+        #[derive(Debug, PartialEq)]
+        struct Expected {
+            cleanup: bool,
+            ended: bool,
+            failure: Option<&'static str>,
+            status: String,
+        }
+        fn status(status: Status) -> String {
+            serde_json::to_string(&status).unwrap()
+        }
+        pub(super) fn message(error: tokio::task::JoinError) -> String {
+            match error.try_into_panic() {
+                Ok(panic) => panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                    .unwrap_or_default(),
+                Err(error) => error.to_string(),
+            }
+        }
+        /// Holds the next use of `slot`: returns its signal and its release.
+        fn hold(slot: &Slot) -> (Receiver<()>, Sender<()>) {
+            let (held, reached) = channel();
+            let (release, released) = channel();
+            *slot.lock().unwrap() = Some((held, released));
+            (reached, release)
+        }
+        async fn reached(signal: Receiver<()>) {
+            tokio::task::spawn_blocking(move || signal.recv().unwrap())
+                .await
+                .unwrap();
+        }
+        fn expired() -> Arc<Session> {
+            let mut expired = record();
+            let session = Arc::get_mut(&mut expired).unwrap();
+            session.record.expires_at = "2000-01-01T00:00:00Z".into();
+            session.raw = zeroize::Zeroizing::new(serde_json::to_vec(&session.record).unwrap());
+            expired
+        }
+        impl Cell {
+            fn expected(self) -> Expected {
+                use Settle::*;
+                // A removal reported failed since the restore cleared the flag.
+                let reported = matches!(self.removal, Removal::Fails | Removal::Late);
+                let before = self.removal == Removal::Before;
+                let ended = match self.settle {
+                    RefusedKept | DeniedKept => true,
+                    Empty | RefusedRemoved | Replaced | DeniedRemoved | Found => false,
+                    // A read that doesn't answer keeps an end known before.
+                    Busy | Cancelled => reported || before,
+                    Corrupt | Unreachable => reported,
+                };
+                let cleanup = match self.settle {
+                    // Dropped after the restore cleared the flag.
+                    Cancelled => reported,
+                    _ => ended,
+                };
+                let late = self.removal == Removal::Late;
+                let failure = match self.settle {
+                    Found | Empty | RefusedRemoved => None,
+                    DeniedRemoved => Some("reauthentication-required"),
+                    Busy | RefusedKept | DeniedKept => Some("storage-busy"),
+                    Replaced => Some("session-changed"),
+                    Corrupt if late => Some("storage-busy"),
+                    Corrupt => Some("storage-corrupt"),
+                    Unreachable if late => Some("storage-busy"),
+                    Unreachable => Some("network-unavailable"),
+                    Cancelled => reported.then_some("storage-busy"),
+                };
+                let settled = match self.settle {
+                    _ if cleanup => Status::Unavailable,
+                    Found => Status::SignedIn,
+                    Empty | RefusedRemoved => Status::SignedOut,
+                    DeniedRemoved => Status::ReauthenticationRequired,
+                    Busy | Corrupt | Unreachable | Replaced => Status::Unavailable,
+                    Cancelled | RefusedKept | DeniedKept => Status::Restoring,
+                };
+                Expected {
+                    cleanup,
+                    ended,
+                    failure,
+                    status: status(settled),
+                }
+            }
+            pub(super) async fn run(self) -> Result<(), String> {
+                let store = Arc::new(Memory::default());
+                let retired = record();
+                *store.raw.lock().unwrap() = Some(retired.raw.clone());
+                let mut replies = vec![(401, serde_json::json!({"error": "session_expired"}))];
+                match self.settle {
+                    Settle::Found => replies.push((
+                        200,
+                        serde_json::json!({"expires_at": "2099-01-01T00:00:00Z", "email": null}),
+                    )),
+                    Settle::Unreachable => {
+                        replies.push((503, serde_json::json!({"error": "unavailable"})))
+                    }
+                    _ => {}
+                }
+                let (base, server) = adapter_with_status(replies).await;
+                let host = at_adapter(store.clone(), base);
+                host.discovered("wss://relay.example", true);
+                {
+                    let mut state = host.state();
+                    host.install_session(&mut state, retired.clone());
+                    state.restored = true;
+                }
+                let url = Url::parse("https://relay.example/events").unwrap();
+
+                // The session is denied and retired; its removal starts.
+                let pending = matches!(
+                    self.removal,
+                    Removal::Succeeds | Removal::Fails | Removal::Late
+                );
+                let removal = pending.then(|| hold(&store.remove_gate));
+                store
+                    .busy
+                    .store(self.removal == Removal::Before, Ordering::SeqCst);
+                let (worker, revision, path) =
+                    (host.clone(), retired.record.revision.clone(), self.path);
+                let target = url.clone();
+                let mut denial = Some(tokio::spawn(async move {
+                    match path {
+                        Path::Recheck => worker.recheck(&revision).await,
+                        Path::Assertion => {
+                            let identity = IdentityHost::fixture();
+                            let _ = worker.assertion_for_relay(&identity, &target).await;
+                        }
+                    }
+                }));
+                let release_removal = match removal {
+                    Some((removing, release)) => {
+                        reached(removing).await;
+                        Some(release)
+                    }
+                    None => {
+                        denial.take().unwrap().await.map_err(message)?;
+                        None
+                    }
+                };
+                store.busy.store(false, Ordering::SeqCst);
+                if host.current(&retired.record.revision) {
+                    return Err("the denial did not retire the session".into());
+                }
+
+                // Signing in again restores first; the restore's read is held.
+                host.state().restored = false;
+                let (loading, release_load) = hold(&store.load_gate);
+                let worker = host.clone();
+                let restoring = tokio::spawn(async move { worker.restore().await });
+                reached(loading).await;
+                if let Removal::Succeeds | Removal::Fails = self.removal {
+                    store
+                        .busy
+                        .store(self.removal == Removal::Fails, Ordering::SeqCst);
+                    release_removal.as_ref().unwrap().send(()).unwrap();
+                    denial.take().unwrap().await.map_err(message)?;
+                    store.busy.store(false, Ordering::SeqCst);
+                }
+
+                // Then storage and the adapter answer.
+                let kept = matches!(self.settle, Settle::RefusedKept | Settle::DeniedKept);
+                let stored = match self.settle {
+                    Settle::Busy | Settle::Cancelled => None,
+                    Settle::Corrupt => Some(Some(zeroize::Zeroizing::new(b"{}".to_vec()))),
+                    Settle::Empty => Some(None),
+                    Settle::RefusedRemoved | Settle::RefusedKept | Settle::Replaced => {
+                        Some(Some(retired.raw.clone()))
+                    }
+                    Settle::Found | Settle::Unreachable => Some(Some(record().raw.clone())),
+                    Settle::DeniedRemoved | Settle::DeniedKept => Some(Some(expired().raw.clone())),
+                };
+                if let Some(stored) = stored {
+                    *store.raw.lock().unwrap() = stored;
+                    *store.refusal.lock().unwrap() = matches!(
+                        self.settle,
+                        Settle::RefusedRemoved | Settle::RefusedKept | Settle::Replaced
+                    )
+                    .then(|| retired.record.revision.clone());
+                }
+                store
+                    .load_busy
+                    .store(self.settle == Settle::Busy, Ordering::SeqCst);
+                store.busy.store(kept, Ordering::SeqCst);
+                if self.settle == Settle::Cancelled {
+                    restoring.abort();
+                    if !restoring.await.is_err_and(|error| error.is_cancelled()) {
+                        return Err("the restore was not cancelled".into());
+                    }
+                    release_load.send(()).unwrap();
+                } else if self.settle == Settle::Replaced {
+                    // The restore reads the record; then another copy saves its own.
+                    let (reading, release_read) = hold(&store.read_gate);
+                    release_load.send(()).unwrap();
+                    reached(reading).await;
+                    *store.raw.lock().unwrap() = Some(record().raw.clone());
+                    release_read.send(()).unwrap();
+                    restoring.await.map_err(message)?;
+                } else {
+                    release_load.send(()).unwrap();
+                    restoring.await.map_err(message)?;
+                }
+                store.load_busy.store(false, Ordering::SeqCst);
+                store.busy.store(false, Ordering::SeqCst);
+                if self.removal == Removal::Late {
+                    store.contended.store(true, Ordering::SeqCst);
+                    release_removal.as_ref().unwrap().send(()).unwrap();
+                    denial.take().unwrap().await.map_err(message)?;
+                    store.contended.store(false, Ordering::SeqCst);
+                }
+                let got = {
+                    let state = host.state();
+                    Expected {
+                        cleanup: state.snapshot.cleanup,
+                        ended: state.ended,
+                        failure: state.snapshot.failure,
+                        status: status(state.snapshot.status),
+                    }
+                };
+                let want = self.expected();
+                // Go on to the next sign-in either way, to show what it finds.
+                let mut wrong = Vec::new();
+                if got != want {
+                    wrong.push(format!("settled as {got:?}, want {want:?}"));
+                }
+
+                // What the next sign-in finds.
+                let ends = match self.then {
+                    Then::SignIn if self.settle == Settle::Found => {
+                        server.await.map_err(message)?;
+                        return if wrong.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(wrong.join("; "))
+                        };
+                    }
+                    Then::SignIn => want.ended,
+                    Then::SignOut => {
+                        let snapshot = host.sign_out(None).await;
+                        // Signing out with no session removes whatever is
+                        // stored; an unreadable item can't be removed.
+                        let corrupt = self.settle == Settle::Corrupt;
+                        let ended = host.state().ended;
+                        if snapshot.cleanup != corrupt || ended != corrupt {
+                            wrong.push(format!(
+                                "signed out with cleanup={} ended={ended}, want {corrupt}",
+                                snapshot.cleanup
+                            ));
+                        }
+                        corrupt
+                    }
+                };
+                *store.raw.lock().unwrap() = Some(record().raw.clone());
+                *store.refusal.lock().unwrap() = None;
+                {
+                    let mut state = host.state();
+                    // As `sign_in` does when another copy's record is stored.
+                    if state.restored && state.session.is_none() {
+                        state.restored = false;
+                    }
+                    state.restore_retry_at = None;
+                }
+                store.load_busy.store(true, Ordering::SeqCst);
+                let identity = IdentityHost::fixture();
+                let answer = host.assertion_for_relay(&identity, &url).await;
+                match (&answer, ends) {
+                    (Ok(unsigned), true) if unsigned.assertion.is_none() => {}
+                    (Err(held), false) if held == super::UNCONFIRMED => {}
+                    (Ok(sent), _) => wrong.push(format!(
+                        "the next sign-in went {}, want {}",
+                        if sent.assertion.is_none() {
+                            "unsigned"
+                        } else {
+                            "signed"
+                        },
+                        if ends { "unsigned" } else { "held" }
+                    )),
+                    (Err(held), _) => wrong.push(format!(
+                        "the next sign-in failed with {held:?}, want {}",
+                        if ends { "unsigned" } else { "held" }
+                    )),
+                }
+                server.await.map_err(message)?;
+                if wrong.is_empty() {
+                    Ok(())
+                } else {
+                    Err(wrong.join("; "))
+                }
+            }
+        }
+    }
 }

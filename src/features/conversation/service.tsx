@@ -570,7 +570,14 @@ export class ConversationService extends Service implements Conversation {
     },
   });
   get linkPanels() {
-    return this.ctx.reflect.get("panels");
+    const panels = this.ctx.reflect.get("panels");
+    return (
+      panels &&
+      Object.freeze({
+        resolve: panels.resolve,
+        subscribe: panels.subscribe,
+      })
+    );
   }
   registerCodeBlock(value: CodeBlockRenderer) {
     validate(value);

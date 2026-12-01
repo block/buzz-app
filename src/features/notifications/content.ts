@@ -3,7 +3,10 @@ import type { ChannelSummary, Profile } from "../relay/contracts";
 import type { IncomingMessage } from "../relay/incoming";
 import { scanMarkdown, visibleHtmlSource } from "../relay/message-content";
 import type { NotificationCategory } from "./preferences";
-import { prepareMarkdown } from "../messages/markdown-preparation";
+import {
+  plainProseTree,
+  prepareMarkdown,
+} from "../messages/markdown-preparation";
 import { remarkSpoilers } from "../messages/remark-spoilers";
 import { messageLinkParts } from "../messages/message-link-parts";
 import { placeholderCharacters } from "../messages/placeholder-characters";
@@ -111,22 +114,32 @@ export function plainText(content: string, options: PreviewOptions = {}) {
     scan = made;
   });
   if (prepared.kind === "plain") return "";
-  const original = scan ?? scanMarkdown(prepared.content);
-  if (original.tooDeep) return "";
-  if (!prepared.content.includes("||"))
-    return shortText(prose(original.tree), options.limit ?? 200);
+  // Preparation already rejected deep trees and skips the scan for plain prose.
+  const tree = scan?.tree ?? plainProseTree(prepared.content);
+  const offsets = prepared.spoilerDelimiters;
+  if (!offsets.length) return shortText(prose(tree), options.limit ?? 200);
   // Protect only authored spoiler delimiters, using the renderer's source
   // rules. A collision-free text token survives Markdown decoding without
   // turning escaped pipes, code or table grammar into hidden content.
-  // Preserve the renderer's punctuation flanking around emphasis delimiters.
-  let delimiter = "<\uE000>";
-  const decoded = JSON.stringify(original.tree);
-  while (prepared.content.includes(delimiter) || decoded.includes(delimiter))
-    delimiter = `<${delimiter}>`;
-  let source = prepared.content;
-  for (const offset of [...prepared.spoilerDelimiters].reverse())
-    source = source.slice(0, offset) + delimiter + source.slice(offset + 2);
-  return spoilerText(source, delimiter, {
+  // The fixed-width nonce keeps expansion bounded, and angle brackets
+  // preserve punctuation flanking around emphasis delimiters.
+  const used = new Set<number>();
+  for (const input of [prepared.content, JSON.stringify(tree)]) {
+    for (const [, digits] of input.matchAll(/<\uE000([0-9a-f]{4})>/g))
+      used.add(Number.parseInt(digits ?? "", 16));
+  }
+  // The bounded input cannot contain all 65,536 markers.
+  let nonce = 0;
+  while (used.has(nonce)) nonce++;
+  const delimiter = `<\uE000${nonce.toString(16).padStart(4, "0")}>`;
+  let at = 0;
+  const pieces = [];
+  for (const offset of offsets) {
+    pieces.push(prepared.content.slice(at, offset), delimiter);
+    at = offset + 2;
+  }
+  pieces.push(prepared.content.slice(at));
+  return spoilerText(pieces.join(""), delimiter, {
     truncated: content.length > end,
     limit: options.limit,
   });

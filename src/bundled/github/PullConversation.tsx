@@ -3,6 +3,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { GitCommitIcon } from "../../shared/design-system/icons/index";
@@ -53,52 +54,70 @@ export function PullConversation({
 }) {
   const [page, setPage] = useState<TimelinePage>();
   const [error, setError] = useState<string>();
+  const [reading, setReading] = useState(false);
   const [earlier, setEarlier] = useState(false);
   const { owner, name, number } = pull;
+  // Aborts every read when the panel goes.
+  const [unmounted] = useState(() => new AbortController());
+  useEffect(() => () => unmounted.abort(), [unmounted]);
   const live = useRef<AbortController>(undefined);
   const newest = useCallback(async () => {
     live.current?.abort();
     const controller = new AbortController();
     live.current = controller;
+    const signal = AbortSignal.any([controller.signal, unmounted.signal]);
+    setReading(true);
     try {
       const read = await readTimeline(
         gh,
         { owner, name, number },
         undefined,
-        controller.signal,
+        signal,
       );
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       setPage((shown) => mergeNewest(shown, read));
       setError(undefined);
     } catch (failure) {
       // A failed read again keeps what is shown.
-      if (!controller.signal.aborted) setError(readable(failure).message);
+      if (!signal.aborted) setError(readable(failure).message);
+    } finally {
+      if (!signal.aborted) setReading(false);
     }
-  }, [gh, owner, name, number]);
+  }, [gh, owner, name, number, unmounted]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` names when to read again.
   useEffect(() => {
     void newest();
   }, [newest, version]);
-  useEffect(() => () => live.current?.abort(), []);
+  const earlierRead = useRef(false);
   async function loadEarlier() {
-    if (!page?.before) return;
+    if (!page?.before || earlierRead.current) return;
+    earlierRead.current = true;
     setEarlier(true);
+    const signal = unmounted.signal;
     try {
-      const read = await readTimeline(gh, { owner, name, number }, page.before);
+      const read = await readTimeline(
+        gh,
+        { owner, name, number },
+        page.before,
+        signal,
+      );
+      if (signal.aborted) return;
       setPage((shown) => (shown ? mergeEarlier(shown, read) : read));
+      setError(undefined);
     } catch (failure) {
-      setError(readable(failure).message);
+      if (!signal.aborted) setError(readable(failure).message);
     } finally {
-      setEarlier(false);
+      earlierRead.current = false;
+      if (!signal.aborted) setEarlier(false);
     }
   }
   // One read per body at a time, however many of its media expired at once.
-  const reading = useRef(new Map<string, Promise<void>>());
+  const bodies = useRef(new Map<string, Promise<void>>());
   const refreshBody = useCallback(
     (id: string) => {
-      let read = reading.current.get(id);
+      let read = bodies.current.get(id);
       if (!read) {
-        read = readBody(gh, id)
+        read = readBody(gh, id, unmounted.signal)
           .then((bodyHtml) =>
             setPage(
               (shown) =>
@@ -112,40 +131,55 @@ export function PullConversation({
                 },
             ),
           )
-          .finally(() => reading.current.delete(id));
-        reading.current.set(id, read);
+          .finally(() => bodies.current.delete(id));
+        bodies.current.set(id, read);
       }
       return read;
     },
-    [gh],
+    [gh, unmounted],
   );
+  const items = page ? visibleItems(page.items) : [];
   return (
     <section className={styles.conversation} aria-label="Conversation">
       <h3 className={styles.conversationTitle}>Conversation</h3>
-      {page?.before && (
-        <Button size="sm" loading={earlier} onClick={() => void loadEarlier()}>
-          Load earlier activity
-        </Button>
-      )}
-      {page ? (
-        <ol className={styles.timeline}>
-          {visibleItems(page.items).map((item) => (
-            <TimelineEntry
-              key={item.id}
-              item={item}
-              url={url}
-              refreshBody={refreshBody}
-            />
-          ))}
-        </ol>
-      ) : (
-        !error && <p role="status">Loading conversation…</p>
-      )}
-      {error && (
-        <p role="alert" className={styles.pullActionError}>
-          {error}
-        </p>
-      )}
+      <LoadingRegion
+        pending={!page && reading}
+        label="Loading conversation…"
+        feedback={
+          error && (
+            <div role="alert">
+              <p className={styles.pullActionError}>{error}</p>
+              {!page && (
+                <Button size="sm" onClick={() => void newest()}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          )
+        }
+      >
+        {page?.before && (
+          <Button
+            size="sm"
+            loading={earlier}
+            onClick={() => void loadEarlier()}
+          >
+            Load earlier activity
+          </Button>
+        )}
+        {!!items.length && (
+          <ol className={styles.timeline}>
+            {items.map((item) => (
+              <TimelineEntry
+                key={item.id}
+                item={item}
+                url={url}
+                refreshBody={refreshBody}
+              />
+            ))}
+          </ol>
+        )}
+      </LoadingRegion>
       {page &&
         (page.archived ? (
           <p className={styles.conversationNote}>
@@ -299,7 +333,7 @@ const TimelineEntry = memo(function TimelineEntry({
         </span>
       </li>
     );
-  const hidden = item.kind === "comment" && !!item.minimized && !shown;
+  const hidden = !!item.minimized && !shown;
   return (
     <li className={styles.timelineCard}>
       <div className={styles.timelineHeader}>
@@ -316,9 +350,11 @@ const TimelineEntry = memo(function TimelineEntry({
           </span>
         </span>
       </div>
-      {item.kind === "comment" && item.minimized ? (
+      {item.minimized ? (
         <div className={styles.timelineHidden}>
-          <span>This comment was hidden as {item.minimized}.</span>
+          <span>
+            This {item.kind} was hidden as {item.minimized}.
+          </span>
           <Button size="sm" onClick={() => setShown(!shown)}>
             {shown ? "Hide" : "Show"}
           </Button>

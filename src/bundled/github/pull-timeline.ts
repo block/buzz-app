@@ -30,6 +30,7 @@ export type TimelineItem = Readonly<
         state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
         body: string;
         bodyHtml?: string | undefined;
+        minimized?: string | undefined;
         /** Inline comments the review left on the diff. */
         inline: number;
       }
@@ -93,8 +94,8 @@ export const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$
       pageInfo{hasPreviousPage startCursor}
       nodes{__typename
         ... on IssueComment{id url createdAt body bodyHTML isMinimized minimizedReason author{login avatarUrl}}
-        ... on PullRequestReview{id url createdAt submittedAt state body bodyHTML author{login avatarUrl} comments{totalCount}}
-        ... on PullRequestCommit{id url commit{oid abbreviatedOid messageHeadline committedDate author{name user{login avatarUrl}}}}
+        ... on PullRequestReview{id url createdAt submittedAt state body bodyHTML isMinimized minimizedReason author{login avatarUrl} comments{totalCount}}
+        ... on PullRequestCommit{id url commit{abbreviatedOid messageHeadline committedDate author{name user{login avatarUrl}}}}
         ... on HeadRefForcePushedEvent{id createdAt ${ACTOR} beforeCommit{abbreviatedOid} afterCommit{abbreviatedOid}}
         ... on ReviewRequestedEvent{id createdAt ${ACTOR} ${REVIEWER}}
         ... on ReviewRequestRemovedEvent{id createdAt ${ACTOR} ${REVIEWER}}
@@ -169,12 +170,14 @@ const web = (value: unknown) =>
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
 function actor(value: Login | undefined): TimelineActor {
-  const login = value?.login || "ghost";
+  const login = value?.login;
   return {
-    login,
-    url: /^[a-z0-9-]+(\[bot\])?$/i.test(login)
-      ? `https://github.com/${encodeURIComponent(login.replace(/\[bot\]$/, ""))}`
-      : undefined,
+    login: login || "ghost",
+    // A deleted account has no page.
+    url:
+      login && /^[a-z0-9-]+(\[bot\])?$/i.test(login)
+        ? `https://github.com/${encodeURIComponent(login.replace(/\[bot\]$/, ""))}`
+        : undefined,
     avatar:
       value?.avatarUrl &&
       /^https:\/\/avatars\.githubusercontent\.com\//.test(value.avatarUrl)
@@ -182,6 +185,11 @@ function actor(value: Login | undefined): TimelineActor {
         : undefined,
   };
 }
+
+const minimized = (node: Node) =>
+  node.isMinimized
+    ? text(node.minimizedReason).toLowerCase().replaceAll("_", " ") || "hidden"
+    : undefined;
 
 const reviewer = (value?: { login?: string; name?: string } | null) =>
   value?.login ?? value?.name ?? "someone";
@@ -210,10 +218,7 @@ function parseNode(node: Node): TimelineItem | undefined {
         url: web(node.url),
         body: text(node.body),
         bodyHtml: text(node.bodyHTML) || undefined,
-        minimized: node.isMinimized
-          ? text(node.minimizedReason).toLowerCase().replaceAll("_", " ") ||
-            "hidden"
-          : undefined,
+        minimized: minimized(node),
       };
     case "PullRequestReview": {
       const state = node.state;
@@ -238,6 +243,7 @@ function parseNode(node: Node): TimelineItem | undefined {
         state,
         body,
         bodyHtml: text(node.bodyHTML) || undefined,
+        minimized: minimized(node),
         inline,
       };
     }
@@ -356,20 +362,21 @@ export async function readTimeline(
   };
 }
 
-/** The newest page read again over what is shown: earlier pages stay, and
- * anything the newest page holds takes its newer reading. */
+/** The newest page read again over what is shown. A page that reaches the
+ * start is the whole conversation. Otherwise it replaces what is shown from
+ * its first item on, so a deleted item goes; with no overlap, the earlier
+ * pages shown no longer join up with it and go too. */
 export function mergeNewest(
   shown: TimelinePage | undefined,
   newest: TimelinePage,
 ): TimelinePage {
-  if (!shown) return newest;
-  const ids = new Set(newest.items.map((item) => item.id));
+  if (!shown || !newest.before) return newest;
+  const first = newest.items[0]?.id;
+  const cut = shown.items.findIndex((item) => item.id === first);
+  if (cut < 0) return newest;
   return {
     ...newest,
-    items: [
-      ...shown.items.filter((item) => !ids.has(item.id)),
-      ...newest.items,
-    ],
+    items: [...shown.items.slice(0, cut), ...newest.items],
     before: shown.before,
   };
 }

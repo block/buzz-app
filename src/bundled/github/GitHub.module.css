@@ -376,12 +376,16 @@
 .conversationTitle {
   margin: 0;
   font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  letter-spacing: var(--text-body--letter-spacing);
   font-weight: var(--text-heading--font-weight);
 }
 .conversationNote {
   margin: 0;
   color: var(--text-subtle);
   font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
 }
 .timeline {
   display: grid;
@@ -403,6 +407,8 @@
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-standard);
   font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
 }
 .timelineBody {
   padding: var(--space-3);
@@ -415,6 +421,8 @@
   padding: var(--space-2) var(--space-3);
   color: var(--text-subtle);
   font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
 }
 .timelineEvent {
   display: flex;
@@ -423,6 +431,8 @@
   padding: 0 var(--space-3);
   color: var(--text-subtle);
   font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
   overflow-wrap: anywhere;
 }
 .timelineName {

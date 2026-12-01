@@ -525,6 +525,8 @@ function ObjectPanel({
           )
       : undefined;
   const showChanges = !!files && view === "changes";
+  // Summary shows, too, for a remembered Changes view with no diff to show.
+  if (!showChanges && !summaryShown) setSummaryShown(true);
   const title = (
     <h2
       className={
@@ -644,7 +646,6 @@ function ObjectPanel({
               memory.setView(reference.url, next, channelId);
               setView(next);
               if (next === "changes") setChangesShown(true);
-              else setSummaryShown(true);
             }}
           />
         </div>

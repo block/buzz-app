@@ -109,19 +109,28 @@ describe("pages", () => {
     locked: false,
   });
 
-  it("keeps earlier pages when the newest is read again", () => {
-    const shown = mergeEarlier(page(["c", "d"], "2"), page(["a", "b"], "1"));
-    expect(shown.items.map((item) => item.id)).toEqual(["a", "b", "c", "d"]);
-    expect(shown.before).toBe("1");
-    const read = mergeNewest(shown, page(["d", "e"], "3"));
-    expect(read.items.map((item) => item.id)).toEqual([
-      "a",
-      "b",
-      "c",
-      "d",
-      "e",
-    ]);
-    // Still where the earliest page shown left off.
-    expect(read.before).toBe("1");
+  const ids = (shown: TimelinePage) => shown.items.map((item) => item.id);
+
+  it("takes a newest page that reaches the start as the whole conversation", () => {
+    // "b" was deleted on GitHub.
+    expect(
+      ids(mergeNewest(page(["a", "b", "c"]), page(["a", "c", "d"]))),
+    ).toEqual(["a", "c", "d"]);
+  });
+
+  it("keeps earlier pages before the newest page read again", () => {
+    const shown = mergeEarlier(page(["c", "d", "e"], "2"), page(["a", "b"]));
+    expect(ids(shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(shown.before).toBeUndefined();
+    // "d" was deleted, and "f" arrived.
+    const read = mergeNewest(shown, page(["c", "e", "f"], "3"));
+    expect(ids(read)).toEqual(["a", "b", "c", "e", "f"]);
+    expect(read.before).toBeUndefined();
+  });
+
+  it("starts again from a newest page that doesn't overlap what is shown", () => {
+    const read = mergeNewest(page(["a", "b"]), page(["x", "y"], "9"));
+    expect(ids(read)).toEqual(["x", "y"]);
+    expect(read.before).toBe("9");
   });
 });

@@ -59,7 +59,7 @@ export function PullConversation({
   const { owner, name, number } = pull;
   // Aborts every read when the panel goes.
   // Made in the effect, so StrictMode's second mount gets a fresh one.
-  const unmounted = useRef(new AbortController());
+  const unmounted = useRef<AbortController>(undefined);
   useEffect(() => {
     const controller = new AbortController();
     unmounted.current = controller;
@@ -70,10 +70,10 @@ export function PullConversation({
     live.current?.abort();
     const controller = new AbortController();
     live.current = controller;
-    const signal = AbortSignal.any([
-      controller.signal,
-      unmounted.current.signal,
-    ]);
+    const closed = unmounted.current?.signal;
+    const signal = closed
+      ? AbortSignal.any([controller.signal, closed])
+      : controller.signal;
     setReading(true);
     try {
       const read = await readTimeline(
@@ -101,7 +101,7 @@ export function PullConversation({
     if (!page?.before || earlierRead.current) return;
     earlierRead.current = true;
     setEarlier(true);
-    const signal = unmounted.current.signal;
+    const signal = unmounted.current?.signal;
     try {
       const read = await readTimeline(
         gh,
@@ -109,14 +109,14 @@ export function PullConversation({
         page.before,
         signal,
       );
-      if (signal.aborted) return;
+      if (signal?.aborted) return;
       setPage((shown) => (shown ? mergeEarlier(shown, read) : read));
       setError(undefined);
     } catch (failure) {
-      if (!signal.aborted) setError(readable(failure).message);
+      if (!signal?.aborted) setError(readable(failure).message);
     } finally {
       earlierRead.current = false;
-      if (!signal.aborted) setEarlier(false);
+      if (!signal?.aborted) setEarlier(false);
     }
   }
   // One read per body at a time, however many of its media expired at once.
@@ -125,8 +125,10 @@ export function PullConversation({
     (id: string) => {
       let read = bodies.current.get(id);
       if (!read) {
-        read = readBody(gh, id, unmounted.current.signal)
-          .then((bodyHtml) =>
+        read = readBody(gh, id, unmounted.current?.signal)
+          .then((bodyHtml) => {
+            // An empty answer keeps the links shown.
+            if (!bodyHtml) return;
             setPage(
               (shown) =>
                 shown && {
@@ -137,8 +139,8 @@ export function PullConversation({
                       : item,
                   ),
                 },
-            ),
-          )
+            );
+          })
           .finally(() => bodies.current.delete(id));
         bodies.current.set(id, read);
       }

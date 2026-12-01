@@ -4,20 +4,20 @@ import { linkedMessage } from "../conversation/linked-message";
 import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
-type Answer = { row?: ChannelMessage; stopped: boolean };
-// A card's settled answer outlives the card, so revisiting a channel or
-// recycling its row draws the card at its final height instead of growing
-// when "View original" arrives. The remount still reads again.
-const answers = new WeakMap<RelaySession, Map<string, Answer>>();
+// Whether a card's source was found outlives the card, so revisiting a channel
+// or recycling its row draws the card at its final height instead of growing
+// when "View original" arrives. It holds no message content, which the session
+// alone owns and purges, and every remount still reads again.
+const answers = new WeakMap<RelaySession, Map<string, boolean>>();
 const rememberedAnswers = 512;
-function remember(session: RelaySession, key: string, answer: Answer) {
+function remember(session: RelaySession, key: string, found: boolean) {
   let known = answers.get(session);
   if (!known) {
     known = new Map();
     answers.set(session, known);
   }
   known.delete(key);
-  known.set(key, answer);
+  known.set(key, found);
   for (const oldest of known.keys()) {
     if (known.size <= rememberedAnswers) break;
     known.delete(oldest);
@@ -86,7 +86,12 @@ export function useForwardSource(
   const readable =
     active && reference.state === "found" && reference.readable !== false;
   const key = `${channelId}:${id}`;
-  const [result, setResult] = useState<Answer & { key: string }>();
+  const [result, setResult] = useState<{
+    session: RelaySession;
+    key: string;
+    row?: ChannelMessage;
+    stopped: boolean;
+  }>();
   useEffect(() => {
     if (!session || !readable) return;
     const start = (done: () => void) => {
@@ -98,18 +103,25 @@ export function useForwardSource(
         });
         const update = () => {
           if (disposed) return;
-          const state = linkedMessage(view.snapshot(), id);
-          const answer: Answer = {
-            ...(state.ready && state.message ? { row: state.message } : {}),
-            stopped: state.stopped,
-          };
+          const snapshot = view.snapshot();
+          const state = linkedMessage(snapshot, id);
           if (!live) {
             // Loading says nothing new, and would hide a remembered answer.
             if (!state.ready && !state.stopped) return;
-            remember(session, key, answer);
+            // A failed read says nothing about the message itself.
+            const failed =
+              snapshot.status === "error" ||
+              snapshot.targetStatus === "error" ||
+              snapshot.error !== undefined;
+            if (state.ready || !failed) remember(session, key, state.ready);
             done();
           }
-          setResult({ key, ...answer });
+          setResult({
+            session,
+            key,
+            ...(state.ready && state.message ? { row: state.message } : {}),
+            stopped: state.stopped,
+          });
         };
         const unsubscribe = view.subscribe(update);
         update();
@@ -121,27 +133,29 @@ export function useForwardSource(
           view.dispose();
         };
       } catch {
-        setResult({ key, stopped: true });
+        setResult({ session, key, stopped: true });
         done();
         return () => {};
       }
     };
     return live ? start(() => {}) : enqueue(session, start);
   }, [session, readable, channelId, id, key, live]);
-  const answer =
-    result?.key === key
+  const current =
+    session && result?.session === session && result.key === key
       ? result
-      : !live && session
-        ? answers.get(session)?.get(key)
-        : undefined;
+      : undefined;
+  const remembered =
+    current || live || !session ? undefined : answers.get(session)?.get(key);
   return {
     reference,
-    row: readable ? answer?.row : undefined,
+    row: readable ? current?.row : undefined,
+    /** The source exists, possibly from an earlier read this session. */
+    found: readable && (current ? !!current.row : remembered === true),
     unavailable:
       reference.state === "withheld" ||
       (reference.state === "found" &&
         reference.readable === false &&
         reference.answered === true) ||
-      (readable && !!answer?.stopped),
+      (readable && (current ? current.stopped : remembered === false)),
   };
 }

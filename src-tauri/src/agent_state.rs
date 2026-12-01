@@ -360,6 +360,37 @@ mod tests {
         assert_eq!(state.read("key").unwrap(), None);
     }
 
+    /// With the hashed name current, `load` still prefers it, so precedence
+    /// holds whichever name the folder lists first.
+    #[cfg(windows)]
+    #[test]
+    fn prefers_the_hashed_name_where_it_is_current() {
+        use std::os::windows::ffi::OsStrExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(root.path()).unwrap();
+        let key = "k".repeat(259 - dir.as_os_str().encode_wide().count());
+        assert!(file_name(&dir, &key).starts_with(HASHED));
+        let saved = serde_json::json!({ "key": key, "value": "new" }).to_string();
+        fs::write(dir.join(hashed_name(&key)), saved).unwrap();
+        fs::write(dir.join(encode(&key)), "old").unwrap();
+        let state = AgentState::new(Ok(dir));
+        assert_eq!(state.read(&key).unwrap().as_deref(), Some("new"));
+        assert_eq!(state.load().unwrap()[&key], "new");
+    }
+
+    /// A delete that fails on the other name keeps the current value.
+    #[test]
+    fn keeps_the_value_when_the_other_name_cannot_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(dir.path().to_path_buf()));
+        state.set("key", Some("value")).unwrap();
+        let hashed = dir.path().join(hashed_name("key"));
+        fs::create_dir(&hashed).unwrap();
+        fs::write(hashed.join("file"), "x").unwrap();
+        assert!(state.set("key", None).is_err());
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("value"));
+    }
+
     #[test]
     fn names_round_trip() {
         for key in [

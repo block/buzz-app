@@ -58,14 +58,22 @@ export function PullConversation({
   const [earlier, setEarlier] = useState(false);
   const { owner, name, number } = pull;
   // Aborts every read when the panel goes.
-  const [unmounted] = useState(() => new AbortController());
-  useEffect(() => () => unmounted.abort(), [unmounted]);
+  // Made in the effect, so StrictMode's second mount gets a fresh one.
+  const unmounted = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    unmounted.current = controller;
+    return () => controller.abort();
+  }, []);
   const live = useRef<AbortController>(undefined);
   const newest = useCallback(async () => {
     live.current?.abort();
     const controller = new AbortController();
     live.current = controller;
-    const signal = AbortSignal.any([controller.signal, unmounted.signal]);
+    const signal = AbortSignal.any([
+      controller.signal,
+      unmounted.current.signal,
+    ]);
     setReading(true);
     try {
       const read = await readTimeline(
@@ -83,7 +91,7 @@ export function PullConversation({
     } finally {
       if (!signal.aborted) setReading(false);
     }
-  }, [gh, owner, name, number, unmounted]);
+  }, [gh, owner, name, number]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` names when to read again.
   useEffect(() => {
     void newest();
@@ -93,7 +101,7 @@ export function PullConversation({
     if (!page?.before || earlierRead.current) return;
     earlierRead.current = true;
     setEarlier(true);
-    const signal = unmounted.signal;
+    const signal = unmounted.current.signal;
     try {
       const read = await readTimeline(
         gh,
@@ -117,7 +125,7 @@ export function PullConversation({
     (id: string) => {
       let read = bodies.current.get(id);
       if (!read) {
-        read = readBody(gh, id, unmounted.signal)
+        read = readBody(gh, id, unmounted.current.signal)
           .then((bodyHtml) =>
             setPage(
               (shown) =>
@@ -136,7 +144,7 @@ export function PullConversation({
       }
       return read;
     },
-    [gh, unmounted],
+    [gh],
   );
   const items = page ? visibleItems(page.items) : [];
   return (

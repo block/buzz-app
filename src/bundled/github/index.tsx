@@ -526,7 +526,8 @@ function ObjectPanel({
       : undefined;
   const showChanges = !!files && view === "changes";
   // Summary shows, too, for a remembered Changes view with no diff to show.
-  if (!showChanges && !summaryShown) setSummaryShown(true);
+  if (!showChanges && typeof loaded === "object" && !summaryShown)
+    setSummaryShown(true);
   const title = (
     <h2
       className={

@@ -8,6 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { GitHubCli } from "./gh";
 import { createPanelMemory } from "./panel-memory";
@@ -227,4 +228,24 @@ it("reads just the comment again when its private media link expires", async () 
   expect(
     calls.filter(([query]) => query.includes("timelineItems")),
   ).toHaveLength(1);
+});
+
+it("loads under StrictMode, which mounts it twice", async () => {
+  const gh = vi.fn(async () =>
+    answer({ nodes: [comment("c1", "Still here")] }),
+  ) as unknown as GitHubCli;
+  render(
+    <StrictMode>
+      <PullConversation
+        gh={gh}
+        url={url}
+        pull={{ owner: "block", name: "buzz", number: 7 }}
+        subjectId="PR_1"
+        version="1"
+        memory={createPanelMemory()}
+      />
+    </StrictMode>,
+  );
+  expect(await screen.findByText("Still here")).toBeInTheDocument();
+  expect(screen.getByLabelText("Add a comment")).toBeInTheDocument();
 });

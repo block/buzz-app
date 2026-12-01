@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { GitHubCli } from "./gh";
 import { GitHubPanel } from "./index";
+import { createPanelMemory } from "./panel-memory";
 
 // The panel with its real conversation; GitHubPanel.test.tsx counts the
 // store's reads without it.
@@ -163,4 +164,34 @@ it("points to GitHub for the conversation without a gh sign-in", async () => {
   expect(
     screen.queryByRole("region", { name: "Conversation" }),
   ).not.toBeInTheDocument();
+});
+
+it.each([
+  ["with a diff, waits for Summary", true],
+  ["without a diff, shows Summary and loads", false],
+])("opens on a remembered Changes view %s", async (_name, withDiff) => {
+  const user = userEvent.setup();
+  const { gh, reads } = signedIn();
+  const memory = createPanelMemory();
+  memory.setView(target, "changes");
+  render(
+    <GitHubPanel
+      target={target}
+      close={() => {}}
+      gh={gh as unknown as GitHubCli}
+      memory={memory}
+      {...(withDiff && { diff: async () => "" })}
+    />,
+    { wrapper: ToastProvider },
+  );
+  if (!withDiff) {
+    expect(await screen.findByText("First thoughts")).toBeInTheDocument();
+    return;
+  }
+  await screen.findByRole("tab", { name: /^Changes/, selected: true });
+  await waitFor(() => expect(gh).toHaveBeenCalled());
+  expect(reads()).toBe(0);
+  await user.click(screen.getByRole("tab", { name: "Summary" }));
+  expect(await screen.findByText("First thoughts")).toBeInTheDocument();
+  expect(reads()).toBe(1);
 });

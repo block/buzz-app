@@ -131,7 +131,7 @@ function startupStore(held: { key: string; bytes: number; savedAt: number }[]) {
       set onsuccess(handler: () => void) {
         handler();
       },
-    }) as IDBRequest<T>;
+    }) as unknown as IDBRequest<T>;
   return {
     put: vi.fn<
       (row: { key: string; data?: unknown }) => IDBRequest<IDBValidKey>

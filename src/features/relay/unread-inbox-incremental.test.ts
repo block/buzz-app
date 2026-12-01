@@ -3,7 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import type { RelayEvent } from "./events";
 import { createReadState } from "./read-state";
-import { readJournal, type ReadJournal } from "./read-state-storage";
+import {
+  newReadJournal,
+  newUnreadJournal,
+  readJournal,
+  type ReadJournal,
+} from "./read-state-storage";
 import type { ThreadFollowStorage, ThreadFollows } from "./thread-follows";
 import { createUnread } from "./unread";
 
@@ -83,7 +88,13 @@ async function setup() {
   };
   let journal: ReadJournal | undefined;
   let floor = 0;
-  const reader = { read: async () => [] as RelayEvent[] };
+  const stored = new Map<string, RelayEvent>();
+  const reader = {
+    read: async (filters: readonly { ids?: readonly string[] }[]) =>
+      filters.flatMap(({ ids = [] }) =>
+        ids.flatMap((id) => stored.get(id) ?? []),
+      ),
+  };
   const reads = createReadState({
     floor: () => floor,
     viewer,
@@ -140,6 +151,16 @@ async function setup() {
     roster = next;
     for (const listener of [...rosterListeners]) listener();
   };
+  // Another window's save lands in shared storage; this one loads it with its
+  // next save.
+  const syncFromPeer = async (patch: (current: ReadJournal) => ReadJournal) => {
+    const current = journal ?? newReadJournal();
+    journal = readJournal(
+      { ...patch(current), revision: current.revision + 1 },
+      viewer,
+    );
+    await reads.learnHomes({});
+  };
   const same = () => {
     const actual = incremental.capability.inbox();
     expect(actual).toEqual(rebuilt.capability.inbox());
@@ -155,6 +176,11 @@ async function setup() {
     same,
     ids,
     roster: () => roster,
+    stored,
+    syncFromPeer,
+    setRosterQuietly(next: readonly ChannelSummary[]) {
+      roster = next;
+    },
     setFloor(next: number) {
       floor = next;
     },
@@ -454,4 +480,95 @@ it("matches a rebuild when the read retention floor passes cached evidence", asy
   h.setFloor(0);
   h.accept(event(peer, "side", BASE + 7));
   h.same();
+});
+
+const withState = (
+  current: ReadJournal,
+  state: Partial<ReadJournal["state"]>,
+): ReadJournal => ({
+  ...current,
+  state: { ...current.state, ...state },
+  unread: current.unread ?? newUnreadJournal(),
+});
+
+it("matches a rebuild when another window's mark unread and clear arrive", async () => {
+  const h = await setup();
+  vi.spyOn(Date, "now").mockReturnValue((BASE + 50) * 1000);
+  const ping = event(peer, "room", BASE + 1, mention);
+  h.accept(ping, event(peer, "side", BASE + 2, mention));
+  const unread = () =>
+    h.same().items.find((item) => item.channelId === "room")?.unreadCount;
+  expect(unread()).toBe(1);
+  await h.syncFromPeer((current) =>
+    withState(current, { frontiers: { room: ping.created_at } }),
+  );
+  expect(unread()).toBe(0);
+
+  const set = BASE + 50;
+  await h.syncFromPeer((current) =>
+    withState(current, {
+      overrides: { room: { set, clear: 0, baseline: ping.created_at } },
+    }),
+  );
+  expect(unread()).toBe(1);
+
+  await h.syncFromPeer((current) =>
+    withState(current, {
+      overrides: { room: { set, clear: set + 1, baseline: ping.created_at } },
+    }),
+  );
+  expect(unread()).toBe(0);
+});
+
+it("matches a rebuild when another window reads a thread whose root is gone", async () => {
+  const h = await setup();
+  const root = event(other, "room", BASE + 1);
+  const reply = replyTo(peer, "room", BASE + 2, root, mention);
+  h.accept(root, reply);
+  h.accept(event(other, "room", BASE + 3, [["e", root.id]], 5));
+  const row = () => h.same().items.find((item) => item.channelId === "room");
+  expect(row()).toMatchObject({ rootId: root.id, unreadCount: 1 });
+
+  await h.syncFromPeer((current) =>
+    withState(current, {
+      frontiers: {
+        ...current.state.frontiers,
+        [`thread:${root.id}`]: BASE + 2,
+      },
+    }),
+  );
+  expect(row()?.unreadCount).toBe(0);
+});
+
+it("matches a rebuild when a fetched root is deleted by another window", async () => {
+  const h = await setup();
+  const root = event(viewer, "room", BASE + 1);
+  h.stored.set(root.id, root);
+  const reply = replyTo(peer, "room", BASE + 2, root, mention);
+  h.accept(reply);
+  expect(h.ids()).toContain(`room:${reply.id}`);
+  h.same();
+  await vi.waitFor(() => expect(h.ids()).toContain(`room:${root.id}`));
+  h.same();
+
+  // The deletion names a message this session holds only as a fetched root,
+  // so nothing in the Room changes until another channel's update.
+  h.accept(event(viewer, "room", BASE + 3, [["e", root.id]], 5));
+  h.accept(event(peer, "dm", BASE + 4));
+  expect(h.same().items.map((item) => item.id)).toContain(`room:${reply.id}`);
+});
+
+it("matches a rebuild when a channel's type changes before its notification", async () => {
+  const h = await setup();
+  h.accept(
+    event(peer, "side", BASE + 1),
+    event(peer, "room", BASE + 2, mention),
+  );
+  expect(h.same().items.some((item) => item.channelId === "side")).toBe(false);
+
+  h.setRosterQuietly(
+    h.roster().map((c) => (c.id === "side" ? { ...c, channelType: "dm" } : c)),
+  );
+  h.accept(event(peer, "room", BASE + 3, mention));
+  expect(h.same().items.some((item) => item.channelId === "side")).toBe(true);
 });

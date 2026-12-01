@@ -137,6 +137,7 @@ export class DiscoveryState {
   overflowRevision = 0;
   private rosters = new CountedMap<string, RelayEvent>(this.changed);
   private rosterObservations = new Map<string, number>();
+  private changedSavedChannels = new Set<string>();
   private metadata = new CountedMap<string, RelayEvent>(this.changed);
   private creations = new CountedMap<string, RelayEvent>(this.changed);
   /** Solo chats this device started whose signed metadata and roster have not
@@ -184,13 +185,20 @@ export class DiscoveryState {
     );
   }
   /** Returns whether visible state changed. Events from other authors are ignored, not trusted. */
-  accept(event: RelayEvent, cached = false, observedAt?: number): boolean {
+  accept(
+    event: RelayEvent,
+    cached = false,
+    observedAt?: number,
+    receivedAt = observedAt,
+  ): boolean {
     if (event.kind === 9007) {
       const id = tag(event, "h");
       const metadata = id && this.metadata.get(id);
       if (!id || !metadata || !huddleCreation(event, metadata)) return false;
       if (this.creations.get(id)?.id === event.id) return false;
-      return this.store(this.creations, id, event);
+      const stored = this.store(this.creations, id, event);
+      if (stored && !cached) this.changedSavedChannels.add(id);
+      return stored;
     }
     if (
       event.pubkey !== this.relayAuthor ||
@@ -236,10 +244,16 @@ export class DiscoveryState {
       if (hasTag(event, "p", this.viewer)) {
         const prior =
           next === previous ? (this.rosterObservations.get(id) ?? 0) : 0;
-        this.rosterObservations.set(id, Math.max(prior, observedAt));
+        const observed =
+          receivedAt !== undefined && prior > receivedAt
+            ? observedAt
+            : Math.max(prior, observedAt);
+        if (observed !== prior || confirmed) this.changedSavedChannels.add(id);
+        this.rosterObservations.set(id, observed);
       } else this.rosterObservations.delete(id);
     }
     if (next === previous) return confirmed;
+    if (!cached) this.changedSavedChannels.add(id);
     if (event.kind === 39000 && !this.open(id))
       this.confirmedPreviews.delete(id);
     if (event.kind === 39002) {
@@ -358,7 +372,10 @@ export class DiscoveryState {
       // A lagging read replica can omit a roster; a later complete read that
       // lists the same version again restores what omission alone revoked.
       if (ids.has(id)) {
-        if (this.absent.delete(id)) this.denied.delete(id);
+        if (this.absent.delete(id)) {
+          this.denied.delete(id);
+          this.changedSavedChannels.add(id);
+        }
       } else if (!this.denied.has(id)) {
         this.denied.add(id);
         this.absent.add(id);
@@ -372,6 +389,7 @@ export class DiscoveryState {
     this.accessRevision++;
     this.complete = true;
     this.starting.clear();
+    this.changedSavedChannels.clear();
     this.absent.clear();
     this.confirmedPreviews.clear();
     for (const id of [...this.rosters.keys(), ...this.metadata.keys()])
@@ -627,11 +645,15 @@ export class DiscoveryState {
       }
     }
     this.cached.clear();
+    this.changedSavedChannels.clear();
   }
-  savedChannels(): ReadonlyMap<string, ConfirmedRoster> {
+  savedChannels(
+    ids: Iterable<string> = this.rosters.keys(),
+  ): ReadonlyMap<string, ConfirmedRoster> {
     const channels = new Map<string, ConfirmedRoster>();
-    for (const [id, roster] of this.rosters) {
-      if (!this.authorized(id) || this.cached.has(id)) continue;
+    for (const id of ids) {
+      const roster = this.rosters.get(id);
+      if (!roster || !this.authorized(id) || this.cached.has(id)) continue;
       const events = [roster];
       const metadata = this.metadata.get(id);
       const creation = this.creations.get(id);
@@ -643,6 +665,14 @@ export class DiscoveryState {
       channels.set(id, { events, observedAt });
     }
     return channels;
+  }
+  takeSavedChannelChanges(): ReadonlyMap<string, ConfirmedRoster> {
+    const changes = this.savedChannels(this.changedSavedChannels);
+    this.changedSavedChannels.clear();
+    return changes;
+  }
+  retrySavedChannels(ids: Iterable<string>) {
+    for (const id of ids) this.changedSavedChannels.add(id);
   }
   savedEvents(): RelayEvent[] {
     return [...this.savedChannels().values()].flatMap(({ events }) => events);

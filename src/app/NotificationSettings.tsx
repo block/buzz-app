@@ -131,12 +131,28 @@ export function NotificationSettings({
       stopPreview();
   }, [active, preferences, stopPreview]);
   const desktopAlertsEnabled = !state.developmentPaused && preferences.enabled;
+  // Where the host can open them, name the system's settings as a link.
+  const deniedStatus = state.systemSettings ? (
+    <>
+      Notifications are off. Turn them on in{" "}
+      <Button
+        variant="link"
+        size="text"
+        onClick={() => notifications.openSystemSettings()}
+      >
+        System Settings
+      </Button>
+      .
+    </>
+  ) : (
+    "Notifications are off. Turn them on in your browser or system settings."
+  );
   const permissionStatus = state.developmentPaused
     ? "Notifications are paused by your local development setting. Remove BUZZ_DEV_NOTIFICATIONS=0 from .env.local and restart the dev server to resume normal behavior. Your saved alert choices are unchanged."
     : state.requesting
       ? "Waiting for system permission…"
       : permission === "denied"
-        ? "Notifications are off. Turn them on in your browser or system settings."
+        ? deniedStatus
         : permission === "unsupported"
           ? "This build can’t show system notifications."
           : permission === "default"

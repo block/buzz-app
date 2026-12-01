@@ -493,6 +493,40 @@ it("the permission check never sends the automatic request; the next window focu
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(asked()).toHaveLength(1);
 });
+it("the denied notice opens the system's notification settings and shows a failure to open them", async () => {
+  const ctx = new Context();
+  contexts.push(ctx);
+  const runtime = new PluginRuntime(ctx, async () => ({ apply() {} }));
+  ctx.effect(() => () => runtime.dispose());
+  const openSettings = vi.fn(async () => {});
+  const service = new NotificationsService(
+    ctx,
+    provideNavigation(ctx).navigation,
+    {
+      label: "Test",
+      permission: async () => "denied",
+      requestPermission: async () => "denied",
+      openSettings,
+      show: async () => {},
+      dispose() {},
+    },
+  );
+  await service.refreshPermission();
+  render(<NotificationSettings notifications={service} />, {
+    wrapper: ToastProvider,
+  });
+  const user = userEvent.setup();
+  const link = screen.getByRole("button", { name: "System Settings" });
+  await user.click(link);
+  expect(openSettings).toHaveBeenCalledOnce();
+  openSettings.mockRejectedValueOnce(new Error("System Settings didn’t open"));
+  await user.click(link);
+  expect(
+    await screen.findByRole("dialog", {
+      name: "Buzz couldn’t send the notification",
+    }),
+  ).toHaveTextContent("System Settings didn’t open");
+});
 it("repeated identical permission failures retain feedback without leaving Settings", async () => {
   const ctx = new Context();
   contexts.push(ctx);

@@ -778,6 +778,28 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
   ).toHaveAttribute("src", scopedProxy(doc.channel));
 });
 
+it("limits inline image previews when opening a doc in formatted Editing", async () => {
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    media: (url) => url,
+  }));
+  const images = Array.from(
+    { length: 50 },
+    (_, index) =>
+      `![Chart ${index + 1}](https://images.example/${index + 1}.png)`,
+  );
+  const overflow = "![Chart 51](https://images.example/51.png)";
+  const doc = f.seed("Images", [...images, overflow].join("\n\n"));
+  render(
+    <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
+  );
+
+  const editor = await screen.findByRole("textbox", { name: "Doc body" });
+  expect(within(editor).getAllByRole("img")).toHaveLength(50);
+  expect(within(editor).getByRole("img", { name: "Chart 50" })).toBeVisible();
+  expect(within(editor).getByText(overflow)).toBeVisible();
+});
+
 it("does not let an older head replace a newer one after a slow authority read", async () => {
   const f = await fixture();
   const older = await f.edit(f.viewer, f.doc, {

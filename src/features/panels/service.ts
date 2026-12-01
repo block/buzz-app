@@ -247,17 +247,22 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
-    if (
-      panel.composerLinkMenu !== undefined &&
-      (!panel.composerLinkMenu ||
-        typeof panel.composerLinkMenu.label !== "string" ||
-        !panel.composerLinkMenu.label.trim() ||
-        (panel.composerLinkMenu.icon !== undefined &&
-          typeof panel.composerLinkMenu.icon !== "function"))
-    )
-      throw new Error(
-        "A composer link menu action needs a label and optional icon component",
-      );
+    const { composerLinkMenu, ...definition } = panel;
+    let linkMenu: Panel["composerLinkMenu"];
+    if (composerLinkMenu !== undefined) {
+      const { label, icon } = composerLinkMenu ?? {};
+      if (
+        typeof label !== "string" ||
+        !label.trim() ||
+        [...label].length > 120 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(label) ||
+        (icon !== undefined && typeof icon !== "function")
+      )
+        throw new Error(
+          "A composer link menu action needs a short, plain-text label and optional icon component",
+        );
+      linkMenu = Object.freeze({ label, ...(icon && { icon }) });
+    }
     if (
       panel.channelPlacement !== undefined &&
       panel.channelPlacement !== "bottom" &&
@@ -275,7 +280,8 @@ export class PanelsService extends Service implements Panels {
     )
       throw new Error("A panel's deferUntilShown must be a boolean");
     this.panels.register(this.ctx, {
-      ...panel,
+      ...definition,
+      ...(linkMenu && { composerLinkMenu: linkMenu }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
         channelMenu: Object.freeze({ ...panel.channelMenu }),

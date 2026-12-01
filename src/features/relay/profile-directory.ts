@@ -446,7 +446,7 @@ export function createProfileDirectory(
   let liveWait:
     | {
         ids: Set<string>;
-        withStatuses: boolean;
+        statusIds: Set<string>;
         // Claims on their statuses, so a row mounting meanwhile does not read.
         claims: { settle(): void }[];
         timer: ReturnType<typeof setTimeout>;
@@ -455,20 +455,27 @@ export function createProfileDirectory(
         reject(reason: unknown): void;
       }
     | undefined;
-  /** Ends the wait: the claims go and one read takes every waiting identity. */
+  /** Ends the wait and reads every queued identity within the current budget. */
   function startLive() {
     const wait = liveWait;
     if (!wait) return;
     liveWait = undefined;
     clearTimeout(wait.timer);
     for (const claim of wait.claims) claim.settle();
-    ensure(
-      [...wait.ids].slice(0, limit),
-      "background",
-      false,
-      wait.withStatuses,
-      false,
-    ).then(wait.resolve, wait.reject);
+    const ids = [...wait.ids];
+    const budget = limit;
+    const reads: Promise<void>[] = [];
+    for (let offset = 0; offset < ids.length; offset += budget)
+      reads.push(
+        ensure(
+          ids.slice(offset, offset + budget),
+          "background",
+          false,
+          wait.statusIds,
+          false,
+        ),
+      );
+    Promise.all(reads).then(() => wait.resolve(), wait.reject);
   }
   function cancelLive() {
     const wait = liveWait;
@@ -494,6 +501,12 @@ export function createProfileDirectory(
     // Nothing would be read: join what is pending and mark the hits used.
     if (!wanted && !claim)
       return ensure(unique, "background", false, withStatuses, false);
+    const queued = liveWait?.ids;
+    if (
+      queued &&
+      queued.size + unique.filter((id) => !queued.has(id)).length > limit
+    )
+      startLive();
     if (!liveWait) {
       let resolve!: () => void;
       let reject!: (reason: unknown) => void;
@@ -503,7 +516,7 @@ export function createProfileDirectory(
       });
       liveWait = {
         ids: new Set(),
-        withStatuses: false,
+        statusIds: new Set(),
         claims: [],
         timer: setTimeout(startLive, Math.random() * LIVE_READ_JITTER_MS),
         done,
@@ -513,17 +526,17 @@ export function createProfileDirectory(
     }
     const wait = liveWait;
     for (const id of unique) wait.ids.add(id);
-    wait.withStatuses ||= withStatuses;
-    if (claim) wait.claims.push(claim);
-    // A bound on what one wait holds; the rest follows in the next.
-    if (wait.ids.size >= limit) startLive();
+    if (claim) {
+      for (const id of claim.filter.authors ?? []) wait.statusIds.add(id);
+      wait.claims.push(claim);
+    }
     return wait.done;
   }
   async function ensure(
     ids: readonly string[],
     priority: Priority = "foreground",
     refresh = false,
-    withStatuses = false,
+    withStatuses: boolean | ReadonlySet<string> = false,
     promote = true,
   ) {
     if (closed) throw new DOMException("Session closed", "AbortError");
@@ -638,14 +651,25 @@ export function createProfileDirectory(
     // Its own request at the names' priority, so a status answer can never
     // cost the names; waited on so the caller can warm status images with
     // avatars.
-    const status = withStatuses ? statuses?.prefetch(unique) : undefined;
-    if (status)
+    const statusAuthors =
+      withStatuses === true
+        ? unique
+        : withStatuses
+          ? unique.filter((id) => withStatuses.has(id))
+          : [];
+    // Prefetch claims one bounded filter at a time. A live wait can have
+    // collected several such claims, so keep taking pages until all are read.
+    for (let claim = statuses?.prefetch(statusAuthors); claim; ) {
+      const status = claim;
       waiting.add(
         reader.read([status.filter], { signal, priority }).then(
           (events) => status.settle(events),
           () => status.settle(),
         ),
       );
+      claim =
+        withStatuses === true ? undefined : statuses?.prefetch(statusAuthors);
+    }
     await Promise.all(waiting);
     // Every caller sees its names published when its ensure resolves, also
     // one that joined another caller's read.

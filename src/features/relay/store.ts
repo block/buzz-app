@@ -4700,7 +4700,7 @@ export function createChannelStore(
     }
   });
   /** Verified traffic shares the same fold as reads and local intent. Window bounds remain read-owned. */
-  function accept(events: readonly RelayEvent[]) {
+  function accept(events: readonly RelayEvent[], liveDelivered = false) {
     if (disposed || !transport) return;
     const generation = epoch;
     const changedChannels = new Set(
@@ -4802,9 +4802,12 @@ export function createChannelStore(
           : {},
       );
       if (disposed || generation !== epoch) return;
-      // Everyone in the channel receives this event at once: the reads for who
-      // it shows wait a random moment (see `ProfileQueries.ensure`).
-      void fetchProfiles(state.snapshot.rows.slice(-12), undefined, true);
+      // Live events reach everyone at once. Spread the resulting profile reads.
+      void fetchProfiles(
+        state.snapshot.rows.slice(-12),
+        undefined,
+        liveDelivered,
+      );
     }
     for (const channelId of changedChannels) {
       const tail = tails.peek(channelId);

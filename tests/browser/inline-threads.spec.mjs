@@ -175,7 +175,18 @@ test.describe("Inline", () => {
       historyBox.x + historyBox.width / 2,
       (historyBox.y + sheetBox.y) / 2,
     );
+    console.log("PROBE", JSON.stringify({historyBox, sheetBox}), JSON.stringify(await history(page).evaluate((el, y) => { const sc = document.querySelector("[class*=_scrim_]"); const r = sc && sc.getBoundingClientRect(); const h = el.getBoundingClientRect(); const x = h.x + h.width/2; const hit = document.elementFromPoint(x, y); const chain = []; for (let n = hit; n && chain.length < 8; n = n.parentElement) chain.push(n.tagName + "." + (n.className && typeof n.className === "string" ? n.className.slice(0,60) : "") + (n.getAttribute("role") ? "[" + n.getAttribute("role") + "]" : "")); return { scrim: r && [r.top, r.bottom], st: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight, chain }; }, (historyBox.y + sheetBox.y) / 2)));
+    await page.evaluate(() => {
+      window.__probe = [];
+      for (const type of ["wheel", "scroll"])
+        window.addEventListener(type, (event) => {
+          const t = event.target;
+          window.__probe.push(`${type}:${t?.tagName ?? "doc"}.${typeof t?.className === "string" ? t.className.slice(0, 40) : ""}${t?.getAttribute?.("aria-label") ?? ""}:${event.defaultPrevented}`);
+        }, { capture: true });
+    });
     await page.mouse.wheel(0, -160);
+    await settle(page);
+    console.log("PROBE2", JSON.stringify(await page.evaluate(() => window.__probe.slice(0, 12))), JSON.stringify(await history(page).evaluate((el) => el.scrollTop)));
     await settle(page);
     await expectAnchor(page, before);
     // Back closes the dialog and stays in the channel; Forward reopens it.

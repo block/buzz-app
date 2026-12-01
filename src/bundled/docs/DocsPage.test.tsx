@@ -11,7 +11,7 @@ it.each([false, true])(
   "keeps New doc available while loading the collection (slow: %s)",
   async (slow) => {
     const f = await workspaceFixture();
-    f.seed("Research plan", "Body");
+    if (!slow) f.seed("Research plan", "Body");
     const read = gate();
     const list = f.workspace.list;
     const request = vi.spyOn(f.workspace, "list");
@@ -27,7 +27,6 @@ it.each([false, true])(
       expect(request).toHaveBeenCalledOnce();
       expect(region).not.toBeNull();
       expect(create).toBeEnabled();
-      expect(screen.queryByText("No docs yet")).not.toBeInTheDocument();
       await act(() => create.focus());
       await advance(999);
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -44,7 +43,15 @@ it.each([false, true])(
     expect(region).toHaveAttribute("aria-busy", "false");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(create).toHaveFocus();
-    expect(screen.getByRole("link", { name: "Research plan" })).toBeVisible();
+    if (slow) {
+      const docs = within(screen.getByRole("list", { name: "Docs" }));
+      expect(docs.getAllByRole("listitem")).toEqual([create.closest("li")]);
+      fireEvent.click(create);
+      await advance(32);
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    } else {
+      expect(screen.getByRole("link", { name: "Research plan" })).toBeVisible();
+    }
   },
 );
 
@@ -67,7 +74,7 @@ it("recovers from a cancelled read and offers an inline retry after a failure", 
   await advance(1);
   expect(request).toHaveBeenCalledTimes(2);
   expect(screen.getByRole("alert")).toHaveTextContent("Relay unavailable");
-  expect(screen.queryByText("No docs yet")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "New doc" })).toBeEnabled();
 
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {
@@ -144,6 +151,7 @@ it("lists all readable docs together with last-editor attribution and searches a
   fireEvent.change(screen.getByRole("searchbox"), {
     target: { value: "plan" },
   });
+  expect(list.queryByRole("button", { name: "New doc" })).toBeNull();
   expect(list.getByRole("link", { name: mine.title })).toBeVisible();
   expect(list.getByRole("link", { name: other.title })).toBeVisible();
   expect(list.queryByRole("link", { name: agent.title })).toBeNull();
@@ -157,4 +165,8 @@ it("lists all readable docs together with last-editor attribution and searches a
   expect(mode).toHaveTextContent("Viewing");
   fireEvent.click(screen.getByRole("button", { name: "Back to docs" }));
   expect(screen.getByRole("searchbox")).toHaveValue("plan");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  expect(list.getAllByRole("listitem")[0]).toContainElement(
+    list.getByRole("button", { name: "New doc" }),
+  );
 });

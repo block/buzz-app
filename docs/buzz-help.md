@@ -137,7 +137,8 @@ if that desktop app is up and running.
   identity. Never paste a private key into a chat.
 - **More communities.** Use **Join a community** in the community picker with an
   invite link or address. To bring people in, use **Invite to community** there
-  or in **Membership**.
+  or in **Membership**. An invite's expiry can be **Never expires** on relays
+  that support it.
 - **Phone.** **Settings → Mobile app** signs the phone in with the same account,
   or pairs it with a QR code.
 
@@ -184,6 +185,8 @@ if that desktop app is up and running.
   the menu to unlink it. Repeated links to the same PR count once. This
   works with **Open GitHub links in Buzz** off. A chat links one PR; choosing
   another replaces it.
+- **A PR's conversation.** A PR's GitHub panel shows its conversation below
+  the description, and you can post a top-level comment from it.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
@@ -355,16 +358,17 @@ You can keep editing while a save is in progress. If a save fails, use Retry sav
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
 
-The collection shows the docs you can read. Search by title or content. Each
-doc row shows its last editor’s avatar beside the relative save time. Hover for
-their name.
+The collection shows a page preview for each doc you can read. Each preview
+shows the title, the last editor’s avatar, and the relative save time. Hover
+over the avatar for the editor’s name. Search by title or content.
 Loaded collections follow saved revisions and access changes. Revoked docs are
 removed. Use **Filter docs → Show Trash** to browse or search only
 trashed docs. Select the **Trash** chip in the search bar to return to the main list.
 The list and open docs check for edits automatically. If **Refresh docs** or
 **Refresh doc** appears, use it to check again.
 
-New docs are private. After the first save, open **Share doc** to grant access
+Select the **+** card at the start of the collection to create a private
+doc. After the first save, open **Share doc** to grant access
 or choose **Copy link**. View only allows community members to read. Readers see
 a disabled **Viewing** control with a hint explaining their access. A link
 grants no access. Sharing includes retained revisions, and the relay operator

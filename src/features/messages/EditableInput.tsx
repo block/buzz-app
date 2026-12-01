@@ -96,6 +96,7 @@ import {
   applyDocumentImageInput,
   documentEditorDraft,
   documentEditorMarkdown,
+  limitDocumentImageAtoms,
 } from "./document-editor-markdown";
 import {
   DOCUMENT_PROFILE,
@@ -107,7 +108,11 @@ import {
   MarkdownTable,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
-import type { MarkdownImageOptions } from "../markdown/image-options";
+import {
+  MARKDOWN_IMAGE_LIMIT,
+  type MarkdownImageOptions,
+} from "../markdown/image-options";
+import { parseGfm } from "../markdown/parse-cache";
 import {
   annotationAt,
   annotationPlugin,
@@ -440,9 +445,11 @@ const tableComponents: typeof sharedComponents = {
 const DocumentTable = memo(function DocumentTable({
   source,
   images,
+  imageLimit,
 }: {
   source: string;
   images: MarkdownImageOptions | undefined;
+  imageLimit: number;
 }) {
   return (
     <MarkdownDocument
@@ -450,6 +457,7 @@ const DocumentTable = memo(function DocumentTable({
       profile={DOCUMENT_PROFILE}
       components={tableComponents}
       capabilities={{ images }}
+      imageLimit={imageLimit}
       scale="inherit"
     />
   );
@@ -2287,8 +2295,10 @@ export function EditableInput({
           writingsuggestions: "false",
         }),
         dispatchTransaction(tr: Transaction) {
-          if (tr.docChanged && current.current.markdownMode === "document")
+          if (tr.docChanged && current.current.markdownMode === "document") {
+            if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
+          }
           if (tr.docChanged && separateHistory) {
             closeHistory(tr);
             separateHistory = false;
@@ -3401,6 +3411,17 @@ export function EditableInput({
     editor.focus();
     return true;
   };
+  let tableImagesRemaining = MARKDOWN_IMAGE_LIMIT - imageHosts.current.size;
+  const tables = [...tableHosts.current].map(([element, { key, source }]) => {
+    const imageLimit = tableImagesRemaining;
+    if (images && imageLimit > 0 && source.includes("!["))
+      tableImagesRemaining -= Math.min(imageLimit, parseGfm(source).imageCount);
+    return createPortal(
+      <DocumentTable source={source} images={images} imageLimit={imageLimit} />,
+      element,
+      `table-${key}`,
+    );
+  });
   return (
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: ProseMirror owns this native editing surface. */}
@@ -3512,13 +3533,7 @@ export function EditableInput({
           events.onCompositionEnd?.(event as never);
         }}
       />
-      {[...tableHosts.current].map(([element, { key, source }]) =>
-        createPortal(
-          <DocumentTable source={source} images={images} />,
-          element,
-          `table-${key}`,
-        ),
-      )}
+      {tables}
       {[...imageHosts.current].map(([element, { key, node }]) =>
         createPortal(
           images && !composerSchema.marks.code.isInSet(node.marks) ? (

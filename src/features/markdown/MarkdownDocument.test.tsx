@@ -118,6 +118,25 @@ it("shows alt text after an image fails and retries a changed source", () => {
   );
 });
 
+it("uses alt text for images beyond the preview limit", () => {
+  const previews = Array.from({ length: 50 }, (_, i) => `![Chart ${i}][chart]`);
+  render(
+    <MarkdownDocument
+      content={[
+        ...previews,
+        "![Overflow][chart]",
+        "[chart]: https://example.com/chart.png",
+      ].join("\n\n")}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ images: {} }}
+      scale="document"
+    />,
+  );
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByText("Overflow")).toBeVisible();
+});
+
 it("guards size, depth and expanded table cells with the profile's syntax", () => {
   const limits = { chars: 1_000_000, cells: DOCUMENT_RENDER_CELLS };
   expect(guardDocument("# fine", DOCUMENT_PROFILE, limits)).toBe(true);

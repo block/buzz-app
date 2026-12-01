@@ -618,6 +618,31 @@ it("keeps a failed image with empty alt text visible and editable", () => {
   expect(h.change).not.toHaveBeenCalled();
 });
 
+it("limits previews across prose, tables, and pasted images while preserving Markdown", () => {
+  const images = {};
+  const inline = Array.from(
+    { length: 49 },
+    (_, i) => `![Chart ${i}](https://example.com/${i}.png)`,
+  ).join("\n\n");
+  const table =
+    "| ![First cell](https://example.com/first.png) | ![Second cell](https://example.com/second.png) |\n| --- | --- |";
+  const h = mount({ images }, { initialValue: `${table}\n\n${inline}` });
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByText("Second cell")).toBeVisible();
+
+  const appended = "![Appended](https://example.com/appended.png)";
+  const overflow = "![Overflow](https://example.com/overflow.png)";
+  act(() => h.ref.current?.focusEnd());
+  pasteDocument(richInput(), `${appended} ${overflow}`);
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByRole("img", { name: "Appended" })).toBeVisible();
+  expect(richInput()).toHaveTextContent(overflow);
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `${table}\n\n${inline}${appended} ${overflow}`,
+  );
+});
+
 it("leaves an image selection intact when opening the link tool", async () => {
   const h = mount(
     { images: {} },

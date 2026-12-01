@@ -21,11 +21,14 @@ import {
   scanMarkdown,
 } from "../relay/message-content";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
+import { MARKDOWN_IMAGE_LIMIT } from "../markdown/image-options";
 
 /** Use the existing editor schema; unsupported syntax remains editable source. */
 export function documentEditorDraft(markdown: string, renderImages = false) {
   if (markdown.length > MAX_MARKDOWN_LENGTH) return mentionDraft(markdown);
-  if (scanMarkdown(markdown).tooDeep) return mentionDraft(markdown);
+  const scan = scanMarkdown(markdown);
+  const { tooDeep } = scan;
+  if (tooDeep) return mentionDraft(markdown);
   const tree = fromMarkdown(markdown, {
     extensions: [gfmStrikethrough(), gfmTable()],
     mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
@@ -46,9 +49,11 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
       node.type === "emphasis" ||
       node.type === "delete") &&
       node.children.every(linkLabel));
+  let remainingImages = renderImages ? MARKDOWN_IMAGE_LIMIT : 0;
   const inline = (
     node: RootContent,
     marks: readonly Mark[] = [],
+    previewImages = true,
   ): EditorNode[] => {
     if (node.type === "text")
       return text(
@@ -63,7 +68,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
         : text(node.value, [schema.marks.code.create()]);
     if (node.type === "break")
       return [schema.nodes.hard_break.create(null, null, marks)];
-    if (renderImages) {
+    if (previewImages && remainingImages > 0) {
       // The editor keeps the whole link when it wraps a single image.
       // References stay editable source because their definitions can change.
       const image =
@@ -73,7 +78,8 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
       if (image?.type === "image") {
         const source = raw(node);
         const url = safeMessageUrl(image.url);
-        if (url && !/[\r\n]/.test(source))
+        if (url && !/[\r\n]/.test(source)) {
+          remainingImages--;
           return [
             schema.nodes.markdown_image.create(
               {
@@ -86,6 +92,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
               marks,
             ),
           ];
+        }
       }
     }
     const mark =
@@ -98,7 +105,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
             : undefined;
     if (mark && "children" in node)
       return node.children.flatMap((child) =>
-        inline(child, mark.create().addToSet(marks)),
+        inline(child, mark.create().addToSet(marks), previewImages),
       );
     if (
       node.type === "link" &&
@@ -108,7 +115,11 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
       node.children.every(linkLabel)
     )
       return node.children.flatMap((child) =>
-        inline(child, [...marks, schema.marks.link.create({ href: node.url })]),
+        inline(
+          child,
+          [...marks, schema.marks.link.create({ href: node.url })],
+          previewImages,
+        ),
       );
     return text(raw(node), marks);
   };
@@ -118,7 +129,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
   const supportedBlock = (node: RootContent): boolean =>
     ((node.type === "paragraph" || node.type === "heading") &&
       node.children
-        .flatMap((child) => inline(child))
+        .flatMap((child) => inline(child, [], false))
         .every(
           (child) => !child.isText || !child.textContent.includes("\n"),
         )) ||
@@ -230,6 +241,23 @@ export function applyDocumentImageInput(tr: Transaction) {
   tr.replaceWith(from, $from.pos, atom.mark(before.marks));
   tr.setSelection(TextSelection.create(tr.doc, from + atom.nodeSize));
   return true;
+}
+
+/** Pasting or typing can add previews to an existing draft. Leave surplus
+ * image source editable before ProseMirror creates any node views for it. */
+export function limitDocumentImageAtoms(tr: Transaction) {
+  let remaining = MARKDOWN_IMAGE_LIMIT;
+  const overflow: { position: number; node: EditorNode }[] = [];
+  tr.doc.descendants((node, position) => {
+    if (node.type === schema.nodes.markdown_image && --remaining < 0)
+      overflow.push({ position, node });
+  });
+  for (const { position, node } of overflow.reverse())
+    tr.replaceWith(
+      position,
+      position + node.nodeSize,
+      schema.text(node.attrs.source, node.marks),
+    );
 }
 
 /** CommonMark document structure; bounded-parser fallbacks stay exact source. */

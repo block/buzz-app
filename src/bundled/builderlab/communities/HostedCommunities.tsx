@@ -246,7 +246,12 @@ export function HostedCommunities({
           for (const community of listed) {
             if (at !== generation.current || !activeRef.current()) return null;
             const accepted = acceptedDeletions.current.get(community.id ?? "");
-            if (!accepted || accepted.owner_pubkey !== nextOwner) continue;
+            if (
+              !accepted ||
+              accepted.owner_pubkey !== nextOwner ||
+              accepted.backend_origin !== api.origin()
+            )
+              continue;
             try {
               await api.admitDeletion(accepted.request, "recovery");
             } catch (reason) {
@@ -784,7 +789,7 @@ export function HostedCommunities({
                 disabled={busy || !local}
                 onClick={() =>
                   setConfirm({
-                    title: "Switch to this device’s identity?",
+                    title: `Switch to this device’s identity${where}?`,
                     // kgoose revokes an unlinked key: binding it again answers 409.
                     // The client can't tell whether this device's key already was.
                     description:
@@ -1358,6 +1363,7 @@ export function HostedCommunities({
       {deleteTarget && bound && (
         <DeleteCommunityDialog
           community={deleteTarget}
+          where={where}
           pending={action === "delete"}
           failure={failure}
           close={() => setDeleteTarget(null)}
@@ -1488,8 +1494,11 @@ function DeleteCommunityDialog({
   failure,
   close,
   onDelete,
+  where,
 }: {
   community: Community;
+  /** ` on <server>` when the server is named, else empty. */
+  where: string;
   pending: boolean;
   failure: ReactNode;
   close(): void;
@@ -1507,7 +1516,7 @@ function DeleteCommunityDialog({
       onOpenChange={(open) => !open && close()}
       size="compact"
       initialFocus={hostInput}
-      title={`Permanently delete ${name}?`}
+      title={`Permanently delete ${name}${where}?`}
       description="This starts an irreversible deletion."
       preventClose={pending}
       actions={

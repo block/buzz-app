@@ -86,7 +86,7 @@ export function CommunityAddressField({
   busy: boolean;
   refusal?: string | undefined;
   inputRef?: Ref<HTMLInputElement>;
-  /** The host the address is created under. */
+  /** The host the address is created under; empty when it is not known. */
   suffix?: string | undefined;
 }) {
   const suffixId = useId();
@@ -116,19 +116,21 @@ export function CommunityAddressField({
             spellCheck={false}
             maxLength={63}
             placeholder="north-star"
-            aria-describedby={suffixId}
+            aria-describedby={suffix ? suffixId : undefined}
             disabled={!enabled || busy}
             value={name}
             onValueChange={(value) =>
               address.setName(value.trim().toLowerCase())
             }
           />
-          <span
-            id={suffixId}
-            className="min-w-0 wrap-anywhere text-body-lg text-primary"
-          >
-            .{suffix}
-          </span>
+          {suffix && (
+            <span
+              id={suffixId}
+              className="min-w-0 wrap-anywhere text-body-lg text-primary"
+            >
+              .{suffix}
+            </span>
+          )}
         </InputGroup>
       </Field>
       {refusal ? (

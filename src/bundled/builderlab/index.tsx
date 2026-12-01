@@ -319,7 +319,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         sharedSignIn
         onSwitchAccount={() => signInAgain(agentSession)}
         server={server}
-        hostSuffix={agentSession.hostSuffix}
+        // Another server without a wildcard host: no suffix beats a wrong one.
+        hostSuffix={
+          agentSession.target ? (agentSession.hostSuffix ?? "") : undefined
+        }
       />
     ) : agentSession.target ? (
       // Another server's sign-in is not the account notice's, so it lives here.
@@ -377,7 +380,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         key={navigation?.entryId}
         active={active}
         initialSection={createRequested ? "communities" : undefined}
-        keepAccountVisible={state.status !== "signed-in"}
+        // Another server's sections bring their own sign-in.
+        keepAccountVisible={
+          state.status !== "signed-in" && !agentSession.target
+        }
         summaries={{ communities: communityOverview, agents: agentOverview }}
         agentServer={agentServer}
         account={

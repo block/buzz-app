@@ -387,8 +387,10 @@ function changedKeys<T>(
 ) {
   if (before === after) return;
   for (const key of Object.keys(after))
-    if (!same(before[key], after[key])) into.add(key);
-  for (const key of Object.keys(before)) if (!(key in after)) into.add(key);
+    if (!same(Object.hasOwn(before, key) ? before[key] : undefined, after[key]))
+      into.add(key);
+  for (const key of Object.keys(before))
+    if (!Object.hasOwn(after, key)) into.add(key);
 }
 
 /**
@@ -2254,6 +2256,8 @@ export function createUnread({
         events.delete(id);
     }
     indexed = false;
+    for (const id of inboxChannels.keys())
+      if (!allowed(id)) inboxChannels.delete(id);
     // Reference-only tombstones are retained only with a still-accessible target.
     bytes = [...events.values()].reduce(
       (total, event) => total + eventBytes(event),
@@ -4072,6 +4076,7 @@ export function createUnread({
       repairAgain = requested;
       indexed = false;
       events.clear();
+      inboxChannels.clear();
       forget();
       known.clear();
       capped.clear();
@@ -4108,6 +4113,7 @@ export function createUnread({
       inboxSnapshot = undefined;
       inboxDirty = true;
       inboxChannels.clear();
+      inboxReads = undefined;
       inboxListeners.clear();
       openChannels.clear();
       seenRows.clear();

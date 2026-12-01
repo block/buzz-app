@@ -176,6 +176,7 @@ async function setup() {
     same,
     ids,
     roster: () => roster,
+    reads,
     stored,
     syncFromPeer,
     setRosterQuietly(next: readonly ChannelSummary[]) {
@@ -571,4 +572,88 @@ it("matches a rebuild when a channel's type changes before its notification", as
   );
   h.accept(event(peer, "room", BASE + 3, mention));
   expect(h.same().items.some((item) => item.channelId === "side")).toBe(true);
+});
+
+it("matches a rebuild when another window drops a mark unread, and for prototype-named channels", async () => {
+  const h = await setup();
+  const clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue((BASE + 50) * 1000);
+  const names = ["toString", "constructor"];
+  h.setRoster([
+    ...h.roster(),
+    ...names.map((id) => ({ id, name: id, members: [viewer, peer] })),
+  ]);
+  const read = event(peer, "room", BASE + 1, mention);
+  const pings = names.map((id) => event(peer, id, BASE + 1, mention));
+  h.accept(read, ...pings);
+  const at = BASE + 1;
+  const counts = () =>
+    h
+      .same()
+      .items.map((item) => [item.channelId, item.unreadCount] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+  const marked = Object.fromEntries(
+    ["room", ...names].map((id) => [
+      id,
+      { set: BASE + 50, clear: 0, baseline: at },
+    ]),
+  );
+  await h.syncFromPeer((current) =>
+    withState(current, {
+      frontiers: Object.fromEntries(["room", ...names].map((id) => [id, at])),
+      overrides: marked,
+    }),
+  );
+  expect(counts()).toEqual([
+    ["constructor", 1],
+    ["room", 1],
+    ["toString", 1],
+  ]);
+
+  await h.syncFromPeer((current) => withState(current, { overrides: {} }));
+  expect(counts()).toEqual([
+    ["constructor", 0],
+    ["room", 0],
+    ["toString", 0],
+  ]);
+
+  await h.syncFromPeer((current) => withState(current, { overrides: marked }));
+  expect(counts()).toEqual([
+    ["constructor", 1],
+    ["room", 1],
+    ["toString", 1],
+  ]);
+  clock.mockReturnValue((BASE + 50 + 30 * 24 * 3600 + 700) * 1000);
+  await h.reads.upkeep();
+  expect(counts()).toEqual([
+    ["constructor", 0],
+    ["room", 0],
+    ["toString", 0],
+  ]);
+});
+
+it("matches a rebuild when another window reads a Solo timeline", async () => {
+  const h = await setup();
+  h.accept(event(peer, "solo", BASE + 1));
+  const unread = () =>
+    h.same().items.find((item) => item.channelId === "solo")?.unreadCount;
+  expect(unread()).toBe(1);
+  await h.syncFromPeer((current) =>
+    withState(current, {
+      frontiers: { ...current.state.frontiers, "activity:solo": BASE + 1 },
+    }),
+  );
+  expect(unread()).toBe(0);
+});
+
+it("matches a rebuild when another owner unfollows an automatic follow", async () => {
+  const h = await setup();
+  const root = event(other, "room", BASE + 1);
+  h.accept(root, replyTo(viewer, "room", BASE + 2, root));
+  h.accept(replyTo(peer, "room", BASE + 3, root));
+  const rows = () =>
+    h.same().items.filter((item) => item.channelId === "room").length;
+  expect(rows()).toBe(1);
+  await h.rebuilt.capability.follow("room", root.id, false);
+  expect(rows()).toBe(0);
 });

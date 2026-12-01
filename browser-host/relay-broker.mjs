@@ -434,6 +434,10 @@ async function relayAuthority(fetch, relay, signal) {
     directMessageAgents:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-dm-agents"),
+    // The relay keeps groups: open `group` channels of people.
+    groups:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-groups"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
@@ -1897,6 +1901,7 @@ export function relayBrokerPlugin({
               channelIdentity: currentAuthority.channelIdentity,
               membershipAuthority: currentAuthority.membershipAuthority,
               directMessageAgents: currentAuthority.directMessageAgents,
+              groups: currentAuthority.groups,
               readState: true,
               activityApi: currentAuthority.activityApi === true,
               activityCarryState: currentAuthority.activityCarryState === true,

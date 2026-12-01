@@ -56,6 +56,9 @@ export type BuilderlabSession = Readonly<{
   /** The API of the sign-in server it uses, when not the build's; see
    * `sessionTarget`. */
   target?: string | undefined;
+  /** The suffix of the hosted communities its server creates, from its
+   * wildcard community host, when it has one. */
+  hostSuffix?: string | undefined;
   /** Also keeps permissions fresh: reading a signed-in snapshot whose
    * permissions are over a minute old starts re-reading them, and the
    * snapshot says `checkingPermissions` until that settles. */
@@ -287,6 +290,12 @@ export function createNativeSession(
     get providerName() {
       const authority = identity.snapshot().authority;
       return authority ? serverName(authority) : undefined;
+    },
+    get hostSuffix() {
+      return identity
+        .snapshot()
+        .authority?.communityHosts.find((host) => host.startsWith("*."))
+        ?.slice(2);
     },
     snapshot() {
       if (
@@ -541,6 +550,9 @@ export function followCommunity(
   return {
     get providerName() {
       return current().providerName;
+    },
+    get hostSuffix() {
+      return current().hostSuffix;
     },
     get target() {
       return current().target;

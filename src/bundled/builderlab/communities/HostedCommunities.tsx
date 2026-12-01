@@ -103,6 +103,8 @@ export function HostedCommunities({
   initialCreate = false,
   onCreateClose,
   onSwitchAccount,
+  server,
+  hostSuffix,
 }: {
   api: Api;
   active(): boolean;
@@ -121,6 +123,10 @@ export function HostedCommunities({
    * one, for "Sign in with a different email". The card offers it on its own
    * without a shared sign-in. */
   onSwitchAccount?: (() => void) | undefined;
+  /** The Builderlab server these communities live on, shown before any action. */
+  server?: string | undefined;
+  /** The host new communities are created under; see `CommunityAddressField`. */
+  hostSuffix?: string | undefined;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -154,6 +160,8 @@ export function HostedCommunities({
   const [pendingDeletion, setPendingDeletion] =
     useState<PendingDeletion | null>(null);
   const [blockedOwner, setBlockedOwner] = useState<string | null>(null);
+  // The host a blocking request was saved for: another server or app address.
+  const [blockedHost, setBlockedHost] = useState("");
   const [deletionNotice, setDeletionNotice] = useState("");
   // The last address handed off for joining, and whether the clipboard took it.
   const [handoff, setHandoff] = useState<{
@@ -208,6 +216,7 @@ export function HostedCommunities({
       }
       loadedOwner.current = nextOwner;
       const stored = readPendingDeletion();
+      setBlockedHost(stored ? new URL(stored.backend_origin).host : "");
       setBlockedOwner(
         stored &&
           (stored.owner_pubkey !== nextOwner ||
@@ -831,7 +840,7 @@ export function HostedCommunities({
       <ManagementHeader
         navigation={navigation}
         id="hosted-communities-title"
-        title="Communities"
+        title={server ? `Communities · ${server}` : "Communities"}
         align="end"
         actions={
           <Button
@@ -995,9 +1004,9 @@ export function HostedCommunities({
               <p role="status" className={`${card} text-body-sm`}>
                 {blockedOwner === bound ? (
                   <>
-                    This identity has a deletion request saved from a different
-                    app address on this device. It can't be checked here, so
-                    contact support before starting another deletion.
+                    This identity has a deletion request saved for {blockedHost}{" "}
+                    on this device. It can't be checked here. Check its status
+                    there before starting another deletion.
                   </>
                 ) : (
                   <>
@@ -1302,6 +1311,8 @@ export function HostedCommunities({
               }
               failure={failure}
               api={api}
+              server={server}
+              hostSuffix={hostSuffix}
               enabled={ready && quotaState?.canCreate !== false}
               atLimit={
                 quotaState?.canCreate === false
@@ -1365,9 +1376,10 @@ export function HostedCommunities({
                 );
               } else if (occupied) {
                 setBlockedOwner(occupied.owner_pubkey);
+                setBlockedHost(new URL(occupied.backend_origin).host);
                 setError(
                   occupied.owner_pubkey === bound
-                    ? "Deletion was not sent. This identity has a deletion request saved from a different app address on this device. Contact support before starting another deletion."
+                    ? `Deletion was not sent. This identity has a deletion request saved for ${new URL(occupied.backend_origin).host} on this device. Check its status there before starting another deletion.`
                     : `Deletion was not sent. A deletion request from ${npub(occupied.owner_pubkey)} is already pending on this device.`,
                 );
               }
@@ -1544,6 +1556,8 @@ function CreateCommunity({
   quotaLabel,
   failure,
   api,
+  server,
+  hostSuffix,
   enabled,
   atLimit,
   busy,
@@ -1555,6 +1569,8 @@ function CreateCommunity({
   quotaLabel: string | null;
   failure: ReactNode;
   api: Api;
+  server: string | undefined;
+  hostSuffix: string | undefined;
   enabled: boolean;
   atLimit: string | null;
   busy: boolean;
@@ -1605,7 +1621,11 @@ function CreateCommunity({
       }}
       preventClose={creating}
       title="Create community"
-      description="Choose your community’s address."
+      description={
+        server
+          ? `Choose your community’s address on ${server}.`
+          : "Choose your community’s address."
+      }
       leadingActions={
         quotaLabel && (
           <p className="m-0 text-body-sm text-muted">{quotaLabel}</p>
@@ -1656,6 +1676,7 @@ function CreateCommunity({
           address={address}
           busy={busy}
           inputRef={addressInput}
+          suffix={hostSuffix}
         />
       </form>
     </Dialog>

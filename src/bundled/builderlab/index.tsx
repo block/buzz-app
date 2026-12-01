@@ -248,7 +248,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
     (!nativeIdentityEnabled()
       ? brokerApi
       : loginAvailable
-        ? createApi(createNativeBackend(agentSession, () => linking))
+        ? createApi(
+            createNativeBackend(agentSession, () =>
+              // Only the build's sign-in links automatically.
+              agentSession.target ? Promise.resolve() : linking,
+            ),
+          )
         : null);
   const Communities = ({
     active,
@@ -295,6 +300,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       state.status === "signed-in" && dev
         ? agentSession.viewerSession()
         : undefined;
+    // Name the server before anything acts on it.
+    const server = dev ? undefined : new URL(sessionTarget(agentSession)).host;
     return state.status === "signed-in" ? (
       <HostedCommunities
         initialCreate={initialCreate}
@@ -310,8 +317,31 @@ export const apply: PluginModule["apply"] = (ctx) => {
         onOverview={onOverview}
         join={ctx.communityJoin?.open}
         sharedSignIn
-        onSwitchAccount={() => signInAgain(session)}
+        onSwitchAccount={() => signInAgain(agentSession)}
+        server={server}
+        hostSuffix={agentSession.hostSuffix}
       />
+    ) : agentSession.target ? (
+      // Another server's sign-in is not the account notice's, so it lives here.
+      <div className="flex flex-col gap-3">
+        <ManagementHeader
+          navigation={navigation}
+          title={`Communities · ${server}`}
+        />
+        {state.status !== "pending" && (
+          <p className="text-body-sm text-secondary">
+            Sign in to {agentSession.providerName ?? server} to manage its
+            communities.
+          </p>
+        )}
+        <Login
+          session={agentSession}
+          available={loginAvailable}
+          active={active}
+          showHeading={false}
+          openIdentity={openIdentity}
+        />
+      </div>
     ) : (
       heading
     );

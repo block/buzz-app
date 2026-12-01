@@ -80,11 +80,14 @@ export function CommunityAddressField({
   busy,
   refusal,
   inputRef,
+  suffix = HOST_SUFFIX,
 }: {
   address: CommunityAddress;
   busy: boolean;
   refusal?: string | undefined;
   inputRef?: Ref<HTMLInputElement>;
+  /** The host the address is created under. */
+  suffix?: string | undefined;
 }) {
   const suffixId = useId();
   const { name, enabled, valid, available, failed } = address;
@@ -124,7 +127,7 @@ export function CommunityAddressField({
             id={suffixId}
             className="min-w-0 wrap-anywhere text-body-lg text-primary"
           >
-            .{HOST_SUFFIX}
+            .{suffix}
           </span>
         </InputGroup>
       </Field>

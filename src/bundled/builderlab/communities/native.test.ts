@@ -319,12 +319,31 @@ it("does not sign a challenge issued to a session that has since ended", async (
   expect(sign).not.toHaveBeenCalled();
 });
 
-it("forwards a native signing refusal as an error", async () => {
+it("never signs a challenge for another site", async () => {
+  const sign = vi.fn();
   const { backend, signIn, requests } = setup(
     {
       ...signedIn,
       "/v1/buzz/nostr-identities/challenge": {
         body: { challenge_id: "x", origin: "https://example.com" },
+      },
+    },
+    { identity_sign_builderlab_binding: sign },
+  );
+  await signIn();
+  await expect(backend.send("bind")).rejects.toThrow(
+    "Builderlab returned a challenge for another site.",
+  );
+  expect(sign).not.toHaveBeenCalled();
+  expect(requests.some(({ url }) => url.endsWith("/verify"))).toBe(false);
+});
+
+it("forwards a native signing refusal as an error", async () => {
+  const { backend, signIn, requests } = setup(
+    {
+      ...signedIn,
+      "/v1/buzz/nostr-identities/challenge": {
+        body: { challenge_id: "x", origin: "https://app.builderlab.xyz" },
       },
     },
     {

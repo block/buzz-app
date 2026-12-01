@@ -790,7 +790,8 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   letter-spacing: var(--text-caption--letter-spacing);
   font-weight: var(--type-weight-normal);
 }
-.settingsFooter:hover .settingsFooterContent {
+.settingsFooter button:hover .settingsFooterContent,
+.settingsFooter button:focus-visible .settingsFooterContent {
   color: var(--text-subtle);
 }
 .settingsFooterCopy {
@@ -809,6 +810,27 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
+}
+.settingsFooterError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline: var(--space-4);
+}
+.settingsFooterError > p {
+  margin: 0;
+}
+.settingsFooterFallback {
+  display: block;
+  min-width: 0;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .settingsDiagnostics > summary {
   cursor: pointer;

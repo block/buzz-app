@@ -208,22 +208,20 @@ test("header actions use the full-size menu and retain pane/dialog focus owners"
     name: "Copy channel id",
     exact: true,
   });
+  const copyStatus = settings.getByRole("status");
   await copy.scrollIntoViewIfNeeded();
+  await expect(copyStatus).toHaveCount(1);
+  await expect(copyStatus).toHaveText("");
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await copy.click();
-  await expect(page.getByRole("tooltip")).toHaveText("Channel ID copied");
-  await expect(settings.getByText("Channel ID copied")).toHaveCount(0);
+  await expect(copyStatus).toHaveText("Copied");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   if (browserName === "chromium") {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
       channelId,
     );
   }
-  // Once dismissed, a previous copy result must not reopen on hover/focus.
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await page.mouse.move(0, 0);
-  await copy.hover();
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(copy).toBeFocused();
   await settings.screenshot({
     path: testInfo.outputPath("channel-details-actions.png"),
   });
@@ -232,6 +230,74 @@ test("header actions use the full-size menu and retain pane/dialog focus owners"
   await settings.screenshot({
     path: testInfo.outputPath("channel-details-title-narrow.png"),
   });
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    globalThis.__savedClipboardWrite = clipboard?.writeText?.bind(clipboard);
+    if (clipboard) {
+      Object.defineProperty(clipboard, "writeText", {
+        configurable: true,
+        value: () =>
+          Promise.reject(new DOMException("denied", "NotAllowedError")),
+      });
+    } else {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: () =>
+            Promise.reject(new DOMException("denied", "NotAllowedError")),
+        },
+      });
+    }
+  });
+  try {
+    await copy.scrollIntoViewIfNeeded();
+    await copy.click();
+    await expect(settings.getByRole("alert")).toContainText(
+      "Couldn’t copy channel ID.",
+    );
+    const fallback = settings.locator("code", { hasText: channelId });
+    await fallback.scrollIntoViewIfNeeded();
+    await expect(fallback).toBeVisible();
+    await expect(fallback).toHaveText(channelId);
+    const fallbackMetrics = await fallback.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const selected = selection?.toString() ?? "";
+      selection?.removeAllRanges();
+      return {
+        insideButton: !!element.closest("button"),
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        selected,
+      };
+    });
+    expect(fallbackMetrics.insideButton).toBe(false);
+    expect(fallbackMetrics.scrollWidth).toBeLessThanOrEqual(
+      fallbackMetrics.clientWidth,
+    );
+    expect(fallbackMetrics.selected).toBe(channelId);
+    await settings.screenshot({
+      path: testInfo.outputPath("channel-details-copy-fallback-narrow.png"),
+    });
+  } finally {
+    await page.evaluate(() => {
+      if (navigator.clipboard && globalThis.__savedClipboardWrite) {
+        Object.defineProperty(navigator.clipboard, "writeText", {
+          configurable: true,
+          value: globalThis.__savedClipboardWrite,
+        });
+      }
+      delete globalThis.__savedClipboardWrite;
+    });
+  }
+  await copy.click();
+  await expect(copyStatus).toHaveText("Copied");
+  await expect(settings.getByRole("alert")).toHaveCount(0);
+  await expect(settings.locator("code", { hasText: channelId })).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 950 });
   await page
     .getByRole("button", { name: "Close Channel settings tab", exact: true })

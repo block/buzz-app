@@ -686,6 +686,9 @@ async function regionFixture(page, app, ids = [alpha, beta]) {
     for (const id of ids) await window.fixtureSoloRegion.classify(id);
   }, ids);
   await expect(regionRow(page, ids[0])).toBeVisible();
+  // Classification leaves the ordinary row fading above the plugin row. Finish
+  // that handoff before a click can straddle the resulting layout shift.
+  for (const id of ids) await expect(rowCopies(page, id)).toHaveCount(1);
 }
 
 test("composable rows retain narrow rename and immediate keyboard/touch activation", async ({

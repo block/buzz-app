@@ -526,6 +526,14 @@ it("starts no sign-in once the session has moved to another server", async () =>
   h.publish({ status: "signed-in", revision: "user:1" });
   const session = createNativeSession(h.service);
   await expect.poll(() => session.snapshot().status).toBe("signed-in");
+  // Hold the sign-out so the server can change before it lands.
+  const signOut = vi.mocked(h.service.signOut);
+  const land = deferred<void>();
+  const original = signOut.getMockImplementation();
+  signOut.mockImplementationOnce(async (options) => {
+    await land.promise;
+    return original?.(options) as never;
+  });
   let target: string | undefined;
   signInAgain({
     ...session,
@@ -535,6 +543,7 @@ it("starts no sign-in once the session has moved to another server", async () =>
   });
   // The selected community moves to another server before the sign-out lands.
   target = "https://peer.example/goose";
+  land.resolve();
   await expect.poll(() => session.snapshot().status).toBe("signed-out");
   expect(h.service.signIn).not.toHaveBeenCalled();
   session.dispose();

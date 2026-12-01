@@ -1231,14 +1231,14 @@ for (const privateSource of [false, true]) {
           form.getByRole("button", { name: "Remove forwarded message" }),
         ).toBeVisible();
         await expect(
-          form.getByRole("button", { name: /^Send (message|reply)$/ }),
+          form.getByRole("button", { name: "Send reply", exact: true }),
         ).toBeEnabled();
         await expect(editor).toContainText("Please keep my review note");
         const notice = form.getByText(/will be able to read this message/);
         if (privateSource) {
           await expect(notice).toBeVisible();
           await expect(
-            form.getByRole("button", { name: /^Send (message|reply)$/ }),
+            form.getByRole("button", { name: "Send reply", exact: true }),
           ).toHaveAccessibleDescription(/will be able to read this message/);
           await notice.evaluate((el) => {
             window.messagesFixture.disclosureRegion = document.getElementById(
@@ -1323,7 +1323,7 @@ for (const privateSource of [false, true]) {
             });
           }
         }
-        await form.getByRole("button", { name: /^Send (message|reply)$/ }).click();
+        await form.getByRole("button", { name: "Send reply", exact: true }).click();
         await expect(
           form.getByRole("button", { name: "Remove forwarded message" }),
         ).toHaveCount(0);

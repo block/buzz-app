@@ -2604,7 +2604,8 @@ function ThreadMessages({
       snapshot.direction === "older" &&
       snapshot.status === "ready" &&
       snapshot.canLoadMore &&
-      (measuredFill.current?.[0] !== snapshot.root ||
+      (!measuredFill.current ||
+        measuredFill.current[0] !== snapshot.root ||
         measuredFill.current[1] !== snapshot.replies) &&
       element.clientHeight > 0
     ) {

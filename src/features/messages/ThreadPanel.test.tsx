@@ -531,6 +531,16 @@ it("reads the next older page for a first window shorter than the screen, measur
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.unmount();
 });
+it("measures a first older window that has no root yet", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.root = undefined;
+  h.resize(900);
+  h.render();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
   const initial = {

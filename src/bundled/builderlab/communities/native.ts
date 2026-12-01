@@ -3,8 +3,8 @@
 // and the kind 24243 binding signature.
 import { invoke } from "@tauri-apps/api/core";
 import type { HostResponse } from "../../../features/host/service";
-import { oauthTarget } from "../oauth/browser";
 import {
+  sessionTarget,
   UNAUTHORIZED,
   type BuilderlabRequest,
   type BuilderlabSession,
@@ -57,7 +57,8 @@ export function createNativeBackend(
   linked: () => Promise<void>,
   bridge: Native = native,
 ): Backend {
-  const origin = new URL(oauthTarget()).origin;
+  // Follows the session's server, which can change with the selected community.
+  const origin = () => new URL(sessionTarget(session)).origin;
   const http = (
     credential: Credential,
     input: BuilderlabRequest,
@@ -92,7 +93,7 @@ export function createNativeBackend(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Origin: origin,
+        Origin: origin(),
       },
       body: JSON.stringify(body),
     });
@@ -149,7 +150,7 @@ export function createNativeBackend(
     const credential = session.credential();
     const challenge = await request(
       "/v1/buzz/nostr-identities/challenge",
-      { origin },
+      { origin: origin() },
       credential,
     );
     if ((challenge.value as { error?: unknown }).error) return challenge;
@@ -206,7 +207,9 @@ export function createNativeBackend(
     return request(path, body);
   };
   return {
-    origin,
+    get origin() {
+      return origin();
+    },
     auth,
     async send(action, body, signal) {
       if (action === "login") {

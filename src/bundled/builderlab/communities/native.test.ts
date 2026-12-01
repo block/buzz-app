@@ -120,6 +120,23 @@ it("signs in through the shared session and keeps its credential out of results"
   await expect(backend.auth()).resolves.toBeNull();
 });
 
+it("follows the session's sign-in server for its origin", () => {
+  const { session } = setup({});
+  let target: string | undefined;
+  const backend = createNativeBackend(
+    {
+      ...session,
+      get target() {
+        return target;
+      },
+    },
+    async () => {},
+  );
+  expect(backend.origin).toBe("https://app.builderlab.xyz");
+  target = "https://app.builderlabstaging.xyz/api/goose";
+  expect(backend.origin).toBe("https://app.builderlabstaging.xyz");
+});
+
 it("forwards only allowlisted fields to the configured Builderlab", async () => {
   const { backend, signIn, requests } = setup({
     ...signedIn,

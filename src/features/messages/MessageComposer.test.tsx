@@ -12086,6 +12086,89 @@ for (const channelType of ["stream", "forum"] as const)
     expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
   });
 
+it("asks before sending a link to a private channel some readers here aren't in", async () => {
+  const h = mount();
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "launch",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64), first.pubkey],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64)],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey Bee" }]]));
+  pasteText(h.input(), "Notes: buzz://channel/pricing");
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Honey Bee isn't in pricing. To share it, add them from pricing's member list.",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
+  await act(async () => {});
+  expect(h.messages.send).toHaveBeenCalledOnce();
+});
+
+it("keeps the draft when the link prompt is closed", async () => {
+  const h = mount();
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "launch",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64), first.pubkey],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64)],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+  });
+  pasteText(h.input(), "Notes: buzz://channel/pricing");
+  fireEvent.submit(screen.getByRole("form"));
+  await screen.findByRole("dialog");
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await act(async () => {});
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Notes: buzz://channel/pricing");
+});
+
 it("keeps pasted identity links display-only during edits", () => {
   const h = mount({}, undefined, first.pubkey);
   h.setRows([editableMessage()]);

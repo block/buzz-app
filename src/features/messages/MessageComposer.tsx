@@ -78,6 +78,9 @@ import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
+import { useInaccessibleLinks } from "./useInaccessibleLinks";
+import { conversationLinks } from "./conversation-links";
+import { inaccessibleLinks } from "./inaccessible-links";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
 import {
@@ -1486,6 +1489,9 @@ function Composer({
     focusComposer: () => {
       if (permitted.current) input.current?.focus();
     },
+  });
+  const unreachable = useInaccessibleLinks(session, () => {
+    if (permitted.current) input.current?.focus();
   });
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
@@ -3779,6 +3785,30 @@ function Composer({
         );
         return;
       }
+      {
+        // A link only some readers here can open: say who, before anyone is added.
+        const here = session.channels
+          .list()
+          .channels.find((item) => item.id === channelId);
+        const lookup = (id: string) =>
+          session.channels.get?.(id) ??
+          session.channels.list().channels.find((item) => item.id === id);
+        const blocked =
+          here && session.viewer
+            ? inaccessibleLinks(
+                here,
+                conversationLinks(composerMarkdown(captured)),
+                lookup,
+                session.viewer,
+              )
+            : [];
+        if (blocked.length) {
+          setSending(true);
+          setError(undefined);
+          if (!(await unreachable.prepare(blocked, attempt.signal))) return;
+        }
+      }
+      attempt.signal.throwIfAborted();
       let references: readonly string[] = [];
       // Undo for the agents this send added, offered once the message is out.
       let announceAdded = (_id: string, _root: string) => {};
@@ -4530,6 +4560,7 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
+      {active && unreachable.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (

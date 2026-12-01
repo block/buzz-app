@@ -2583,6 +2583,11 @@ function ThreadMessages({
   // Only then can a quick-opening sheet draw the thread: read, positioned,
   // and with its reply box mounted if one is coming.
   const filled = useRef<string | undefined>(undefined);
+  // The rows last measured for that. Reading the scroll height lays out every
+  // row, so rows already measured are not measured again on later commits.
+  const measuredFill = useRef<
+    readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
+  >(undefined);
   const reveal = useSheetReveal();
   const placeholder = composerRoot ? replyPlaceholder(composerRoot) : undefined;
   useLayoutEffect(() => {
@@ -2599,12 +2604,17 @@ function ThreadMessages({
       snapshot.direction === "older" &&
       snapshot.status === "ready" &&
       snapshot.canLoadMore &&
-      element.scrollHeight - element.clientHeight < element.clientHeight
+      (measuredFill.current?.[0] !== snapshot.root ||
+        measuredFill.current[1] !== snapshot.replies) &&
+      element.clientHeight > 0
     ) {
-      filled.current = messageId;
-      captureOlderAnchor(element, true);
-      void view.loadMore();
-      return;
+      measuredFill.current = [snapshot.root, snapshot.replies];
+      if (element.scrollHeight - element.clientHeight < element.clientHeight) {
+        filled.current = messageId;
+        captureOlderAnchor(element, true);
+        void view.loadMore();
+        return;
+      }
     }
     if (
       reveal &&

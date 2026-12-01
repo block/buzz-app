@@ -24,9 +24,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])(
-  "keeps exactly one responding avatar in compact main/thread scope (thread: %s)",
-  async (thread) => {
+it.each(["timeline", "thread", "thread title"])(
+  "keeps exactly one responding avatar in a compact %s",
+  async (place) => {
+    const thread = place === "thread";
+    const title = place === "thread title";
     document.documentElement.dataset.messageDensity = "compact";
     const owner = createRelaySession(null);
     const live = fixture();
@@ -61,7 +63,10 @@ it.each([false, true])(
       row("history"),
       row("request", human, 2),
       row("first", agent, 3),
-      row("last", agent, 4),
+      {
+        ...row("last", agent, 4),
+        ...(title && { threadTitle: true as const }),
+      },
     ];
     const loads: Array<{ src: string; onload: (() => void) | null }> = [];
     vi.stubGlobal("matchMedia", () => ({
@@ -102,6 +107,7 @@ it.each([false, true])(
               session={session}
               media={media}
               onOpenLink={() => false}
+              onOpenThread={() => {}}
               stackPrevious={continuesMessageGroup(rows[index - 1], entry)}
               stackNext={index === rows.length - 1 && agents[0] === agent}
               day={false}
@@ -144,8 +150,10 @@ it.each([false, true])(
       expect(animations()).toHaveLength(1);
       expect(animations()[0]?.closest("[data-message-id]")).toHaveAttribute(
         "data-message-id",
-        "first",
+        title ? "last" : "first",
       );
+      if (title)
+        expect(animations()[0]?.closest("[data-thread-title]")).toBeTruthy();
       expect(
         view.container.querySelector(
           '[data-agent-response-preview] [role="img"]',
@@ -156,7 +164,7 @@ it.each([false, true])(
       expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
       expect(
         view.container.querySelector(
-          '[data-message-id="first"] img[src="still"]',
+          `[data-message-id="${title ? "last" : "first"}"] img[src="still"]`,
         ),
       ).not.toBeNull();
     } finally {

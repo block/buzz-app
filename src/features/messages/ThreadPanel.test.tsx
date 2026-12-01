@@ -47,7 +47,9 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 // reduced here; MessageRow/MessageComposer retain their own mounted suites.
 // Activity rendering/subscriptions have their own mounted integration suite.
 vi.mock("./TypingIndicator", () => ({
-  TypingIndicator: () => null,
+  TypingIndicator: ({ previousAuthor }: { previousAuthor?: string }) => (
+    <div data-thread-response-cue="" data-previous-author={previousAuthor} />
+  ),
   useLiveConversationAgents: () => [],
   useLiveConversationActivity: vi.fn(() => ({ agents: [], responding: [] })),
 }));
@@ -353,7 +355,7 @@ function messagesHarness(
     },
   };
 }
-it("passes the root its response-avatar ownership when a current cue joins it", () => {
+it("keeps the responding avatar on the cue until its message is visible", () => {
   const h = messagesHarness();
   vi.mocked(useLiveConversationActivity).mockReturnValue({
     agents: [row.authorId],
@@ -364,14 +366,36 @@ it("passes the root its response-avatar ownership when a current cue joins it", 
     expect(
       h.element.querySelector(`[data-message-id="${row.id}"]`),
     ).toHaveAttribute("data-response-avatar", "true");
+    const parent = {
+      ...row,
+      id: "d".repeat(64),
+      authorId: viewer,
+      threadRootId: row.id,
+      createdAt: 2,
+    };
+    const child = {
+      ...row,
+      id: "e".repeat(64),
+      threadRootId: row.id,
+      replyParentId: parent.id,
+      createdAt: 3,
+    };
+    h.snapshot.replies = [parent, child];
+    h.render();
+    const cue = h.element.querySelector("[data-thread-response-cue]");
+    const shownChild = () =>
+      h.element.querySelector(`[data-message-id="${child.id}"]`);
+    expect(shownChild()).toBeNull();
+    expect(cue).not.toHaveAttribute("data-previous-author");
+    fireEvent.click(screen.getByRole("button", { name: /^View 1 reply/ }));
+    expect(shownChild()).toHaveAttribute("data-response-avatar", "true");
+    expect(cue).toHaveAttribute("data-previous-author", child.authorId);
     vi.mocked(useLiveConversationActivity).mockReturnValue({
       agents: [],
       responding: [],
     });
     h.render();
-    expect(
-      h.element.querySelector(`[data-message-id="${row.id}"]`),
-    ).not.toHaveAttribute("data-response-avatar");
+    expect(shownChild()).not.toHaveAttribute("data-response-avatar");
   } finally {
     vi.mocked(useLiveConversationActivity).mockReturnValue({
       agents: [],

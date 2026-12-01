@@ -2385,6 +2385,14 @@ const titleLine = (
  * full; the message menu keeps its usual actions. */
 function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
+  const agent = !!(agentPubkeys?.has(row.authorId) || props.profile?.isAgent);
+  const compact = useMessageDensity() === "compact";
+  // In compact mode the joined response cue leaves its portrait on this line.
+  const portrait = useChatAvatar(
+    props.profile?.picture,
+    media,
+    compact && agent && !!props.responseAvatar,
+  );
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
@@ -2442,15 +2450,12 @@ function ThreadTitleRow(props: MessageRowProps) {
                   session={session}
                   agentPubkey={row.authorId}
                   channelId={row.channelId}
-                  src={avatarMedia(props.profile?.picture, media)}
+                  src={portrait}
+                  fallbackSrc={avatarMedia(props.profile?.picture, media)}
                   alt=""
                   fallback={name}
                   size="fill"
-                  shape={
-                    agentPubkeys?.has(row.authorId) || props.profile?.isAgent
-                      ? "squircle"
-                      : "circle"
-                  }
+                  shape={agent ? "squircle" : "circle"}
                 />
               </span>
               <span className={styles.relayedName} aria-hidden="true">

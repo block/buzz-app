@@ -1614,24 +1614,29 @@ function ThreadMessages({
     channelId,
     rootId,
   );
+  const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
+  const lastParent = lastMessage && tree.parents.get(lastMessage.id);
+  // A compact cue keeps its portrait when the reply it would join is hidden.
+  const joinsLive =
+    !!lastMessage &&
+    !lastMessage.membership &&
+    lastMessage.audience !== "agents" &&
+    lastMessage.authorId === liveAgents[0] &&
+    (!lastParent || expanded.has(lastParent));
   const responseAvatars = responseAvatarAnchors(
     rows,
-    responding.includes(liveAgents[0] ?? "") ? liveAgents[0] : undefined,
+    joinsLive && responding.includes(lastMessage.authorId)
+      ? lastMessage.authorId
+      : undefined,
     (previous, current) =>
       tree.parents.get(previous.id) === tree.parents.get(current.id) &&
       !tree.children.get(previous.id)?.length &&
       continuesMessageGroup(previous, current),
   );
-  const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
   const rootLatest =
     !!snapshot.root && (!lastMessage || lastMessage.id === snapshot.root.id);
   latestId.current = rootLatest ? snapshot.root?.id : lastMessage?.id;
-  const joinsLive =
-    !!lastMessage &&
-    !lastMessage.membership &&
-    lastMessage.audience !== "agents" &&
-    lastMessage.authorId === liveAgents[0];
   const hasMediaComments =
     (snapshot.root?.replyCount ?? 0) > 0 ||
     snapshot.replies.length > 0 ||

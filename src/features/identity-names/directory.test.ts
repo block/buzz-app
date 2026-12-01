@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { freezeArray } from "../../shared/freeze-array";
+import { publishStable } from "../../shared/freeze-array";
 import type { LocalAgent, LocalAgentsSnapshot } from "../agents/local";
 import { bindNames, type NameSource } from "./service";
 import { npubEncode } from "nostr-tools/nip19";
@@ -781,7 +781,7 @@ it("keeps a published member list's scope but rereads an unpublished one in a pr
   const qualified = provider.scope(source, [alice, bob, impostor])(alice);
   expect(qualified?.name).not.toBe("Alice");
   for (const [members, stale] of [
-    [freezeArray([alice, bob]), true],
+    [publishStable([alice, bob]), true],
     [[alice, bob], false],
   ] as const) {
     expect(provider.scope(source, members)(alice)?.name).toBe("Alice");

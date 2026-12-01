@@ -64,7 +64,7 @@ import { locate, SEEK_PAGE, type SeekRead } from "./history-seek";
 import type { WindowPage } from "./window";
 import { MatchRank, matchRank } from "../search/match";
 import { RESUME_READ_AGE } from "./live";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 type Listener = () => void;
 type WindowState = {
@@ -4243,7 +4243,7 @@ export function createChannelStore(
         id: channel.id,
         name: channel.name,
         channelType: "solo",
-        members: freezeArray(
+        members: publishStable(
           [...new Set([transport.viewer, ...channel.members])].sort(),
         ),
         labels: channel.labels,

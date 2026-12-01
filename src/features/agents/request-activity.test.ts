@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { freezeArray } from "../../shared/freeze-array";
+import { publishStable } from "../../shared/freeze-array";
 import { activityTranscript } from "./activity-transcript";
 import type { ActivityTurn } from "./activity";
 import { requestActivity, triggeredAgents } from "./request-activity";
@@ -224,7 +224,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 it("caches a transcript for a published records array in a production build", () => {
   vi.stubEnv("DEV", false);
-  const records = freezeArray([
+  const records = publishStable([
     record(1, [
       event("turn_started", "t", 1, { triggeringEventIds: [trigger] }),
     ]),
@@ -242,7 +242,7 @@ it("caches a transcript for a published records array in a production build", ()
 it("keeps one trigger index per published turns array in a production build", () => {
   vi.stubEnv("DEV", false);
   const turn = { agent, channelId: "c", triggeringEventIds: [trigger] };
-  const published = freezeArray([turn]);
+  const published = publishStable([turn]);
   expect(triggeredAgents(published)).toBe(triggeredAgents(published));
   const unpublished = [turn];
   expect(triggeredAgents(unpublished)).not.toBe(triggeredAgents(unpublished));

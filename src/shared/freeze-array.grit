@@ -3,7 +3,8 @@ language js
 // JavaScriptCore stores a frozen array in sparse array storage, which makes
 // every read of it several times slower. Inside functions on relay and agent
 // paths, freeze arrays with freezeArray (shared/freeze-array.ts), which
-// freezes only outside production builds. Arrays built once, at module scope,
+// freezes only outside production builds, or with publishStable for an array
+// that an identity cache reads. Arrays built once, at module scope,
 // are not flagged: freeze those with Object.freeze. This matches array
 // literals and the array-returning calls that build them; an array held in a
 // variable still needs review.

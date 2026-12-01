@@ -7,7 +7,6 @@ import type {
   SidebarSortMutator,
 } from "./sidebar-preferences";
 import { flush } from "./testing";
-import { isStableArray } from "../../shared/freeze-array";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -302,7 +301,6 @@ it.each(["success", "failure"])(
         starred: [],
         muted: ["alpha"],
       });
-      expect(isStableArray(h.prefs.snapshot().data?.muted ?? [])).toBe(true);
       if (outcome === "success")
         moveGate.resolve({
           sections: before.sections,

@@ -11,7 +11,6 @@ import type {
   SidebarFilterMutator,
   SidebarPreferences,
 } from "./sidebar-preferences";
-import { isStableArray } from "../../shared/freeze-array";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -483,7 +482,6 @@ it("serializes mute writes without changing saved groups or stars", async () => 
       status: "ready",
       data: { ...data, muted: ["alpha", "beta"] },
     });
-    expect(isStableArray(preferences.snapshot().data?.muted ?? [])).toBe(true);
   } finally {
     gate.resolve([]);
     owner.dispose();
@@ -784,9 +782,6 @@ it("serializes confirmed assignment and star writes without losing either projec
         starred: ["alpha"],
       },
     });
-    expect(isStableArray(preferences.snapshot().data?.starred ?? [])).toBe(
-      true,
-    );
     expect(star).toHaveBeenCalledWith(
       { channelId: "alpha", starred: true },
       expect.any(AbortSignal),

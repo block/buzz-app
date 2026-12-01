@@ -11,7 +11,7 @@ import {
 import { PublishRejected } from "./outbox";
 import type { RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
-import { freezeArray, isStableArray } from "../../shared/freeze-array.ts";
+import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 
 export type IdentityArchiveSnapshot = Readonly<{
   status: "unavailable" | "idle" | "loading" | "ready" | "error";
@@ -182,7 +182,7 @@ export function createIdentityArchives(
         head = { id: event.id, created_at: event.created_at };
         settle({
           status: "ready",
-          archived: freezeArray(archived),
+          archived: publishStable(archived),
           eventId: event.id,
           createdAt: event.created_at,
           readAt: Date.now(),

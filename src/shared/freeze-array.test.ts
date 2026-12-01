@@ -1,20 +1,28 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { freezeArray, isStableArray } from "./freeze-array";
+import { freezeArray, isStableArray, publishStable } from "./freeze-array";
 
 afterEach(() => vi.unstubAllEnvs());
 
-it("freezes in development builds so a mutation of a shared array fails", () => {
-  vi.stubEnv("DEV", true);
-  const items = freezeArray([1, 2]);
-  expect(() => (items as number[]).push(3)).toThrow(TypeError);
-  expect(isStableArray(items)).toBe(true);
-});
+it.each([freezeArray, publishStable])(
+  "freezes in development builds so a mutation of a shared array fails (%o)",
+  (publish) => {
+    vi.stubEnv("DEV", true);
+    const items = publish([1, 2]);
+    expect(() => (items as number[]).push(3)).toThrow(TypeError);
+    expect(isStableArray(items)).toBe(true);
+  },
+);
 
-it("leaves the array unfrozen in production builds but still stable", () => {
+it("leaves the array unfrozen in production builds, stable only when published for a cache", () => {
   vi.stubEnv("DEV", false);
+  const plain = [1, 2];
+  expect(freezeArray(plain)).toBe(plain);
+  expect(Object.isFrozen(plain)).toBe(false);
+  expect(Object.getOwnPropertySymbols(plain)).toEqual([]);
+  expect(isStableArray(plain)).toBe(false);
   const items = [1, 2];
-  expect(freezeArray(items)).toBe(items);
+  expect(publishStable(items)).toBe(items);
   expect(Object.isFrozen(items)).toBe(false);
   expect(isStableArray(items)).toBe(true);
   expect(isStableArray([1, 2])).toBe(false);
@@ -22,7 +30,7 @@ it("leaves the array unfrozen in production builds but still stable", () => {
 
 it("keeps the production tag out of copies, inheritance and equality", () => {
   vi.stubEnv("DEV", false);
-  const tagged = freezeArray([1, 2]);
+  const tagged = publishStable([1, 2]);
   expect(isStableArray(Object.assign([], tagged))).toBe(false);
   expect(isStableArray([...tagged])).toBe(false);
   expect(isStableArray(structuredClone(tagged))).toBe(false);
@@ -42,11 +50,11 @@ it("keeps the production tag out of copies, inheritance and equality", () => {
 it("accepts frozen and non-extensible input in production builds", () => {
   vi.stubEnv("DEV", false);
   const frozen = Object.freeze([1, 2]);
-  expect(freezeArray(frozen)).toBe(frozen);
+  expect(publishStable(frozen)).toBe(frozen);
   expect(isStableArray(frozen)).toBe(true);
   const sealed = Object.preventExtensions([1, 2]);
-  expect(freezeArray(sealed)).toBe(sealed);
+  expect(publishStable(sealed)).toBe(sealed);
   expect(isStableArray(sealed)).toBe(false);
-  const items = freezeArray([1]);
-  expect(freezeArray(items)).toBe(items);
+  const items = publishStable([1]);
+  expect(publishStable(items)).toBe(items);
 });

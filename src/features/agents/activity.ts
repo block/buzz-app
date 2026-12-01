@@ -14,7 +14,7 @@ import {
   terminalOutcome,
   type ObserverFrame,
 } from "./observer";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 export const ACTIVITY_RECORD_LIMIT = 200;
 export const ACTIVITY_BYTE_LIMIT = 2 * 1024 * 1024;
@@ -87,6 +87,8 @@ const sameEntries = <T>(before: readonly T[], after: readonly T[]) =>
   before.every((value, index) => value === after[index]);
 const keepEntries = <T>(before: readonly T[], after: readonly T[]) =>
   sameEntries(before, after) ? before : freezeArray(after);
+const keepStable = <T>(before: readonly T[], after: readonly T[]) =>
+  sameEntries(before, after) ? before : publishStable(after);
 function sameTypers(
   before: readonly TypingEntry[],
   after: readonly TypingEntry[],
@@ -213,8 +215,8 @@ export function createAgentActivity(
     const changed = new Set<string>();
     for (const [id, entry] of evidence) {
       const prior = channelSnapshot(id);
-      const records = keepEntries(prior.records, entry.records);
-      const turns = keepEntries(prior.turns, entry.turns);
+      const records = keepStable(prior.records, entry.records);
+      const turns = keepStable(prior.turns, entry.turns);
       const local = keepEntries(prior.local ?? [], entry.local);
       const declined = keepEntries(prior.declined ?? [], entry.declined);
       // Only remote request evidence uses these loss flags. Keep the exact
@@ -401,8 +403,8 @@ export function createAgentActivity(
       return;
     snapshot = Object.freeze({
       status,
-      records: freezeArray(records),
-      turns: freezeArray(visible),
+      records: publishStable(records),
+      turns: publishStable(visible),
       local: freezeArray(localWork),
       declined: freezeArray(declined),
       typing: freezeArray(typers),

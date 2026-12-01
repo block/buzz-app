@@ -7,7 +7,6 @@ import {
 } from "./activity";
 import type { LiveSnapshot } from "../relay/live";
 import { requestWork } from "./request-work";
-import { isStableArray } from "../../shared/freeze-array";
 const agent = "a".repeat(64);
 const connected: LiveSnapshot = {
   status: "connected",
@@ -287,7 +286,6 @@ it("indexes every recognized channel in a raw batch without rewriting or assigni
   f.send(f.item("acp_read", "unscoped", { channelId: null }));
   expect(f.snapshot().records[0]?.channelIds).toEqual(["b", "a"]);
   expect(f.snapshot().records[0]?.plaintext).toBe(JSON.stringify(raw));
-  expect(isStableArray(f.snapshot().records[0]?.channelIds ?? [])).toBe(true);
   expect(f.snapshot().records[1]?.channelIds).toEqual([]);
   const batch = f.snapshot().records[0];
   f.send(f.item("acp_read", "second"));

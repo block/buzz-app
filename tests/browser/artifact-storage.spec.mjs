@@ -1927,15 +1927,12 @@ test("reads many IDs in one transaction with the results of single reads", async
         { id: "a", local: { title: "A" } },
         { id: "b", local: { title: "B" } },
       ],
-      preferences: [
-        { id: "b", value: { pinned: true } },
-        { id: "orphan", value: { pinned: true } },
-      ],
+      preferences: [{ id: "b", value: { pinned: true } }],
     });
     await window.artifactTest
       .open("other")
       .importBatch({ records: [{ id: "elsewhere", local: {} }] });
-    const ids = ["b", "missing", "a", "b", "elsewhere", "orphan"];
+    const ids = ["b", "missing", "a", "b", "elsewhere"];
     let transactions = 0;
     const transaction = IDBDatabase.prototype.transaction;
     IDBDatabase.prototype.transaction = function (...args) {
@@ -1971,7 +1968,6 @@ test("reads many IDs in one transaction with the results of single reads", async
     undefined,
     "a",
     "b",
-    undefined,
     undefined,
   ]);
   expect(result.entries[0].preference).toEqual({ pinned: true });

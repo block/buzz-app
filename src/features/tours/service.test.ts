@@ -1,14 +1,14 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Seen } from "../seen/service";
-import { ToursService, type TourRequest } from "./service";
+import { ToursService, type TourDeclaration } from "./service";
 
-const welcome: TourRequest = { key: "buzz.shell/welcome", kind: "welcome" };
-const sidebar: TourRequest = {
+const welcome: TourDeclaration = { key: "buzz.shell/welcome", kind: "welcome" };
+const sidebar: TourDeclaration = {
   key: "buzz.channels/sidebar",
   kind: "whats-new",
 };
-const plugins: TourRequest = {
+const plugins: TourDeclaration = {
   key: "buzz.plugins/marketplace",
   kind: "whats-new",
   priority: 1,
@@ -16,7 +16,8 @@ const plugins: TourRequest = {
 
 const roots: Context[] = [];
 
-/** One person's Seen, which knows them once `ready`. */
+/** One person's Seen on this device, which knows them once `ready`. It
+ * outlives app runs, like localStorage. */
 function seenFor() {
   const marked = new Set<string>();
   const listeners = new Set<() => void>();
@@ -46,18 +47,24 @@ function seenFor() {
   };
 }
 
-function toursFor(seen: Seen, created?: string) {
+/** One app run. Every enabled plugin declares its tours as it starts. */
+function launch(seen: Seen, created?: string) {
   const root = new Context();
   roots.push(root);
-  return new ToursService(root, seen, {
+  const tours = new ToursService(root, seen, {
     created: () => created,
     subscribe: () => () => {},
   });
+  for (const tour of [welcome, sidebar, plugins]) tours.declare(tour);
+  return { tours, quit: () => root.fiber.dispose() };
 }
+
+const day = (date: number, hour = 9) =>
+  vi.setSystemTime(new Date(2026, 11, date, hour));
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.setSystemTime(new Date(2026, 11, 1, 9));
+  day(1);
 });
 
 afterEach(async () => {
@@ -65,52 +72,72 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("gives someone new the welcome tour and none of this version's news", () => {
+it("gives someone new the welcome tour and never this build's news", async () => {
   const { seen, know } = seenFor();
   // Seen learns the new account a moment after first run creates it.
   know(false);
-  const tours = toursFor(seen, "alice");
-  tours.request(sidebar);
-  tours.request(welcome);
-  expect(tours.current()).toBeUndefined();
+  const first = launch(seen, "alice");
+  first.tours.request(welcome.key);
   know(true);
-  vi.runAllTimers();
-  expect(tours.current()).toBe(welcome.key);
-  tours.end(welcome.key);
-  vi.setSystemTime(new Date(2026, 11, 2, 9));
-  tours.request(plugins);
-  vi.runAllTimers();
-  expect(tours.current()).toBeUndefined();
+  vi.advanceTimersByTime(1_000);
+  expect(first.tours.current()).toBe(welcome.key);
+  first.tours.end(welcome.key);
+  await first.quit();
+  // The sidebar tour asks for the first time days later, after a restart.
+  day(3);
+  const later = launch(seen).tours;
+  later.request(sidebar.key);
+  vi.advanceTimersByTime(1_000);
+  expect(later.current()).toBeUndefined();
 });
 
 it("gives someone who used Buzz before what's new, and no welcome", () => {
-  const tours = toursFor(seenFor().seen);
-  tours.request(welcome);
-  tours.request(sidebar);
-  vi.runAllTimers();
+  const { tours } = launch(seenFor().seen);
+  tours.request(welcome.key);
+  tours.request(sidebar.key);
+  vi.advanceTimersByTime(1_000);
   expect(tours.current()).toBe(sidebar.key);
 });
 
 it("shows one tour a day, the most important first, and remembers it", () => {
   const { seen, marked } = seenFor();
-  const tours = toursFor(seen);
-  tours.request(sidebar);
+  const { tours } = launch(seen);
+  tours.request(sidebar.key);
   // Tours that ask as the app opens all get a say.
   vi.advanceTimersByTime(500);
-  const stop = tours.request(plugins);
-  vi.runAllTimers();
+  const stop = tours.request(plugins.key);
+  vi.advanceTimersByTime(1_000);
   expect(tours.current()).toBe(plugins.key);
   // Withdrawn while it's on screen, it keeps its turn and resumes.
   stop();
   expect(tours.current()).toBeUndefined();
-  tours.request(plugins);
+  tours.request(plugins.key);
   expect(tours.current()).toBe(plugins.key);
   tours.end(plugins.key);
   expect(marked.has(plugins.key)).toBe(true);
-  vi.runAllTimers();
+  vi.advanceTimersByTime(60_000);
   expect(tours.current()).toBeUndefined();
-  vi.setSystemTime(new Date(2026, 11, 2, 9));
-  tours.request(sidebar);
-  vi.runAllTimers();
+  // Left open overnight, the waiting tour gets the next day's turn.
+  day(2, 0);
+  vi.advanceTimersByTime(16 * 3_600_000);
   expect(tours.current()).toBe(sidebar.key);
+});
+
+it("keeps the day's turn across a restart, and lets it go the next day", async () => {
+  const { seen } = seenFor();
+  const first = launch(seen);
+  first.tours.request(plugins.key);
+  vi.advanceTimersByTime(1_000);
+  expect(first.tours.current()).toBe(plugins.key);
+  // Quit before it was finished, say while a dialog covered it.
+  await first.quit();
+  const again = launch(seen).tours;
+  again.request(sidebar.key);
+  again.request(plugins.key);
+  expect(again.current()).toBe(plugins.key);
+  // Its page is never opened again: the next day another tour can go.
+  again.request(plugins.key)();
+  day(2, 0);
+  vi.advanceTimersByTime(16 * 3_600_000);
+  expect(again.current()).toBe(sidebar.key);
 });

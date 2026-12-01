@@ -5,7 +5,7 @@ import type { Seen } from "../seen/service";
  * change to people who used Buzz before the change. */
 export type TourKind = "welcome" | "whats-new";
 
-export type TourRequest = {
+export type TourDeclaration = {
   /** `<plugin-id>/<name>`. Seen remembers the tour under this key, so a new
    * key shows an updated tour again. */
   key: string;
@@ -20,10 +20,13 @@ export type TourRequest = {
  * only because the person asked for it doesn't need a turn.
  */
 export interface Tours {
-  /** Asks for a turn while the tour can show; the returned function withdraws
-   * the request. A tour keeps its turn until it ends, so one withdrawn while
-   * shown, such as behind another page, resumes when it asks again. */
-  request(tour: TourRequest): () => void;
+  /** Declares a tour when its plugin starts, before it can show, so someone
+   * new to Buzz never gets this build's news later. Returns the undo. */
+  declare(tour: TourDeclaration): () => void;
+  /** Asks for a declared tour's turn while it can show; the returned function
+   * withdraws the request. A tour keeps its turn for the day, so one withdrawn
+   * while shown, such as behind another page, resumes when it asks again. */
+  request(key: string): () => void;
   /** The key of the tour whose turn it is, if any. */
   current(): string | undefined;
   /** The tour finished or was closed: Seen remembers it, and it gives up its
@@ -39,17 +42,26 @@ declare module "@deepseek-ai/cordis" {
 }
 
 /** Set once for someone whose account Buzz created: only they get welcome
- * tours, and the "what's new" tours of the version they started on count as
+ * tours, and the "what's new" tours declared when they started count as
  * seen. */
 export const newToBuzzKey = "buzz.tours/new-to-buzz";
 
-/** How long to wait after the last tour asks before choosing one, so every
+/** How long to wait after the first tour asks before choosing one, so every
  * tour due as the app opens gets a say. */
 const SETTLE_MS = 1000;
 
 /** Set the day a tour first shows, local time. */
-const shownOn = (now: Date) =>
+const dayKey = (now: Date) =>
   `buzz.tours/shown-${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+
+/** Set with the day, for the tour given that day's turn, so it keeps the turn
+ * after a restart instead of the day passing with nothing shown. */
+const heldKey = (day: string, key: string) =>
+  `${day.replace("shown-", "held-")}-${key}`;
+
+const untilTomorrow = (now: Date) =>
+  new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() -
+  now.getTime();
 
 type Identity = {
   /** The key this run created, if it did: someone new to Buzz. */
@@ -59,15 +71,17 @@ type Identity = {
 
 export class ToursService extends Service implements Tours {
   private readonly seen: Seen;
+  /** Without native identity, as in development builds, no account is ever
+   * new here, so welcome tours never show. */
   private readonly identity: Identity | undefined;
-  /** Every tour that asked this run, so one withdrawn can keep its turn. */
-  private readonly known = new Map<string, TourRequest>();
-  /** The tours asking now, in the order they asked. */
-  private readonly requests = new Map<string, TourRequest>();
-  /** The tour given today's turn, until it ends. */
-  private holder: string | undefined;
+  private readonly declared = new Map<string, TourDeclaration>();
+  /** The declared tours asking now. */
+  private readonly requests = new Set<string>();
+  /** The tour given a day's turn, and that day, until it ends. */
+  private holder: { key: string; day: string } | undefined;
   private turn: string | undefined;
   private settling: ReturnType<typeof setTimeout> | undefined;
+  private midnight: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<() => void>();
 
   constructor(ctx: Context, seen: Seen, identity?: Identity) {
@@ -82,36 +96,49 @@ export class ToursService extends Service implements Tours {
       this.refresh();
       return () => {
         for (const stop of stops) stop?.();
-        this.known.clear();
-        this.requests.clear();
-        this.holder = undefined;
-        this.turn = undefined;
         clearTimeout(this.settling);
-        this.settling = undefined;
+        clearTimeout(this.midnight);
+        this.settling = this.midnight = undefined;
+        this.declared.clear();
+        this.requests.clear();
+        this.holder = this.turn = undefined;
         this.listeners.clear();
       };
     });
   }
 
-  request = (tour: TourRequest): (() => void) => {
+  declare = (tour: TourDeclaration): (() => void) => {
     const entry = { ...tour };
-    this.known.set(entry.key, entry);
-    this.requests.set(entry.key, entry);
-    clearTimeout(this.settling);
-    this.settling = undefined;
+    this.declared.set(entry.key, entry);
     this.refresh();
     return () => {
-      if (this.requests.get(entry.key) !== entry) return;
-      this.requests.delete(entry.key);
+      if (this.declared.get(entry.key) !== entry) return;
+      this.declared.delete(entry.key);
       this.update();
     };
   };
+
+  request = (key: string): (() => void) => {
+    const token = Symbol(key);
+    this.requests.add(key);
+    this.asking.set(key, token);
+    this.update();
+    return () => {
+      if (this.asking.get(key) !== token) return;
+      this.asking.delete(key);
+      this.requests.delete(key);
+      this.update();
+    };
+  };
+
+  /** The latest request per key, so an older withdraw can't cancel it. */
+  private readonly asking = new Map<string, symbol>();
 
   current = (): string | undefined => this.turn;
 
   end = (key: string): void => {
     this.seen.mark(key);
-    if (this.holder === key) this.holder = undefined;
+    if (this.holder?.key === key) this.holder = undefined;
     this.update();
   };
 
@@ -125,19 +152,19 @@ export class ToursService extends Service implements Tours {
     this.update();
   };
 
-  /** Someone new to Buzz: what's new in this version is new to them anyway.
+  /** Someone new to Buzz: what's new in this build is new to them anyway.
    * Seen learns the account a moment after it's created, so this runs again
    * on every change; marking is idempotent. */
   private welcome() {
     if (!this.identity?.created() || this.seen.has(newToBuzzKey) === undefined)
       return;
     this.seen.mark(newToBuzzKey);
-    for (const tour of this.known.values())
+    for (const tour of this.declared.values())
       if (tour.kind === "whats-new") this.seen.mark(tour.key);
   }
 
   private due(key: string) {
-    const tour = this.known.get(key);
+    const tour = this.declared.get(key);
     return (
       !!tour &&
       this.seen.has(key) === false &&
@@ -145,41 +172,58 @@ export class ToursService extends Service implements Tours {
     );
   }
 
-  /** The tour holding the turn, while it's asking. */
-  private pick(): string | undefined {
-    if (this.holder && !this.due(this.holder)) this.holder = undefined;
-    return this.holder && this.requests.has(this.holder)
-      ? this.holder
-      : undefined;
-  }
-
   /** Gives today's turn to the most important tour due, if none has had it. */
   private choose = () => {
     this.settling = undefined;
-    const today = shownOn(new Date());
-    if (this.holder || this.seen.has(today) !== false) return;
-    let next: TourRequest | undefined;
-    for (const tour of this.requests.values())
+    const day = dayKey(new Date());
+    if (this.holder || this.seen.has(day) !== false) return;
+    let next: TourDeclaration | undefined;
+    for (const key of this.requests) {
+      const tour = this.declared.get(key);
       if (
-        this.due(tour.key) &&
+        tour &&
+        this.due(key) &&
         (!next || (tour.priority ?? 0) > (next.priority ?? 0))
       )
         next = tour;
+    }
     if (!next) return;
-    this.holder = next.key;
-    this.seen.mark(today);
+    this.holder = { key: next.key, day };
+    this.seen.mark(heldKey(day, next.key));
+    this.seen.mark(day);
+    this.update();
+  };
+
+  /** A new day: yesterday's holder gives up its turn, and waiting tours get
+   * another chance without the app restarting. */
+  private dawn = () => {
+    this.midnight = undefined;
     this.update();
   };
 
   private update() {
-    const next = this.pick();
+    const now = new Date();
+    const day = dayKey(now);
+    if (this.holder && (this.holder.day !== day || !this.due(this.holder.key)))
+      this.holder = undefined;
+    if (!this.holder)
+      for (const key of this.requests)
+        if (this.due(key) && this.seen.has(heldKey(day, key)) === true)
+          this.holder = { key, day };
+    const waiting = [...this.requests].some((key) => this.due(key));
     if (
+      waiting &&
       !this.holder &&
       this.settling === undefined &&
-      this.seen.has(shownOn(new Date())) === false &&
-      [...this.requests.keys()].some((key) => this.due(key))
+      this.seen.has(day) === false
     )
       this.settling = setTimeout(this.choose, SETTLE_MS);
+    if ((waiting || this.holder) && this.midnight === undefined)
+      this.midnight = setTimeout(this.dawn, untilTomorrow(now));
+    const next =
+      this.holder && this.requests.has(this.holder.key)
+        ? this.holder.key
+        : undefined;
     if (next === this.turn) return;
     this.turn = next;
     for (const listener of [...this.listeners]) listener();

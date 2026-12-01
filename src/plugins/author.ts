@@ -35,7 +35,7 @@ export type {
 export type { Seen } from "../features/seen/service";
 export type {
   TourKind,
-  TourRequest,
+  TourDeclaration,
   Tours,
 } from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";

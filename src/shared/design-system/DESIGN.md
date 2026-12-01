@@ -85,12 +85,14 @@ External plugins use the [panel API in the authoring guide](../../../docs/plugin
 ## Introductions
 
 Anything that opens without the person asking, such as a welcome or "what's
-new" tour, waits for a turn from the `tours` service
-([`useTourTurn`](../../features/tours/react.ts) in React). It shows one a day,
-the most important first. A welcome tour reaches only someone new to Buzz, and
-a "what's new" tour only people who used Buzz before it shipped. It never
-opens over a modal. Call `end` when the person finishes or closes it, and Seen
-remembers it.
+new" tour, is declared to the `tours` service when its plugin starts, then
+waits for a turn ([`useTourTurn`](../../features/tours/react.ts) in React). It
+shows one a day, the most important first. A welcome tour reaches only someone
+new to Buzz, and a "what's new" tour only people who used Buzz before it
+shipped. It never opens over a modal, so a tour is never a modal itself. Call
+`end` when the person finishes or closes it, and Seen remembers it. A replay
+the person asks for, such as from search, calls `end` too, and takes over an
+automatic copy that's already open rather than opening a second one.
 
 Hints that appear only when someone points at or focuses a control don't take
 a turn. Neither does anything the person opened, such as replaying a tour from

@@ -11,13 +11,14 @@ afterEach(() => {
 
 it("steps aside while a modal is open, then comes back", async () => {
   const tours: Tours = {
+    declare: () => () => {},
     request: () => () => {},
     current: () => "buzz.channels/sidebar",
     end: () => {},
     subscribe: () => () => {},
   };
   const { result } = renderHook(() =>
-    useTourTurn(tours, { key: "buzz.channels/sidebar", kind: "whats-new" }),
+    useTourTurn(tours, "buzz.channels/sidebar"),
   );
   expect(result.current).toBe(true);
   const modal = document.createElement("div");

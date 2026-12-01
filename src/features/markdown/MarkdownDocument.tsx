@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   type ComponentProps,
+  useLayoutEffect,
   type ComponentPropsWithoutRef,
   type ReactElement,
 } from "react";
@@ -17,7 +18,11 @@ import type {
 import { MessageLink } from "../conversation/MessageLink";
 import { labelText } from "../messages/label-text";
 import type { RelaySession } from "../relay/session";
-import { CodeFence, observeTableOverflow } from "./code-blocks";
+import {
+  CodeFence,
+  flushOverflowChecks,
+  observeTableOverflowBatched,
+} from "./code-blocks";
 import type { MarkdownProfile } from "./profiles";
 import styles from "./Markdown.module.css";
 
@@ -76,7 +81,7 @@ export function MarkdownTable({
   node: _node,
   ...props
 }: ComponentPropsWithoutRef<"table"> & ExtraProps) {
-  return <table ref={observeTableOverflow} {...props} />;
+  return <table ref={observeTableOverflowBatched} {...props} />;
 }
 
 /** Component types stay module-stable, so a re-render never remounts a
@@ -114,6 +119,9 @@ export function MarkdownDocument({
   /** The host's layout and spacing only. */
   className?: string | undefined;
 }): ReactElement {
+  useLayoutEffect(() => {
+    flushOverflowChecks();
+  });
   const transform = urlTransform ?? profile.urlTransform;
   return (
     <div

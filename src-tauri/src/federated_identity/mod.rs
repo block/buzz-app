@@ -154,8 +154,10 @@ struct State {
     /// (`Snapshot::cleanup`). Kept here, not only in the published snapshot,
     /// because a restore clears the snapshot's flag while it runs: one that
     /// is dropped midway (a cancelled request) must not forget the end.
-    /// Cleared only once a restore settles without a failed removal, or a
-    /// session is installed.
+    /// Set by `cleanup_failed`. Cleared wherever the snapshot's flag is cleared
+    /// except the start of a restore: a retirement (sign-out, erase, a new
+    /// sign-in), a session installed, or a restore that settles without a
+    /// failed removal. A retirement's own removal sets it again if it fails.
     ended: bool,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
@@ -763,6 +765,7 @@ impl FederatedIdentity {
         state.snapshot.expires_at = None;
         state.snapshot.expiring = false;
         state.snapshot.cleanup = false;
+        state.ended = false;
         let session = state.session.take();
         self.publish(state);
         session

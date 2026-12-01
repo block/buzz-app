@@ -2564,4 +2564,41 @@ mod tests {
         assert!(!snapshot.cleanup);
         assert!(store.raw.lock().unwrap().is_none());
     }
+    /// Signing out removes an ended session's record, and the end goes with
+    /// it: a record another Buzz copy saves next, read while storage is busy,
+    /// holds requests as unconfirmed instead of sending them unsigned.
+    #[tokio::test]
+    async fn a_sign_out_that_removes_an_ended_record_forgets_the_end() {
+        use super::super::tests::{host, record, Memory};
+        let store = Arc::new(Memory::default());
+        let mut expired = record();
+        let session = Arc::get_mut(&mut expired).unwrap();
+        session.record.expires_at = "2000-01-01T00:00:00Z".into();
+        session.raw = zeroize::Zeroizing::new(serde_json::to_vec(&session.record).unwrap());
+        *store.raw.lock().unwrap() = Some(session.raw.clone());
+        store.busy.store(true, Ordering::SeqCst);
+        let host = host(store.clone());
+        host.discovered("wss://relay.example", true);
+        let identity = IdentityHost::fixture();
+        let url = Url::parse("https://relay.example/events").unwrap();
+        // The ended session's record can't be removed.
+        let unsigned = host.assertion_for_relay(&identity, &url).await.unwrap();
+        assert!(unsigned.assertion.is_none());
+        assert!(host.snapshot().cleanup);
+        // Signing out again removes it.
+        store.busy.store(false, Ordering::SeqCst);
+        let snapshot = host.sign_out(None).await;
+        assert!(snapshot.status == Status::SignedOut);
+        assert!(!snapshot.cleanup);
+        assert!(store.raw.lock().unwrap().is_none());
+        // Another copy signs in and saves its session; this copy then finds
+        // storage busy. Nothing is known to have ended now.
+        *store.raw.lock().unwrap() = Some(record().raw.clone());
+        store.load_busy.store(true, Ordering::SeqCst);
+        let held = host.assertion_for_relay(&identity, &url).await;
+        assert_eq!(held.err().as_deref(), Some(UNCONFIRMED));
+        let snapshot = host.snapshot();
+        assert!(!snapshot.cleanup);
+        assert!(snapshot.unconfirmed());
+    }
 }

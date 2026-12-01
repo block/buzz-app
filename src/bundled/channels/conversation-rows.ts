@@ -17,6 +17,9 @@ const rowId = (row: HTMLElement) =>
 
 /** What a card makes inert past its edge (SidebarCardResize). */
 const CLIPPED = "[data-card-clipped]";
+/** A row's copy fading out of the list: never a conversation to step to,
+ * even past a card's edge. */
+const LEAVING = "[data-card-leaving]";
 
 /**
  * Rendered sidebar conversations in document order. Sorting, sections, filters
@@ -38,7 +41,12 @@ export function conversationRows(root: ParentNode = document) {
       node && list.contains(node);
       node = node.parentElement?.closest("[hidden], [inert]") ?? null
     )
-      if (node.hasAttribute("hidden") || !node.matches(CLIPPED)) return true;
+      if (
+        node.hasAttribute("hidden") ||
+        node.matches(LEAVING) ||
+        !node.matches(CLIPPED)
+      )
+        return true;
     return false;
   };
   return [...list.querySelectorAll<HTMLButtonElement>(ROWS)].filter(

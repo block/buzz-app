@@ -326,6 +326,7 @@ const ChannelRow = memo(
         }}
         inert={!present}
         aria-hidden={!present || undefined}
+        data-card-leaving={!present || undefined}
       >
         {children}
       </motion.div>

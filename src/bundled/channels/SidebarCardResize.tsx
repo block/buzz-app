@@ -433,7 +433,10 @@ function clip(list: HTMLElement, size: number | undefined): number {
   // (or tile line) under the last one, until another is opened. A row held in
   // view, one just moved here, takes that place first while it is held.
   const past = (selector: string) => {
-    const index = rows.findIndex((row) => row.querySelector(selector));
+    const index = rows.findIndex(
+      (row) =>
+        !row.hasAttribute("data-card-leaving") && row.querySelector(selector),
+    );
     return index >= shown ? index : -1;
   };
   const held = past(HELD);
@@ -455,7 +458,7 @@ function clip(list: HTMLElement, size: number | undefined): number {
     // Only undo inertness this clip gave: a row leaving the list keeps its own.
     // Unchanged writes are skipped, so they don't wake the unread edge cue.
     if (hidden !== row.hasAttribute("data-card-clipped")) {
-      if (hidden || row.inert) row.inert = hidden;
+      if (hidden || !row.hasAttribute("data-card-leaving")) row.inert = hidden;
       row.toggleAttribute("data-card-clipped", hidden);
     } else if (hidden && !row.inert) row.inert = true;
   });

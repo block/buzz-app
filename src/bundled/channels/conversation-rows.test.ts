@@ -156,12 +156,13 @@ it("recognises terminals and text fields outside the composer", () => {
   expect(inFieldOutsideComposer()).toBe(false);
 });
 
-it("steps into rows past a card's edge, but not past a collapsed section", () => {
+it("steps into rows past a card's edge, but not past a collapsed section or into a leaving copy", () => {
   document.body.innerHTML = `<nav aria-label="Subscribed channels">
     <div data-card-rows="">
       <div data-card-row=""><button data-channel-id="a" aria-current="page"></button></div>
       <div data-card-row="" data-card-clipped="" inert><button data-channel-id="b"></button></div>
       <div data-card-row="" data-card-clipped="" inert><button data-channel-id="c">${needs}</button></div>
+      <div data-card-row="" data-card-clipped="" data-card-leaving="" inert aria-hidden="true"><button data-channel-id="gone">${needs}</button></div>
     </div>
     <div inert><div data-card-row="" data-card-clipped="" inert><button data-channel-id="closed"></button></div></div>
     <div hidden data-card-clipped=""><button data-channel-id="pane"></button></div>

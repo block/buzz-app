@@ -432,6 +432,20 @@ it("makes rows past the card's edge inert and lands a saved height on a whole ro
   ]);
 });
 
+it("keeps a copy leaving past the edge inert when the card opens over it", () => {
+  render(<Card rows={10} />);
+  layOut();
+  resized();
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const leaving = rows[8] as HTMLElement;
+  expect(leaving).toHaveAttribute("data-card-clipped");
+  leaving.setAttribute("data-card-leaving", "");
+  fireEvent.doubleClick(screen.getByRole("separator"));
+  expect(leaving).not.toHaveAttribute("data-card-clipped");
+  expect(leaving.inert).toBe(true);
+  expect(rows[7]?.inert).toBe(false);
+});
+
 it("pins the open conversation under the last row while it sorts past the edge", () => {
   const { rerender } = render(<Card rows={12} open={10} />);
   const list = layOut();

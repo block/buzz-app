@@ -17,7 +17,8 @@ afterEach(cleanup);
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-/** Reports from the card's size observer, as a width change would send. */
+/** Reports from the card's size observer, as a width or row-height change
+ * would send. */
 let resized: () => void = () => {};
 beforeEach(() => {
   localStorage.clear();
@@ -32,6 +33,7 @@ beforeEach(() => {
         resized = () => act(report);
       }
       observe() {}
+      unobserve() {}
       disconnect() {}
     },
   );

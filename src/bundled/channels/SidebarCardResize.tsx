@@ -160,11 +160,35 @@ export function SidebarCardResize({
   useEffect(() => {
     const rows = list.current;
     if (!rows) return;
+    // The list's own size can stay put while its rows grow behind the cap a
+    // clip sets (text size, density, a late font, re-wrapping tiles), so each
+    // row is watched too, and the set follows rows as they come and go.
+    // Reports arrive after the first frame, once schedule below exists.
+    const sized =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => schedule());
+    const watching = new Set<Element>();
+    const track = (current: NodeListOf<Element>) => {
+      if (!sized) return;
+      const now = new Set<Element>(current);
+      for (const row of watching)
+        if (!now.has(row)) {
+          sized.unobserve(row);
+          watching.delete(row);
+        }
+      for (const row of now)
+        if (!watching.has(row)) {
+          sized.observe(row);
+          watching.add(row);
+        }
+    };
     const update = () => {
-      setCount(rows.querySelectorAll("[data-card-row]").length);
+      const current = rows.querySelectorAll("[data-card-row]");
+      track(current);
+      setCount(current.length);
       if (!stop.current) apply(rows, saved.current);
     };
-    update();
     // Observers settle at most once a frame: resizing the sidebar reports a
     // size every frame, and re-wrapping icon tiles reports again.
     let frame: number | undefined;
@@ -204,11 +228,8 @@ export function SidebarCardResize({
         "data-card-held",
       ],
     });
-    const sized =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(schedule);
     sized?.observe(rows);
+    update();
     return () => {
       if (pending && frame !== undefined) cancelAnimationFrame(frame);
       added.disconnect();

@@ -96,3 +96,77 @@ test("dragging a card's grip past the list's bottom edge scrolls and keeps growi
     .poll(async () => Number(await grip.getAttribute("aria-valuenow")))
     .toBeGreaterThan(shown);
 });
+
+test("a clipped card keeps whole rows as the text size changes", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  // A card showing fewer rows than it holds, so its edge cuts through them.
+  const sizes = await grips(page).evaluateAll((all) =>
+    all.map(
+      (grip) =>
+        Number(grip.getAttribute("aria-valuemax")) -
+        Number(grip.getAttribute("aria-valuenow")),
+    ),
+  );
+  const index = sizes.findIndex((hidden) => hidden > 0);
+  expect(index).toBeGreaterThanOrEqual(0);
+  const grip = grips(page).nth(index);
+  const shown = await grip.getAttribute("aria-valuenow");
+  // No row shows only in part past the card's edge.
+  const edge = () =>
+    grip.evaluate((handle) => {
+      let body = handle.previousElementSibling;
+      while (body && !body.hasAttribute("data-card-body"))
+        body = body.previousElementSibling;
+      const rows = body?.querySelector("[data-card-rows]");
+      if (!rows) throw new Error("Grip has no card rows");
+      const bottom = rows.getBoundingClientRect().bottom;
+      const all = [...rows.querySelectorAll("[data-card-row]")].filter(
+        (row) =>
+          !row.hasAttribute("data-card-pinned") &&
+          !row.hasAttribute("data-card-leaving"),
+      );
+      const shown = all.filter((row) => !row.inert);
+      const next = all.find((row) => row.inert);
+      const end = Math.max(
+        ...shown.map((row) => row.getBoundingClientRect().bottom),
+      );
+      const start = next?.getBoundingClientRect().top ?? end;
+      // The edge falls in the gap after the last whole row shown.
+      return end <= bottom + 0.5 && start >= bottom - 0.5;
+    });
+  const scale = (value) =>
+    page.evaluate((next) => {
+      document.documentElement.style.setProperty(
+        "--buzz-text-scale",
+        String(next),
+      );
+    }, value);
+  expect(await edge()).toBe(true);
+  for (const value of [2, 1]) {
+    await scale(value);
+    await expect.poll(edge).toBe(true);
+    await expect(grip).toHaveAttribute("aria-valuenow", shown ?? "");
+  }
+  // Rows can grow without the card's width changing (a late font, a denser
+  // setting); the card follows them too.
+  const taller = await page.addStyleTag({
+    content: "[data-card-row] { padding-block: 0.375rem; }",
+  });
+  await expect.poll(edge).toBe(true);
+  await expect(grip).toHaveAttribute("aria-valuenow", shown ?? "");
+  await taller.evaluate((style) => style.remove());
+  await expect.poll(edge).toBe(true);
+  // A card closed while the text size changes measures again on opening.
+  const name = (await grip.getAttribute("aria-label"))?.replace(/^Resize /, "");
+  const summary = page.locator(`summary[aria-label="${name}"]`);
+  await summary.press("Enter");
+  await expect(grip).toBeHidden();
+  await scale(2);
+  await summary.press("Enter");
+  await expect(grip).toBeVisible();
+  await expect.poll(edge).toBe(true);
+  await expect(grip).toHaveAttribute("aria-valuenow", shown ?? "");
+});

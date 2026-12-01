@@ -93,10 +93,10 @@ function readStartupBudget(
   updated: StartupRow | undefined,
   ready: (rows: StartupRow[]) => void,
 ) {
-  const budget: IDBRequest<{ rows: StartupRow[] } | undefined> =
+  const budget: IDBRequest<{ rows?: StartupRow[] } | undefined> =
     store.get(STARTUP_BUDGET);
   then(store.getAllKeys(), (keys) => {
-    const known = new Map(budget.result?.rows.map((row) => [row.key, row]));
+    const known = new Map(budget.result?.rows?.map((row) => [row.key, row]));
     if (updated) known.set(key, updated);
     // A version 2 clear can remove a data row without updating the budget.
     const liveKeys = keys.filter(

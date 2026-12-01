@@ -59,6 +59,8 @@ type Snapshot = Readonly<{
   orderError?: OrderFailure;
 }>;
 
+const PREFERENCES_RESAVE_MS = 600_000;
+
 /** One bounded account-preference projection per relay session, not per page. */
 export function createSidebarPreferencesStore({
   read,
@@ -125,7 +127,7 @@ export function createSidebarPreferencesStore({
     scheduleReconciliation();
   }
   let confirmed: SidebarPreferences | undefined;
-  let savedPreferences: { value: string } | undefined;
+  let savedPreferences: { value: string; at: number } | undefined;
   let readFailure: string | undefined;
   let readTransient = false;
   // Retain writer routing through failed reads and cache clears until reconciled.
@@ -342,13 +344,19 @@ export function createSidebarPreferencesStore({
     if (!confirmed) return;
     if (persistence?.writeStartup && !confirmed.workspaceMigrationPending) {
       const value = JSON.stringify(confirmed);
-      if (value !== savedPreferences?.value) {
-        const saving = { value };
+      const at = Date.now();
+      const age = at - (savedPreferences?.at ?? 0);
+      // Restore expires saved preferences, so an unchanged projection still
+      // renews its save after an interval.
+      if (
+        value !== savedPreferences?.value ||
+        age < 0 ||
+        age >= PREFERENCES_RESAVE_MS
+      ) {
+        const saving = { value, at };
         savedPreferences = saving;
         void persistence
-          .writeStartup({
-            preferences: { savedAt: Date.now(), data: confirmed },
-          })
+          .writeStartup({ preferences: { savedAt: at, data: confirmed } })
           .catch(() => {
             if (savedPreferences === saving) savedPreferences = undefined;
           });

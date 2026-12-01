@@ -1,5 +1,6 @@
 // FOUNDATION: One dispatcher; plugin readiness/lifetime remain owned by Cordis.
 import { TERMINAL_KEY_EVENT } from "./terminal-key-event";
+import { withShortcutGesture } from "./gesture";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import {
   activeModal,
@@ -67,9 +68,10 @@ function eligibleIn(
     return false;
   }
 }
-function runShortcut(shortcut: Shortcut) {
+function runShortcut(shortcut: Shortcut, pluginId?: string) {
   try {
-    void Promise.resolve(shortcut.run()).catch((error) =>
+    const result = withShortcutGesture(pluginId, () => shortcut.run());
+    void Promise.resolve(result).catch((error) =>
       console.error(`Shortcut failed: ${shortcut.id}`, error),
     );
   } catch (error) {
@@ -145,7 +147,17 @@ export class ShortcutsService extends Service implements Shortcuts {
       if (!shortcut) return;
       event.preventDefault();
       if (event.repeat && !shortcut.repeat) return;
-      runShortcut(shortcut);
+      // Only a key the user pressed, with a modifier and not repeating,
+      // lends a plugin their gesture.
+      runShortcut(
+        shortcut,
+        event.isTrusted &&
+          !event.repeat &&
+          (event.ctrlKey || event.metaKey || event.altKey) &&
+          "pluginId" in shortcut
+          ? shortcut.pluginId
+          : undefined,
+      );
     };
     const modalOpen = (): Modal => {
       if (!host?.document.querySelector(MODAL)) return false;

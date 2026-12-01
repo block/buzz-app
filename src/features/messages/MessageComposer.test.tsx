@@ -3,6 +3,7 @@ import { createNavigationController } from "../navigation/controller";
 import { createMemoryHistory } from "../navigation/history";
 import { createShortcutBindings } from "../shortcuts/preferences";
 import { ShortcutsService } from "../shortcuts/service";
+import { withShortcutGesture } from "../shortcuts/gesture";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
 import { Context } from "@deepseek-ai/cordis";
@@ -150,6 +151,8 @@ vi.mock(
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
+/** Plugins the fixture's manifest check lets borrow the draft. */
+const draftReaders = new Set<string>();
 
 const first = { pubkey: "a".repeat(64), name: "Honey" };
 const noArchives = Object.freeze({ status: "ready" as const, archived: [] });
@@ -483,6 +486,8 @@ function mount(
             return () => completionListeners.delete(listener);
           },
         },
+        composerDraft: (pluginId) =>
+          draftReaders.has(pluginId) ? "Test Editor" : undefined,
       },
       ...options,
     } as Omit<MessageComposerProps, "session"> & { session: RelaySession };
@@ -19722,3 +19727,157 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+describe("external edit", () => {
+  beforeEach(() => draftReaders.add("test"));
+  afterEach(() => draftReaders.clear());
+  // The locked editor is hidden, so it isn't an accessible textbox.
+  const field = (h: ReturnType<typeof mount>) => {
+    const el =
+      h.container.querySelector<ComposerInputElement>('[role="textbox"]');
+    if (!el) throw new Error("no composer textbox");
+    return el;
+  };
+  function borrow(h: ReturnType<typeof mount>, onEnd = vi.fn()) {
+    act(() => h.input().focus());
+    const start = h.commands().externalEdit;
+    if (!start) throw new Error("externalEdit was not offered");
+    const opened: { value?: ReturnType<typeof start>; typed?: boolean } = {};
+    act(() => {
+      withShortcutGesture("test", () => {
+        opened.value = start({ label: "Being edited in vim", onEnd });
+        // Within the same run, other commands already see the session.
+        opened.typed = h.commands().insertText("x");
+      });
+    });
+    const session = opened.value;
+    if (!session || typeof session === "string")
+      throw new Error(session ?? "externalEdit did not answer");
+    expect(opened.typed).toBe(false);
+    return { session, onEnd };
+  }
+
+  it("is offered only to a plugin that declares host.composerDraft", () => {
+    draftReaders.clear();
+    const h = mount();
+    expect(h.commands().externalEdit).toBeUndefined();
+  });
+
+  it("needs the plugin's own shortcut, the focused composer, and one press per session", () => {
+    const h = mount();
+    const start = () =>
+      h.commands().externalEdit?.({ label: "vim", onEnd: () => {} });
+    act(() => h.input().focus());
+    expect(start()).toEqual(expect.any(String));
+    expect(withShortcutGesture("other", start)).toEqual(expect.any(String));
+    act(() => h.input().blur());
+    expect(withShortcutGesture("test", start)).toEqual(expect.any(String));
+    act(() => h.input().focus());
+    const answers: unknown[] = [];
+    act(() => {
+      withShortcutGesture("test", () => {
+        answers.push(start(), start());
+      });
+    });
+    expect(answers).toEqual([expect.any(Object), expect.any(String)]);
+  });
+
+  it("locks the composer, previews saves without writing, and commits as one undo step", () => {
+    const h = mount();
+    h.fill("draft **one**");
+    const { session } = borrow(h);
+    expect(session.body).toBe("draft **one**");
+    expect(screen.getByText("Being edited in vim")).toBeInTheDocument();
+    expect(screen.getByText("Test Editor")).toBeInTheDocument();
+    expect(field(h).closest("[hidden]")).not.toBeNull();
+    act(() => {
+      expect(session.show("first _save_")).toBe(true);
+      expect(session.show("second _save_")).toBe(true);
+      expect(session.relabel("Being edited in subl")).toBe(true);
+    });
+    expect(screen.getByText("save", { selector: "em" })).toBeInTheDocument();
+    expect(screen.getByText("Being edited in subl")).toBeInTheDocument();
+    expect(field(h).value).toBe("draft **one**");
+    h.submit();
+    expect(h.onSend).not.toHaveBeenCalled();
+    act(() => expect(session.commit("final **two**")).toBe(true));
+    expect(field(h).value).toBe("final two");
+    expect(field(h).closest("[hidden]")).toBeNull();
+    expect(field(h)).toHaveFocus();
+    act(() => field(h).undo(false));
+    expect(field(h).value).toBe("draft **one**");
+    expect(session.commit("again")).toEqual(expect.any(String));
+  });
+
+  it("keeps cards, GIFs and a forward through a commit, and an unedited draft exactly", () => {
+    const card = "[Session: PR 45 fixes](buzz://channel/session-id)";
+    const gif = "![gif](https://g.test/a.gif)";
+    const forward = {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    };
+    writeView("scope", "draft:channel", {
+      text: "hi",
+      recipients: [],
+      chatCards: [card],
+      gifs: [gif],
+      forward,
+    });
+    const h = mount();
+    const before = readView("scope", "draft:channel", null);
+    const unedited = borrow(h).session;
+    act(() => expect(unedited.commit(unedited.body)).toBe(true));
+    expect(readView("scope", "draft:channel", null)).toEqual(before);
+    const { session } = borrow(h);
+    // The composer shows a chat card as a link in the text, so it's lent too.
+    expect(session.body).toContain(card);
+    act(() => expect(session.commit(`${session.body} there`)).toBe(true));
+    act(() => saveInFocus(field(h)));
+    const after = readView("scope", "draft:channel", null);
+    expect(after).toMatchObject({ gifs: [gif], forward });
+    expect(JSON.stringify(after)).toContain("buzz://channel/session-id");
+    expect(field(h).value).toContain("hi there");
+  });
+
+  it("leaves the draft on Cancel and gives the composer its focus back", async () => {
+    const h = mount();
+    h.fill("keep me");
+    const { session, onEnd } = borrow(h);
+    act(() => session.show("changed"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => {});
+    expect(onEnd).toHaveBeenCalledWith("user");
+    expect(h.input().value).toBe("keep me");
+    expect(h.input()).toHaveFocus();
+    expect(session.show("later")).toBe(false);
+    expect(session.commit("later")).toEqual(expect.any(String));
+  });
+
+  it("refuses a commit that won't fit and stays open", () => {
+    const h = mount();
+    const { session } = borrow(h);
+    act(() =>
+      expect(session.commit("x".repeat(16001))).toEqual(expect.any(String)),
+    );
+    expect(screen.getByText("Being edited in vim")).toBeInTheDocument();
+  });
+
+  it.each(["disabled", "retarget", "unmount"] as const)(
+    "revokes the session after %s, leaving the draft",
+    async (transition) => {
+      const h = mount();
+      h.fill("mine");
+      const { session, onEnd } = borrow(h);
+      act(() => session.show("theirs"));
+      if (transition === "disabled") h.retarget({ disabled: true });
+      else if (transition === "retarget") h.retarget({ channelId: "other" });
+      else h.unmount();
+      await act(async () => {});
+      expect(onEnd).toHaveBeenCalledWith("revoked");
+      expect(session.commit("theirs")).toEqual(expect.any(String));
+      if (transition === "disabled") expect(h.input().value).toBe("mine");
+    },
+  );
+});

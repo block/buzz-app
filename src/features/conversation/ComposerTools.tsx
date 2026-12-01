@@ -11,12 +11,28 @@ import type {
   ComposerTool,
   ComposerToolProps,
   ContributionReader,
+  ExternalEditOptions,
   TargetOpener,
 } from "./contracts";
+import type { HostExternalEdit } from "../messages/useExternalEdit";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { useTargetOpener } from "./opener";
 
-type HostToolProps = Omit<ComposerToolProps, keyof TargetOpener>;
+type HostToolProps = Omit<
+  ComposerToolProps,
+  keyof TargetOpener | "externalEdit"
+> & {
+  /** The composer's side of `externalEdit`, for the plugin that asks. */
+  externalEdit?:
+    | ((
+        options: ExternalEditOptions,
+        pluginId: string,
+        plugin: string,
+      ) => HostExternalEdit | string)
+    | undefined;
+  /** A plugin's name, when its manifest lets it borrow the draft. */
+  composerDraft?: ((pluginId: string) => string | undefined) | undefined;
+};
 
 export function ComposerTools({
   registry,
@@ -80,11 +96,13 @@ const OwnedTool = memo(function OwnedTool({
         | "insertResource"
         | "focus"
         | "capture"
+        | "externalEdit"
       >
     >();
   useLayoutEffect(() => {
     let live = true;
     let release: (() => void) | undefined;
+    let edit: HostExternalEdit | undefined;
     const active = () =>
       live && registry.snapshot().includes(tool) && !current.current.disabled;
     setCommands({
@@ -122,22 +140,39 @@ const OwnedTool = memo(function OwnedTool({
       focus: () => {
         if (active()) current.current.focus();
       },
+      externalEdit: (options) => {
+        const plugin = current.current.composerDraft?.(tool.pluginId);
+        if (!active() || !current.current.externalEdit || !plugin)
+          return "The message can't be edited right now.";
+        const started = current.current.externalEdit(
+          options,
+          tool.pluginId,
+          plugin,
+        );
+        if (typeof started === "string") return started;
+        edit = started;
+        return started.session;
+      },
     });
     return () => {
       live = false;
       release?.();
+      // A session never outlives the tool that opened it.
+      edit?.revoke();
     };
   }, [tool, registry]);
   const opener = useTargetOpener(registry, tool);
   const Tool = tool.component;
   // A host that cannot attach withholds capture, so capture tools hide.
   if (!commands) return null;
-  const { capture, ...rest } = commands;
+  const { capture, externalEdit, ...rest } = commands;
+  const { externalEdit: hostEdit, composerDraft, ...shared } = props;
   return (
     <Tool
-      {...props}
+      {...shared}
       {...rest}
       {...(props.capture && capture ? { capture } : {})}
+      {...(hostEdit && composerDraft?.(tool.pluginId) ? { externalEdit } : {})}
       {...opener}
     />
   );

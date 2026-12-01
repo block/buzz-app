@@ -53,6 +53,14 @@ export class PluginRuntime {
           ? entry.plugin.manifest.host?.agentPromptSections
           : undefined;
       },
+      composerDraft: (id) => {
+        const entry = this.entries.get(id);
+        return entry &&
+          this.isActive(id, entry.plugin.revision) &&
+          entry.plugin.manifest.host?.composerDraft === true
+          ? entry.plugin.manifest.name
+          : undefined;
+      },
       on: (id) => id in this.states,
       subscribe: this.subscribe,
       settled: () =>

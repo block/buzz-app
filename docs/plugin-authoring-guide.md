@@ -248,6 +248,7 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - `await ctx.host.writeClipboardText?.(text)` copies plain text the way Buzz does. It needs no grant; check it exists.
 - `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only).
 - `files: true` enables `ctx.host.readFile` and `ctx.host.resolveDirectory`.
+- `composerDraft: true` offers your composer tools `externalEdit`, which lends the draft's body as Markdown to an editor outside Buzz. Call it synchronously from your own shortcut's `run()`, for the focused composer; Buzz lends the draft only during a trusted, non-repeating press with Ctrl, Cmd or Alt, once per press. That press is a consent signal, not a security boundary: plugins aren't sandboxed. While it's open, Buzz locks the composer and shows your label with your plugin's name, each `show()` and a Cancel button; `relabel()` changes the label. `commit()` replaces the body as one undo step, and refuses if the draft changed meanwhile; `@Name` becomes a mention again only for people the draft already mentioned.
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 

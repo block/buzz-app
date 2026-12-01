@@ -12,7 +12,7 @@ Find and mention people, agents, and teams while you write.
 
 # Mention rules
 
-`version 4` · `client contract` · `uses existing tags`
+`version 5` · `client contract` · `uses existing tags`
 
 ## Abstract
 

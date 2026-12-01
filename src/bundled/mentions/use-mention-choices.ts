@@ -475,11 +475,18 @@ export function useMentionChoices(
         .ensure(readKeys.split(":"), "background")
         .catch(() => {});
   }, [session, readKeys, profileGeneration, evictions]);
-  // Your verified agent that a complete agent list lacks is likely an old copy.
-  const unlisted = agents.complete
+  // Your verified agent that the loaded Agents page doesn't list is likely an
+  // old copy. Its inventory also holds unfinished agents the menu leaves out.
+  const shown =
+    agents.complete && revision?.status === "ready"
+      ? new Set(revision.agents.map((agent) => agent.pubkey))
+      : undefined;
+  const unlisted = shown
     ? candidates
         .flatMap((c) =>
-          !c.owned && attestedMine.has(c.recipient.pubkey)
+          !c.owned &&
+          attestedMine.has(c.recipient.pubkey) &&
+          !shown.has(c.recipient.pubkey)
             ? [c.recipient.pubkey]
             : [],
         )

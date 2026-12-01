@@ -318,6 +318,15 @@ describe("matching", () => {
     expect(nextOccurrence(timer(undefined, "02:30"), april3)).toBe(
       utc(2027, 4, 3, 15, 30),
     );
+    // Nuuk skips from Saturday 22:59 to Sunday 00:00 on 28 March 2027, so a
+    // Saturday 23:30 runs at Sunday 00:30, still ahead of a Sunday 00:10 rearm.
+    const saturday = {
+      ...timer(),
+      schedule: { time: "23:30", days: ["sat"], time_zone: "America/Nuuk" },
+    } as const satisfies TimerWatch;
+    expect(nextOccurrence(saturday, utc(2027, 3, 28, 1, 10))).toBe(
+      utc(2027, 3, 28, 1, 30),
+    );
     // Without saved state, the Wednesday and Sunday runs already due count as used.
     const weekly = { ...timer(["sun", "wed"]), armed_at: utc(2027, 4, 6, 0) };
     const resumed = timerState(weekly, undefined, utc(2027, 4, 14, 23));
@@ -341,6 +350,9 @@ describe("matching", () => {
         schedule: { time: "09:00", time_zone: "Mars/Olympus" },
       }),
     ).toBe("schedule.time_zone must be an IANA time zone");
+    expect(
+      validateObject("watch/weekly", { ...weekly, armed_at: 2 ** 53 - 1 }),
+    ).toBe("armed_at must be a whole number from 0 to 8640000000000");
   });
 });
 

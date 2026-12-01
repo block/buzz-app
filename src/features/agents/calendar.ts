@@ -82,7 +82,9 @@ export function nextCalendarOccurrence(
 ) {
   const [, hours, minutes] = TIME.exec(schedule.time) ?? [];
   const today = new Date(wallClock(after * 1000, schedule.time_zone));
-  for (let day = 0; day <= 8; day++) {
+  // A time skipped at midnight moves into the next date, so the previous
+  // date's occurrence can still be ahead.
+  for (let day = -1; day <= 8; day++) {
     const date = Date.UTC(
       today.getUTCFullYear(),
       today.getUTCMonth(),

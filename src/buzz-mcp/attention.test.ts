@@ -500,6 +500,16 @@ describe("the attention tools", () => {
     });
     expect(daily.object).toMatchObject({ schedule });
     expect(daily.object).not.toHaveProperty("interval_secs");
+    expect(daily.object.used).toBe(1);
+    // At 13:47 in Hobart, a 09:00 schedule runs tomorrow; an edit to 17:00
+    // moves the pending run to today.
+    const evening = await call("watch_update", {
+      id: "nudge",
+      schedule: { ...schedule, time: "17:00" },
+      expected_state: daily.expected_state,
+    });
+    expect(daily.object.next_due - evening.object.next_due).toBe(16 * 3_600);
+    expect(evening.object.used).toBe(1);
   });
 
   it("accepts a timer budget and an event start sent as digits", async () => {

@@ -103,6 +103,7 @@ const CHANNEL =
 const QUESTION = /^[a-z][a-z0-9_]{0,31}$/;
 const PUBKEY = /^[0-9a-f]{64}$/;
 const MAX_INT = 2 ** 53 - 1;
+const MAX_DATE_SECS = 8_640_000_000_000;
 const BODY_LIMIT = 65_535;
 /** At most this many Interests, and this many watches and timers together. */
 export const OBJECT_LIMIT = 250;
@@ -311,7 +312,13 @@ function timer(value: Record<string, unknown>) {
   if (value.interval_secs !== undefined)
     integer(value.interval_secs, "interval_secs", 1, 31_536_000);
   else calendarSchedule(value.schedule);
-  integer(value.armed_at, "armed_at");
+  // A schedule reads armed_at as a date, so it must be one Date can hold.
+  integer(
+    value.armed_at,
+    "armed_at",
+    0,
+    value.schedule === undefined ? MAX_INT : MAX_DATE_SECS,
+  );
   if (value.max_occurrences !== null)
     integer(value.max_occurrences, "max_occurrences", 1);
   if (value.expires_at !== null) integer(value.expires_at, "expires_at");

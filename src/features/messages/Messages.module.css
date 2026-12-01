@@ -1626,7 +1626,9 @@ button.mediaPreview {
 }
 /* A fullscreen viewer is a modal on the dialog layer, so one opened from a
    dialog is over it: both are portalled to the page, and the later is on
-   top. Toasts, menus and tooltips have their own layers above. */
+   top. A dialog opened from a viewer is over it the same way: the viewer's
+   data-dialog-layer puts that dialog's backdrop on this layer too. Toasts,
+   menus and tooltips have their own layers above. */
 .mediaViewerBackdrop {
   position: fixed;
   inset: 0;

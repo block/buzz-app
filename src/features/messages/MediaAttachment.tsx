@@ -640,6 +640,7 @@ export function MediaViewer({
     <div
       ref={backdrop}
       className={styles.mediaViewerBackdrop}
+      data-dialog-layer=""
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();

@@ -78,6 +78,11 @@ if that desktop app is up and running.
   and apps always open as tabs on the right. You can scroll the exposed chat
   history while a message's **Show more** sheet is open, including to bring
   the latest message above the sheet.
+- **Longer agent messages**: an agent can send a longer write-up, which shows
+  as its opening summary with **Show more**. The latest one from your own agent
+  in a channel or thread opens in full, and **Show less** folds it. To keep it
+  collapsed like the others, set **Settings → Appearance → Your agent’s latest
+  message** to **Collapsed**.
 - **Left Sidebar**: **Activity** and other pinned pages at the top, then workspaces
   which organize groups of channels/chats/dms. It includes "new" buttons for creating
   more of the same.

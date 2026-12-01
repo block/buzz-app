@@ -2737,6 +2737,7 @@ function Timeline({
                   {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
                   retry={queries.outbox?.retry}
                   keepMounted={keepRowMounted}
+                  latest={!inside && row.id === lastPublicMessage?.id}
                   day={!inside && day && !disclosure}
                 />
               );

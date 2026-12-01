@@ -2260,6 +2260,7 @@ function ThreadMessages({
             compactAvatar={depth > 0}
             retry={session.messages.retry}
             onExpandDetails={expandDetails}
+            latest={!inside && row.id === lastMessage?.id}
             {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
             {...(onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }

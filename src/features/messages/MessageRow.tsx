@@ -182,6 +182,9 @@ export type MessageRowProps = {
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
   onExpandDetails?: (() => void) | undefined;
+  /** The conversation's latest public message, which opens whole when it is a
+   * details message from one of the viewer's agents. */
+  latest?: boolean | undefined;
   onOpenThread?:
     | ((messageId: string, threadRootId: string, intent?: "reply") => void)
     | undefined;
@@ -307,6 +310,7 @@ function MessageRowContent({
   retry,
   keepMounted,
   onExpandDetails,
+  latest = false,
   onOpenThread,
   onReply,
   startsThreads = true,
@@ -570,13 +574,17 @@ function MessageRowContent({
     row.authorId,
   );
   const agentAuthor = !row.workflowOwnerId && avatarShape === "squircle";
+  const latestDetails = latest && row.audience === "details";
   const owner = useProfileOwner(
     session,
-    agentAuthor && !stackPrevious ? row.authorId : undefined,
+    // The latest details message asks even when stacked: the viewer's own
+    // agent's opens whole.
+    agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
   );
   // The viewer's own agents do not need an owner attribution.
   const ownerLabel =
     owner &&
+    !stackPrevious &&
     owner.id !== viewer &&
     owner.profile &&
     !owner.profile.nameIsFallback
@@ -953,6 +961,7 @@ function MessageRowContent({
         createdAt={row.createdAt}
         keepMounted={keepMounted}
         onExpand={onExpandDetails}
+        latestOwn={latestDetails && !!viewer && owner?.id === viewer}
         preview={
           <MessageMarkdown
             directory={directory}

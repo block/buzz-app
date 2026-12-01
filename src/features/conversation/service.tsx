@@ -251,8 +251,11 @@ export class ConversationService extends Service implements Conversation {
   readonly chatIcons;
   private readonly chatIconEntries;
   readonly ui: Conversation["ui"];
+  readonly composerDraft: (pluginId: string) => string | undefined;
   constructor(ctx: Context) {
     super(ctx, "conversation");
+    this.composerDraft = (pluginId) =>
+      ctx.pluginStatus?.composerDraft?.(pluginId);
     const attachments = createContributions<AttachmentRenderer>(ctx);
     this.attachmentEntries = attachments;
     this.attachments = {

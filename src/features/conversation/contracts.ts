@@ -54,7 +54,9 @@ export type ComposerToolProps = Readonly<{
    * removal, destination change, read-only state or a rejected edit. */
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
-   * Prose never resolves to identities. Membership is checked by session delivery.
+   * Typed or inserted prose never resolves to identities; only an external
+   * edit's `commit` rebinds `@Name`, and only to people the draft already
+   * mentioned. Membership is checked by session delivery.
    * Like insertText, this command is revoked with the tool/destination lifetime. */
   insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
@@ -78,9 +80,44 @@ export type ComposerToolProps = Readonly<{
   capture?(
     component: ComponentType<ComposerCaptureProps>,
   ): (() => void) | false;
+  /** Lend the draft's body to an editor outside Buzz. Offered only to plugins
+   * whose manifest declares `host.composerDraft`, and accepted only during the
+   * plugin's own shortcut (pressed with a modifier, not repeating), for the
+   * focused composer, once per key press. Plugins are unsandboxed, so these
+   * are a consent signal, not a security boundary. While the session is open
+   * the composer is locked and shows `label` with the plugin's name, the
+   * latest `show()` and a Cancel button. A string is why it refused. */
+  externalEdit?(options: ExternalEditOptions): ExternalEditSession | string;
   focus(): void;
 }> &
   TargetOpener;
+export type ExternalEditOptions = Readonly<{
+  /** Shown in the composer, as in "Being edited in subl --wait". */
+  label: string;
+  /** The session ended without `commit` or `cancel`: "user" pressed Cancel,
+   * or the host "revoked" it (the conversation changed, the composer closed
+   * or was disabled, or the tool went away). The draft is unchanged. */
+  onEnd(reason: "user" | "revoked"): void;
+}>;
+export type ExternalEditSession = Readonly<{
+  /** The draft's body as Markdown, mentions as `@Name`. Chat cards, GIFs,
+   * forwards and attachments aren't part of it and stay in the composer. */
+  body: string;
+  /** Show this Markdown in place of the draft, read-only. It never changes
+   * the draft, so it adds no undo step and isn't saved. False once ended. */
+  show(markdown: string): boolean;
+  /** Replace `label`, for example once the editor's command is known. False
+   * once ended. */
+  relabel(label: string): boolean;
+  /** Replace the body with this Markdown as one undo step, and end the
+   * session. An `@Name` becomes a mention again only for someone the draft
+   * mentioned when it was lent. A string is why it refused, including when
+   * the draft changed since it was lent; the draft is unchanged and the
+   * session stays open. */
+  commit(markdown: string): true | string;
+  /** End the session; the draft is unchanged. */
+  cancel(): void;
+}>;
 export type ComposerCaptureProps = Readonly<{
   accept(recording: VoiceRecording): boolean;
   cancel(): void;
@@ -330,6 +367,9 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  /** The name of plugin `pluginId` when it may borrow the draft
+   * (`host.composerDraft`). */
+  composerDraft?(pluginId: string): string | undefined;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the

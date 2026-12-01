@@ -217,6 +217,12 @@ import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import { lendDraftBody, returnedDraftBody } from "./external-edit";
+import {
+  ExternalEditBar,
+  ExternalEditPreview,
+  useExternalEdit,
+} from "./useExternalEdit";
 
 const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   status: "idle",
@@ -1686,7 +1692,7 @@ function Composer({
     () => composerChips(readComposerSnapshot(value.document)),
     [value.document],
   );
-  const editingDisabled =
+  const lockedOut =
     disabled ||
     admitting ||
     sending ||
@@ -1694,6 +1700,40 @@ function Composer({
     !!submission?.locked ||
     (editing.target && (editing.locked || editDisabled)) ||
     false;
+  // An outside editor holds the draft: nothing else may change it meanwhile.
+  const externalEdit = useExternalEdit(
+    {
+      lend: () => {
+        if (editing.target) return "Finish or cancel your current edit first.";
+        if (voice.isCapturing()) return "Finish the voice note first.";
+        return lendDraftBody(valueRef.current, "chat");
+      },
+      prepare: (markdown, lent) => {
+        const next = returnedDraftBody(markdown, lent, "chat");
+        const { chatCards = [], gifs = [] } = valueRef.current;
+        const room = [...chatCards, ...gifs].reduce(
+          (size, card) => size - card.length - 2,
+          16000,
+        );
+        return next.text.length > room
+          ? "The edited draft is too long for one message."
+          : next;
+      },
+      write: saveDraft,
+      refocus: () => input.current?.focus(),
+      focused: () => {
+        const field = input.current;
+        const focus = field?.ownerDocument.activeElement;
+        return !!field && !!focus && field.contains(focus);
+      },
+    },
+    lockedOut,
+    `${channelId}/${threadRootId ?? ""}`,
+  );
+  const editingDisabled = lockedOut || externalEdit.editing;
+  // `editingDisabled` follows renders; a plugin can call another command in
+  // the same run that opened a session, so commands check the session too.
+  const heldOut = () => editingDisabled || externalEdit.isEditing();
   const notifyTyping = useTypingBroadcast(
     session.typing?.send,
     channelId,
@@ -1836,12 +1876,7 @@ function Composer({
     attachFiles,
   );
   function attachFiles(files: readonly File[], folders?: ReadonlySet<File>) {
-    if (
-      !permitted.current ||
-      editingDisabled ||
-      voice.isCapturing() ||
-      !files.length
-    )
+    if (!permitted.current || heldOut() || voice.isCapturing() || !files.length)
       return;
     if (editing.target) {
       refuseAttachment("Finish editing before attaching new files.");
@@ -2153,6 +2188,10 @@ function Composer({
   });
   const requestDeletion = useMessageDeletion();
   const startEdit = useEffectEvent((row: ChannelMessage) => {
+    if (externalEdit.isEditing()) {
+      setError("Finish or cancel the external edit first.");
+      return;
+    }
     if (
       !permitted.current ||
       editingDisabled ||
@@ -2188,6 +2227,10 @@ function Composer({
     setError(undefined);
   });
   const startQueuedEdit = (id: string) => {
+    if (externalEdit.isEditing()) {
+      setError("Finish or cancel the external edit first.");
+      return;
+    }
     if (
       !host ||
       !permitted.current ||
@@ -2248,7 +2291,7 @@ function Composer({
   // carry the preceding render's enabled state during that interval.
   const editable = () =>
     permitted.current &&
-    !editingDisabled &&
+    !heldOut() &&
     !!outbox?.supports(9) &&
     !!input.current?.isConnected &&
     !input.current.disabled &&
@@ -2620,7 +2663,7 @@ function Composer({
     }
     if (
       !permitted.current ||
-      editingDisabled ||
+      heldOut() ||
       !outbox?.supports(9) ||
       !input.current?.isConnected ||
       input.current.disabled ||
@@ -2673,7 +2716,7 @@ function Composer({
           !person.name.trim(),
       ) ||
       !permitted.current ||
-      editingDisabled ||
+      heldOut() ||
       editing.target ||
       !outbox?.supports(9) ||
       !input.current?.isConnected ||
@@ -2706,7 +2749,7 @@ function Composer({
   function insertResource(resource: ComposerResource): true | string {
     if (
       !permitted.current ||
-      editingDisabled ||
+      heldOut() ||
       !outbox?.supports(9) ||
       !input.current?.isConnected
     )
@@ -3142,7 +3185,13 @@ function Composer({
     return { recipients, references };
   }
   async function send(human = false) {
-    if (!permitted.current || voice.isCapturing() || forwarded.blocked) return;
+    if (
+      !permitted.current ||
+      voice.isCapturing() ||
+      externalEdit.isEditing() ||
+      forwarded.blocked
+    )
+      return;
     if (editing.target) {
       if (editDisabled || editing.locked) return;
       if ("saveDraft" in editing.target) {
@@ -4042,7 +4091,13 @@ function Composer({
     insertResource,
     focus: () => input.current?.focus(),
   });
-  const voiceCommands = useLatestCallbacks({ capture: voice.begin });
+  const voiceCommands = useLatestCallbacks({
+    capture: (component: Parameters<typeof voice.begin>[0]) =>
+      !externalEdit.isEditing() && voice.begin(component),
+  });
+  const externalEditCommands = useLatestCallbacks({
+    externalEdit: externalEdit.begin,
+  });
   // Each keystroke projects new arrays; equal ones keep mention consumers still.
   const selectedRecipients = useEqualList(
     value.recipients,
@@ -4401,7 +4456,16 @@ function Composer({
                 }}
               />
             )}
-            <div className={styles.composerInput}>
+            {externalEdit.preview !== undefined && (
+              <ExternalEditPreview
+                markdown={externalEdit.preview}
+                session={session}
+                scope={scope}
+                channelId={channelId}
+                extensions={extensions}
+              />
+            )}
+            <div className={styles.composerInput} hidden={externalEdit.editing}>
               <RichComposerInput
                 isEmptyForShortcuts={isEmptyForShortcuts}
                 ref={input}
@@ -4635,7 +4699,17 @@ function Composer({
             </div>
           )}
           {voice.element}
-          <div className={styles.composerActions} hidden={voice.capturing}>
+          {externalEdit.label !== undefined && (
+            <ExternalEditBar
+              label={externalEdit.label}
+              plugin={externalEdit.plugin ?? ""}
+              cancel={externalEdit.cancel}
+            />
+          )}
+          <div
+            className={styles.composerActions}
+            hidden={voice.capturing || externalEdit.editing}
+          >
             <div className={styles.composerToolRow}>
               {active && (
                 <ComposerFormattingTools
@@ -4667,6 +4741,12 @@ function Composer({
                       recipients={recipients}
                       audience={audience}
                       {...toolCommands}
+                      {...(extensions.composerDraft
+                        ? {
+                            externalEdit: externalEditCommands.externalEdit,
+                            composerDraft: extensions.composerDraft,
+                          }
+                        : {})}
                     />
                   ) : (
                     renderLeadingTools(null)

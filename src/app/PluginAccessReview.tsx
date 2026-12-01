@@ -12,6 +12,7 @@ import {
   PlugIcon,
   TerminalWindowIcon,
   MonitorIcon,
+  PencilSimpleIcon,
 } from "../shared/design-system/icons/index";
 import styles from "./PluginImport.module.css";
 
@@ -174,6 +175,26 @@ function hostDeclarations(
                 public addresses, such as those reached through a company VPN,
                 so the plugin has to refuse those itself. Sites see your IP
                 address.
+              </p>
+            ),
+          },
+        ]
+      : []),
+    ...(manifest.host?.composerDraft
+      ? [
+          {
+            key: "composerDraft",
+            signature: "Composer draft: read and replace on your shortcut",
+            title: "Composer draft:",
+            label: "Reads your unsent draft when you ask it to",
+            hint: "When you press the plugin's shortcut in the composer, it can read the draft, show its own version and replace it.",
+            icon: PencilSimpleIcon,
+            details: (
+              <p className="m-0">
+                The plugin gets the draft's text and formatting, with mentions
+                as names. It can't send, and a name only becomes a mention again
+                for someone the draft already mentioned. Attachments, GIFs and a
+                forwarded message stay in the composer.
               </p>
             ),
           },

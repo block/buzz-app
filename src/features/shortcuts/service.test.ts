@@ -1,6 +1,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import { expect, it, vi } from "vitest";
 import { ShortcutsService } from "./service";
+import { spendShortcutGesture } from "./gesture";
 import { createShortcutBindings } from "./preferences";
 import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginInfo } from "../../plugins/types";
@@ -527,6 +528,48 @@ it("calls plugin predicates without arguments so default parameters retain their
     expect(when).toHaveBeenCalledWith();
     expect(run).toHaveBeenCalledOnce();
   } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("lends a plugin the user's gesture only during its own shortcut, from a trusted key press", async () => {
+  const b = browser(),
+    root = new Context();
+  const spent: boolean[] = [];
+  const runtime = new PluginRuntime(root, async (info) => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.register({
+        ...shortcut(() => {
+          spent.push(spendShortcutGesture(info.manifest.id));
+          spent.push(spendShortcutGesture(info.manifest.id));
+        }),
+        repeat: true,
+      });
+      ctx.shortcuts.register({
+        ...shortcut(() => {
+          spent.push(spendShortcutGesture(info.manifest.id));
+        }),
+        id: "bare",
+        binding: { key: "j" },
+      });
+    },
+  }));
+  new ShortcutsService(root, b.host);
+  runtime.reconcile([plugin("a")]);
+  try {
+    await vi.waitFor(() => expect(runtime.snapshot().a?.status).toBe("active"));
+    b.key("k", { isTrusted: true });
+    expect(spent).toEqual([true, false]);
+    b.key("k", { isTrusted: false });
+    expect(spent).toEqual([true, false, false, false]);
+    // A held key or a key with no modifier is too easy to press unawares.
+    b.key("k", { isTrusted: true, repeat: true });
+    b.key("j", { isTrusted: true, metaKey: false, ctrlKey: false });
+    expect(spent.slice(4)).toEqual([false, false, false]);
+    expect(spendShortcutGesture("a")).toBe(false);
+  } finally {
+    await runtime.dispose();
     await root.fiber.dispose();
   }
 });

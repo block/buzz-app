@@ -3616,6 +3616,43 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   display: none;
 }
 
+.composerInput[hidden] {
+  display: none;
+}
+/* The draft as an outside editor saved it, in place of the locked editor. */
+.externalEditPreview {
+  @apply text-message;
+  min-width: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding-inline: var(--space-1);
+  color: var(--text-secondary);
+}
+.externalEditBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-1);
+  padding-inline-start: var(--space-1);
+}
+.externalEditLabel,
+.externalEditPlugin {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--text-caption--font-weight);
+}
+.externalEditPlugin {
+  flex: 1;
+  color: var(--text-subtle);
+}
+
 /* Agent activity shares the conversation measure with compact, content-sized rows. */
 .activityDisclosure {
   width: min(100%, var(--timeline-measure));

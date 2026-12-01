@@ -118,6 +118,10 @@ pub struct HostGrants {
     /// HTTPS address, one hop at a time, with no cookies; never its HTML.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_pages: bool,
+    /// A composer tool may lend the unsent draft to the plugin during the
+    /// plugin's own shortcut, pressed with a modifier.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composer_draft: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -2810,6 +2814,14 @@ mod tests {
         );
         pages["host"]["publicPages"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(pages).is_err());
+        assert!(!old.host.as_ref().unwrap().composer_draft);
+        let mut draft = manifest.clone();
+        draft["host"]["composerDraft"] = serde_json::json!(true);
+        let parsed: Manifest = serde_json::from_value(draft.clone()).unwrap();
+        assert!(parsed.host.as_ref().unwrap().composer_draft);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), draft);
+        draft["host"]["composerDraft"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Manifest>(draft).is_err());
         for limit in [1, 4096, MAX_HOST_COMMAND_OUTPUT_BYTES] {
             let mut valid = manifest.clone();
             valid["host"]["commands"][0]["maxOutputBytes"] = serde_json::json!(limit);

@@ -156,10 +156,10 @@ it("points to GitHub for the conversation without a gh sign-in", async () => {
   );
   await screen.findByRole("heading", { name: "Public change #1" });
   expect(
-    screen.getByText(/Sign in to the gh CLI to see the conversation here/),
+    screen.getByText(/This conversation isn't shown here\./),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("link", { name: "open it on GitHub" }),
+    screen.getByRole("link", { name: "Open it on GitHub" }),
   ).toHaveAttribute("href", "https://github.com/example/project/pull/1");
   expect(
     screen.queryByRole("region", { name: "Conversation" }),

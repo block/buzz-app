@@ -150,9 +150,11 @@ export function PullConversation({
         !read.before && document.activeElement === earlierButton.current;
       // A refresh that replaced the page during this read leaves it nothing
       // to join.
-      setPage((shown) =>
-        shown?.before === from ? mergeEarlier(shown, read) : shown,
-      );
+      setPage((shown) => {
+        if (shown?.before === from) return mergeEarlier(shown, read);
+        refocus.current = false;
+        return shown;
+      });
       setError(undefined);
     } catch (failure) {
       if (!signal?.aborted)
@@ -173,6 +175,7 @@ export function PullConversation({
   });
   const readQueued = useCallback(async () => {
     const state = batch.current;
+    clearTimeout(state.timer);
     state.timer = undefined;
     if (state.reading || !state.queued.length) return;
     const ids = state.queued.splice(0, 100);
@@ -210,17 +213,21 @@ export function PullConversation({
   }, [gh]);
   const refreshBody = useCallback(
     (id: string) =>
-      new Promise<void>((resolve) => {
-        const state = batch.current;
-        const earlier = state.waiting.get(id);
-        state.waiting.set(id, () => {
-          earlier?.();
-          resolve();
-        });
-        if (earlier) return;
-        state.queued.push(id);
-        state.timer ??= setTimeout(() => void readQueued(), 50);
-      }),
+      unmounted.current?.signal.aborted
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const state = batch.current;
+            const earlier = state.waiting.get(id);
+            state.waiting.set(id, () => {
+              earlier?.();
+              resolve();
+            });
+            if (earlier) return;
+            state.queued.push(id);
+            // A read under way takes the queue up when it ends.
+            if (!state.reading)
+              state.timer ??= setTimeout(() => void readQueued(), 50);
+          }),
     [readQueued],
   );
   const items = page ? visibleItems(page.items) : [];
@@ -242,7 +249,7 @@ export function PullConversation({
       <LoadingRegion
         pending={!page && reading}
         label="Loading conversation…"
-        feedback={!error?.afterPost && notice}
+        feedback={error && !error.afterPost ? notice : undefined}
       >
         {page?.before && (
           <Button

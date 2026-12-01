@@ -411,7 +411,6 @@ export function visibleItems(items: readonly TimelineItem[]) {
   );
 }
 
-/** A comment's or review's body, read again for fresh media links. */
 /** Reads the HTML bodies of up to 100 comments and reviews at once, by id. */
 export async function readBodies(
   gh: GitHubCli,

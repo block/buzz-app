@@ -55,7 +55,7 @@ type StartupRow = {
   key: string;
   bytes: number;
   savedAt: number;
-  hasPreferences?: boolean;
+  hasPreferences?: true;
 };
 type StartupBudget = { rows?: StartupRow[] };
 /** Optional profile mirrors give way before any saved roster. */
@@ -153,12 +153,13 @@ function readStartupBudget(
       then(
         store.get(rowKey),
         ({ bytes, savedAt, data }: StartupRow & { data?: SavedStartup }) => {
-          known.set(rowKey, {
+          const metadata: StartupRow = {
             key: rowKey,
             bytes,
             savedAt,
-            hasPreferences: !!data?.preferences,
-          });
+          };
+          if (data?.preferences) metadata.hasPreferences = true;
+          known.set(rowKey, metadata);
           if (--pending === 0) finish();
         },
       );
@@ -228,14 +229,11 @@ export function createHeadPersistence(
   function saveStartup(store: IDBObjectStore, then: Then, data: SavedStartup) {
     const bytes = byteSize(data);
     if (bytes > MAX_BYTES) return;
-    const updated = { key: scope, bytes, savedAt: Date.now() };
+    const updated: StartupRow = { key: scope, bytes, savedAt: Date.now() };
     store.put({ ...updated, data });
-    readStartupBudget(
-      store,
-      then,
-      scope,
-      { ...updated, hasPreferences: !!data.preferences },
-      (rows) => evict(store, rows),
+    if (data.preferences) updated.hasPreferences = true;
+    readStartupBudget(store, then, scope, updated, (rows) =>
+      evict(store, rows),
     );
   }
   async function transact<T>(

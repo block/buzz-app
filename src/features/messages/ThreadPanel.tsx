@@ -377,12 +377,14 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       const prior = current.current;
       if (
         prior &&
-        !navigation &&
+        // The same route re-renders here when its view resolves the root;
+        // that is still the shown selection, not a new one to retarget.
+        (!navigation || navigation === prior.navigation) &&
         prior.messageId === messageId &&
         prior.revealRequest === revealRequest &&
         !retrying.current
       ) {
-        const next = { ...prior, navigation: undefined, unreadRequest };
+        const next = { ...prior, navigation, unreadRequest };
         current.current = next;
         setOpening(next);
         return;
@@ -1058,6 +1060,34 @@ function ThreadMessages({
     follow.current = false;
     targetAnchor.current = undefined;
   }, []);
+  // The latest message, when it is details that drew themselves expanded.
+  const autoOpened = useRef<string | undefined>(undefined);
+  const latestId = useRef<string | undefined>(undefined);
+  const openedDetails = useCallback((id: string) => {
+    autoOpened.current = id;
+  }, []);
+  /** Follows the end. Details that opened on their own taller than the view
+   * show from their start instead, and the reader stops following there, as
+   * if they had been expanded there. */
+  const followEnd = useCallback((element: HTMLElement) => {
+    const id = autoOpened.current;
+    const row =
+      id && id === latestId.current
+        ? element.querySelector<HTMLElement>(
+            `[data-message-id="${CSS.escape(id)}"]`,
+          )
+        : undefined;
+    if (!row) autoOpened.current = undefined;
+    else if (row.getBoundingClientRect().height > element.clientHeight) {
+      autoOpened.current = undefined;
+      follow.current = false;
+      targetAnchor.current = undefined;
+      element.scrollTop +=
+        row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      return;
+    }
+    element.scrollTop = element.scrollHeight;
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new target request retires the previous reveal anchor, not the reader's state.
   useLayoutEffect(() => {
     targetAnchor.current = undefined;
@@ -1579,6 +1609,10 @@ function ThreadMessages({
   );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // With no reply yet, the root is the thread's latest message.
+  const rootLatest =
+    !!snapshot.root && (!lastMessage || lastMessage.id === snapshot.root.id);
+  latestId.current = rootLatest ? snapshot.root?.id : lastMessage?.id;
   const joinsLive =
     !!lastMessage &&
     !lastMessage.membership &&
@@ -1950,7 +1984,7 @@ function ThreadMessages({
       )
         element.focus({ preventScroll: true });
     }
-    if (follow.current) element.scrollTop = element.scrollHeight;
+    if (follow.current) followEnd(element);
     positioned.current = true;
     if (!routePending) {
       setInitialPositioned(true);
@@ -2006,13 +2040,13 @@ function ThreadMessages({
       return;
     const observer = new ResizeObserver(() => {
       if (positioned.current && follow.current && !jumpingToLatest.current)
-        element.scrollTop = element.scrollHeight;
+        followEnd(element);
     });
     observer.observe(element);
     observer.observe(content);
     observer.observe(end);
     return () => observer.disconnect();
-  }, []);
+  }, [followEnd]);
   // Main's retained presentation can be usable before the initial history walk
   // finishes. That is not yet automatic reading intent. Exact revealed targets
   // remain individually readable; later background refreshes keep earned readiness.
@@ -2073,7 +2107,7 @@ function ThreadMessages({
       )
         return;
       if (follow.current) {
-        element.scrollTop = element.scrollHeight;
+        followEnd(element);
       } else if (previous.anchor && element.contains(previous.anchor.element)) {
         correctScrollTop(
           element,
@@ -2097,7 +2131,13 @@ function ThreadMessages({
     observer.observe(content);
     observer.observe(end);
     return () => observer.disconnect();
-  }, [active, initialPositioned, captureResizePosition, selectedOffset]);
+  }, [
+    active,
+    initialPositioned,
+    captureResizePosition,
+    selectedOffset,
+    followEnd,
+  ]);
   const jumpToLatest = () => {
     const element = scroller.current;
     if (!element) return;
@@ -2260,6 +2300,8 @@ function ThreadMessages({
             compactAvatar={depth > 0}
             retry={session.messages.retry}
             onExpandDetails={expandDetails}
+            onAutoOpenDetails={openedDetails}
+            latest={!inside && row.id === lastMessage?.id}
             {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
             {...(onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
@@ -2736,6 +2778,9 @@ function ThreadMessages({
                       joinsLive && snapshot.root.id === lastMessage?.id
                     }
                     row={snapshot.root}
+                    latest={rootLatest}
+                    onExpandDetails={expandDetails}
+                    onAutoOpenDetails={openedDetails}
                     representedAgents={stableActivity.agents(
                       snapshot.root.id,
                       rootPresentation.representedAgents.get(snapshot.root.id),

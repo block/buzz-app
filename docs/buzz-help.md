@@ -75,9 +75,12 @@ if that desktop app is up and running.
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right. You can scroll the exposed chat
-  history while a message's **Show more** sheet is open, including to bring
-  the latest message above the sheet.
+  and apps always open as tabs on the right.
+- **Longer agent messages**: an agent can send a longer write-up, which shows
+  as its opening summary; **Show more** expands it in place and **Show less**
+  folds it. The latest one from your own agent in a channel or thread opens in
+  full. To keep it collapsed like the others, set **Settings → Appearance →
+  Your agent’s latest message** to **Collapsed**.
 - **Left Sidebar**: **Activity** and other pinned pages at the top, then workspaces
   which organize groups of channels/chats/dms. It includes "new" buttons for creating
   more of the same.
@@ -156,6 +159,12 @@ if that desktop app is up and running.
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
+- **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
+  **More message actions (⋯)** in a writable Solo chat you own, then choose
+  **Pull requests → Link PR to chat**. Its status replaces the sidebar chat icon; reopen the
+  menu to unlink it. A message with several PRs lists each separately. This
+  works with **Open GitHub links in Buzz** off. A chat links one PR; choosing
+  another replaces it.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.

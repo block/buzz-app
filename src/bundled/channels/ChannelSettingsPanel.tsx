@@ -28,6 +28,7 @@ import {
   GearIcon,
   CircleNotchIcon,
   CaretRightIcon,
+  CheckIcon,
   CopyIcon,
   LockIcon,
   PencilSimpleIcon,
@@ -35,11 +36,11 @@ import {
 } from "../../shared/design-system/icons/index";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Input } from "../../shared/design-system/ui/Input";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
-import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import styles from "./Channels.module.css";
@@ -50,6 +51,7 @@ import {
 } from "./ChannelDetailsEditor";
 import { channelDurationLabel } from "./ChannelDurationField";
 import { writeClipboardText } from "../../shared/clipboard";
+import { CopyStatus, useCopyFeedback } from "../../shared/CopyFeedback";
 import { diagnosticsAvailable } from "../../features/developer/mode";
 
 const MAX_DATE_SECONDS = 8_640_000_000_000;
@@ -630,60 +632,62 @@ function SettingsRow({
 }
 
 function ChannelIdFooter({ id }: { id: string }) {
-  const [state, setState] = useState<"idle" | "copying" | "copied" | "failed">(
-    "idle",
-  );
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-  async function copy() {
-    setFeedbackOpen(false);
-    setState("copying");
-    try {
-      await writeClipboardText(id);
-      setState("copied");
-      setFeedbackOpen(true);
-    } catch {
-      setState("failed");
-    }
+  const { copy, copied, failed, pending } = useCopyFeedback({
+    reportsRefusal: true,
+  });
+  const errorId = useId();
+  if (failed) {
+    return (
+      <div className={styles.settingsFooter}>
+        <Input
+          ref={focusChannelIdFallback}
+          aria-label="Channel ID"
+          aria-describedby={errorId}
+          value={id}
+          readOnly
+          onFocus={(event) => event.currentTarget.select()}
+        />
+        <p id={errorId} role="alert" className="text-danger">
+          Couldn’t copy channel ID. Copy the selected text.
+        </p>
+      </div>
+    );
   }
+  const CopyResultIcon = copied ? CheckIcon : CopyIcon;
   return (
     <div className={styles.settingsFooter}>
-      <Tooltip
-        open={state === "copied" && feedbackOpen}
-        closeOnClick={false}
-        onOpenChange={(open) => {
-          if (!open) setFeedbackOpen(false);
+      <Button
+        variant="ghost"
+        size="row"
+        shape="control"
+        aria-label="Copy channel id"
+        aria-description={id}
+        disabled={pending}
+        focusableWhenDisabled
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          void copy(() => writeClipboardText(id));
         }}
-        disableHoverablePopup
-        content={<span role="status">Channel ID copied</span>}
       >
-        <Button
-          variant="ghost"
-          size="row"
-          shape="control"
-          aria-label="Copy channel id"
-          aria-description={id}
-          aria-haspopup="false"
-          aria-disabled={state === "copying" || undefined}
-          onClick={() => {
-            if (state !== "copying") void copy();
-          }}
-        >
-          <span className={styles.settingsFooterContent}>
-            <span className={styles.settingsFooterCopy}>
-              <span>Channel ID</span>
-              <span className={styles.settingsFooterValue}>{id}</span>
-            </span>
-            <span className={styles.settingsDetailIcon} aria-hidden="true">
-              <CopyIcon size={14} />
-            </span>
+        <span className={styles.settingsFooterContent}>
+          <span className={styles.settingsFooterCopy}>
+            <span>Channel ID</span>
+            <span className={styles.settingsFooterValue}>{id}</span>
           </span>
-        </Button>
-      </Tooltip>
-      {state === "failed" && (
-        <p role="alert" className="text-danger">
-          Couldn’t copy channel ID. Try again.
-        </p>
-      )}
+          <span className={styles.settingsDetailIcon} aria-hidden="true">
+            <CopyResultIcon size={14} />
+          </span>
+        </span>
+      </Button>
+      <CopyStatus copied={copied} />
     </div>
   );
+}
+
+function focusChannelIdFallback(input: HTMLInputElement | null) {
+  // A late failure should preserve focus if the user moved to another control.
+  if (!input || input.ownerDocument.activeElement !== input.ownerDocument.body)
+    return;
+  input.focus();
+  input.select();
 }

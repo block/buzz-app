@@ -1718,7 +1718,7 @@
   .navigation-section-heading-actions[data-has-metadata]
     .navigation-section-heading-buttons {
     z-index: 1;
-    background: var(--surface-sidebar, var(--surface-popover));
+    background: var(--surface-sidebar, var(--surface-panel));
     border-radius: var(--radius-control);
   }
 
@@ -1857,7 +1857,7 @@
       position: absolute;
       inset-block: 0;
       inset-inline-end: 0;
-      background: var(--surface-sidebar, var(--surface-popover));
+      background: var(--surface-sidebar, var(--surface-panel));
     }
 
     /* Keep the caret outside the action overlay when the title truncates. */

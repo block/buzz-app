@@ -5,7 +5,12 @@ import { createOutbox } from "./outbox";
 import { foldMessages } from "./fold";
 import { eventDto, type EventData, type RelayEvent } from "./events";
 import { keypair, message, signed } from "./testing";
-import { forwardBody, forwardTag, readForward } from "./forwarded-message";
+import {
+  forwardBody,
+  forwardTag,
+  readForward,
+  snapshotMessage,
+} from "./forwarded-message";
 
 const author = keypair();
 const forwarder = keypair();
@@ -53,7 +58,7 @@ function setup(
     events,
   )[0];
   assert.exists(row);
-  return { messages, row, outbox, writer };
+  return { messages, row, outbox, writer, profiles };
 }
 it("publishes a standalone destination snapshot with attachment refs and no copied notifications", async () => {
   const { messages, row, outbox, writer } = setup();
@@ -340,6 +345,16 @@ it("keeps a forwarded verified handle ahead of a namesake through a second forwa
     readForward(second.writer.publish.mock.calls[0]?.[0] ?? event)?.snapshot
       .mentionLabels,
   ).toEqual(received.forward?.snapshot.mentionLabels);
+  // A composer that froze the labels onto its row keeps the handle when it
+  // snapshots again without the holder's profile.
+  const frozen = snapshotMessage(first.row, "Author", first.profiles);
+  expect(
+    snapshotMessage(
+      { ...first.row, mentionLabels: frozen.mentionLabels ?? [] },
+      "Author",
+      new Map(),
+    ).mentionLabels,
+  ).toEqual(frozen.mentionLabels);
 });
 
 it("preflights inaccessible local emoji and oversized content without publishing", () => {

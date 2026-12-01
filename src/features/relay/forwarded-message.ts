@@ -79,8 +79,8 @@ function displayedMentionLabels(
   // A bound verified handle travels too, so it still outranks a namesake.
   return [...bindings].map(([id, names]) => {
     const handle =
-      row.forward?.snapshot.mentionLabels?.find((label) => label.id === id)
-        ?.handle ?? checkedHandle(profiles?.get(id));
+      row.mentionLabels?.find((label) => label.id === id)?.handle ??
+      checkedHandle(profiles?.get(id));
     return {
       id,
       names: [...names],

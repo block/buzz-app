@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { docKey, docUrl, type Doc } from "./model";
 import { plainText } from "../../features/notifications/content";
 import {
@@ -34,6 +28,18 @@ import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { DocAuthor, DocTime } from "./DocMetadata";
 import styles from "./DocsPage.module.css";
+
+// Collection entries keep their identity through search and are replaced on
+// update. Weak keys let excerpts go when their document leaves the collection.
+const excerpts = new WeakMap<Doc, string>();
+
+function previewExcerpt(doc: Doc): string {
+  const cached = excerpts.get(doc);
+  if (cached !== undefined) return cached;
+  const excerpt = plainText(doc.markdown, { limit: 320 });
+  excerpts.set(doc, excerpt);
+  return excerpt;
+}
 
 export type DocsPageProps = {
   community: string;
@@ -292,10 +298,7 @@ function DocPreview({
   onOpen(): void;
 }) {
   const editedBy = `Last edited by ${author.name}`;
-  const excerpt = useMemo(
-    () => plainText(doc.markdown, { limit: 320 }),
-    [doc.markdown],
-  );
+  const excerpt = previewExcerpt(doc);
   return (
     <li>
       <SurfaceButton

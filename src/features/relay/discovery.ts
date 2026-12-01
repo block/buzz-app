@@ -166,6 +166,7 @@ export class DiscoveryState {
       this.overflowRevision++;
       return false;
     }
+    this.invalidateSummary(id);
     map.set(id, event);
     this.retainedBytes = bytes;
     return true;
@@ -478,45 +479,31 @@ export class DiscoveryState {
   private readonly summaries = new WeakMap<
     RelayEvent,
     {
-      roster: RelayEvent | undefined;
-      metadata: RelayEvent | undefined;
-      creation: RelayEvent | undefined;
       joined: boolean;
       cached: boolean;
       summary: ChannelSummary;
     }
   >();
+  private invalidateSummary(id: string) {
+    // The old key can survive a metadata change or a roster omission.
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (key) this.summaries.delete(key);
+  }
   get(id: string): ChannelSummary | undefined {
     const starting = this.starting.get(id);
     if (starting) return starting;
-    if (!this.canAccess(id) || (!this.authorized(id) && !this.open(id))) return;
-    const roster = this.rosters.get(id);
-    const metadata = this.metadata.get(id);
-    const creation = this.creations.get(id);
+    if (!this.canAccess(id)) return;
     const joined = this.authorized(id);
+    if (!joined && !this.open(id)) return;
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (!key) return;
     const cached = this.cached.has(id);
-    // Access passed above, so the channel has a roster or open metadata.
-    const key = (roster ?? metadata) as RelayEvent;
     const last = this.summaries.get(key);
-    if (
-      last &&
-      last.roster === roster &&
-      last.metadata === metadata &&
-      last.creation === creation &&
-      last.joined === joined &&
-      last.cached === cached
-    )
+    if (last && last.joined === joined && last.cached === cached)
       return last.summary;
     // Shared by every caller from now on, so no caller may change it.
     const summary = Object.freeze(this.summarize(id));
-    this.summaries.set(key, {
-      roster,
-      metadata,
-      creation,
-      joined,
-      cached,
-      summary,
-    });
+    this.summaries.set(key, { joined, cached, summary });
     return summary;
   }
   private summarize(id: string): ChannelSummary {
@@ -611,6 +598,7 @@ export class DiscoveryState {
   clearCached() {
     for (const id of this.cached) {
       this.deny(id);
+      this.invalidateSummary(id);
       // Clearing must allow a fresh identical signed roster to regrant access.
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);

@@ -33,8 +33,8 @@ export interface Tours {
   request(key: string): () => void;
   /** The key of the tour whose turn it is, if any. */
   current(): string | undefined;
-  /** The tour finished or was closed: Seen remembers it, and it gives up its
-   * turn. */
+  /** The person finished or closed the tour: Seen remembers it, and it gives
+   * up its turn. Never call it because the tour hid or unmounted. */
   end(key: string): void;
   subscribe(listener: () => void): () => void;
 }
@@ -54,18 +54,36 @@ export const newToBuzzKey = "buzz.tours/new-to-buzz";
  * tour due as the app opens gets a say. */
 const SETTLE_MS = 1000;
 
-/** Set the day a tour first shows, local time. */
-const dayKey = (now: Date) =>
-  `buzz.tours/shown-${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+/** A day starts at 4am local time, so someone working past midnight doesn't
+ * get a new tour as their day winds down. */
+const DAY_STARTS_AT = 4;
+
+/** The calendar date of the day `now` belongs to. */
+const dayOf = (now: Date) =>
+  new Date(now.getTime() - DAY_STARTS_AT * 3_600_000);
+
+/** Set the day a tour first shows. */
+const dayKey = (now: Date) => {
+  const day = dayOf(now);
+  return `buzz.tours/shown-${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}`;
+};
 
 /** Set with the day, for the tour given that day's turn, so it keeps the turn
  * after a restart instead of the day passing with nothing shown. */
 const heldKey = (day: string, key: string) =>
   `${day.replace("shown-", "held-")}-${key}`;
 
-const untilTomorrow = (now: Date) =>
-  new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() -
-  now.getTime();
+const untilTomorrow = (now: Date) => {
+  const day = dayOf(now);
+  return (
+    new Date(
+      day.getFullYear(),
+      day.getMonth(),
+      day.getDate() + 1,
+      DAY_STARTS_AT,
+    ).getTime() - now.getTime()
+  );
+};
 
 type Identity = {
   /** The key this run created, if it did: someone new to Buzz. */
@@ -209,8 +227,8 @@ export class ToursService extends Service implements Tours {
     this.update();
   };
 
-  /** A new day: yesterday's holder gives up its turn, and waiting tours get
-   * another chance without the app restarting. */
+  /** A new day: yesterday's holder gives up its turn unless it's showing, and
+   * waiting tours get another chance without the app restarting. */
   private dawn = () => {
     this.midnight = undefined;
     this.update();
@@ -219,8 +237,16 @@ export class ToursService extends Service implements Tours {
   private update() {
     const now = new Date();
     const day = dayKey(now);
-    if (this.holder && (this.holder.day !== day || !this.due(this.holder.key)))
-      this.holder = undefined;
+    if (this.holder && !this.due(this.holder.key)) this.holder = undefined;
+    if (this.holder && this.holder.day !== day) {
+      // A tour that's showing as the day changes stays until the person
+      // closes it, and counts as the new day's tour too.
+      if (this.requests.has(this.holder.key)) {
+        this.holder = { ...this.holder, day };
+        this.seen.mark(heldKey(day, this.holder.key));
+        this.seen.mark(day);
+      } else this.holder = undefined;
+    }
     if (!this.holder)
       for (const key of this.requests)
         if (this.due(key) && this.seen.has(heldKey(day, key)) === true)

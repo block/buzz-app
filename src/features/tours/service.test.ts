@@ -119,7 +119,7 @@ it("shows one tour a day, the most important first, and remembers it", () => {
   expect(tours.current()).toBeUndefined();
   // Left open overnight, the waiting tour gets the next day's turn.
   day(2, 0);
-  vi.advanceTimersByTime(16 * 3_600_000);
+  vi.advanceTimersByTime(20 * 3_600_000);
   expect(tours.current()).toBe(sidebar.key);
 });
 
@@ -138,7 +138,7 @@ it("keeps the day's turn across a restart, and lets it go the next day", async (
   // Its page is never opened again: the next day another tour can go.
   again.request(plugins.key)();
   day(2, 0);
-  vi.advanceTimersByTime(16 * 3_600_000);
+  vi.advanceTimersByTime(20 * 3_600_000);
   expect(again.current()).toBe(sidebar.key);
 });
 
@@ -167,4 +167,23 @@ it("puts Buzz's own tours before other plugins' tours", async () => {
   tours.request(sidebar.key);
   vi.advanceTimersByTime(1_000);
   expect(tours.current()).toBe(sidebar.key);
+});
+
+it("lets a tour that's showing at 4am finish, and starts no other that day", () => {
+  const { tours } = launch(seenFor().seen);
+  day(1, 23);
+  tours.request(sidebar.key);
+  vi.advanceTimersByTime(1_000);
+  expect(tours.current()).toBe(sidebar.key);
+  // Past midnight is still the same day.
+  vi.advanceTimersByTime(2 * 3_600_000);
+  tours.request(plugins.key);
+  vi.advanceTimersByTime(1_000);
+  expect(tours.current()).toBe(sidebar.key);
+  // At 4am a new day starts, but the tour on screen stays.
+  vi.advanceTimersByTime(3 * 3_600_000);
+  expect(tours.current()).toBe(sidebar.key);
+  tours.end(sidebar.key);
+  vi.advanceTimersByTime(60_000);
+  expect(tours.current()).toBeUndefined();
 });

@@ -1,8 +1,13 @@
 name: CI
 
 on:
-  # Manual dispatch runs only Windows; automatic checks include macOS recording.
+  # Manual dispatch runs Windows, with an optional fresh FFmpeg install and conversion check.
   workflow_dispatch:
+    inputs:
+      ffmpeg_acceptance:
+        description: Exercise FFmpeg recovery on a clean Windows host
+        type: boolean
+        default: false
   # Sunday's preview (release.yml) calls this to rebuild main's caches.
   workflow_call:
   pull_request:
@@ -161,18 +166,22 @@ jobs:
           key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Dependency policy
-        run: ./bin/cargo-deny --locked check
+        run: |
+          ./bin/cargo-deny --locked check
+          ./bin/node scripts/check-vendored-advisories.mjs
       - name: Rust formatting
         run: ./bin/cargo fmt --all --check
       - name: Rust lint
         run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Stage resources and build the workspace tests once, before running them
-      # and before FI variants change build inputs.
-      - name: Bundled buzz CLI
-        run: ./bin/node scripts/test-buzz-cli.mjs
+      # Stage resources before Cargo; verify the executable that the full test
+      # run builds, before FI variants change its configuration.
+      - name: Stage bundled buzz CLI
+        run: ./bin/node scripts/build-buzz-cli.mjs --dev
       # --workspace includes Tauri, unlike the default Cargo member selection.
       - name: All Rust tests and doctests
         run: ./bin/cargo test --workspace --locked
+      - name: Bundled buzz CLI
+        run: ./bin/node scripts/test-buzz-cli.mjs --prebuilt
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -218,6 +227,9 @@ jobs:
         with:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Exercise FFmpeg recovery on the Windows host
+        if: inputs.ffmpeg_acceptance
+        run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
         run: cargo clippy -p Buzz -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
       - name: All native package tests

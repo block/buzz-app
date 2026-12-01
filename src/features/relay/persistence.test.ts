@@ -139,7 +139,7 @@ function startupStore(held: { key: string; bytes: number; savedAt: number }[]) {
     delete: vi.fn(),
     get: (key: IDBValidKey | IDBKeyRange) =>
       answer(held.find((row) => row.key === key)),
-    getAllKeys: () => answer(held.map((row) => row.key)),
+    getAllKeys: () => answer<IDBValidKey[]>(held.map((row) => row.key)),
   };
 }
 

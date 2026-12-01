@@ -84,6 +84,42 @@ function deleteHead(store: IDBObjectStore, key: string) {
   store.delete([key]);
 }
 
+/** `handler` must issue follow-up requests synchronously (IDB auto-commits). */
+type Then = <R>(request: IDBRequest<R>, handler: (result: R) => void) => void;
+function readStartupBudget(
+  store: IDBObjectStore,
+  then: Then,
+  key: string,
+  updated: StartupRow | undefined,
+  ready: (rows: StartupRow[]) => void,
+) {
+  const budget: IDBRequest<{ rows: StartupRow[] } | undefined> =
+    store.get(STARTUP_BUDGET);
+  then(store.getAllKeys(), (keys) => {
+    const known = new Map(budget.result?.rows.map((row) => [row.key, row]));
+    if (updated) known.set(key, updated);
+    // A version 2 clear can remove a data row without updating the budget.
+    const liveKeys = keys.filter(
+      (rowKey): rowKey is string =>
+        typeof rowKey === "string" &&
+        rowKey !== STARTUP_BUDGET &&
+        (rowKey !== key || updated !== undefined),
+    );
+    const finish = () =>
+      ready(liveKeys.flatMap((rowKey) => known.get(rowKey) ?? []));
+    const missing = liveKeys.filter((rowKey) => !known.has(rowKey));
+    let pending = missing.length;
+    if (!pending) finish();
+    // Read legacy values once. Keep key order so equal timestamps evict
+    // the same rows as a full store read.
+    for (const rowKey of missing)
+      then(store.get(rowKey), ({ bytes, savedAt }: StartupRow) => {
+        known.set(rowKey, { key: rowKey, bytes, savedAt });
+        if (--pending === 0) finish();
+      });
+  });
+}
+
 export function createHeadPersistence(
   viewer: string,
   relay: string,
@@ -128,41 +164,6 @@ export function createHeadPersistence(
       };
     });
     return opening;
-  }
-  /** `handler` must issue follow-up requests synchronously (IDB auto-commits). */
-  type Then = <R>(request: IDBRequest<R>, handler: (result: R) => void) => void;
-  function readStartupBudget(
-    store: IDBObjectStore,
-    then: Then,
-    key: string,
-    updated: StartupRow | undefined,
-    ready: (rows: StartupRow[]) => void,
-  ) {
-    const budget: IDBRequest<{ rows: StartupRow[] } | undefined> =
-      store.get(STARTUP_BUDGET);
-    then(store.getAllKeys(), (keys) => {
-      const known = new Map(budget.result?.rows.map((row) => [row.key, row]));
-      if (updated) known.set(key, updated);
-      // A version 2 clear can remove a data row without updating the budget.
-      const liveKeys = keys.filter(
-        (rowKey): rowKey is string =>
-          typeof rowKey === "string" &&
-          rowKey !== STARTUP_BUDGET &&
-          (rowKey !== key || updated !== undefined),
-      );
-      const finish = () =>
-        ready(liveKeys.flatMap((rowKey) => known.get(rowKey) ?? []));
-      const missing = liveKeys.filter((rowKey) => !known.has(rowKey));
-      let pending = missing.length;
-      if (!pending) finish();
-      // Read legacy values once. Keep key order so equal timestamps evict
-      // the same rows as a full store read.
-      for (const rowKey of missing)
-        then(store.get(rowKey), ({ bytes, savedAt }: StartupRow) => {
-          known.set(rowKey, { key: rowKey, bytes, savedAt });
-          if (--pending === 0) finish();
-        });
-    });
   }
   /** Keep the startup store, across identities, within its byte budget.
    * Optional profile mirrors give way before any saved roster. */

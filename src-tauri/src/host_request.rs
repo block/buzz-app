@@ -666,21 +666,38 @@ pub(crate) fn archive_path(
 ) -> Result<std::path::PathBuf, String> {
     let invalid = || format!("An upload is a {UPLOAD_EXTENSION} file in your home directory");
     let path = std::path::Path::new(path);
+    // Raw canonical paths, so a long path's `\\?\` prefix on Windows does
+    // not keep it from starting with home's.
     let home = home
-        .and_then(|home| dunce::canonicalize(home).ok())
+        .and_then(|home| std::fs::canonicalize(home).ok())
         .ok_or_else(invalid)?;
     if !path.is_absolute() || !path.to_string_lossy().ends_with(UPLOAD_EXTENSION) {
         return Err(invalid());
     }
     let metadata = std::fs::symlink_metadata(path).map_err(|_| "The upload file does not exist")?;
-    let resolved = dunce::canonicalize(path).map_err(|_| invalid())?;
-    if !metadata.is_file() || !resolved.starts_with(&home) || resolved != path {
+    let resolved = std::fs::canonicalize(path).map_err(|_| invalid())?;
+    if !metadata.is_file() || !resolved.starts_with(&home) || unverbatim(&resolved) != path {
         return Err(invalid());
     }
     if metadata.len() > MAX_UPLOAD_BYTES {
         return Err("The upload file is too large".into());
     }
-    Ok(resolved)
+    Ok(dunce::simplified(&resolved).to_path_buf())
+}
+
+/// `path` without a Windows `\\?\` prefix, whatever its length, as callers
+/// write it: `\\?\C:\a` is `C:\a`, and `\\?\UNC\s\a` is `\\s\a`.
+fn unverbatim(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, Prefix};
+    let text = path.to_string_lossy();
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(_) => text[4..].into(),
+            Prefix::VerbatimUNC(..) => format!(r"\\{}", &text[8..]).into(),
+            _ => path.into(),
+        },
+        _ => path.into(),
+    }
 }
 
 /// A `multipart/form-data` body: the text fields, then the file.
@@ -1108,6 +1125,20 @@ mod tests {
         let elsewhere = outside.path().join("artifact.tar.gz");
         std::fs::write(&elsewhere, b"gz").unwrap();
         assert!(at(&elsewhere).is_err());
+        // Windows keeps `\\?\` on a path of 260 UTF-16 units or more.
+        let long = home
+            .join("l".repeat(200))
+            .join(format!("{}.tar.gz", "a".repeat(80)));
+        std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+        std::fs::write(&long, b"gz").unwrap();
+        assert!(at(&long).is_ok());
+        let far = outside
+            .path()
+            .join("l".repeat(200))
+            .join(format!("{}.tar.gz", "a".repeat(80)));
+        std::fs::create_dir_all(far.parent().unwrap()).unwrap();
+        std::fs::write(&far, b"gz").unwrap();
+        assert!(at(&far).is_err());
         #[cfg(unix)]
         {
             let link = home.join("app/link.tar.gz");

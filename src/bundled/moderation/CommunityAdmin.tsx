@@ -796,7 +796,11 @@ function MembershipContent({
                 actions={
                   <>
                     <Button onClick={() => setLink(null)}>Cancel</Button>
-                    <Button variant="primary" onClick={() => mint(true)}>
+                    <Button
+                      variant="primary"
+                      disabled={locked}
+                      onClick={() => mint(true)}
+                    >
                       Create permanent link
                     </Button>
                   </>

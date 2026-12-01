@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ComposerSession } from "./composer-session";
 import type { InaccessibleLink } from "./inaccessible-links";
 import { channelText } from "../channels/channel-icon";
+import { canAddMembers } from "../channel-members/members";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
 
@@ -16,10 +17,18 @@ type Pending = {
 export function useInaccessibleLinks(
   session: ComposerSession,
   restoreFocus: () => void,
+  /** Opens a Buzz link where this conversation opens links; absent where none can. */
+  openLink?: ((target: string) => boolean) | undefined,
 ) {
   const [pending, setPending] = useState<Pending>();
   const name = (key: string) =>
     session.profiles.snapshot().get(key)?.name || `${key.slice(0, 8)}…`;
+  // The first linked channel whose member list can take additions. DMs and
+  // Solo chats have none to open.
+  const openable = pending?.links.find(
+    ({ target }) =>
+      target.channelType !== "dm" && target.channelType !== "solo",
+  )?.target;
   return {
     prepare(links: readonly InaccessibleLink[], signal: AbortSignal) {
       signal.throwIfAborted();
@@ -42,19 +51,38 @@ export function useInaccessibleLinks(
           if (!open) pending?.finish(false);
         }}
         title="Some people here can't open your link"
-        description={pending && describe(pending.links, name)}
+        description={
+          pending &&
+          describe(pending.links, name, (target) =>
+            canAddMembers(session, target),
+          )
+        }
         finalFocus={() => {
           restoreFocus();
           return false;
         }}
         actions={
-          <Button
-            type="button"
-            variant="prominent"
-            onClick={() => pending?.finish(true)}
-          >
-            Send anyway
-          </Button>
+          <>
+            {openable && openLink ? (
+              <Button
+                type="button"
+                onClick={() => {
+                  // The draft stays unsent here; adding people happens there.
+                  pending?.finish(false);
+                  openLink(`buzz://channel/${encodeURIComponent(openable.id)}`);
+                }}
+              >
+                {`Open ${channelText(openable)}`}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="prominent"
+              onClick={() => pending?.finish(true)}
+            >
+              Send anyway
+            </Button>
+          </>
         }
       />
     ),
@@ -74,6 +102,7 @@ function list(names: readonly string[]) {
 export function describe(
   links: readonly InaccessibleLink[],
   name: (key: string) => string,
+  canAdd: (target: InaccessibleLink["target"]) => boolean,
 ) {
   return links
     .map(({ target, people }) => {
@@ -87,7 +116,9 @@ export function describe(
       const where =
         target.channelType === "dm" || target.channelType === "solo"
           ? ""
-          : ` To share it, add them from ${place}'s member list.`;
+          : canAdd(target)
+            ? ` To share it, add them from ${place}'s member list.`
+            : ` To share it, ask an admin of ${place} to add them.`;
       return `${list(people.map(name))} ${verb} in ${place}.${where}`;
     })
     .join(" ");

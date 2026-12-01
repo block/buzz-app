@@ -1490,9 +1490,13 @@ function Composer({
       if (permitted.current) input.current?.focus();
     },
   });
-  const unreachable = useInaccessibleLinks(session, () => {
-    if (permitted.current) input.current?.focus();
-  });
+  const unreachable = useInaccessibleLinks(
+    session,
+    () => {
+      if (permitted.current) input.current?.focus();
+    },
+    onOpenLink && ((target) => onOpenLink(target)),
+  );
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
   });
@@ -3793,11 +3797,15 @@ function Composer({
         const lookup = (id: string) =>
           session.channels.get?.(id) ??
           session.channels.list().channels.find((item) => item.id === id);
+        const markdown = composerMarkdown(captured);
+        // Solo chats the sharing prompt below offers to open up are its own;
+        // other links are asked about first, before any chat is broadened.
+        const sharing = new Set(chatLinkIds(markdown, channels()));
         const blocked =
           here && session.viewer
             ? inaccessibleLinks(
                 here,
-                conversationLinks(composerMarkdown(captured)),
+                conversationLinks(markdown).filter((id) => !sharing.has(id)),
                 lookup,
                 session.viewer,
               )

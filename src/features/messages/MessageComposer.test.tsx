@@ -12129,6 +12129,100 @@ it("asks before sending a link to a private channel some readers here aren't in"
   expect(h.messages.send).toHaveBeenCalledOnce();
 });
 
+it("opens the linked channel from the link prompt and keeps the draft", async () => {
+  const onOpenLink = vi.fn(() => true);
+  const h = mount({ onOpenLink });
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "launch",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64), first.pubkey],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: ["d".repeat(64)],
+        viewerRole: "guest",
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+  });
+  pasteText(h.input(), "Notes: buzz://channel/pricing");
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "To share it, ask an admin of pricing to add them.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open pricing" }));
+  await act(async () => {});
+  expect(onOpenLink).toHaveBeenCalledWith("buzz://channel/pricing");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Notes: buzz://channel/pricing");
+});
+
+it("leaves your own Solo chat links to the sharing prompt and asks only about the others", async () => {
+  const h = mount();
+  const me = "d".repeat(64);
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "launch",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: [me, first.pubkey],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: [me],
+      },
+      {
+        id: "chat",
+        name: "My chat",
+        channelType: "solo",
+        private: true,
+        visibility: "private",
+        members: [me],
+        viewerMembership: { pubkey: me, joined: true },
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: me,
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey Bee" }]]));
+  pasteText(h.input(), "Notes: buzz://channel/pricing and buzz://channel/chat");
+  fireEvent.submit(screen.getByRole("form"));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("Honey Bee isn't in pricing.");
+  expect(dialog).not.toHaveTextContent("Solo chat");
+});
+
 it("keeps the draft when the link prompt is closed", async () => {
   const h = mount();
   const list = {

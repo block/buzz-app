@@ -8,6 +8,24 @@ const WORKER_IDLE_MS = 45_000;
 let pool: WorkerPoolManager | null | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 
+const isIdle = (stats: ReturnType<WorkerPoolManager["getStats"]>) =>
+  stats.managerState === "initialized" &&
+  !stats.queuedTasks &&
+  !stats.activeTasks &&
+  !stats.busyWorkers;
+
+function scheduleIdle(manager: WorkerPoolManager) {
+  clearTimeout(idle);
+  idle = undefined;
+  if (!isIdle(manager.getStats())) return;
+  idle = setTimeout(() => {
+    idle = undefined;
+    // Re-check live stats: stat broadcasts wait for rAF, so a task can be
+    // queued right before this timer fires.
+    if (isIdle(manager.getStats())) manager.terminate();
+  }, WORKER_IDLE_MS);
+}
+
 /** The app's one highlighting worker, shared by every diff and code view
  * (@pierre/diffs components read it from `WorkerPoolContext`). Each new view
  * calls this, which starts the worker again after it left. Undefined where
@@ -16,9 +34,12 @@ let idle: ReturnType<typeof setTimeout> | undefined;
 export function highlightWorker(): WorkerPoolManager | undefined {
   if (pool === undefined) pool = typeof Worker === "undefined" ? null : start();
   if (!pool) return undefined;
+  clearTimeout(idle);
+  idle = undefined;
   if (!pool.isWorkingPool() && !pool.getStats().workersFailed)
     // Only a worker that left on its own restarts; a failed one stays down.
     pool.initialize().catch(() => {});
+  else scheduleIdle(pool);
   return pool;
 }
 
@@ -35,15 +56,6 @@ function start() {
       tokenizeMaxLineLength: 2_000,
     },
   );
-  manager.subscribeToStatChanges((stats) => {
-    clearTimeout(idle);
-    idle = undefined;
-    if (
-      stats.managerState === "initialized" &&
-      !stats.queuedTasks &&
-      !stats.activeTasks
-    )
-      idle = setTimeout(() => manager.terminate(), WORKER_IDLE_MS);
-  });
+  manager.subscribeToStatChanges(() => scheduleIdle(manager));
   return manager;
 }

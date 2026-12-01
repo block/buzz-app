@@ -23,6 +23,7 @@ function useHoldPlace(list: RefObject<HTMLElement | null>, parts: unknown) {
     if (!element || !parts || typeof ResizeObserver === "undefined") return;
     const heights = new WeakMap<Element, number>();
     const observer = new ResizeObserver((entries) => {
+      if (!element.getClientRects().length) return;
       const scroller = scrollParent(element);
       const top = scroller?.getBoundingClientRect().top ?? 0;
       let moved = 0;
@@ -55,10 +56,12 @@ export function PullFiles({
   url,
   pull,
   diff,
+  visible = true,
 }: {
   url: string;
   pull: Parameters<GitHubDiff>[0];
   diff: GitHubDiff;
+  visible?: boolean | undefined;
 }) {
   const { repository, base, head, merged } = pull;
   const [result, setResult] = useState<string | Error>();
@@ -112,7 +115,11 @@ export function PullFiles({
             {parts.map((part, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: A file's patch can repeat; its place in this diff cannot.
               <div key={index}>
-                <DiffViewer content={part.content} files={part.files} />
+                <DiffViewer
+                  content={part.content}
+                  files={part.files}
+                  visible={visible}
+                />
               </div>
             ))}
           </div>

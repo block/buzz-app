@@ -73,13 +73,13 @@ export function scrollParent(element: HTMLElement) {
 /** Whether `element` has come within a screen of its scroll view. It stays
  * drawn after, so find and selection keep what was seen. Without
  * IntersectionObserver, as in tests, everything draws. */
-function useNearView(element: RefObject<HTMLElement | null>) {
+function useNearView(element: RefObject<HTMLElement | null>, active: boolean) {
   const [near, setNear] = useState(
     () => typeof IntersectionObserver === "undefined",
   );
   useEffect(() => {
     const target = element.current;
-    if (near || !target) return;
+    if (near || !active || !target) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) setNear(true);
@@ -88,7 +88,7 @@ function useNearView(element: RefObject<HTMLElement | null>) {
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [element, near]);
+  }, [active, element, near]);
   return near;
 }
 
@@ -147,11 +147,13 @@ export function DiffViewer({
   files,
   filePath,
   viewType = "unified",
+  visible = true,
 }: {
   content: string;
   files: FileData[] | undefined;
   filePath?: string | undefined;
   viewType?: "unified" | "split";
+  visible?: boolean | undefined;
 }) {
   if (!files) return <RawDiff content={content} />;
   if (!files.length) return <p className="text-body-sm">No diff content</p>;
@@ -164,6 +166,7 @@ export function DiffViewer({
       files={files}
       filePath={filePath}
       viewType={viewType}
+      visible={visible}
     />
   );
 }
@@ -173,11 +176,13 @@ function ParsedDiff({
   files,
   filePath,
   viewType,
+  visible,
 }: {
   content: string;
   files: FileData[];
   filePath?: string | undefined;
   viewType: "unified" | "split";
+  visible: boolean;
 }) {
   const parsed = useMemo(() => {
     try {
@@ -250,6 +255,7 @@ function ParsedDiff({
           onFailure={() => setFailed(true)}
           themeType={themeType}
           viewType={viewType}
+          visible={visible}
         />
       ))}
     </div>
@@ -264,6 +270,7 @@ function PierreFile({
   onFailure,
   themeType,
   viewType,
+  visible,
 }: {
   file: FileDiffMetadata;
   /** The same file as parsed for the strict gate, to size its placeholder. */
@@ -273,10 +280,11 @@ function PierreFile({
   onFailure: () => void;
   themeType: "light" | "dark";
   viewType: "unified" | "split";
+  visible: boolean;
 }) {
   // A long diff draws only the files near view; the rest hold their place.
   const section = useRef<HTMLElement>(null);
-  const near = useNearView(section);
+  const near = useNearView(section, visible);
   return (
     <section
       ref={section}

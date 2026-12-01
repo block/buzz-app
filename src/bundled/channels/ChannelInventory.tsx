@@ -1679,9 +1679,13 @@ export function ChannelInventory({
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
-      return cardFocusFallback(list, channelSectionKey(channelId));
+      const sectionKey = channelSectionKey(channelId);
+      if (!sidebar.collapsed.includes(sectionKey)) return;
+      return list?.querySelector<HTMLElement>(
+        `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, button[aria-expanded]:not([aria-haspopup]))`,
+      );
     },
-    [channelSectionKey, sidebar.list],
+    [channelSectionKey, sidebar.collapsed, sidebar.list],
   );
   const rowMenuFinalFocus = useCallback(
     (channelId: string) =>

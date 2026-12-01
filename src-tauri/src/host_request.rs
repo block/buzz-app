@@ -676,7 +676,10 @@ pub(crate) fn archive_path(
     }
     let metadata = std::fs::symlink_metadata(path).map_err(|_| "The upload file does not exist")?;
     let resolved = std::fs::canonicalize(path).map_err(|_| invalid())?;
-    if !metadata.is_file() || !resolved.starts_with(&home) || unverbatim(&resolved) != path {
+    if !metadata.is_file()
+        || !resolved.starts_with(&home)
+        || (resolved != path && unverbatim(&resolved) != path)
+    {
         return Err(invalid());
     }
     if metadata.len() > MAX_UPLOAD_BYTES {

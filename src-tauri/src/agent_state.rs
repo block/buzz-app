@@ -73,18 +73,21 @@ impl AgentState {
             let Ok(text) = fs::read_to_string(entry.path()) else {
                 continue;
             };
-            match key {
-                Some(key) => {
-                    items.insert(key, text);
-                }
-                None => {
+            let (key, value) = match key {
+                Some(key) => (key, text),
+                None => match serde_json::from_str::<Hashed>(&text) {
                     // Skip a file whose key does not give its name.
-                    if let Ok(saved) = serde_json::from_str::<Hashed>(&text) {
-                        if hashed_name(&saved.key) == name {
-                            items.insert(saved.key.into_owned(), saved.value.into_owned());
-                        }
+                    Ok(saved) if !saved.key.is_empty() && hashed_name(&saved.key) == name => {
+                        (saved.key.into_owned(), saved.value.into_owned())
                     }
-                }
+                    _ => continue,
+                },
+            };
+            // Where a moved folder holds both of a key's names, `read`'s wins.
+            if file_name(dir, &key) == name {
+                items.insert(key, value);
+            } else {
+                items.entry(key).or_insert(value);
             }
         }
         Ok(items)

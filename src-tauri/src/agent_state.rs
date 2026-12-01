@@ -143,9 +143,11 @@ impl AgentState {
             }
             _ => Ok(()),
         };
+        // The other name first, so a failed delete never leaves it to
+        // bring back an older value.
         let Some(value) = value else {
-            remove(&path)?;
-            return other.as_deref().map_or(Ok(()), remove).map(|_| None);
+            other.as_deref().map_or(Ok(()), remove)?;
+            return remove(&path).map(|_| None);
         };
         if value.len() > VALUE_LIMIT {
             return Err("Agent state is too large".into());
@@ -338,6 +340,24 @@ mod tests {
             state.agents_root().unwrap_err(),
             "Local agent storage is unavailable"
         );
+    }
+
+    #[test]
+    fn prefers_the_encoded_name_and_clears_the_hashed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(dir.path().to_path_buf()));
+        let hashed = dir.path().join(hashed_name("key"));
+        let old = r#"{"key":"key","value":"old"}"#;
+        fs::write(&hashed, old).unwrap();
+        fs::write(dir.path().join(encode("key")), "new").unwrap();
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("new"));
+        assert_eq!(state.load().unwrap()["key"], "new");
+        state.set("key", Some("newer")).unwrap();
+        assert!(!hashed.exists());
+        fs::write(&hashed, old).unwrap();
+        state.set("key", None).unwrap();
+        assert!(!hashed.exists());
+        assert_eq!(state.read("key").unwrap(), None);
     }
 
     #[test]

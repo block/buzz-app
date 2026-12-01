@@ -671,7 +671,15 @@ pub(crate) fn archive_path(
     let home = home
         .and_then(|home| std::fs::canonicalize(home).ok())
         .ok_or_else(invalid)?;
-    if !path.is_absolute() || !path.to_string_lossy().ends_with(UPLOAD_EXTENSION) {
+    // Refused before any file system call, so a path outside home never
+    // opens a share, pipe or device, nor says whether a file exists there.
+    if !path.is_absolute()
+        || !path.to_string_lossy().ends_with(UPLOAD_EXTENSION)
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        || !(path.starts_with(&home) || path.starts_with(unverbatim(&home)))
+    {
         return Err(invalid());
     }
     let metadata = std::fs::symlink_metadata(path).map_err(|_| "The upload file does not exist")?;
@@ -685,7 +693,8 @@ pub(crate) fn archive_path(
     if metadata.len() > MAX_UPLOAD_BYTES {
         return Err("The upload file is too large".into());
     }
-    Ok(dunce::simplified(&resolved).to_path_buf())
+    // Unchanged: without `\\?\`, a name like `NUL.tar.gz` opens a device.
+    Ok(resolved)
 }
 
 /// `path` without a Windows `\\?\` prefix, whatever its length, as callers
@@ -1118,7 +1127,8 @@ mod tests {
         let at = |path: &std::path::Path| {
             upload_path(&grants, &url, path.to_str().unwrap(), Some(&home))
         };
-        assert_eq!(at(&archive).unwrap(), archive);
+        let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+        assert_eq!(at(&archive).unwrap(), canonical(&archive));
         assert!(at(&home.join("app/secret.txt")).is_err());
         assert!(at(&home.join("app/missing.tar.gz")).is_err());
         assert!(at(&home.join("app")).is_err());
@@ -1128,8 +1138,22 @@ mod tests {
         let elsewhere = outside.path().join("artifact.tar.gz");
         std::fs::write(&elsewhere, b"gz").unwrap();
         assert!(at(&elsewhere).is_err());
-        // `dunce` keeps `\\?\` on a path past 260 UTF-16 units, so an
-        // ordinary path just under it is checked against the stripped form.
+        // Outside home, refused alike whether or not the file exists.
+        let missing = outside.path().join("missing.tar.gz");
+        assert_eq!(at(&elsewhere).unwrap_err(), at(&missing).unwrap_err());
+        #[cfg(windows)]
+        for path in [
+            r"\\host\share\a.tar.gz",
+            r"\\.\pipe\a.tar.gz",
+            r"\\?\UNC\host\share\a.tar.gz",
+        ] {
+            assert_eq!(
+                upload_path(&grants, &url, path, Some(&home)).unwrap_err(),
+                at(&missing).unwrap_err()
+            );
+        }
+        // An ordinary path just under 260 UTF-16 units, checked against
+        // home's ordinary form, comes back in its `\\?\` form.
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt as _;

@@ -22,12 +22,14 @@ const newMessageDraftKey =
   /^direct-message:draft:([0-9a-f]{64}(?:\.[0-9a-f]{64}){0,7})$/;
 /** The New message page's draft, to whoever its To field holds. */
 export const NEW_MESSAGE_DRAFT = "direct-message:new-draft";
+/** Whom the New message page's draft is for while its To field is empty
+ * because a recipient is being replaced: the recipients it last had. */
+export const NEW_MESSAGE_DRAFT_FOR = "direct-message:draft-for";
 /** Where a new direct message's draft waits while the New message page shows
  * another: under its recipients, since it has no channel until its first send. */
-export const newMessageDraftKeyFor = (pubkeys: readonly string[]) =>
-  pubkeys.length
-    ? `direct-message:draft:${[...new Set(pubkeys)].sort().join(".")}`
-    : "direct-message:unaddressed-draft";
+export const newMessageDraftKeyFor = (
+  pubkeys: readonly [string, ...string[]],
+) => `direct-message:draft:${[...new Set(pubkeys)].sort().join(".")}`;
 /** The recipients of a new direct message's waiting draft. */
 export function newMessageDraftRecipients(key: string) {
   return newMessageDraftKey.exec(key)?.[1]?.split(".");

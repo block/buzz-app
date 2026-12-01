@@ -38,16 +38,16 @@ export function newMessage(
     readonly [key: string]: JsonValue;
   };
   if (kind !== "new-message" || Object.keys(rest).length) return;
-  if (workspaceId(workspace) && to === undefined && at === undefined)
-    return { workspace };
+  const chosenAt = typeof at === "number" && Number.isSafeInteger(at) && at > 0;
+  // A workspace's New DM is a new message in it; earlier builds' routes
+  // named only the workspace.
+  if (workspaceId(workspace) && to === undefined) {
+    if (at === undefined) return { workspace };
+    if (chosenAt) return { workspace, intent: { to: [], at } };
+    return;
+  }
   const people = to === undefined ? [] : recipients(to);
-  if (
-    workspace === undefined &&
-    people &&
-    typeof at === "number" &&
-    Number.isSafeInteger(at) &&
-    at > 0
-  )
+  if (workspace === undefined && people && chosenAt)
     return { intent: { to: people, at } };
 }
 
@@ -101,14 +101,17 @@ export function newMessageTarget(
   };
 }
 
+/** A new message in `workspace`, so an addressed draft waits as from any
+ * other New DM. */
 export const workspaceMessageTarget = (
   scope: NavigationScope,
   workspace: string,
+  at = nextMessageIntent(),
 ): OpenTarget => ({
   version: 1,
   kind: "page",
   pluginId: "buzz.channels",
   pageId: "channels",
   scope,
-  route: { version: 1, params: { kind: "new-message", workspace } },
+  route: { version: 1, params: { kind: "new-message", workspace, at } },
 });

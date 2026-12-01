@@ -41,6 +41,8 @@ import {
 } from "../../shared/identity/public-key";
 import type { RelaySession } from "../relay/session";
 import { NewMessage } from "./NewMessage";
+import { readView, writeView } from "../../shared/view-state";
+import { mentionDraft } from "../messages/mention-draft";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -1132,6 +1134,83 @@ it("keeps each person's draft while another, or a new message, is shown", async 
   await waitFor(() =>
     expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
   );
+});
+
+it("keeps a draft for whom it was while its recipient is replaced", async () => {
+  const t = setup();
+  const [first, , third, fourth, fifth] = people;
+  if (!first || !third || !fourth || !fifth) throw new Error("No people");
+  for (const person of [first, third, fourth, fifth])
+    t.profiles.set(person.pubkey, { name: person.name });
+  const now = Date.now();
+  const waiting = (person: { pubkey: string }) =>
+    `direct-message:draft:${person.pubkey}`;
+  writeView(scope, waiting(fourth), "For four");
+  writeView(scope, waiting(third), "For three");
+  const view = t.mount(undefined, first.pubkey, now + 1);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await t.user.type(screen.getByRole("textbox"), "For one");
+  // Emptying To to replace someone keeps the draft theirs, so Drafts & sent
+  // still lists it for them.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+  expect(readView(scope, "direct-message:draft-for", [])).toEqual([
+    expect.objectContaining({ pubkey: first.pubkey }),
+  ]);
+  // Picking someone with a waiting draft shows it, and this one waits for
+  // the person it was for, never in a slot of its own.
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  expect(readView(scope, waiting(first), null)).not.toBeNull();
+  // Doing it again keeps each draft.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For four"),
+  );
+  view.readdress(first.pubkey, now + 2);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
+  view.readdress(third.pubkey, now + 3);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  // Replacing the recipient with someone who has no draft addresses it to
+  // them.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 5" }));
+  await screen.findByRole("button", { name: "Remove Person 5" });
+  expect(screen.getByRole("textbox")).toHaveTextContent("For three");
+  view.readdress(third.pubkey, now + 4);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(/^$/),
+  );
+  expect(mentionDraft(readView(scope, waiting(fifth), null)).text).toBe(
+    "For three",
+  );
+});
+
+it("never hides an earlier build's draft to nobody behind another", async () => {
+  const t = setup();
+  const third = people[2];
+  if (!third) throw new Error("No people");
+  writeView(scope, "direct-message:new-draft", "Old");
+  writeView(scope, `direct-message:draft:${third.pubkey}`, "For three");
+  t.mount();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Choose who this draft is for",
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent("Old");
+  // Someone without a draft takes it.
+  await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
+  await screen.findByRole("button", { name: "Remove Person 4" });
+  expect(screen.getByRole("textbox")).toHaveTextContent("Old");
 });
 
 it("keeps a held message's recipients when opened from another person", async () => {

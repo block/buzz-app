@@ -41,6 +41,7 @@ import {
 } from "../messages/mention-draft";
 import {
   NEW_MESSAGE_DRAFT,
+  NEW_MESSAGE_DRAFT_FOR,
   clearView,
   newMessageDraftKeyFor,
   readView,
@@ -62,8 +63,13 @@ import styles from "./NewMessage.module.css";
 const draftKey = NEW_MESSAGE_DRAFT;
 const recoveryKey = "direct-message:new";
 /** Where the draft to `people` waits while the page shows another. */
-const waitingKey = (people: readonly Recipient[]) =>
-  newMessageDraftKeyFor(people.map((person) => person.pubkey));
+const waitingKey = ([first, ...rest]: readonly Recipient[]) =>
+  first
+    ? newMessageDraftKeyFor([
+        first.pubkey,
+        ...rest.map((person) => person.pubkey),
+      ])
+    : undefined;
 
 type Pending = {
   id: string;
@@ -204,6 +210,16 @@ export function NewMessage({
   const [recipients, setRecipients] = useState(() =>
     savedRecipients(scope, session.viewer),
   );
+  // Whom the shown draft is for: its To, or while To is emptied to replace
+  // someone, the recipients it last had, so it waits for them if another
+  // draft shows instead.
+  const draftFor = useRef<Recipient[] | undefined>(undefined);
+  draftFor.current ??= recipients.length
+    ? recipients
+    : validRecipients(
+        readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, []),
+        session.viewer,
+      );
   // Recipients keep the facts they were chosen with; their labels follow the
   // current verification and otherwise the current profile name, falling back
   // to those facts.
@@ -289,26 +305,11 @@ export function NewMessage({
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
-      // A draft to nobody yet that waited while this one was shown returns.
-      const unaddressed = waitingKey([]);
-      const waiting = readView<unknown>(scope, unaddressed, null);
-      let returned = false;
-      try {
-        if (files(unaddressed).snapshot().length) {
-          transferAttachmentDraft(files(unaddressed), files(draftKey));
-          returned = true;
-        }
-        if (waiting !== null && writeView(scope, draftKey, waiting)) {
-          clearView(scope, unaddressed);
-          returned = true;
-        }
-      } catch {
-        /* What could not return keeps waiting. */
-      }
-      setRestoredDraft(returned ? undefined : mentionDraft(""));
+      draftFor.current = [];
+      setRestoredDraft(mentionDraft(""));
       setDraftRevision((revision) => revision + 1);
     },
-    [session, scope, files, draftEdited],
+    [session, scope, draftEdited],
   );
   useLayoutEffect(() => {
     const confirmed = pending && session.directMessages.delivery(pending.id);
@@ -392,42 +393,56 @@ export function NewMessage({
   // under its recipients, listed in Drafts & sent, until To holds them again.
   // The shown draft follows edits to To, so a wrong recipient can be
   // replaced, unless its new recipients already have a waiting draft, which
-  // then shows instead. A choice to message someone, or to start a new
-  // message, leaves an addressed draft waiting; a draft to nobody yet is
-  // addressed to them.
+  // then shows instead while the shown one waits for whom it was for. A
+  // choice to message someone, or to start a new message, leaves an
+  // addressed draft waiting; a draft to nobody yet is addressed to them.
   function change(people: Recipient[], chosen = false) {
     if (locked || attempt.current) return;
+    const shownFor = recipients.length ? recipients : (draftFor.current ?? []);
+    const drafted = hasDraftContent(
+      mentionDraft(readView<unknown>(scope, draftKey, null)),
+      files(draftKey).snapshot().length,
+    );
+    let swap = false;
     if (keyFor(people) !== keyFor(recipients)) {
       const next = waitingKey(people);
-      const shown = readView<unknown>(scope, draftKey, null);
-      const drafted = hasDraftContent(
-        mentionDraft(shown),
-        files(draftKey).snapshot().length,
-      );
-      const waiting = readView<unknown>(scope, next, null);
-      const swap =
-        ((people.length > 0 || chosen) &&
-          (waiting !== null || files(next).snapshot().length > 0)) ||
-        (chosen && drafted && recipients.length > 0);
+      const waiting = next ? readView<unknown>(scope, next, null) : null;
+      swap =
+        (!!next && (waiting !== null || files(next).snapshot().length > 0)) ||
+        (chosen &&
+          drafted &&
+          shownFor.length > 0 &&
+          keyFor(people) !== keyFor(shownFor));
       if (swap) {
-        const parked = waitingKey(recipients);
+        const shown = readView<unknown>(scope, draftKey, null);
+        const parked = waitingKey(shownFor);
         try {
           if (drafted) {
+            // Never in place of another waiting draft: each set of recipients
+            // keeps one, and a draft to nobody yet has nowhere to wait.
+            if (
+              !parked ||
+              readView<unknown>(scope, parked, null) !== null ||
+              files(parked).snapshot().length
+            )
+              throw new Unkept();
             if (files(draftKey).snapshot().length)
               transferAttachmentDraft(files(draftKey), files(parked));
             // Files alone still leave a record, so Drafts & sent lists it.
             if (!writeView(scope, parked, shown ?? mentionDraft("")))
               throw new Error("The draft could not be kept.");
           }
-          if (files(next).snapshot().length)
+          if (next && files(next).snapshot().length)
             transferAttachmentDraft(files(next), files(draftKey));
           if (waiting === null) clearView(scope, draftKey);
           else if (!writeView(scope, draftKey, waiting))
             throw new Error("The draft could not be opened.");
-          clearView(scope, next);
-        } catch {
+          if (next) clearView(scope, next);
+        } catch (reason) {
           setError(
-            "Your draft couldn’t be kept for its recipients. Try again.",
+            reason instanceof Unkept
+              ? "Choose who this draft is for, or clear it, before opening another."
+              : "Your draft couldn’t be kept for its recipients. Try again.",
           );
           return;
         }
@@ -436,8 +451,14 @@ export function NewMessage({
         setDraftRevision((revision) => revision + 1);
       }
     }
+    draftFor.current = swap || people.length || !drafted ? people : shownFor;
     setRecipients(people);
     writeView(scope, "direct-message:recipients", people.map(recipientView));
+    writeView(
+      scope,
+      NEW_MESSAGE_DRAFT_FOR,
+      draftFor.current.map(recipientView),
+    );
     setError("");
     setUploadFailed(false);
   }
@@ -596,6 +617,7 @@ export function NewMessage({
         `${draftKey}:files`,
         "direct-message:pending",
         "direct-message:recipients",
+        NEW_MESSAGE_DRAFT_FOR,
       );
       await outbox?.acknowledge(current.id);
       if (controller.signal.aborted) return;
@@ -800,6 +822,8 @@ export function NewMessage({
     </section>
   );
 }
+/** The shown draft has no free place to wait while another shows. */
+class Unkept extends Error {}
 const empty: readonly never[] = [];
 const emptySnapshot = () => empty;
 const noSubscribe = () => () => {};

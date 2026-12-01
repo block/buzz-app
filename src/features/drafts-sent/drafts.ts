@@ -13,6 +13,7 @@ import {
   listDraftViews,
   listedDraftKey,
   NEW_MESSAGE_DRAFT,
+  NEW_MESSAGE_DRAFT_FOR,
   newMessageDraftRecipients,
   readView,
   parseDraftView,
@@ -84,19 +85,24 @@ export function signature(text: string) {
 const newestFirst = (a: DraftEntry, b: DraftEntry) =>
   (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.id.localeCompare(b.id);
 
-/** Whom the New message page's draft is to; one to nobody yet isn't listed. */
+/** Whom the New message page's draft is to, or while its To is emptied to
+ * replace someone, whom it was for; one to nobody yet isn't listed. */
 const NEW_MESSAGE_RECIPIENTS = "direct-message:recipients";
 function newMessageRecipients(scope: string) {
-  const saved = readView<unknown>(scope, NEW_MESSAGE_RECIPIENTS, []);
-  const keys = Array.isArray(saved)
-    ? saved.flatMap((person: unknown) => {
-        const key = (person as { pubkey?: unknown } | null)?.pubkey;
-        return typeof key === "string" && /^[0-9a-f]{64}$/.test(key)
-          ? [key]
-          : [];
-      })
-    : [];
-  return keys.length ? keys : undefined;
+  const keys = (view: string) => {
+    const saved = readView<unknown>(scope, view, []);
+    return Array.isArray(saved)
+      ? saved.flatMap((person: unknown) => {
+          const key = (person as { pubkey?: unknown } | null)?.pubkey;
+          return typeof key === "string" && /^[0-9a-f]{64}$/.test(key)
+            ? [key]
+            : [];
+        })
+      : [];
+  };
+  const to = keys(NEW_MESSAGE_RECIPIENTS);
+  const people = to.length ? to : keys(NEW_MESSAGE_DRAFT_FOR);
+  return people.length ? people : undefined;
 }
 
 /** One listed draft's row; records in `activity` when its content changed. */
@@ -248,7 +254,10 @@ export function useDrafts(session: Session | undefined) {
         if (key === undefined) refresh();
         else show(rereadDraft(session, current, key) ?? readDrafts(session));
       },
-      (key) => listedDraftKey(key) || key === NEW_MESSAGE_RECIPIENTS,
+      (key) =>
+        listedDraftKey(key) ||
+        key === NEW_MESSAGE_RECIPIENTS ||
+        key === NEW_MESSAGE_DRAFT_FOR,
     );
     const stopFiles = subscribeAttachmentDraftCounts(
       session as Parameters<typeof subscribeAttachmentDraftCounts>[0],

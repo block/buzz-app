@@ -1469,7 +1469,7 @@ it.each(["", "See attached"])(
   },
 );
 
-it("keeps files alone as a waiting draft, and returns them after another sends", async () => {
+it("keeps files alone as a waiting draft for whom they were", async () => {
   const t = setup();
   const f = attachable(t);
   const waiting = (people: readonly { pubkey: string }[]) =>
@@ -1488,7 +1488,8 @@ it("keeps files alone as a waiting draft, and returns them after another sends",
   await choose("Avery");
   await f.attach();
   await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
-  // Emptying To keeps the files; Zoe's own draft then shows while they wait.
+  // Emptying To keeps the files Avery's; Zoe's own draft then shows while
+  // they wait for Avery, with a record so Drafts & sent lists them.
   await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
   writeView(scope, waiting([another]), "To Zoe");
   await choose("Zoe");
@@ -1496,19 +1497,14 @@ it("keeps files alone as a waiting draft, and returns them after another sends",
     expect(screen.getByRole("textbox")).toHaveTextContent("To Zoe"),
   );
   expect(photoChip()).not.toBeInTheDocument();
-  await t.user.click(send());
-  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
-  // Sent, the files to nobody yet return.
-  await waitFor(() => expect(photoChip()).toBeVisible());
-  // Files alone that wait leave a record, so Drafts & sent lists them.
-  writeView(scope, waiting([other, another]), "To both");
-  await choose("Avery");
-  await choose("Zoe");
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("To both"),
-  );
   expect(readView(scope, waiting([other]), null)).not.toBeNull();
   expect(filesOf(waiting([other])).snapshot()).toHaveLength(1);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  // Sent, the page starts empty, and Avery's files return with Avery.
+  expect(photoChip()).not.toBeInTheDocument();
+  await choose("Avery");
+  await waitFor(() => expect(photoChip()).toBeVisible());
 });
 
 it("waits for uploads before opening a DM and reports failure only on the chip", async () => {

@@ -17,7 +17,17 @@ it("mints either a bounded expiry or one that never expires", () => {
     never_expires: true,
     max_uses: null,
   });
+  expect(
+    inviteRequest({ never_expires: true, confirm_never_expires: true }),
+  ).toEqual({
+    never_expires: true,
+    confirm_never_expires: true,
+    max_uses: null,
+  });
   for (const body of [
+    { confirm_never_expires: true, ttl_secs: 60 },
+    { never_expires: true, confirm_never_expires: false },
+    { never_expires: true, confirm_never_expires: "true" },
     { never_expires: true, ttl_secs: 60 },
     { never_expires: false, ttl_secs: 60 },
     { never_expires: "true" },
@@ -55,4 +65,10 @@ it("revokes by exactly one of id or code", () => {
 it("shows only allowlisted relay refusals, never one carrying a code", () => {
   expect(adminReason({ error: "invite_not_found" })).toBe("invite_not_found");
   expect(adminReason({ error: "v2.leak not found" })).toBeUndefined();
+});
+
+it("shows the relay's refusal of never-expiring invites", () => {
+  const error =
+    "invites that never expire are not allowed on relays that require membership";
+  expect(adminReason({ error })).toBe(error);
 });

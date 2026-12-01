@@ -56,17 +56,25 @@ export function allowedActions(
   return [target.role === "admin" ? "demote" : "promote", "remove"];
 }
 
-/** Mints a link; a null `ttl_secs` makes one that never expires. */
+/**
+ * Mints a link; a null `ttl_secs` makes one that never expires, and `confirm`
+ * acknowledges that on a relay requiring membership.
+ */
 export const mintInvite = (
   community: string,
   ttl_secs: number | null,
   max_uses: number | null,
+  confirm = false,
 ) =>
   communityRequest<Invite>(
     community,
     "invite",
     ttl_secs === null
-      ? { never_expires: true, max_uses }
+      ? {
+          never_expires: true,
+          ...(confirm && { confirm_never_expires: true }),
+          max_uses,
+        }
       : { ttl_secs, max_uses },
   );
 

@@ -14,12 +14,17 @@ export function inviteRequest(value: unknown) {
     ttl_secs: ttl,
     max_uses: uses = null,
     never_expires: never,
+    confirm_never_expires: confirm,
   } = (value ?? {}) as {
     ttl_secs?: unknown;
     max_uses?: unknown;
     never_expires?: unknown;
+    confirm_never_expires?: unknown;
   };
-  if (never !== undefined && (never !== true || ttl !== undefined))
+  if (
+    (never !== undefined && (never !== true || ttl !== undefined)) ||
+    (confirm !== undefined && (confirm !== true || never !== true))
+  )
     throw new Error("Invalid invite expiry");
   if (
     never !== true &&
@@ -38,7 +43,11 @@ export function inviteRequest(value: unknown) {
   )
     throw new Error("Invalid invite use limit");
   return never === true
-    ? { never_expires: true, max_uses: uses }
+    ? {
+        never_expires: true,
+        ...(confirm === true && { confirm_never_expires: true }),
+        max_uses: uses,
+      }
     : { ttl_secs: ttl as number, max_uses: uses };
 }
 
@@ -113,6 +122,10 @@ export function memberCommand(
   };
 }
 
+/** The relay's refusal of an unconfirmed permanent link (api/invites.rs). */
+export const NEVER_EXPIRES_REFUSAL =
+  "invites that never expire are not allowed on relays that require membership";
+
 // Exact relay refusals (buzz-relay relay_admin.rs, ingest.rs, api/invites.rs).
 // Anything else, including database/internal text, stays a generic summary.
 const REASONS = new Set([
@@ -132,6 +145,7 @@ const REASONS = new Set([
   "invite_not_revocable",
   "invite_not_found",
   "invite_restricted",
+  NEVER_EXPIRES_REFUSAL,
   "community writes are temporarily unavailable",
 ]);
 

@@ -58,6 +58,7 @@ import {
 } from "./membership";
 import { avatarMedia } from "../../shared/avatar-source";
 import { writeClipboardText } from "../../shared/clipboard";
+import { NEVER_EXPIRES_REFUSAL } from "../../features/communities/admin-protocol";
 import { nativeIdentityEnabled } from "../../features/identity/service";
 import {
   QrCode,
@@ -586,6 +587,8 @@ function MembershipContent({
     url?: string;
     failed?: boolean;
     unsupported?: boolean;
+    // The relay requires membership; the admin must confirm a permanent link.
+    confirm?: boolean;
   } | null>(null);
   // Generation counter: a completion from an older request is ignored.
   const minting = useRef(0);
@@ -594,37 +597,48 @@ function MembershipContent({
   const current = link?.settings === settings ? link : null;
   const locked = stale || refreshing;
   const pending = current
-    ? !current.url && !current.failed && !current.unsupported
+    ? !current.url &&
+      !current.failed &&
+      !current.unsupported &&
+      !current.confirm
     : !locked && !never;
-  const mint = useCallback(() => {
-    if (!active() || locked) return;
-    requested.current = settings;
-    const request = ++minting.current;
-    setLink({ settings });
-    setCopied(false);
-    setError("");
-    mintInvite(
-      community,
-      never ? null : Number(ttl),
-      uses ? Number(uses) : null,
-    ).then(
-      (invite) => {
-        if (minting.current !== request) return;
-        // An older relay ignores never_expires and returns a finite link.
-        setLink(
-          never && invite.expires_at !== null
-            ? { settings, unsupported: true }
-            : { settings, url: invite.url },
-        );
-      },
-      (reason) => {
-        if (minting.current !== request) return;
-        requested.current = "";
-        setLink({ settings, failed: true });
-        setError(message(reason));
-      },
-    );
-  }, [active, locked, community, settings, never, ttl, uses]);
+  const mint = useCallback(
+    (confirm = false) => {
+      if (!active() || locked) return;
+      requested.current = settings;
+      const request = ++minting.current;
+      setLink({ settings });
+      setCopied(false);
+      setError("");
+      mintInvite(
+        community,
+        never ? null : Number(ttl),
+        uses ? Number(uses) : null,
+        confirm,
+      ).then(
+        (invite) => {
+          if (minting.current !== request) return;
+          // An older relay ignores never_expires and returns a finite link.
+          setLink(
+            never && invite.expires_at !== null
+              ? { settings, unsupported: true }
+              : { settings, url: invite.url },
+          );
+        },
+        (reason) => {
+          if (minting.current !== request) return;
+          requested.current = "";
+          if (never && !confirm && message(reason) === NEVER_EXPIRES_REFUSAL) {
+            setLink({ settings, confirm: true });
+            return;
+          }
+          setLink({ settings, failed: true });
+          setError(message(reason));
+        },
+      );
+    },
+    [active, locked, community, settings, never, ttl, uses],
+  );
   // New settings discard the previous link and any request still in flight.
   function choose(set: (value: string) => void) {
     return (value: string) => {
@@ -659,7 +673,7 @@ function MembershipContent({
   const url = current?.url;
   // New expiring settings have no link until the effect mints one; pending
   // holds the code's place so it never collapses, which scrolled the dialog.
-  const idle = never && !current;
+  const idle = never && (!current || !!current.confirm);
   const variant = useQrVariant();
   const drawn = url && qr?.url === url && qr.variant === variant ? qr : null;
   const showQr =
@@ -765,10 +779,29 @@ function MembershipContent({
           <div className={styles.inviteQr}>
             {idle && (
               <div className="flex justify-center">
-                <Button variant="subtle" disabled={locked} onClick={mint}>
+                <Button
+                  variant="subtle"
+                  disabled={locked}
+                  onClick={() => mint()}
+                >
                   Create link
                 </Button>
               </div>
+            )}
+            {current?.confirm && (
+              <AlertDialog
+                title="Create a permanent link?"
+                description="This community requires membership. Anyone with this link can join until you revoke it."
+                onClose={() => setLink(null)}
+                actions={
+                  <>
+                    <Button onClick={() => setLink(null)}>Cancel</Button>
+                    <Button variant="primary" onClick={() => mint(true)}>
+                      Create permanent link
+                    </Button>
+                  </>
+                }
+              />
             )}
             {showQr && (
               <div className="flex justify-center">

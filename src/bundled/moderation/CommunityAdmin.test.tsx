@@ -820,6 +820,88 @@ it("drops a permanent link that resolves after its settings changed", async () =
   expect(mints()).toHaveLength(2);
 });
 
+it("confirms a permanent link when the relay requires membership", async () => {
+  const user = userEvent.setup();
+  let count = 0;
+  const calls = broker({
+    invite: (body) =>
+      (body as { never_expires?: boolean }).never_expires &&
+      !(body as { confirm_never_expires?: boolean }).confirm_never_expires
+        ? Response.json(
+            {
+              error:
+                "invites that never expire are not allowed on relays that require membership",
+            },
+            { status: 403 },
+          )
+        : permanentInvite(String(++count), count === 1 ? 1 : null),
+  });
+  const mints = () => calls.filter((c) => c.route === "invite");
+  const { relay: data } = relay(owner);
+  render(
+    <CommunityAdmin relay={data} active={() => true} selectedMethod="invite" />,
+  );
+  await screen.findByDisplayValue("https://primary.example/invite/1");
+  await chooseNever(user);
+  await user.click(await screen.findByRole("button", { name: "Create link" }));
+  // Cancelling sends nothing more and leaves the link uncreated.
+  await user.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(mints()).toHaveLength(2);
+  await user.click(await screen.findByRole("button", { name: "Create link" }));
+  expect(
+    await screen.findByText(
+      "This community requires membership. Anyone with this link can join until you revoke it.",
+    ),
+  ).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Create permanent link" }),
+  );
+  await screen.findByDisplayValue("https://primary.example/invite/2");
+  expect(mints().at(-1)?.body).toEqual({
+    never_expires: true,
+    confirm_never_expires: true,
+    max_uses: null,
+  });
+  expect(mints()).toHaveLength(4);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("closes the permanent-link confirmation when the tab changes", async () => {
+  const user = userEvent.setup();
+  broker({
+    invite: (body) =>
+      (body as { never_expires?: boolean }).never_expires
+        ? Response.json(
+            {
+              error:
+                "invites that never expire are not allowed on relays that require membership",
+            },
+            { status: 403 },
+          )
+        : permanentInvite("1", 1),
+  });
+  const { relay: data } = relay(owner);
+  const view = render(
+    <CommunityAdmin relay={data} active={() => true} selectedMethod="invite" />,
+  );
+  await screen.findByDisplayValue("https://primary.example/invite/1");
+  await chooseNever(user);
+  await user.click(await screen.findByRole("button", { name: "Create link" }));
+  await screen.findByRole("button", { name: "Create permanent link" });
+  view.rerender(
+    <CommunityAdmin
+      relay={data}
+      active={() => true}
+      selectedMethod="members"
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Create permanent link" }),
+    ).toBeNull(),
+  );
+});
+
 it("withholds a finite link a relay returns for a Never request", async () => {
   const user = userEvent.setup();
   let count = 0;

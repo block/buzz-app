@@ -438,13 +438,17 @@ export function signInAgain(session: BuilderlabSession) {
     void session.signIn();
     return;
   }
+  // A session that follows the selected community can move to another
+  // server meanwhile; that server's sign-in is not this one's to start.
+  const target = session.target;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = session.subscribe(() => {
     const now = session.snapshot().status;
-    if (now === "signed-in") return;
+    if (now === "signed-in" && session.target === target) return;
     stop();
     clearTimeout(timer);
-    if (now === "signed-out") void session.signIn();
+    if (now === "signed-out" && session.target === target)
+      void session.signIn();
   });
   timer = setTimeout(stop, SIGN_OUT_WAIT_MS);
   session.signOut();

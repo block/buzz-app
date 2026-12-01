@@ -520,6 +520,26 @@ it("signs in again only after its own sign-out lands, keeping no wait behind", a
   session.dispose();
 });
 
+it("starts no sign-in once the session has moved to another server", async () => {
+  const h = federatedFixture();
+  h.request.mockResolvedValue(me("user"));
+  h.publish({ status: "signed-in", revision: "user:1" });
+  const session = createNativeSession(h.service);
+  await expect.poll(() => session.snapshot().status).toBe("signed-in");
+  let target: string | undefined;
+  signInAgain({
+    ...session,
+    get target() {
+      return target;
+    },
+  });
+  // The selected community moves to another server before the sign-out lands.
+  target = "https://peer.example/goose";
+  await expect.poll(() => session.snapshot().status).toBe("signed-out");
+  expect(h.service.signIn).not.toHaveBeenCalled();
+  session.dispose();
+});
+
 it("starts no sign-in when its sign-out never lands", async () => {
   vi.useFakeTimers();
   try {

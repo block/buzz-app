@@ -319,10 +319,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
         sharedSignIn
         onSwitchAccount={() => signInAgain(agentSession)}
         server={server}
-        // Another server without a wildcard host: no suffix beats a wrong one.
-        hostSuffix={
-          agentSession.target ? (agentSession.hostSuffix ?? "") : undefined
-        }
+        // A server without a wildcard host: no suffix beats a wrong one.
+        hostSuffix={agentSession.hostSuffix ?? (dev ? undefined : "")}
       />
     ) : agentSession.target ? (
       // Another server's sign-in is not the account notice's, so it lives here.

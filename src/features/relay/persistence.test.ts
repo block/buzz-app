@@ -124,7 +124,9 @@ it("swallows a follow-up request thrown by a browser-initiated abort", async () 
 
 const MB = 1024 * 1024;
 /** A startup store holding `held`, recording what one profile write keeps. */
-function startupStore(held: { key: string; bytes: number; savedAt: number }[]) {
+function startupStore(
+  held: { key: string; bytes: number; savedAt: number; rows?: unknown }[],
+) {
   const answer = <T>(result: T) =>
     ({
       result,
@@ -143,23 +145,49 @@ function startupStore(held: { key: string; bytes: number; savedAt: number }[]) {
   };
 }
 
-it("evicts the profile mirror before any saved roster", async () => {
-  vi.useFakeTimers();
-  const store = startupStore([
-    { key: "viewer:relay", bytes: 6.5 * MB, savedAt: 1 },
-  ]);
-  const { tx, result } = transaction(
-    () => {},
-    (cache) =>
-      cache.writeProfiles?.([{ name: "x".repeat(2 * MB) }]) ??
-      Promise.resolve(),
-    store,
-  );
-  await vi.advanceTimersByTimeAsync(0);
-  expect(store.delete.mock.calls).toEqual([["viewer:relay:profiles"]]);
-  tx.oncomplete();
-  await expect(result).resolves.toBeUndefined();
-});
+it.each([
+  { budget: "missing", record: undefined },
+  { budget: "missing rows", record: {} },
+  { budget: "non-array rows", record: { rows: {} } },
+  { budget: "a null row", record: { rows: [null] } },
+  {
+    budget: "an invalid row size",
+    record: { rows: [{ key: "viewer:relay", bytes: "0", savedAt: 1 }] },
+  },
+])(
+  "evicts the profile mirror before the saved roster with $budget",
+  async ({ record }) => {
+    vi.useFakeTimers();
+    const roster = { key: "viewer:relay", bytes: 6.5 * MB, savedAt: 1 };
+    const store = startupStore(
+      record
+        ? [
+            roster,
+            {
+              key: "!budget:profiles",
+              bytes: 8 * MB + 1,
+              savedAt: -Infinity,
+              ...record,
+            },
+          ]
+        : [roster],
+    );
+    const { tx, result } = transaction(
+      () => {},
+      (cache) =>
+        cache.writeProfiles?.([{ name: "x".repeat(2 * MB) }]) ??
+        Promise.resolve(),
+      store,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.delete.mock.calls).toEqual([["viewer:relay:profiles"]]);
+    expect(store.put).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "!budget:profiles", rows: [roster] }),
+    );
+    tx.oncomplete();
+    await expect(result).resolves.toBeUndefined();
+  },
+);
 
 it("measures only this viewer and relay's saved records", async () => {
   const answer = (result: unknown) => ({

@@ -640,6 +640,8 @@ test.describe("Inline", () => {
     await taken.click({ button: "right", position: { x: 12, y: 12 } });
     const copy = page.getByRole("menuitem", { name: "Copy video URL" });
     await expect(copy).toBeVisible();
+    // Escape belongs to the menu once it has focus; before then, the reader.
+    await expect(page.getByRole("menu")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(copy).toHaveCount(0);
     await expect(reader).toHaveCount(1);

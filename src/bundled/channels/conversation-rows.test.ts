@@ -194,4 +194,12 @@ it("scrolls to where a row past a card's edge pins", () => {
   stepConversation("next", false);
   expect(clicked).toHaveBeenCalledOnce();
   expect(nav.scrollTop).toBe(20);
+  // With a row already pinned, the next one takes the pin's place.
+  const pin = document.createElement("div");
+  pin.setAttribute("data-card-pinned", "");
+  card.append(pin);
+  vi.spyOn(pin, "getBoundingClientRect").mockReturnValue(rect(80, 110));
+  nav.scrollTop = 0;
+  stepConversation("next", false);
+  expect(nav.scrollTop).toBe(10);
 });

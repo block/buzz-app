@@ -95,17 +95,17 @@ export function stepConversation(
   const list = row.closest("nav");
   if (list) {
     const frame = list.getBoundingClientRect();
-    // A row past a card's edge opens pinned one row under the card's rows.
+    // A row past a card's edge opens pinned under the card's last row: where
+    // the current pin is, or one row under the card when there is none.
     const clipped = row.closest<HTMLElement>(CLIPPED);
     const card = clipped?.closest("[data-card-rows]");
-    const box = card
-      ? {
-          top: card.getBoundingClientRect().bottom,
-          bottom:
-            card.getBoundingClientRect().bottom +
-            (clipped?.getBoundingClientRect().height ?? 0),
-        }
-      : row.getBoundingClientRect();
+    const pin = card?.querySelector("[data-card-pinned]");
+    const edge = card?.getBoundingClientRect().bottom ?? 0;
+    const box = pin
+      ? pin.getBoundingClientRect()
+      : clipped && card
+        ? { top: edge, bottom: edge + clipped.getBoundingClientRect().height }
+        : row.getBoundingClientRect();
     if (box.top < frame.top) list.scrollTop -= frame.top - box.top;
     else if (box.bottom > frame.bottom)
       list.scrollTop += box.bottom - frame.bottom;

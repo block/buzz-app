@@ -176,6 +176,10 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
+- **Group-DM notifications** start with **Group DM** and the total member count,
+  including you and agents. They name the sender and up to two other recipients,
+  with a count for any more; long names are shortened. One-to-one notifications
+  say **sent you a DM**.
 - **Search** supports `from:`, `in:#channel`, `in:@person`, `after:`,
   `before:`, `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
   sends the query to your default agent as a new chat. With **Settings →

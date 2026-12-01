@@ -98,7 +98,8 @@ export function PullConversation({
   }, [newest, version]);
   const earlierRead = useRef(false);
   async function loadEarlier() {
-    if (!page?.before || earlierRead.current) return;
+    const from = page?.before;
+    if (!from || earlierRead.current) return;
     earlierRead.current = true;
     setEarlier(true);
     const signal = unmounted.current?.signal;
@@ -106,11 +107,15 @@ export function PullConversation({
       const read = await readTimeline(
         gh,
         { owner, name, number },
-        page.before,
+        from,
         signal,
       );
       if (signal?.aborted) return;
-      setPage((shown) => (shown ? mergeEarlier(shown, read) : read));
+      // A refresh that replaced the page during this read leaves it nothing
+      // to join.
+      setPage((shown) =>
+        shown?.before === from ? mergeEarlier(shown, read) : shown,
+      );
       setError(undefined);
     } catch (failure) {
       if (!signal?.aborted) setError(readable(failure).message);
@@ -413,18 +418,30 @@ function CommentComposer({
     if (busy || !body.trim()) return;
     setBusy(true);
     setError(undefined);
+    // Out of memory while it goes in, so no other panel on this pull request
+    // posts it too. A different draft there is another panel's.
+    if ((memory.get(url).comment ?? "") === body) memory.setComment(url, "");
     try {
       await addComment(gh, subjectId, body);
     } catch (failure) {
-      if (alive.current) {
-        setError(readable(failure).message);
-        setBusy(false);
-      }
+      // Our own deadline or abort says nothing of whether GitHub took it.
+      const unanswered =
+        (failure instanceof Error || failure instanceof DOMException) &&
+        (failure.name === "TimeoutError" || failure.name === "AbortError");
+      // Back for the next panel, unless it may be in already or another
+      // panel has started a draft.
+      if (!unanswered && !memory.get(url).comment) memory.setComment(url, body);
+      if (!alive.current) return;
+      setError(
+        unanswered
+          ? "This comment may have been posted. Check the conversation before trying again."
+          : readable(failure).message,
+      );
+      // Busy until the conversation shows whether it went in.
+      await posted().catch(() => {});
+      if (alive.current) setBusy(false);
       return;
     }
-    // In on GitHub: the draft goes whatever reading it back does, so it is
-    // never posted twice.
-    memory.setComment(url, "");
     if (!alive.current) return;
     setBody("");
     setBusy(false);

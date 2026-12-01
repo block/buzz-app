@@ -150,6 +150,16 @@ describe("lending a draft", () => {
       },
     ],
     [
+      "a moved mention, even with a plain @Name to make up the count",
+      {
+        text: "@Sam Westerman, @Sam Westerman and @Sam",
+        recipients: [
+          { ...sam, start: 0, end: 4 },
+          { ...samW, start: 16, end: 30 },
+        ],
+      },
+    ],
+    [
       "a mention that is still being resolved",
       { ...back("@Li"), pending: [{ id: "1", name: "Li", start: 0, end: 3 }] },
     ],

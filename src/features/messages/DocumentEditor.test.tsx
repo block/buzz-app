@@ -580,6 +580,32 @@ it("keeps non-HTTPS image syntax editable in formatted mode", () => {
   );
 });
 
+it("edits image references as Markdown when their definition changes", async () => {
+  const image = "![Chart][plot]";
+  const definition = "[plot]: https://images.example/first.png";
+  const images = {};
+  const h = mount({ images }, { initialValue: `${image}\n\n${definition}` });
+  const input = richInput();
+  expect(input).toHaveTextContent(image);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+
+  act(() => {
+    input.focus();
+    const start = input.value.indexOf("first.png");
+    input.setSelectionRange(start, start + "first.png".length);
+  });
+  pasteDocument(input, "second.png");
+  expect(h.change).toHaveBeenLastCalledWith(
+    `${image}\n\n[plot]: https://images.example/second.png`,
+  );
+  expect(input).toHaveTextContent(image);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `${image}\n\n[plot]: https://images.example/second.png`,
+  );
+});
+
 it("keeps a failed image with empty alt text visible and editable", () => {
   const markdown = "![](https://images.example/chart.png)";
   const images = {};

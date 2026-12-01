@@ -25,9 +25,7 @@ import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 /** Use the existing editor schema; unsupported syntax remains editable source. */
 export function documentEditorDraft(markdown: string, renderImages = false) {
   if (markdown.length > MAX_MARKDOWN_LENGTH) return mentionDraft(markdown);
-  const scan = scanMarkdown(markdown);
-  const { definitions, tooDeep } = scan;
-  if (tooDeep) return mentionDraft(markdown);
+  if (scanMarkdown(markdown).tooDeep) return mentionDraft(markdown);
   const tree = fromMarkdown(markdown, {
     extensions: [gfmStrikethrough(), gfmTable()],
     mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
@@ -67,18 +65,14 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
       return [schema.nodes.hard_break.create(null, null, marks)];
     if (renderImages) {
       // The editor keeps the whole link when it wraps a single image.
+      // References stay editable source because their definitions can change.
       const image =
-        (node.type === "link" || node.type === "linkReference") &&
-        node.children.length === 1
+        node.type === "link" && node.children.length === 1
           ? node.children[0]
           : node;
-      if (image?.type === "image" || image?.type === "imageReference") {
+      if (image?.type === "image") {
         const source = raw(node);
-        const url = safeMessageUrl(
-          image.type === "image"
-            ? image.url
-            : (definitions.get(image.identifier.toLowerCase()) ?? ""),
-        );
+        const url = safeMessageUrl(image.url);
         if (url && !/[\r\n]/.test(source))
           return [
             schema.nodes.markdown_image.create(
@@ -86,7 +80,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
                 source,
                 url,
                 alt: image.alt ?? "",
-                title: image.type === "image" ? image.title : null,
+                title: image.title,
               },
               null,
               marks,

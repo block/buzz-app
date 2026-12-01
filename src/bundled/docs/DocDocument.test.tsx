@@ -735,6 +735,7 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
   const report = "https://example.com/report";
   const markdown = [
     `[![Diagram](${remote})](${report})`,
+    `![Inline relay image](${media})`,
     "![Relay image][relay]",
     "![Unsafe](javascript:alert%281%29)",
     "![Insecure](http://images.example/diagram.png)",
@@ -768,7 +769,7 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
     remote,
   );
   expect(
-    within(editor).getByRole("img", { name: "Relay image" }),
+    within(editor).getByRole("img", { name: "Inline relay image" }),
   ).toHaveAttribute("src", scopedProxy(doc.channel));
 
   const preview = await previewOriginal(/^Images/);

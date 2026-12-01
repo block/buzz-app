@@ -90,8 +90,10 @@ it("binds collection ownership to the calling plugin and fences scope changes", 
   };
   expect(await handle.pageMatching?.(query)).toEqual({ entries: [] });
   const inFlight = handle.pageMatching?.(query);
+  const batchInFlight = handle.getMany?.(["task"]);
   scope = { viewer: "other", selected: "https://relay.test" };
   await expect(inFlight).rejects.toThrow("scope changed");
+  await expect(batchInFlight).rejects.toThrow("scope changed");
   expect(() => handle.subscribeChanges?.(changed)).toThrow("scope changed");
   for (const listener of subscribers) listener();
   expect(listener.mock.calls[0]?.[0].signal.aborted).toBe(true);

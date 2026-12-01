@@ -147,7 +147,8 @@ test("a unified Solo row shows Shared as its one trailing mark", async ({
       String(scale),
     );
     await page.mouse.move(0, 0);
-    await page.locator("body").focus();
+    // Closing the share dialog returns focus to the row; rest means no focus.
+    await page.evaluate(() => document.activeElement?.blur());
     await expect(action).toHaveCSS("opacity", "0");
     await expect(shared).toBeVisible();
 
@@ -189,7 +190,7 @@ test("a unified Solo row shows Shared as its one trailing mark", async ({
   );
   const badge = outer.locator("[data-channel-working]");
   await page.mouse.move(0, 0);
-  await page.locator("body").focus();
+  await page.evaluate(() => document.activeElement?.blur());
   await expect(badge).toBeVisible();
   await expect(shared).toBeHidden();
   expect((await geometry()).titleWidth).toBeGreaterThan(0);

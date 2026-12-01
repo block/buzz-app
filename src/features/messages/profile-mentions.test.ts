@@ -255,8 +255,33 @@ it("binds a verified handle to its holder over a tagged namesake, in any case", 
       { text: "@asmith jones", target: profileTarget(other) },
     ]);
   }
-  // A hyphen continues a username, so a longer handle-like word binds no one.
+  // A hyphen continues a username, so a longer handle-like word binds no one,
+  // even when the handle's holder is the only person tagged.
   expect(bound("@asmith-jones")).toEqual([]);
+  expect(bound("@asmith-jones", { mentions: [alice] })).toEqual([]);
+  // An exact hyphenated handle still binds its holder; a longer word does not.
+  const hyphenated = new Map<string, Profile>([
+    [
+      alice,
+      {
+        name: "Alice Canonical",
+        verified: {
+          displayName: "Alice Canonical",
+          username: "asmith-jones",
+          status: "checked",
+        },
+      } as Profile,
+    ],
+  ]);
+  const alone = (content: string) =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice] },
+      hyphenated,
+    ).filter((part) => part.target);
+  expect(alone("@asmith-jones, hi")).toEqual([
+    { text: "@asmith-jones", target: profileTarget(alice) },
+  ]);
+  expect(alone("@asmith-jones-extra")).toEqual([]);
   // A cached verification may be stale, so it gives the handle no lead.
   expect(
     profileMentionParts(

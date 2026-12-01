@@ -51,11 +51,16 @@ export function profileMentionParts(
     seams.some((seam) => start < seam && seam < end);
   const names = new Map<string, Set<string>>();
   const handles = new Map<string, Set<string>>();
+  // Every username these people go by, checked or not: a hyphen continues a
+  // username, so none of them names anyone when one follows it.
+  const usernames = new Set<string>();
   for (const id of new Set(identities)) {
     const target = profileTarget(id);
     if (!target) continue;
     const frozen = row.mentionLabels?.find((item) => item.id === id);
     const handle = frozen ? frozen.handle : checkedHandle(profiles?.get(id));
+    for (const username of [handle, profiles?.get(id)?.verified?.username])
+      if (username) usernames.add(username.toLowerCase());
     if (handle) {
       const holders = handles.get(handle.toLowerCase()) ?? new Set<string>();
       holders.add(target);
@@ -115,6 +120,9 @@ export function profileMentionParts(
     }
     const fits = (name: string) =>
       !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
+      !(
+        text[i + 1 + name.length] === "-" && usernames.has(name.toLowerCase())
+      ) &&
       !spansSeam(i, i + 1 + name.length);
     const named = candidates.find(
       ([name]) => text.startsWith(name, i + 1) && fits(name),
@@ -125,10 +133,8 @@ export function profileMentionParts(
     // A verified handle, in any case, names its holders ahead of a namesake's
     // other name, as send resolves it; only a longer name, in any case,
     // outranks it. A handle people share stays as ambiguous as any shared name.
-    // A hyphen continues a username, as send reads it, so `@asmith-jones`
-    // names no `asmith`.
     const handle = [...handles.keys()]
-      .filter((name) => reads(name) && text[i + 1 + name.length] !== "-")
+      .filter(reads)
       .sort((a, b) => b.length - a.length)[0];
     // A longer name outranks the handle. Unqualified names bind in their own
     // case only, so one written in another case stays plain, whole.

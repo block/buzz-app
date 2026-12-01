@@ -182,6 +182,7 @@ export function createHeadPersistence(
       key: STARTUP_BUDGET,
       bytes: MAX_BYTES + 1,
       savedAt: Number.NEGATIVE_INFINITY,
+      data: {},
       rows: kept,
     });
   }

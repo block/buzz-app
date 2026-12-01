@@ -320,7 +320,8 @@ test("startup saves read only the value being patched after importing the versio
               const rows =
                 method === "getAll" ? value : [value?.value ?? value];
               for (const row of rows)
-                if (row?.data !== undefined) reads.push(row.key);
+                if (row?.data && Object.keys(row.data).length)
+                  reads.push(row.key);
             });
           return request;
         };

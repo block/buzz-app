@@ -125,16 +125,20 @@ it("swallows a follow-up request thrown by a browser-initiated abort", async () 
 const MB = 1024 * 1024;
 /** A startup store holding `held`, recording what one profile write keeps. */
 function startupStore(held: { key: string; bytes: number; savedAt: number }[]) {
-  const answer = (result: unknown) => ({
-    result,
-    set onsuccess(handler: () => void) {
-      handler();
-    },
-  });
+  const answer = <T>(result: T) =>
+    ({
+      result,
+      set onsuccess(handler: () => void) {
+        handler();
+      },
+    }) as IDBRequest<T>;
   return {
-    put: vi.fn<(row: { key: string; data?: unknown }) => void>(),
+    put: vi.fn<
+      (row: { key: string; data?: unknown }) => IDBRequest<IDBValidKey>
+    >(),
     delete: vi.fn(),
-    get: (key: string) => answer(held.find((row) => row.key === key)),
+    get: (key: IDBValidKey | IDBKeyRange) =>
+      answer(held.find((row) => row.key === key)),
     getAllKeys: () => answer(held.map((row) => row.key)),
   };
 }

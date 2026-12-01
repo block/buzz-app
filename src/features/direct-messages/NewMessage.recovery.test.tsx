@@ -1495,8 +1495,10 @@ it("keeps files alone as a waiting draft for whom they were", async () => {
   await choose("Avery");
   await f.attach();
   await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  // Files alone are already a draft with a record, so Drafts & sent lists it.
+  expect(readView(scope, waiting([other]), null)).not.toBeNull();
   // Emptying To keeps the files Avery's; Zoe's own draft then shows while
-  // they wait for Avery, with a record so Drafts & sent lists them.
+  // they wait for Avery.
   await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
   writeView(scope, waiting([another]), "To Zoe");
   await choose("Zoe");

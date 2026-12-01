@@ -30,6 +30,7 @@ import { DraftMentionRoster } from "../messages/draft-mention-roster";
 import {
   attachmentDraft,
   clearAttachmentDraft,
+  subscribeAttachmentDraftCounts,
   transferAttachmentDraft,
   type AttachmentDraft,
 } from "../messages/attachment-draft";
@@ -295,6 +296,24 @@ export function NewMessage({
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
   const keeping = { session, scope, channel: draftChannel };
+  // Attaching saves no text, so files alone get a record of their own, or
+  // Drafts & sent would not list the draft.
+  const addressed = draftFor.length > 0;
+  useEffect(() => {
+    if (!addressed) return;
+    const keep = () => {
+      if (
+        keptFiles(
+          { session, scope, channel: draftChannel },
+          draftKey,
+        ).snapshot().length &&
+        readView<unknown>(scope, draftKey, null) === null
+      )
+        writeView(scope, draftKey, mentionDraft(""));
+    };
+    keep();
+    return subscribeAttachmentDraftCounts(session, keep);
+  }, [session, scope, draftChannel, draftKey, addressed]);
   // Once per sent message: this page and another mount can both see it
   // acknowledged, and a second pass would clear the draft that returned.
   const retired = useRef<string | undefined>(undefined);
@@ -426,14 +445,6 @@ export function NewMessage({
       try {
         if (!written(keeping, to) && (!chosen || !draftFor.length))
           moveDraft(keeping, draftKey, to);
-        // Files alone left behind still get a record, so Drafts & sent
-        // lists them.
-        else if (
-          written(keeping, draftKey) &&
-          readView<unknown>(scope, draftKey, null) === null &&
-          !writeView(scope, draftKey, mentionDraft(""))
-        )
-          throw new Error("The draft could not be kept.");
       } catch {
         setError("Your draft couldn’t be kept for its recipients. Try again.");
         return;

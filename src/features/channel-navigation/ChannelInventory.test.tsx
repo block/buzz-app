@@ -1806,10 +1806,7 @@ it.each(["Laptop", "Team", "Favorites"])(
 
 it.each([
   ["New chat", { kind: "solo-draft", starred: true }],
-  [
-    "New DM",
-    { kind: "new-message", starred: true, at: expect.any(Number) },
-  ],
+  ["New DM", { kind: "new-message", starred: true, at: expect.any(Number) }],
 ])("%s from Favorites starts it in Favorites", async (item, params) => {
   const preferences = createSidebarPreferencesStore({
     read: async () => ({

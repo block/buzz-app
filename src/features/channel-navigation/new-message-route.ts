@@ -53,12 +53,7 @@ export function newMessage(
     return;
   }
   const people = to === undefined ? [] : recipients(to);
-  if (
-    workspace === undefined &&
-    starred === undefined &&
-    people &&
-    chosenAt
-  )
+  if (workspace === undefined && starred === undefined && people && chosenAt)
     return { intent: { to: people, at } };
 }
 

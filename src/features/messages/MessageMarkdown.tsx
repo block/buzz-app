@@ -56,6 +56,7 @@ import {
 } from "../relay/message-content";
 import styles from "./Messages.module.css";
 import {
+  checkedHandle,
   profileMentionNames,
   renderedProfileMentionParts,
 } from "./profile-mentions";
@@ -262,6 +263,8 @@ function inlineProtectionKey(
   const mentions = identities.map((id) => [
     id,
     ...profileMentionNames(profiles?.get(id)),
+    // Only a checked handle outranks namesakes, so its status rebinds.
+    checkedHandle(profiles?.get(id)),
   ]);
   const mentioned = new Set(identities);
   const agentNames = agents

@@ -11609,6 +11609,117 @@ it("notifies a pasted identity link for a member under their current name, not a
   );
 });
 
+it("turns pasted release-note handles into member mentions, with one undo step", async () => {
+  const h = mount();
+  h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        {
+          name: "Honey Bee",
+          verified: {
+            username: "honey",
+            fullName: "Honey Bee",
+            displayName: "Honey Bee",
+            issuerLabel: "Example",
+            verifiedAt: 1,
+            status: "checked",
+            multipleIssuers: false,
+          },
+        },
+      ],
+      [second.pubkey, { name: "Robin" }],
+    ]),
+  );
+  const text =
+    "**Changes**\n+++ [abc123](https://example.com/commit/abc123) Fix search @honey (Tuesday)\n+++ Fix layout @Robin\nAgain @honey; unknown @nobody\n`@Robin` user@Robin.test https://example.com/@Robin\n> @Robin";
+  pasteText(h.input(), text);
+  await waitFor(() => expect(h.input().value).toContain("@Honey Bee"));
+  const promoted = text.replaceAll("@honey", "@Honey Bee");
+  expect(h.input()).toHaveValue(promoted);
+  expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(3);
+  act(() => h.input().undo(false));
+  expect(h.input()).toHaveValue("");
+  act(() => h.input().undo(true));
+  await waitFor(() => expect(h.input()).toHaveValue(promoted));
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  const sent = h.messages.send.mock.calls[0];
+  expect(sent?.[1]).toBe(promoted);
+  expect(new Set(sent?.[2])).toEqual(new Set([first.pubkey, second.pubkey]));
+});
+
+it.each(["namesake", "missing profile", "outside"])(
+  "does not guess a pasted handle with %s evidence",
+  async (reason) => {
+    const h = mount();
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+    ]);
+    if (reason !== "missing profile")
+      profiles.set(second.pubkey, {
+        name: reason === "namesake" ? "Honey" : "Robin",
+      });
+    if (reason === "outside") profiles.set("e".repeat(64), { name: "Outside" });
+    h.setProfiles(profiles);
+    const text = reason === "outside" ? "Hi @Outside" : "Hi @Honey";
+    pasteText(h.input(), text);
+    await act(async () => {});
+    expect(h.input()).toHaveValue(text);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["resolved", "unknown", "member left"])(
+  "waits for pasted member names before sending (%s)",
+  async (outcome) => {
+    const h = mount();
+    const lookup = deferred<void>();
+    vi.mocked(h.session.profiles.ensure).mockReturnValue(lookup.promise);
+    pasteText(h.input(), "Hi @Honey");
+    try {
+      h.submit();
+      expect(h.messages.send).not.toHaveBeenCalled();
+      h.setProfiles(
+        new Map([
+          [first.pubkey, { name: outcome === "unknown" ? "Other" : "Honey" }],
+          [second.pubkey, { name: "Robin" }],
+        ]),
+      );
+      if (outcome === "member left") {
+        const list = h.session.channels.list();
+        vi.spyOn(h.session.channels, "list").mockReturnValue({
+          ...list,
+          channels: list.channels.map((channel) => ({
+            ...channel,
+            members: (channel.members ?? []).filter(
+              (key) => key !== first.pubkey,
+            ),
+          })),
+        });
+      }
+    } finally {
+      await act(async () => lookup.resolve());
+    }
+    if (outcome === "resolved") {
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "@Honey could not be confirmed",
+      );
+      expect(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("Hi @Honey");
+      h.submit();
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
+      expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+    }
+  },
+);
+
 for (const channelType of ["stream", "forum"] as const)
   it(`offers a pasted nonmember with a known profile like the picker in ${channelType}`, async () => {
     const h = mount();

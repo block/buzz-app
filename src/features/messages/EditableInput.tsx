@@ -60,6 +60,7 @@ import {
   resourceBlockingMarks,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
+import { pastedMentionRanges } from "./pasted-mentions";
 import type {
   AnnotationObservation,
   ComposerResource,
@@ -413,6 +414,8 @@ export type EditableInputProps = Omit<
   /** Vet a pasted identity link as a notification recipient: the recipient under
    * its current name, or null to keep the display-only chip. */
   acceptRecipient?(pubkey: string): MentionRecipient | null;
+  /** Register resolvers for plain handles held in the paste's own undo step. */
+  onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
 };
@@ -485,6 +488,7 @@ export function EditableInput({
   onPasteTooLong,
   onSemanticPaste,
   acceptRecipient,
+  onPastedMentions,
   onAnnotationMenu,
   ...events
 }: EditableInputProps & {
@@ -515,6 +519,7 @@ export function EditableInput({
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
+    onPastedMentions,
     disabled,
     placeholder,
     autocorrect,
@@ -537,6 +542,7 @@ export function EditableInput({
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
+    onPastedMentions,
     disabled,
     placeholder,
     autocorrect,
@@ -1979,8 +1985,13 @@ export function EditableInput({
      * rest stay display chips. One transaction, so undo removes the paste whole. */
     const promoteRecipients = (start: number, end: number) => {
       const accept = current.current.acceptRecipient;
-      if (!accept) return;
-      const { tokens, draft } = projection();
+      const pasted = current.current.onPastedMentions;
+      if (!accept && !pasted) return;
+      const source = projection();
+      const { tokens, draft } = source;
+      const handles = pasted
+        ? pastedMentionRanges(editor.state.doc, start, end)
+        : [];
       const tr = editor.state.tr;
       let from = -1;
       let last = -1;
@@ -2005,7 +2016,7 @@ export function EditableInput({
           )
         )
           continue;
-        const recipient = accept(identity.pubkey);
+        const recipient = accept?.(identity.pubkey);
         if (!recipient) continue;
         tr.replaceWith(
           token.from,
@@ -2020,17 +2031,42 @@ export function EditableInput({
         if (last < 0) last = token.to;
         count++;
       }
-      if (from < 0) return;
-      // Redo puts the caret at the end of the event's last step, so promote
-      // in one step that reaches the caret, as a plain paste's step does.
-      const to = Math.max(last, editor.state.selection.to);
-      editor.dispatch(
-        editor.state.tr.replace(
+      const chips: PendingChip[] = [];
+      for (const handle of handles.reverse()) {
+        if (count >= 32) break;
+        const from = tr.mapping.map(source.position(handle.start));
+        const to = tr.mapping.map(source.position(handle.end, -1));
+        const pending = { id: `pending-${++pendingChips}`, name: handle.name };
+        tr.replaceWith(
           from,
           to,
-          tr.doc.slice(from, tr.mapping.map(to)),
-        ),
-      );
+          composerSchema.nodes.token.create(
+            { source: `@${handle.name}`, pending, editAsText: false },
+            null,
+            tr.doc.resolve(from).marks(),
+          ),
+        );
+        chips.push(pending);
+        count++;
+      }
+      if (chips.length) pasted?.(chips);
+      if (tr.docChanged) {
+        for (const handle of handles) {
+          const position = source.position(handle.start);
+          from = from < 0 ? position : Math.min(from, position);
+          last = Math.max(last, source.position(handle.end, -1));
+        }
+        // Redo puts the caret at the end of the event's last step, so promote
+        // in one step that reaches the caret, as a plain paste's step does.
+        const to = Math.max(last, editor.state.selection.to);
+        editor.dispatch(
+          editor.state.tr.replace(
+            from,
+            to,
+            tr.doc.slice(from, tr.mapping.map(to)),
+          ),
+        );
+      }
     };
     const historyCommand = (forward: boolean) => {
       if (!editable() || composing.current || editor.composing) return;

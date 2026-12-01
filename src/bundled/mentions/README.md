@@ -362,6 +362,21 @@ finish; or the match could not be tagged here, would exceed the recipient limit
 or would make the message too long), and the next send sends the text. A pending
 mention is never a recipient or a reference (section 8).
 
+### Pasted handles (desktop behavior)
+
+An ordinary paste promotes standalone, single-word `@handles` in prose when
+one current channel member has that exact name or verified username (section 3
+normalization). This is not a directory search or an external-service identity
+mapping. The host reads member profiles once for the whole paste; incomplete
+names, ambiguous names and unknown names cannot select anyone. Existing roster
+and archive restrictions still apply. Code, links, quotes and text outside the
+paste are excluded, and Paste as plain text opts out.
+
+While names load, the host uses the same pending chips and send/refusal rules
+as section 5. The paste and its chips undo together. Edits add no recipients.
+The browser journey in `tests/browser/composer-paste.spec.mjs` verifies the
+resulting signed notification tags.
+
 ## 6. List stability (desktop behavior; not in the fixtures)
 
 These rules keep a row from moving under the user's pointer or keyboard.

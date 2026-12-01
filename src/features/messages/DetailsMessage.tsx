@@ -21,31 +21,56 @@ function holdsBack(clip: HTMLElement) {
   );
 }
 
+/** What a details message shows, kept by a list that unmounts rows it scrolls
+ * away from, so one comes back as the reader left it. */
+export type DetailsState = {
+  toggled?: boolean | undefined;
+  wasLatest: boolean;
+};
+
 /** A details message reads in the chat as its opening brief, and expands and
  * folds in place, in a channel as in a thread. The latest one from the
  * viewer's own agent starts expanded unless the setting says otherwise, and
  * stays so as newer messages arrive. */
 export function DetailsMessage({
+  messageId,
   preview,
   onExpand,
+  onAutoOpen,
+  kept,
   latestOwn = false,
 }: {
+  messageId: string;
   /** The whole message as the chat renders it; only its brief shows until it
    * expands. */
   preview: ReactNode;
   /** Expanding or folding, which is reading intent. */
   onExpand?: (() => void) | undefined;
+  /** Drawn expanded as the latest, before the list places it. */
+  onAutoOpen?: ((messageId: string) => void) | undefined;
+  /** Where a list that unmounts rows keeps what each one shows. */
+  kept?: Map<string, DetailsState> | undefined;
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
 }) {
   const opens = useDetailsDisplayPreference().display === "open";
-  // Once the latest, it stays open while on screen: a newer message never
-  // folds the one being read.
-  const [wasLatest, setWasLatest] = useState(latestOwn);
+  const saved = kept?.get(messageId);
+  // Once the latest, it stays open: a newer message never folds the one
+  // being read.
+  const [wasLatest, setWasLatest] = useState(latestOwn || !!saved?.wasLatest);
   if (latestOwn && !wasLatest) setWasLatest(true);
   // Until it is folded or expanded, it follows the setting.
-  const [toggled, setToggled] = useState<boolean>();
+  const [toggled, setToggled] = useState(saved?.toggled);
   const expanded = toggled ?? (opens && wasLatest);
+  useLayoutEffect(() => {
+    if (wasLatest || toggled !== undefined)
+      kept?.set(messageId, { toggled, wasLatest });
+  }, [kept, messageId, toggled, wasLatest]);
+  const autoOpen = expanded && toggled === undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the list places it once each time it opens on its own.
+  useLayoutEffect(() => {
+    if (autoOpen) onAutoOpen?.(messageId);
+  }, [autoOpen, messageId]);
   const toggle = (next: boolean) => {
     onExpand?.();
     setToggled(next);

@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { RelaySession } from "../relay/session";
-import { DetailsMessage } from "./DetailsMessage";
+import { type DetailsState, DetailsMessage } from "./DetailsMessage";
 import { setDetailsDisplayPreference } from "./details-preference";
 import { MessageRow } from "./MessageRow";
 
@@ -19,8 +19,14 @@ afterEach(() => {
   setDetailsDisplayPreference("open");
 });
 
-const details = (content: string, latestOwn: boolean) => (
+const details = (
+  content: string,
+  latestOwn: boolean,
+  kept?: Map<string, DetailsState>,
+) => (
   <DetailsMessage
+    messageId="root"
+    kept={kept}
     latestOwn={latestOwn}
     preview={
       <div>
@@ -65,6 +71,21 @@ it("collapses earlier details messages, and the latest when set to", () => {
   expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
   // Changed back while on screen, it opens.
   act(() => setDetailsDisplayPreference("open"));
+  expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+});
+
+it("comes back as it was left when a list remounts it", () => {
+  const kept = new Map<string, DetailsState>();
+  const first = render(details(long, true, kept));
+  fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+  first.unmount();
+  // Still the latest, it stays folded; no longer the latest, it stays open.
+  const second = render(details(long, true, kept));
+  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+  second.unmount();
+  kept.clear();
+  render(details(long, true, kept)).unmount();
+  render(details(long, false, kept));
   expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
 });
 

@@ -103,7 +103,7 @@ import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { EditedMarker, MessageMarkdown } from "./MessageMarkdown";
-import { DetailsMessage } from "./DetailsMessage";
+import { type DetailsState, DetailsMessage } from "./DetailsMessage";
 import { MessageAttachments, useAttachmentGroups } from "./MessageAttachments";
 import { useComposerScope } from "./composer-overlay";
 import {
@@ -182,6 +182,11 @@ export type MessageRowProps = {
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
   onExpandDetails?: (() => void) | undefined;
+  /** A details message in this row drew itself expanded as the latest. */
+  onAutoOpenDetails?: ((messageId: string) => void) | undefined;
+  /** Where a list that unmounts rows keeps whether each details message is
+   * expanded. */
+  detailsState?: Map<string, DetailsState> | undefined;
   /** The conversation's latest public message, which opens whole when it is a
    * details message from one of the viewer's agents. */
   latest?: boolean | undefined;
@@ -310,6 +315,8 @@ function MessageRowContent({
   retry,
   keepMounted,
   onExpandDetails,
+  onAutoOpenDetails,
+  detailsState,
   latest = false,
   onOpenThread,
   onReply,
@@ -955,7 +962,10 @@ function MessageRowContent({
     ) : row.audience === "details" ? (
       // Details read as their brief, and expand in place.
       <DetailsMessage
+        messageId={row.id}
         onExpand={onExpandDetails}
+        onAutoOpen={onAutoOpenDetails}
+        kept={detailsState}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
         preview={
           <MessageMarkdown

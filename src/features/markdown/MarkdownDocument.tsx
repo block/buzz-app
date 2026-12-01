@@ -112,6 +112,7 @@ export function MarkdownTable({
 export const sharedComponents: Components = {
   a: function SharedLink({ href, children }) {
     const { openLink, session } = useContext(LinkCapabilitiesContext);
+    const showImages = useContext(ImageCapabilitiesContext) !== undefined;
     if (!href) return children;
     if (!openLink)
       return (
@@ -120,7 +121,7 @@ export const sharedComponents: Components = {
         </a>
       );
     // A raw autolink shows its destination's name, as in messages.
-    const label = labelText(children);
+    const label = labelText(children, showImages);
     const raw = label === href;
     return (
       <MessageLink

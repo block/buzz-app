@@ -580,6 +580,18 @@ it("keeps non-HTTPS image syntax editable in formatted mode", () => {
   );
 });
 
+it("keeps a failed image with empty alt text visible and editable", () => {
+  const markdown = "![](https://images.example/chart.png)";
+  const images = {};
+  const h = mount({ images }, { initialValue: markdown });
+  const image = richInput().querySelector("img[src]");
+  if (!image) throw new Error("Expected an image preview");
+  fireEvent.error(image);
+  expect(richInput()).toHaveTextContent("Image unavailable");
+  expect(copySelection(richInput()).text).toBe(markdown);
+  expect(h.change).not.toHaveBeenCalled();
+});
+
 it("leaves an image selection intact when opening the link tool", async () => {
   const h = mount(
     { images: {} },

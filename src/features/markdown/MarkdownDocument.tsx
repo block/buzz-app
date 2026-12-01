@@ -5,6 +5,7 @@ import {
   useContext,
   useLayoutEffect,
   useMemo,
+  useState,
   type ComponentPropsWithoutRef,
   type ReactElement,
   type ReactNode,
@@ -78,6 +79,32 @@ export function MarkdownImage({
   const safe = images && src ? safeMessageUrl(src) : undefined;
   const source = safe && (images?.session ? images.session.media(safe) : safe);
   return source ? (
+    <MarkdownImagePreview
+      key={source}
+      source={source}
+      alt={alt}
+      title={title}
+    />
+  ) : alt ? (
+    <span className={styles.imageAlt}>{alt}</span>
+  ) : null;
+}
+
+function MarkdownImagePreview({
+  source,
+  alt,
+  title,
+}: {
+  source: string;
+  alt: string | undefined;
+  title: string | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <span className={styles.imageAlt}>
+      {alt?.trim() ? alt : "Image unavailable"}
+    </span>
+  ) : (
     <img
       className={styles.image}
       src={source}
@@ -87,10 +114,9 @@ export function MarkdownImage({
       decoding="async"
       referrerPolicy="no-referrer"
       draggable={false}
+      onError={() => setFailed(true)}
     />
-  ) : alt ? (
-    <span className={styles.imageAlt}>{alt}</span>
-  ) : null;
+  );
 }
 
 const SCALES: Record<HeadingScale, string | undefined> = {

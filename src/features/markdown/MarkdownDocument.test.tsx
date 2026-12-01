@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import remarkGfm from "remark-gfm";
 import { afterEach, expect, it, vi } from "vitest";
@@ -96,6 +96,26 @@ it("routes links through the host when it opens them", () => {
   );
   screen.getByRole("link", { name: "site" }).click();
   expect(openLink).toHaveBeenCalledWith("https://example.com/");
+});
+
+it("shows alt text after an image fails and retries a changed source", () => {
+  const draw = (name: string) => (
+    <MarkdownDocument
+      content={`![Chart](https://images.example/${name}.png)`}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ images: {} }}
+      scale="document"
+    />
+  );
+  const view = render(draw("missing"));
+  fireEvent.error(screen.getByRole("img", { name: "Chart" }));
+  expect(screen.getByText("Chart")).toBeVisible();
+  view.rerender(draw("replacement"));
+  expect(screen.getByRole("img", { name: "Chart" })).toHaveAttribute(
+    "src",
+    "https://images.example/replacement.png",
+  );
 });
 
 it("guards size, depth and expanded table cells with the profile's syntax", () => {

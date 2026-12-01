@@ -65,6 +65,7 @@ it("independently unloads panels without removing the page or shared data", asyn
     runtime.reconcile(desired(["channels", "github"]));
     await flush();
     expect(pages.snapshot()).toHaveLength(1);
+    expect(root.reflect.get("githubPullPreviews")).toBeDefined();
     expect(panels.resolve("https://github.com/block/buzz/pull/23")?.title).toBe(
       "GitHub",
     );
@@ -79,6 +80,7 @@ it("independently unloads panels without removing the page or shared data", asyn
     runtime.reconcile(desired(["channels"]));
     await flush();
     expect(panels.snapshot()).toEqual(channelPanels);
+    expect(root.reflect.get("githubPullPreviews")).toBeUndefined();
     expect(pages.snapshot()).toHaveLength(1);
     expect(relay.snapshot().session).toBe(queries);
     runtime.reconcile(desired(["channels", "github"]));

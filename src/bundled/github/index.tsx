@@ -35,7 +35,12 @@ import {
   type GitHubDiff,
 } from "./gh";
 import { loadGitHubObject, readable, type GitHubObject } from "./object";
-import { PublicChecklist, PullChecklist } from "./PullChecklist";
+import {
+  PublicChecklist,
+  PullChecklist,
+  PullPreviewRows,
+} from "./PullChecklist";
+import { PullPreviewProviders } from "./pull-previews";
 import styles from "./GitHub.module.css";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { GitHubBody } from "./GitHubBody";
@@ -84,6 +89,10 @@ export const inject = ["panels", "host", "conversation", "relay", "agents"];
 export const apply: PluginModule["apply"] = (ctx) => {
   const gh = gitHubCli(ctx.host);
   const diff = gitHubDiff(ctx.host);
+  let previewProviders: PullPreviewProviders | undefined;
+  ctx.inject(["pluginStatus"], (scope) => {
+    previewProviders = new PullPreviewProviders(scope);
+  });
   // A pull request's state is nobody's community's: one store serves every
   // session's sidebar, every link in messages, the panel and agents, so one
   // shown in several places costs one read.
@@ -116,6 +125,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           diff={diff}
           states={states}
           memory={memory}
+          previewProviders={previewProviders}
           {...(channelId && {
             resolveActions: (
               url: string,
@@ -363,7 +373,9 @@ export function GitHubPanel({
   memory: sharedMemory,
   chatLink,
   resolveActions,
+  previewProviders,
 }: PanelProps & {
+  previewProviders?: PullPreviewProviders | undefined;
   resolveActions?:
     | ((
         url: string,
@@ -401,6 +413,7 @@ export function GitHubPanel({
       channelId={context?.channelId}
       chatLink={chatLink}
       resolveActions={resolveActions}
+      previewProviders={previewProviders}
       retry={() => retry(attempt + 1)}
     />
   ) : (
@@ -438,6 +451,7 @@ function ObjectPanel({
   channelId,
   chatLink,
   resolveActions,
+  previewProviders,
   retry,
 }: {
   reference: GitHubReference;
@@ -448,6 +462,7 @@ function ObjectPanel({
   /** Where it was opened: each channel keeps its own view of a pull request. */
   channelId: string | undefined;
   chatLink: ((url: string) => ReactNode) | undefined;
+  previewProviders: PullPreviewProviders | undefined;
   resolveActions:
     | ((
         url: string,
@@ -487,6 +502,17 @@ function ObjectPanel({
   );
   const link = reference.url;
   const result = typeof loaded === "object" ? loaded.details : loaded;
+  const previews = previewProviders &&
+    isPull &&
+    view === "summary" &&
+    typeof result === "object" &&
+    result && (
+      <PullPreviewRows
+        providers={previewProviders}
+        url={reference.url}
+        headSha={result.headSha}
+      />
+    );
   // The number leads, so tabs of several pull requests stay apart when narrow.
   usePanelTabTitle(
     reference.kind === "repository"
@@ -822,6 +848,7 @@ function ObjectPanel({
                       checklist={loaded.checklist}
                       gh={gh}
                       refresh={load}
+                      previews={previews}
                       resolveAction={(action) =>
                         loaded.checklist
                           ? resolveActions?.(
@@ -835,6 +862,7 @@ function ObjectPanel({
                   ) : (
                     <PublicChecklist
                       url={reference.url}
+                      previews={previews}
                       sha={result.headSha}
                       checks={
                         typeof loaded === "object" && "publicChecks" in loaded

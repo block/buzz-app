@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,6 +9,7 @@ import {
   within,
   waitFor,
 } from "@testing-library/react";
+import { Context } from "@deepseek-ai/cordis";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -24,6 +26,7 @@ import { GitHubPanel, REFRESH_MS } from "./index";
 vi.mock("./PullConversation", () => ({ PullConversation: () => null }));
 import { createPanelMemory } from "./panel-memory";
 import { createPullStates } from "./pull-states";
+import { PullPreviewProviders } from "./pull-previews";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelHeadingContext } from "../../features/panels/PanelHeading";
@@ -548,6 +551,86 @@ const checklist = () =>
   screen.getByRole("list", { name: "Pull request checklist" });
 const row = (label: string) =>
   within(checklist()).getByText(label).closest("li") as HTMLElement;
+
+it("shows plugin previews below Checks and removes them when the plugin stops", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const previews = new PullPreviewProviders(root);
+  const owner = root.extend({
+    pluginOwner: { id: "example.previews", revision: "one" },
+  });
+  owner.plugin((ctx) => {
+    ctx.githubPullPreviews.register({
+      id: "no-deployments",
+      component: ({ renderRows }) => renderRows([]),
+    });
+  });
+  const gh = vi.fn(async () => pullData());
+  const rendered = render(
+    <GitHubPanel
+      target={pull}
+      gh={gh as unknown as GitHubCli}
+      previewProviders={previews}
+      close={() => {}}
+    />,
+  );
+  try {
+    await screen.findByRole("list", { name: "Pull request checklist" });
+    expect(
+      within(checklist()).queryByText("Preview", { exact: true }),
+    ).toBeNull();
+
+    const plugin = owner.plugin((ctx) => {
+      ctx.githubPullPreviews.register({
+        id: "deployments",
+        component: ({ url, headSha, renderRows }) =>
+          url === pull && headSha === "abc123"
+            ? renderRows([
+                {
+                  id: "web",
+                  label: "Web",
+                  status: "Up to date",
+                  tone: "success",
+                  url: "https://preview.example.com/",
+                },
+                {
+                  id: "api",
+                  label: "API",
+                  status: "Stale · a1b2c3",
+                  tone: "pending",
+                },
+                {
+                  id: "docs",
+                  label: "Docs",
+                  status: "Building",
+                  tone: "pending",
+                },
+              ])
+            : null,
+      });
+    });
+    const web = await within(checklist()).findByRole("link", {
+      name: "Open Web preview",
+    });
+    expect(web).toHaveAttribute("href", "https://preview.example.com/");
+    expect(row("Checks").nextElementSibling).toContainElement(web);
+    expect(within(checklist()).getByText("API · Stale · a1b2c3")).toBeVisible();
+    expect(within(checklist()).getByText("Docs · Building")).toBeVisible();
+    await act(async () => {
+      await plugin.dispose();
+    });
+    expect(
+      within(checklist()).queryByText("Preview", { exact: true }),
+    ).toBeNull();
+    expect(row("Review")).toBeVisible();
+  } finally {
+    rendered.unmount();
+    await root.fiber.dispose();
+  }
+});
 
 it("reads a private pull request with gh as one checklist, without the public API", async () => {
   const fetch = vi.fn();

@@ -1,4 +1,15 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import {
+  ContributionBoundary,
+  contributionKey,
+} from "../../features/conversation/ContributionBoundary";
 import {
   CaretDownIcon,
   CaretRightIcon,
@@ -25,6 +36,7 @@ import type { CheckSummary } from "./checks";
 import type { GitHubDetails } from "./data";
 import type { GitHubCli } from "./gh";
 import { readable } from "./object";
+import type { PullPreviewProviders, PullPreviewRow } from "./pull-previews";
 import {
   changePull,
   mergeLabels,
@@ -71,6 +83,66 @@ function Row({
       </div>
     </li>
   );
+}
+
+function renderPreviewRows(rows: readonly PullPreviewRow[]) {
+  return rows.map(({ id, label, status, tone, url }) => {
+    const preview = url && URL.canParse(url) ? new URL(url) : undefined;
+    const href =
+      preview &&
+      ["http:", "https:"].includes(preview.protocol) &&
+      !preview.username &&
+      !preview.password
+        ? preview.href
+        : undefined;
+    return (
+      <Row
+        key={id}
+        tone={Object.hasOwn(toneIcons, tone) ? tone : "neutral"}
+        label="Preview"
+        action={
+          href && (
+            <a
+              className={inlineStyles.link}
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Open ${label} preview`}
+            >
+              Open preview
+            </a>
+          )
+        }
+      >
+        {label} · {status}
+      </Row>
+    );
+  });
+}
+
+export function PullPreviewRows({
+  providers,
+  url,
+  headSha,
+}: {
+  providers: PullPreviewProviders;
+  url: string;
+  headSha: string | undefined;
+}) {
+  const entries = useSyncExternalStore(providers.subscribe, providers.snapshot);
+  return entries.map((entry) => (
+    <ContributionBoundary
+      key={contributionKey(entry)}
+      fallback={null}
+      resetIdentity={headSha}
+    >
+      <entry.component
+        url={url}
+        headSha={headSha}
+        renderRows={renderPreviewRows}
+      />
+    </ContributionBoundary>
+  ));
 }
 
 const names = (people: readonly string[]) =>
@@ -540,6 +612,7 @@ export function PullChecklist({
   gh,
   refresh,
   resolveAction,
+  previews,
 }: {
   url: string;
   details: GitHubDetails;
@@ -547,6 +620,7 @@ export function PullChecklist({
   gh: GitHubCli;
   refresh(): Promise<void>;
   resolveAction?: ((action: "failures" | "conflicts") => ReactNode) | undefined;
+  previews?: ReactNode;
 }) {
   if (checklist.state === "merged" || checklist.state === "closed")
     return (
@@ -567,6 +641,7 @@ export function PullChecklist({
             Without merging
           </Row>
         )}
+        {previews}
       </ul>
     );
   return (
@@ -584,6 +659,7 @@ export function PullChecklist({
               : undefined
           }
         />
+        {previews}
         <ReviewRow review={checklist.review} />
         <Row
           tone={
@@ -634,10 +710,12 @@ export function PublicChecklist({
   url,
   sha,
   checks,
+  previews,
 }: {
   url: string;
   sha: string | undefined;
   checks: CheckSummary | undefined;
+  previews?: ReactNode;
 }) {
   return (
     <ul className={styles.checklist} aria-label="Pull request checklist">
@@ -648,6 +726,7 @@ export function PublicChecklist({
           {sha ? "Loading…" : "Unavailable"}
         </Row>
       )}
+      {previews}
     </ul>
   );
 }

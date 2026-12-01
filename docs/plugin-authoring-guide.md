@@ -80,6 +80,7 @@ Each line is the main call. Read the types for every field.
 | `pages` | A page, optionally in navigation | `ctx.pages.register({ id, title, component, primary? })` |
 | `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
+| `githubPullPreviews` (optional) | Deployment rows in the GitHub pull request checklist | `ctx.githubPullPreviews.register({ id, component })`; see [Pull request previews](#pull-request-previews) |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A Team sidebar section | `register({ version: 1, id, title, icon, rows, select })` |
@@ -231,6 +232,12 @@ delivery stops and reports the error. If a successful batch only adds some of
 its members, the host keeps the source on individual additions for the rest.
 Both calls report relay migration throttling with an error that starts with
 `rate-limited:`. Pause the import before issuing another write when you see it.
+
+## Pull request previews
+
+Register a provider in a child scope with `ctx.inject(["githubPullPreviews"], scope => …)` so your other features still load when the GitHub plugin is disabled or the host is older. The provider's component receives `{ url, headSha, renderRows }` for the open PR Summary. It can use normal React state and effects to load deployments and should release any work when unmounted.
+
+Call `renderRows([{ id, label, status, tone, url }])` with one entry per deployment. The `label` names the deployment and `status` is short display text such as **Building**, **Stale**, or **Up to date**. The allowed tones are `success`, `pending`, `failure`, and `neutral`. Supply an absolute HTTP or HTTPS URL for an **Open preview** link. Return `null` when there are no previews. Buzz renders and styles the rows.
 
 ## Host access (`manifest.host`)
 

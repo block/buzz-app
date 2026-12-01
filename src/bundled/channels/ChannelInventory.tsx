@@ -1,4 +1,7 @@
-import { workspaceMessageTarget } from "../../features/channel-navigation/new-message-route";
+import {
+  newMessageTarget,
+  workspaceMessageTarget,
+} from "../../features/channel-navigation/new-message-route";
 import { WorkspaceNewMenu } from "./WorkspaceNewMenu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { visibleSoloRegions } from "./SoloRegions";
@@ -2210,23 +2213,18 @@ export function ChannelInventory({
                                   viewer &&
                                   relay.snapshot().session === queries
                                 )
-                                  void navigator.open({
-                                    version: 1,
-                                    kind: "page",
-                                    pluginId: "buzz.channels",
-                                    pageId: "channels",
-                                    scope: {
-                                      viewer,
-                                      communityOrigin: scope.slice(
-                                        0,
-                                        -(viewer.length + 1),
-                                      ),
-                                    },
-                                    route: {
-                                      version: 1,
-                                      params: "new-message",
-                                    },
-                                  });
+                                  void navigator.open(
+                                    newMessageTarget(
+                                      {
+                                        viewer,
+                                        communityOrigin: scope.slice(
+                                          0,
+                                          -(viewer.length + 1),
+                                        ),
+                                      },
+                                      [],
+                                    ),
+                                  );
                               }
                             : undefined
                         }

@@ -66,6 +66,43 @@ it("reads actual scoped drafts without touching any original records", () => {
   expect(localStorage.length).toBe(Object.keys(before).length + 1);
 });
 
+it("lists new direct messages' drafts by recipients, with no channel yet", () => {
+  const other = "c".repeat(64);
+  // The New message page's draft, and one waiting while it shows.
+  saved("direct-message:new-draft", "To Scout");
+  saved("direct-message:recipients", [{ pubkey: scout, name: "Scout" }]);
+  saved(`direct-message:draft:${scout}.${other}`, "To both");
+  // A draft to nobody yet has no one to list it under.
+  saved("direct-message:unaddressed-draft", "To nobody");
+  expect(
+    readDrafts(session, NOW)
+      .entries.map(({ id, channelId, recipients, text }) => ({
+        id,
+        channelId,
+        recipients,
+        text,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  ).toEqual([
+    {
+      id: `direct-message:draft:${scout}.${other}`,
+      channelId: "",
+      recipients: [scout, other],
+      text: "To both",
+    },
+    {
+      id: "direct-message:new-draft",
+      channelId: "",
+      recipients: [scout],
+      text: "To Scout",
+    },
+  ]);
+  saved("direct-message:recipients", []);
+  expect(readDrafts(session, NOW).entries.map(({ id }) => id)).toEqual([
+    `direct-message:draft:${scout}.${other}`,
+  ]);
+});
+
 it("leaves out legacy follow-up seeds that hold only selected recipients", () => {
   const scoutTag = { pubkey: scout, name: "Scout", start: 0, end: 6 };
   saved("draft:seed", { text: "@Scout ", recipients: [scoutTag] });

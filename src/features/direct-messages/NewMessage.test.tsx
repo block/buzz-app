@@ -244,9 +244,14 @@ function setup({ archived = [] as string[] } = {}) {
       signal: new AbortController().signal,
     }),
   });
-  const page = (visit?: PageNavigation, to?: string, at = Date.now()) => (
+  type To = string | readonly string[];
+  const page = (visit?: PageNavigation, to?: To, at = Date.now()) => (
     <NewMessage
-      intent={to ? { to, at } : undefined}
+      intent={
+        to === undefined
+          ? undefined
+          : { to: typeof to === "string" ? [to] : to, at }
+      }
       channels={channels.channels}
       host={
         {
@@ -268,11 +273,11 @@ function setup({ archived = [] as string[] } = {}) {
       onStarted={onStarted}
     />
   );
-  const mount = (visit?: PageNavigation, to?: string, at?: number) => {
+  const mount = (visit?: PageNavigation, to?: To, at?: number) => {
     const view = render(page(visit, to, at));
     return {
       ...view,
-      readdress: (next: string, nextAt: number) =>
+      readdress: (next: To, nextAt: number) =>
         view.rerender(page(visit, next, nextAt)),
     };
   };
@@ -1085,6 +1090,48 @@ it("takes each choice of a person once, so returning keeps later recipients", as
   expect(
     await screen.findByRole("button", { name: "Remove Person 1" }),
   ).toBeVisible();
+});
+
+it("keeps each person's draft while another, or a new message, is shown", async () => {
+  const t = setup();
+  const [first, , third] = people;
+  if (!first || !third) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  t.profiles.set(third.pubkey, { name: third.name });
+  const now = Date.now();
+  const view = t.mount(undefined, first.pubkey, now + 1);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await t.user.type(screen.getByRole("textbox"), "For one");
+  // Messaging someone else never takes over the draft shown.
+  view.readdress(third.pubkey, now + 2);
+  await screen.findByRole("button", { name: "Remove Person 3" });
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+  await t.user.type(screen.getByRole("textbox"), "For three");
+  // A new message starts empty, and both drafts wait for their people.
+  view.readdress([], now + 3);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: /^Remove Person/ }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+  view.readdress(first.pubkey, now + 4);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
+  // Choosing people in To shows their waiting draft too.
+  await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("For three");
+  view.readdress(first.pubkey, now + 5);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+  );
 });
 
 it("keeps a held message's recipients when opened from another person", async () => {

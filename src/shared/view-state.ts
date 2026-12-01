@@ -18,6 +18,25 @@ export function draftCoordinates(key: string) {
       }
     : undefined;
 }
+const newMessageDraftKey =
+  /^direct-message:draft:([0-9a-f]{64}(?:\.[0-9a-f]{64}){0,7})$/;
+/** The New message page's draft, to whoever its To field holds. */
+export const NEW_MESSAGE_DRAFT = "direct-message:new-draft";
+/** Where a new direct message's draft waits while the New message page shows
+ * another: under its recipients, since it has no channel until its first send. */
+export const newMessageDraftKeyFor = (pubkeys: readonly string[]) =>
+  pubkeys.length
+    ? `direct-message:draft:${[...new Set(pubkeys)].sort().join(".")}`
+    : "direct-message:unaddressed-draft";
+/** The recipients of a new direct message's waiting draft. */
+export function newMessageDraftRecipients(key: string) {
+  return newMessageDraftKey.exec(key)?.[1]?.split(".");
+}
+/** Drafts that Drafts & sent lists: a conversation's, or a new message's. */
+export const listedDraftKey = (key: string) =>
+  key === NEW_MESSAGE_DRAFT ||
+  !!draftCoordinates(key) ||
+  !!newMessageDraftRecipients(key);
 // `key` names the one key that changed; undefined means any key may have.
 const changed = (
   scope: string,
@@ -253,7 +272,7 @@ export function listDraftViews(
         pair.length !== 2 ||
         pair[0] !== scope ||
         typeof pair[1] !== "string" ||
-        !draftCoordinates(pair[1])
+        !listedDraftKey(pair[1])
       )
         continue;
       const draft = parseDraftView(localStorage.getItem(storageKey));

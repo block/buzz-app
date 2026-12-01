@@ -349,7 +349,10 @@ it("keeps Solo creation to chats and the New menu above the sections", async () 
     pluginId: "buzz.channels",
     pageId: "channels",
     scope: { viewer, communityOrigin: "https://relay.test" },
-    route: { version: 1, params: "new-message" },
+    route: {
+      version: 1,
+      params: { kind: "new-message", at: expect.any(Number) },
+    },
   });
 });
 

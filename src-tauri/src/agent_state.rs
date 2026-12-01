@@ -99,7 +99,8 @@ impl AgentState {
             return Err("Invalid agent state key".into());
         }
         let dir = self.dir()?;
-        for name in names(dir, key) {
+        let (name, other) = names(dir, key);
+        for name in std::iter::once(name).chain(other) {
             match fs::read_to_string(dir.join(&name)) {
                 Ok(text) => return stored_value(&name, key, text).map(Some),
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -131,11 +132,11 @@ impl AgentState {
             return Err("Invalid agent state key".into());
         }
         let dir = self.dir()?;
-        let [name, other] = names(dir, key);
+        let (name, other) = names(dir, key);
         let path = dir.join(&name);
         // The key's file under the name it had when `dir`'s path was another
         // length, as after the folder moved.
-        let other = dir.join(other);
+        let other = other.map(|other| dir.join(other));
         let remove = |path: &Path| match fs::remove_file(path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err("Could not save agent state".to_owned())
@@ -144,7 +145,7 @@ impl AgentState {
         };
         let Some(value) = value else {
             remove(&path)?;
-            return remove(&other).map(|_| None);
+            return other.as_deref().map_or(Ok(()), remove).map(|_| None);
         };
         if value.len() > VALUE_LIMIT {
             return Err("Agent state is too large".into());
@@ -190,8 +191,8 @@ impl AgentState {
             }
         })()
         .map_err(|_| "Could not save agent state".to_owned())?;
-        if !absent {
-            remove(&other)?;
+        if let (false, Some(other)) = (absent, &other) {
+            remove(other)?;
         }
         Ok(saved)
     }
@@ -210,17 +211,20 @@ fn stored_value(name: &str, key: &str, text: String) -> Result<String, String> {
 }
 
 /// The names `key`'s file can have: [`file_name`] in `dir`, then the other
-/// one it had in a directory whose path was another length. Both are the
-/// hashed name when the encoded one is too long anywhere.
-fn names(dir: &Path, key: &str) -> [String; 2] {
+/// one it had in a directory whose path was another length, if any: none
+/// when the encoded name is too long anywhere.
+fn names(dir: &Path, key: &str) -> (String, Option<String>) {
     let name = file_name(dir, key);
     let encoded = encode(key);
-    let other = if name.starts_with(HASHED) && encoded.len() <= NAME_LIMIT {
+    if encoded.len() > NAME_LIMIT {
+        return (name, None);
+    }
+    let other = if name.starts_with(HASHED) {
         encoded
     } else {
         hashed_name(key)
     };
-    [name, other]
+    (name, Some(other))
 }
 
 fn hashed_name(key: &str) -> String {
@@ -416,10 +420,17 @@ mod tests {
         assert!(file_name(&long, &key).starts_with(HASHED));
         for (from, to) in [(&short, &long), (&long, &short)] {
             AgentState::new(Ok(from.clone()))
-                .set(&key, Some("1"))
+                .set(&key, Some("0"))
                 .unwrap();
             fs::rename(from, to).unwrap();
             let state = AgentState::new(Ok(to.clone()));
+            state.set(&key, None).unwrap();
+            assert!(state.load().unwrap().is_empty());
+            fs::rename(to, from).unwrap();
+            AgentState::new(Ok(from.clone()))
+                .set(&key, Some("1"))
+                .unwrap();
+            fs::rename(from, to).unwrap();
             assert_eq!(state.read(&key).unwrap().as_deref(), Some("1"));
             assert_eq!(state.load().unwrap()[&key], "1");
             assert_eq!(state.add(&key, "2").unwrap().as_deref(), Some("1"));

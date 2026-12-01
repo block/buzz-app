@@ -1128,6 +1128,20 @@ mod tests {
         let elsewhere = outside.path().join("artifact.tar.gz");
         std::fs::write(&elsewhere, b"gz").unwrap();
         assert!(at(&elsewhere).is_err());
+        // `dunce` keeps `\\?\` on a path past 260 UTF-16 units, so an
+        // ordinary path just under it is checked against the stripped form.
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            let dir = home.join("n".repeat(200));
+            std::fs::create_dir_all(&dir).unwrap();
+            let used = dir.as_os_str().encode_wide().count() + 1 + ".tar.gz".len();
+            let near = dir.join(format!("{}.tar.gz", "a".repeat(258 - used)));
+            std::fs::write(&near, b"gz").unwrap();
+            assert_eq!(at(&near).unwrap(), near);
+            let verbatim = std::fs::canonicalize(&near).unwrap();
+            assert!(at(&verbatim).is_ok());
+        }
         // Windows keeps `\\?\` on a path of 260 UTF-16 units or more.
         let long = home
             .join("l".repeat(200))

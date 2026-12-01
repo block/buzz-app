@@ -4996,6 +4996,59 @@ it("gives a Solo row's plugin menu items the same section key as its render", as
   expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
 });
 
+it("brings an expired row back under Active when a message leaves the order unchanged", async () => {
+  const day = 86400;
+  const now = Math.floor(Date.now() / 1000);
+  const saved = {
+    sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+    assignments: { alpha: "laptop" },
+    starred: [],
+    muted: [],
+    filters: { "section:laptop": "active" as const },
+    activeWindowSeconds: { "section:laptop": day },
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  // alpha leads by recency but has aged out of Laptop's one-day window.
+  const h = fixture(preferences.queries, "ready", [
+    {
+      id: "alpha",
+      name: "alpha",
+      channelType: "stream",
+      lastActivityAt: now - 3 * day,
+    },
+    {
+      id: "beta",
+      name: "beta",
+      channelType: "stream",
+      lastActivityAt: now - 5 * day,
+    },
+    {
+      id: "gamma",
+      name: "gamma",
+      channelType: "stream",
+      lastActivityAt: now - 6 * day,
+    },
+  ]);
+  try {
+    render(h.view("gamma"));
+    await screen.findByRole("button", { name: "More actions for Laptop" });
+    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
+    // A new message keeps alpha first, so Recent order alone would not change.
+    h.publish("alpha", { lastActivityAt: now });
+    expect(
+      await screen.findByRole("button", { name: "alpha" }),
+    ).toBeInTheDocument();
+  } finally {
+    preferences.dispose();
+  }
+});
+
 it("retries a workspace's failed All filter under its saved key", async () => {
   const saved = {
     sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],

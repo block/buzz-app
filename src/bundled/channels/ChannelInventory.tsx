@@ -327,12 +327,17 @@ export function ChannelInventory({
   const pluginSorted = appliedSorts.some(
     (mode) => mode !== "alpha" && mode !== "recent",
   );
+  // An Active filter reads each row's own activity time, so a message that
+  // leaves the order unchanged can still bring an expired row back.
+  const activeFiltered = Object.values(
+    preferences.data?.filters ?? {},
+  ).includes("active");
   const list = useChannelRoster(queries.channels, {
     activity: true,
     preview: pluginSorted,
-    // Recent order is the only reader of activity then; most messages land in
-    // a chat that already leads, so they leave the sidebar alone.
-    ...(pluginSorted ? {} : { rank: recentAt }),
+    // Otherwise Recent order is the only reader of activity; most messages
+    // land in a chat that already leads, so they leave the sidebar alone.
+    ...(pluginSorted || activeFiltered ? {} : { rank: recentAt }),
   });
   const rosterRecovers = useRecoveryOwns(queries, (live) =>
     rosterRecovering(live.roster),

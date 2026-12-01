@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -20,6 +21,7 @@ import {
   formatItemTimestamp,
 } from "../../shared/datetime";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
+import { setThreadPlacementPreference } from "../messages/thread-preferences";
 
 const Component = () => null;
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -133,6 +135,29 @@ it("reports no slots for a ui.Workspace provider that declares none", async () =
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() => expect(h.service.ui.Workspace).toBeDefined());
   expect(h.service.workspaceSlots).toBeUndefined();
+});
+it("lets plugins read and follow the viewer's thread placement", async () => {
+  const seen: string[] = [];
+  let stop: (() => void) | undefined;
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const placement = ctx.conversation.threadPlacement;
+      seen.push(placement.get());
+      stop = placement.subscribe(() => seen.push(placement.get()));
+    },
+  });
+  cleanups.push(async () => localStorage.clear());
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() => expect(seen).toEqual(["inline"]));
+  setThreadPlacementPreference("main");
+  localStorage.setItem("buzz-thread-placement.v1", "side");
+  window.dispatchEvent(
+    new StorageEvent("storage", { key: "buzz-thread-placement.v1" }),
+  );
+  stop?.();
+  setThreadPlacementPreference("inline");
+  expect(seen).toEqual(["inline", "main", "side"]);
 });
 it("bundled Emoji really registers a picker and a renderer, including reaction metadata", async () => {
   const h = harness(emoji);

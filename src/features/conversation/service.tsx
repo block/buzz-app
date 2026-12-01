@@ -21,6 +21,11 @@ import {
   formatItemTimestamp,
 } from "../../shared/datetime";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
+import {
+  subscribeThreadPlacement,
+  threadPlacementPreference,
+  type ThreadPlacement,
+} from "../messages/thread-preferences";
 import type {
   AttachmentRenderer,
   CodeBlockRenderer,
@@ -169,6 +174,15 @@ export type Conversation = {
   /** Shows `component` as each Solo chat's sidebar icon while the providing
    * plugin runs. */
   registerChatIcon(component: ComponentType<ChatIconProps>): void;
+  /** Where the viewer chose to open threads (Settings → Appearance → Open
+   * threads in): `inline` over the view they were opened from, or a tab in the
+   * `side` or `main` pane. Read only. A page that shows threads itself can
+   * follow it; hosts that predate it lack it, so read `threadPlacement?.get()`. */
+  readonly threadPlacement: Readonly<{
+    get(): ThreadPlacement;
+    /** Calls `listener` when it changes; returns the unsubscribe function. */
+    subscribe(listener: () => void): () => void;
+  }>;
   /** The host's date labels, so plugin text reads like the message rows. */
   format: {
     /** "9:05 AM", "Yesterday", "Monday", "Sat, Jun 20", "Jun 20, 2025";
@@ -577,6 +591,10 @@ export class ConversationService extends Service implements Conversation {
       throw new Error("A code block action must be a component");
     this.codeBlockEntries.register(this.ctx, value);
   }
+  readonly threadPlacement = Object.freeze({
+    get: threadPlacementPreference,
+    subscribe: subscribeThreadPlacement,
+  });
   readonly format = Object.freeze({
     itemTimestamp: formatItemTimestamp,
     dayGroupLabel: formatDayGroupLabel,

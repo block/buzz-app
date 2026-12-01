@@ -26,7 +26,8 @@ export function threadPlacementPreference(): ThreadPlacement {
 export function threadTabPane(): "main" | "side" {
   return threadPlacementPreference() === "main" ? "main" : "side";
 }
-function subscribe(listener: () => void) {
+/** Calls `listener` when the placement changes, here or in another window. */
+export function subscribeThreadPlacement(listener: () => void) {
   const storage = (event: StorageEvent) => {
     if (event.key !== preferenceKey && event.key !== null) return;
     unsavedPreference = undefined;
@@ -40,10 +41,13 @@ function subscribe(listener: () => void) {
   };
 }
 export function useThreadPlacementPreference() {
-  const placement = useSyncExternalStore(subscribe, threadPlacementPreference);
+  const placement = useSyncExternalStore(
+    subscribeThreadPlacement,
+    threadPlacementPreference,
+  );
   // Saving the same active choice changes recovery state, not its placement.
   const unsaved = useSyncExternalStore(
-    subscribe,
+    subscribeThreadPlacement,
     () => unsavedPreference !== undefined,
   );
   return { placement, unsaved };

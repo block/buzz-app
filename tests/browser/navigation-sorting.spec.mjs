@@ -26,6 +26,9 @@ async function holdSidebarMotion(page) {
   const control = await page.evaluateHandle(() => {
     const animate = Element.prototype.animate;
     const animations = [];
+    // What a seek has shown. The app can start the next phase by itself, and
+    // that phase must stay held until its own seek.
+    const shown = new Set();
     Element.prototype.animate = function (...args) {
       const animation = animate.apply(this, args);
       if (
@@ -43,37 +46,44 @@ async function holdSidebarMotion(page) {
     };
     return {
       animations,
+      shown,
       finish() {
-        for (const animation of animations)
+        for (const animation of shown)
           if (animation.playState === "paused") animation.finish();
       },
       release() {
         Element.prototype.animate = animate;
-        this.finish();
+        for (const animation of animations)
+          if (animation.playState === "paused") animation.finish();
       },
     };
   });
   return {
     async seek(property, count = 1) {
       await expect
-        .poll(() =>
-          control.evaluate(
-            ({ animations }, property) =>
-              animations.filter((animation) =>
-                animation.effect
-                  .getKeyframes()
-                  .some((frame) => property in frame),
-              ).length,
-            property,
-          ),
+        .poll(
+          () =>
+            control.evaluate(
+              ({ animations }, property) =>
+                animations.filter((animation) =>
+                  animation.effect
+                    .getKeyframes()
+                    .some((frame) => property in frame),
+                ).length,
+              property,
+            ),
+          // The app bounds a held fade, so find it well inside that bound.
+          { intervals: [10, 20, 50] },
         )
         .toBeGreaterThanOrEqual(count);
-      await control.evaluate(async ({ animations }) => {
+      await control.evaluate(async ({ animations, shown }) => {
         for (const fraction of [0, 0.25, 0.5, 0.75]) {
           for (const animation of animations)
-            if (animation.playState === "paused")
+            if (animation.playState === "paused") {
+              shown.add(animation);
               animation.currentTime =
                 Number(animation.effect.getTiming().duration) * fraction;
+            }
           await new Promise(requestAnimationFrame);
         }
       });

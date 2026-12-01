@@ -510,6 +510,20 @@ describe("the attention tools", () => {
     });
     expect(daily.object.next_due - evening.object.next_due).toBe(16 * 3_600);
     expect(evening.object.used).toBe(1);
+    // Armed for later, a schedule edit still waits for armed_at.
+    const later = NOW + 3 * 86_400;
+    const armed = await call("watch_rearm", {
+      id: "nudge",
+      at: later,
+      expected_state: evening.expected_state,
+    });
+    const edited = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: armed.expected_state,
+    });
+    expect(edited.object.next_due).toBeGreaterThan(later);
+    expect(edited.object.used).toBe(1);
   });
 
   it("accepts a timer budget and an event start sent as digits", async () => {

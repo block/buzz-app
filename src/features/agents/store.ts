@@ -718,7 +718,8 @@ export function writeUnfinished(
 
 /** `state` for the edited `timer`: unchanged unless it was rearmed, or its
  * calendar schedule changed, which moves the next run to the new schedule's
- * first time after `now` and keeps the occurrences already used. */
+ * first time after `now`, or after a future `armed_at`, and keeps the
+ * occurrences already used. */
 function rearmed(
   timer: TimerWatch,
   state: TimerState,
@@ -732,7 +733,10 @@ function rearmed(
     prior &&
     JSON.stringify(prior.schedule) !== JSON.stringify(timer.schedule)
   )
-    return { ...state, nextDue: nextOccurrence(timer, now) };
+    return {
+      ...state,
+      nextDue: nextOccurrence(timer, Math.max(now, timer.armed_at)),
+    };
   if (!schedule && state.armedAt === timer.armed_at) return state;
   return {
     armedAt: timer.armed_at,

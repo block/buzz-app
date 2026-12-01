@@ -230,8 +230,6 @@ export function SoloWorkspaces({
   const [sharing, setSharing] = useState<{
     id: string;
     visit: AbortSignal | undefined;
-    /** The shared mark that opened it; menu launches return to the row. */
-    trigger?: HTMLElement;
   }>();
   const sharingChannel = channels.channels.find(
     (channel) => channel.id === sharing?.id,
@@ -532,12 +530,7 @@ export function SoloWorkspaces({
     !renaming && deleting !== projectId && canEditLifetime(session, channel);
   // Rows find their actions here when used, so their props stay stable.
   const actions: ChatEntryActions = {
-    share: (id, trigger) =>
-      setSharing({
-        id,
-        visit: currentVisit(),
-        ...(trigger ? { trigger } : {}),
-      }),
+    share: (id) => setSharing({ id, visit: currentVisit() }),
     convert: (id) => setConverting({ id, visit: currentVisit() }),
     move,
     newWorkspace: (id) => setCreatingFor(chats.find((item) => item.id === id)),
@@ -1074,14 +1067,11 @@ export function SoloWorkspaces({
           navigator={navigationController}
           signal={sharing.visit}
           trigger={{
-            // Read on close: the mark is gone once the chat stops being shared.
+            // Read on close: focus returns to the row's current button.
             get current() {
-              return sharing.trigger?.isConnected &&
-                !sharing.trigger.closest("[inert]")
-                ? sharing.trigger
-                : document.querySelector<HTMLElement>(
-                    `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
-                  );
+              return document.querySelector<HTMLElement>(
+                `[data-solo-menu-id="${sharing.id}"]:not([inert] *) button`,
+              );
             },
           }}
           close={() => setSharing(undefined)}
@@ -1196,7 +1186,7 @@ const DROP = "project:";
 
 /** A listed chat's actions, read when used so a row's props stay stable. */
 type ChatEntryActions = {
-  share(id: string, trigger?: HTMLElement): void;
+  share(id: string): void;
   convert(id: string): void;
   move(id: string, projectId?: string): void;
   newWorkspace(id: string): void;
@@ -1251,13 +1241,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
     <ChatActionsMenu
       id={id}
       title={title}
-      indicator={
-        <ChatSharedMark
-          session={session}
-          channel={channel}
-          onOpen={(trigger) => actions.current.share(id, trigger)}
-        />
-      }
+      indicator={<ChatSharedMark session={session} channel={channel} />}
       className={styles.organizedRow}
       content={
         channel && (

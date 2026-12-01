@@ -705,7 +705,6 @@ export function ChannelInventory({
     channel: ChannelSummary;
     kind: "share" | "convert" | "settings";
     visit: AbortSignal;
-    trigger?: HTMLElement | undefined;
   }>();
   const [renamingChat, setRenamingChat] = useState<string>();
   const renameFocus = useRef<{ id: string; from: Element | null } | undefined>(
@@ -735,13 +734,6 @@ export function ChannelInventory({
         setChatTool({ channel, kind, visit });
     });
   };
-  const shareChat = useCallback(
-    (channel: ChannelSummary, trigger: HTMLElement) => {
-      const visit = navigator.snapshot().attempt.signal;
-      setChatTool({ channel, kind: "share", visit, trigger });
-    },
-    [navigator],
-  );
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const createChannelTrigger = useRef<HTMLButtonElement>(null);
   const removedRowFocus = useRef<
@@ -2407,7 +2399,6 @@ export function ChannelInventory({
                                     composingMessage ? undefined : selected
                                   }
                                   onSelect={select}
-                                  onShareChat={shareChat}
                                   navigation={navigator}
                                   pendingClick={pendingChatClick}
                                   onRename={
@@ -2807,11 +2798,6 @@ export function ChannelInventory({
             signal={chatTool.visit}
             trigger={{
               get current() {
-                if (
-                  chatTool.trigger?.isConnected &&
-                  !chatTool.trigger.closest("[inert]")
-                )
-                  return chatTool.trigger;
                 return (
                   activeChannelRows(sidebar.list.current).find(
                     (row) => row.dataset.channelId === chatTool.channel.id,

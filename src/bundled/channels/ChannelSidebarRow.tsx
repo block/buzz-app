@@ -223,6 +223,7 @@ export function ChannelSidebarRow({
       data-channel-sidebar-row=""
       data-ordinary={ordinary || undefined}
       data-selected={selected === channel.id || undefined}
+      data-working={working || undefined}
       data-row-action={rowActionKind}
       data-action-menu-open={actionMenuOpen || undefined}
     >

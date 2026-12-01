@@ -79,9 +79,6 @@ type ItemProps = {
   pendingClick?:
     | RefObject<ReturnType<typeof setTimeout> | undefined>
     | undefined;
-  onShareChat?:
-    | ((channel: ChannelSummary, trigger: HTMLElement) => void)
-    | undefined;
   onOpenThread: (channelId: string, rootId: string) => void;
   onOpenMessage: (channelId: string, messageId: string) => void;
   onOpenWorkingAgent?: (
@@ -190,7 +187,6 @@ function ChannelSidebarItemCore({
   navigation,
   onRename,
   pendingClick,
-  onShareChat,
   onOpenThread,
   onOpenMessage,
   onOpenWorkingAgent,
@@ -305,18 +301,13 @@ function ChannelSidebarItemCore({
       rowActionKind={rowActionKind}
       actionMenuOpen={actionsMenuOpen}
       sharedDescription={
-        onShareChat && channel.channelType === "solo"
+        channel.channelType === "solo"
           ? soloSharedMarkId(channel.id)
           : undefined
       }
       sharedAction={
-        onShareChat &&
         channel.channelType === "solo" && (
-          <ChatSharedMark
-            session={session}
-            channel={channel}
-            onOpen={(trigger) => onShareChat(channel, trigger)}
-          />
+          <ChatSharedMark session={session} channel={channel} />
         )
       }
       working={agents.length > 0}

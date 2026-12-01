@@ -569,6 +569,17 @@ it("previews typed and pasted images while retaining their Markdown source", asy
   );
 });
 
+it("keeps non-HTTPS image syntax editable in formatted mode", () => {
+  const markdown = "![Chart](http://images.example/chart.png)";
+  const h = mount({ images: {} }, { initialValue: markdown });
+  expect(richInput()).toHaveTextContent(markdown);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  h.rerender({ source: true });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    markdown,
+  );
+});
+
 it("leaves an image selection intact when opening the link tool", async () => {
   const h = mount(
     { images: {} },

@@ -1,4 +1,7 @@
-import { workspaceMessageTarget } from "../../features/channel-navigation/new-message-route";
+import {
+  starredMessageTarget,
+  workspaceMessageTarget,
+} from "../../features/channel-navigation/new-message-route";
 import { WorkspaceNewMenu } from "./WorkspaceNewMenu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { visibleSoloRegions } from "./SoloRegions";
@@ -19,6 +22,7 @@ import {
   resumeSoloDraftTarget,
   soloDraft,
   soloDraftTarget,
+  type SoloDraft,
 } from "../../features/channel-navigation/routes";
 import {
   useCallback,
@@ -46,13 +50,20 @@ import {
 import {
   hasSoloDraft,
   useSoloDraftProjects,
+  useStarredSoloDraft,
 } from "../../features/solo/draft-projects";
-import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { workspaceSectionOrder } from "../../features/relay/sidebar-preferences";
+import { SpringLoadedNavigationItem } from "../../features/channel-navigation/SpringLoadedNavigationItem";
+import {
+  DEFAULT_ACTIVE_WINDOW_SECONDS,
+  SIDEBAR_PAGES_SECTION,
+  workspaceSectionOrder,
+  type SidebarFilterMode,
+} from "../../features/relay/sidebar-preferences";
 import type { RelayData } from "../../features/relay/service";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { useChannelRoster } from "../../features/relay/react";
+import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
 import type {
@@ -60,23 +71,33 @@ import type {
   SidebarSections,
 } from "../../features/channel-navigation/sidebar-sections-service";
 import {
+  pluginRowSectionKey,
   sidebarRow,
+  sidebarRowMenuItems,
   sidebarRowSortModes,
   sortSidebarRows,
   type SidebarRows,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { useSidebarRowUnread } from "../../features/channel-navigation/useSidebarRowUnread";
-import type { SidebarSortMode } from "../../features/relay/sidebar-sort";
+import {
+  defaultSidebarSort,
+  sidebarSortNeedsActivity,
+  type SidebarSortMode,
+} from "../../features/relay/sidebar-sort";
+import type { UnreadSnapshot } from "../../features/relay/unread";
 import type { SidebarFrame } from "../../features/channel-navigation/SidebarFrame";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
+  createMenuHandle,
   MenuGroup,
   MenuGroupLabel,
   MenuIcon,
   MenuItem,
+  MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuRoot,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -94,7 +115,6 @@ import {
   ChatCircleIcon,
   FolderSimpleIcon,
   MinusIcon,
-  PencilSimpleIcon,
   PlusIcon,
   XIcon,
 } from "../../shared/design-system/icons";
@@ -103,7 +123,7 @@ import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelSidebarItem } from "./ChannelSidebarItem";
 import { ChannelSidebarRows } from "../../features/channel-navigation/ChannelSidebarRows";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
-import type { UnreadDmPreview } from "./SidebarUnread";
+import { type UnreadDmPreview, unreadPreviews } from "./SidebarUnread";
 import {
   ChannelSidebarDnd,
   DraggableChannel,
@@ -122,10 +142,10 @@ import { useSidebarFilters } from "./useSidebarFilters";
 import {
   sidebarSections,
   contributedSidebarSectionKey,
-  isChannelSectionKey,
   sidebarHome,
   sidebarDropRowKinds,
   orderContributedSidebarSections,
+  recentAt,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
 import { SidebarContributionSection } from "../../features/channel-navigation/SidebarContributionSection";
@@ -145,8 +165,17 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
-import { avatarMedia } from "../../shared/avatar-source";
+import {
+  unreadsFirst,
+  useSidebarUnreadsFirst,
+  useWaitingChannels,
+} from "./SidebarUnreadsFirst";
 import { useBestieConversation } from "../../app/shell/bestie-context";
+
+// Opening a DM quiets its row before read dwell; messages remain unread.
+function conversationUnread(snapshot: UnreadSnapshot) {
+  return snapshot.manual !== "none" || (snapshot.observedCount ?? 0) > 0;
+}
 
 /** The sidebar entry selected by a destination, excluding nested message state. */
 function sidebarEntryLocation(target: OpenTarget) {
@@ -156,6 +185,14 @@ function sidebarEntryLocation(target: OpenTarget) {
       ? `page:${target.pluginId}/${target.pageId}:${JSON.stringify(target.route?.params ?? null)}`
       : target.kind;
 }
+
+/** The card an unsent draft lists under. */
+const draftSection = (draft?: Pick<SoloDraft, "project" | "starred">) =>
+  draft?.starred
+    ? "starred"
+    : draft?.project
+      ? `group:${draft.project}`
+      : "solo";
 
 type Inventory = {
   sidebar: ReturnType<typeof useSidebarView>;
@@ -175,6 +212,19 @@ const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
 const noSidebarRows = () => emptyRowContributions;
 const noPendingPlugins = () => true;
+const noSections: ReturnType<typeof sidebarSections> = [];
+/** A card's key in saved sort and filter choices. */
+const preferenceGroup = (key: string) =>
+  key.startsWith("group:") ? `section:${key.slice(6)}` : key;
+/** Saved per-card choices, keyed like the cards. */
+function sectionPreferences<T>(saved: Readonly<Record<string, T>> | undefined) {
+  return Object.fromEntries(
+    Object.entries(saved ?? {}).map(([key, value]) => [
+      key.startsWith("section:") ? `group:${key.slice(8)}` : key,
+      value,
+    ]),
+  );
+}
 const emptySidebarSections: SidebarSections = {
   version: 1,
   snapshot: noSidebarSections,
@@ -183,6 +233,55 @@ const emptySidebarSections: SidebarSections = {
 };
 
 /** Channel data, actions and notices; the primary sidebar owns their framing. */
+/** Where focus goes when a conversation's row is gone from its card: the
+ * card's last row still showing, which sat above it, or its heading when the
+ * card is collapsed or shows none. Undefined once the card itself is gone. */
+function cardFocusFallback(
+  list: HTMLElement | null | undefined,
+  sectionKey: string,
+) {
+  const card = list?.querySelector<HTMLElement>(
+    `[data-sidebar-section="${CSS.escape(sectionKey)}"]`,
+  );
+  if (!card) return;
+  return (
+    activeChannelRows(card)
+      .filter((row) => row.getClientRects().length)
+      .at(-1) ??
+    card.querySelector<HTMLElement>(
+      ":is(details > summary, button[aria-expanded]:not([aria-haspopup]))",
+    ) ??
+    undefined
+  );
+}
+
+/** Release a row held in view once focus or a pointer goes anywhere but that
+ * row or the menus and dialogs it opened, which portal outside it. */
+function useReleaseOnLeave(channelId: string | undefined, release: () => void) {
+  const latest = useRef(release);
+  latest.current = release;
+  useEffect(() => {
+    if (!channelId) return;
+    const leaves = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[role="menu"], [role="dialog"]')) return;
+      const row = target?.closest?.("[data-card-row]");
+      if (
+        !row?.querySelector(
+          `button[data-channel-id="${CSS.escape(channelId)}"]`,
+        )
+      )
+        latest.current();
+    };
+    document.addEventListener("focusin", leaves);
+    document.addEventListener("pointerdown", leaves);
+    return () => {
+      document.removeEventListener("focusin", leaves);
+      document.removeEventListener("pointerdown", leaves);
+    };
+  }, [channelId]);
+}
+
 export function ChannelInventory({
   relay,
   navigator,
@@ -201,6 +300,7 @@ export function ChannelInventory({
   sidebarRows: contributedRows,
   chatIcons,
   chatMenus,
+  pages,
   render,
 }: {
   relay: RelayData;
@@ -221,6 +321,8 @@ export function ChannelInventory({
   sidebarRows?: SidebarRows | undefined;
   chatIcons?: ContributionReader<ChatIcon> | undefined;
   chatMenus?: ContributionReader<ChatMenu> | undefined;
+  /** Sidebar-placed pages, shown as one orderable Plugins section. */
+  pages?: ReactNode;
   render(inventory: Inventory): ReactNode;
 }) {
   const registeredSections = useSyncExternalStore(
@@ -264,9 +366,7 @@ export function ChannelInventory({
           saved === "recent" ||
           rowSortModes.some((mode) => mode.id === saved))
         ? saved
-        : key === "solo"
-          ? "recent"
-          : "alpha";
+        : defaultSidebarSort(key);
     },
     [preferences.data, rowSortModes],
   );
@@ -276,25 +376,18 @@ export function ChannelInventory({
   const pluginSorted = appliedSorts.some(
     (mode) => mode !== "alpha" && mode !== "recent",
   );
-  const needsActivity =
-    pluginSorted ||
-    appliedSorts.includes("recent") ||
-    Object.values(preferences.data?.filters ?? {}).includes("active");
-  const soloActivity = useCallback(
-    (channel: ChannelSummary) => eligibleSolo(channel, viewer),
-    [viewer],
-  );
-  const soloRecent = sectionSort("solo") === "recent";
+  // An Active filter reads each row's own activity time, so a message that
+  // leaves the order unchanged can still bring an expired row back.
+  const activeFiltered = Object.values(
+    preferences.data?.filters ?? {},
+  ).includes("active");
   const list = useChannelRoster(queries.channels, {
-    activity: needsActivity || (soloRecent && soloActivity),
+    activity: true,
     preview: pluginSorted,
+    // Otherwise Recent order is the only reader of activity; most messages
+    // land in a chat that already leads, so they leave the sidebar alone.
+    ...(pluginSorted || activeFiltered ? {} : { rank: recentAt }),
   });
-  // The session reads activity only for saved sorts; Solo's default needs it
-  // too, but only while there are Solo chats to order.
-  const soloOrdered = soloRecent && list.channels.some(soloActivity);
-  useEffect(() => {
-    if (soloOrdered) return queries.channels.demandActivity?.();
-  }, [soloOrdered, queries.channels]);
   const rosterRecovers = useRecoveryOwns(queries, (live) =>
     rosterRecovering(live.roster),
   );
@@ -305,7 +398,6 @@ export function ChannelInventory({
         !mode.startsWith("plugin:") ||
         rowSortModes.some((available) => available.id === mode),
     );
-  const startup = useSidebarStartup(queries, list, preferences, sortModesReady);
   const [activityErrorDismissed, setActivityErrorDismissed] = useState(false);
   useEffect(() => {
     if (list.activityStatus !== "error") setActivityErrorDismissed(false);
@@ -319,6 +411,12 @@ export function ChannelInventory({
   const readAction = useChannelReadAction();
   const readWrite = readAction.state;
   const [rowFocus, setRowFocus] = useState<string>();
+  /** A row just moved from the sidebar stays in its new card, past that
+   * card's filter, until focus or the open conversation moves elsewhere. */
+  const [moved, setMoved] = useState<{ channelId: string; key: string }>();
+  /** A row whose menu or dialog is open stays in view past its card's edge,
+   * so the menu never hangs off a hidden row and focus comes back to it. */
+  const [actingOn, setActingOn] = useState<string>();
   const pluginHiddenRows = useRef(new Map<string, object>());
   const kitState = useSyncExternalStore(
     queries.channelKit.subscribe,
@@ -380,20 +478,10 @@ export function ChannelInventory({
     queries.profiles,
     queries.names,
   );
-  const unreadDmPreviews = useMemo(() => {
-    const previews = new Map<string, UnreadDmPreview>();
-    for (const channel of channels) {
-      if (channel.channelType !== "dm" || channel.participants?.length !== 1)
-        continue;
-      const profile = dmProfiles.get(channel.participants[0] ?? "");
-      previews.set(channel.id, {
-        name: channel.name,
-        src: avatarMedia(profile?.picture, queries.media),
-        isAgent: profile?.isAgent,
-      });
-    }
-    return previews;
-  }, [channels, dmProfiles, queries]);
+  const unreadDmPreviews = useMemo(
+    () => unreadPreviews(channels, dmProfiles, queries.media),
+    [channels, dmProfiles, queries.media],
+  );
   const workingIds = useSyncExternalStore(
     queries.agentActivity.subscribeWorking,
     queries.agentActivity.workingSnapshot,
@@ -410,6 +498,57 @@ export function ChannelInventory({
     newMessage(target.route?.params) !== undefined;
   const preparingDm = composingMessage ? handoff?.preparingDm : undefined;
   const regions = useSoloNavigation(queries);
+  const channelSectionKey = useCallback(
+    (channelId: string) => {
+      const data = queries.sidebarPreferences.snapshot().data;
+      const sectionId = regions.managed.has(channelId)
+        ? undefined
+        : data?.assignments[channelId];
+      const channel = queries.channels
+        .list()
+        .channels.find((row) => row.id === channelId);
+      return data?.starred.includes(channelId)
+        ? "starred"
+        : sectionId
+          ? `group:${sectionId}`
+          : channel
+            ? sidebarHome(channel)
+            : "channels";
+    },
+    [queries, regions.managed],
+  );
+  const archiveConnected = useSyncExternalStore(
+    queries.live.subscribe,
+    () => queries.live.snapshot().status === "connected",
+  );
+  const archiveDemand =
+    list.status === "ready" &&
+    channels.some(
+      (channel) =>
+        channel.channelType === "dm" &&
+        channel.participants?.length === 1 &&
+        channel.participants[0] !== viewer &&
+        !channel.metadataPending &&
+        !channel.huddle,
+    );
+  const { archived } = useMentionArchives(
+    queries,
+    archiveDemand && archiveConnected && "background",
+  );
+  const archivedKeys = useMemo(() => new Set(archived), [archived]);
+  const archivedDmUnread = useSidebarRowUnread(
+    queries.unread,
+    JSON.stringify(
+      channels
+        .filter(
+          (channel) =>
+            channel.channelType === "dm" &&
+            channel.participants?.length === 1 &&
+            archivedKeys.has(channel.participants[0] ?? ""),
+        )
+        .map((channel) => channel.id),
+    ),
+  );
   const sidebarChannels = useMemo(
     () =>
       channels.filter(
@@ -417,6 +556,20 @@ export function ChannelInventory({
           channel.id !== promotedDm &&
           !channel.huddle &&
           !channel.metadataPending &&
+          // Identity archival changes discovery, never the conversation itself.
+          !(
+            channel.channelType === "dm" &&
+            channel.participants?.length === 1 &&
+            channel.participants[0] !== viewer &&
+            archivedKeys.has(channel.participants[0] ?? "") &&
+            !conversationUnread(
+              archivedDmUnread.get(channel.id) ??
+                queries.unread.snapshot({
+                  kind: "channel",
+                  channelId: channel.id,
+                }),
+            )
+          ) &&
           (channel.channelType !== "solo" ||
             (eligibleSolo(channel, viewer) &&
               !regions.excluded.has(channel.id))) &&
@@ -428,7 +581,16 @@ export function ChannelInventory({
               preparingDm.members.has(member),
             )),
       ),
-    [channels, preparingDm, promotedDm, regions.excluded, viewer],
+    [
+      channels,
+      preparingDm,
+      promotedDm,
+      regions.excluded,
+      viewer,
+      archivedKeys,
+      archivedDmUnread,
+      queries.unread,
+    ],
   );
   const currentDraft =
     target.kind === "page" && target.pluginId === "buzz.channels"
@@ -439,23 +601,28 @@ export function ChannelInventory({
     scope,
     preferences.data?.sections.map(({ id }) => id) ?? [],
   );
+  const starredDraft = useStarredSoloDraft(queries, scope);
   const drafts = draftProjects.map((id) =>
     soloDraftTarget(scope, id ? { project: id } : {}),
   );
+  if (starredDraft) drafts.push(soloDraftTarget(scope, { starred: true }));
   if (currentDraft && !currentDraft.region) {
     const index = currentDraft.linked
       ? -1
-      : draftProjects.indexOf(currentDraft.project ?? "");
+      : currentDraft.starred
+        ? starredDraft
+          ? draftProjects.length
+          : -1
+        : draftProjects.indexOf(currentDraft.project ?? "");
     if (index < 0) drafts.push(target);
     else drafts[index] = target;
   }
   const draftSections = new Set(
-    draftProjects.map((id) => (id ? `group:${id}` : "solo")),
+    draftProjects.map((id) => draftSection({ project: id })),
   );
+  if (starredDraft) draftSections.add("starred");
   if (currentDraft && !currentDraft.region)
-    draftSections.add(
-      currentDraft.project ? `group:${currentDraft.project}` : "solo",
-    );
+    draftSections.add(draftSection(currentDraft));
   const activeDraftSections = JSON.stringify([...draftSections]);
   const [workspaceFrames, setWorkspaceFrames] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -470,20 +637,20 @@ export function ChannelInventory({
         return next;
       });
   }, []);
-  const sections = useMemo(
+  const hasPages = !!pages;
+  const cards = useMemo(
     () =>
-      startup.ready
-        ? sidebarSections(
-            sidebarChannels,
-            preferences.data,
-            new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
-            chatsOnly,
-            new Set<string>(JSON.parse(activeDraftSections)),
-            regions.managed,
-          )
-        : [],
+      sidebarSections(
+        sidebarChannels,
+        preferences.data,
+        new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+        chatsOnly,
+        new Set<string>(JSON.parse(activeDraftSections)),
+        regions.managed,
+        hasPages,
+      ),
     [
-      startup.ready,
+      hasPages,
       sidebarChannels,
       preferences.data,
       hiddenDms.hiddenIds,
@@ -493,8 +660,33 @@ export function ChannelInventory({
       regions.managed,
     ],
   );
+  // Cards default to Recent and the last 30 days, which both need activity;
+  // the session reads it on its own only for saved choices. Only cards that
+  // render count, and only once saved choices settle, so an all-A–Z sidebar
+  // never reads activity at startup.
+  const preferencesSettled =
+    !!preferences.data ||
+    preferences.status === "error" ||
+    preferences.status === "unsupported";
+  const needsActivity =
+    preferencesSettled &&
+    cards.some(
+      ({ key }) =>
+        sidebarSortNeedsActivity(sectionSort(key)) ||
+        preferences.data?.filters?.[preferenceGroup(key)] === "active",
+    );
+  useEffect(() => {
+    if (needsActivity) return queries.channels.demandActivity?.();
+  }, [needsActivity, queries.channels]);
+  const startup = useSidebarStartup(
+    queries,
+    list,
+    preferences,
+    sortModesReady,
+    needsActivity,
+  );
+  const sections = startup.ready ? cards : noSections;
   // Projection rejects duplicate ids; optimistic creates skip existing ids.
-  // useSidebarFilters keeps every section, filtering only its rows.
   const slotsMounted =
     slotsReady?.([
       ...sections.flatMap(({ key }) => (workspaceFrames.has(key) ? [] : [key])),
@@ -545,13 +737,12 @@ export function ChannelInventory({
   const selectedSection =
     target.kind === "conversation"
       ? sections.find(({ rows }) =>
-          rows.some(({ id }) => id === target.channelId),
+          rows.some(
+            ({ id, channelType }) =>
+              id === target.channelId && channelType !== "solo",
+          ),
         )?.key
-      : currentDraft && !currentDraft.region
-        ? currentDraft.project
-          ? `group:${currentDraft.project}`
-          : "solo"
-        : undefined;
+      : undefined;
   const ordinarySelection =
     selectedSection && !composedChatSections.has(selectedSection)
       ? selectedSection
@@ -585,7 +776,6 @@ export function ChannelInventory({
     channel: ChannelSummary;
     kind: "share" | "convert" | "settings";
     visit: AbortSignal;
-    trigger?: HTMLElement | undefined;
   }>();
   const [renamingChat, setRenamingChat] = useState<string>();
   const renameFocus = useRef<{ id: string; from: Element | null } | undefined>(
@@ -615,13 +805,6 @@ export function ChannelInventory({
         setChatTool({ channel, kind, visit });
     });
   };
-  const shareChat = useCallback(
-    (channel: ChannelSummary, trigger: HTMLElement) => {
-      const visit = navigator.snapshot().attempt.signal;
-      setChatTool({ channel, kind: "share", visit, trigger });
-    },
-    [navigator],
-  );
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const createChannelTrigger = useRef<HTMLButtonElement>(null);
   const removedRowFocus = useRef<
@@ -630,6 +813,14 @@ export function ChannelInventory({
   const pendingCreate = useRef<ChannelSummary | undefined>(undefined);
   const [creatingSection, setCreatingSection] = useState(false);
   const createSectionTrigger = useRef<HTMLButtonElement>(null);
+  // The workspace whose name is being edited in its card header.
+  // One inline rename at a time. Each edit gets its own number so a late save
+  // from an earlier edit cannot close a newer one.
+  const [namingWorkspace, setNamingWorkspace] = useState<{
+    key: string;
+    edit: number;
+  }>();
+  const workspaceEdits = useRef(0);
   const [creatingFor, setCreatingFor] = useState<{
     channel: ChannelSummary;
     surface?: ChannelMenuSurface;
@@ -656,14 +847,15 @@ export function ChannelInventory({
     icon?: string | undefined;
     trigger: RefObject<HTMLButtonElement | null>;
   }>();
-  const newChat = (project?: string) => {
+  const newChat = (placement: Pick<SoloDraft, "project" | "starred"> = {}) => {
     if (relay.snapshot().session !== queries) return;
     const current = navigator.snapshot().entry.target;
-    const destination = resumeSoloDraftTarget(scope, current, project);
+    const destination = resumeSoloDraftTarget(scope, current, placement);
     if (destination === current) {
       soloDraftInput()?.focus();
       return;
     }
+    const { project } = placement;
     if (project && !hasSoloDraft(queries, scope, project))
       resetNewChatProject(scope, project);
     void navigator.open(destination);
@@ -672,21 +864,22 @@ export function ChannelInventory({
     drafts.flatMap((destination) => {
       if (destination.kind !== "page") return [];
       const draft = soloDraft(destination.route?.params);
-      if ((draft?.project ? `group:${draft.project}` : "solo") !== key)
-        return [];
+      if (draftSection(draft) !== key) return [];
       const selected =
         !!currentDraft &&
         !currentDraft.region &&
         draft?.linked === currentDraft.linked &&
-        draft?.project === currentDraft.project;
+        draft?.project === currentDraft.project &&
+        draft?.starred === currentDraft.starred;
       return [
-        <NavigationItem
+        <SpringLoadedNavigationItem
           key={draft?.linked ?? draft?.project ?? "new-chat"}
+          onSpring={() => void navigator.open(destination)}
           label="New chat"
           aria-description="Unsent draft"
           selected={selected}
           aria-current={selected ? "page" : undefined}
-          icon={<PencilSimpleIcon size={16} />}
+          icon={<PlusIcon size={16} />}
           onClick={() => {
             if (selected) soloDraftInput()?.focus();
             else void navigator.open(destination);
@@ -742,14 +935,16 @@ export function ChannelInventory({
     const row =
       rows.find(
         (row) => row.dataset.channelId === id && row.getClientRects().length,
-      ) ?? rows.find((row) => row.getClientRects().length);
+      ) ??
+      cardFocusFallback(sidebar.list.current, channelSectionKey(id)) ??
+      rows.find((row) => row.getClientRects().length);
     (
       row ??
       sidebar.list.current
         ?.closest("aside")
         ?.querySelector<HTMLButtonElement>("button")
     )?.focus({ preventScroll: true });
-  }, [lifecycleDialog, sidebar.list, slotsMounted]);
+  }, [channelSectionKey, lifecycleDialog, sidebar.list, slotsMounted]);
   const select = useCallback(
     (id: string) => {
       const parts = splitPartition(scope);
@@ -919,66 +1114,59 @@ export function ChannelInventory({
         : sections,
     [sections, rowSortModes, sectionSort, rowUnread, queries.unread],
   );
-  const filteredSections = useSidebarFilters(
-    sortedSections
+  // Conversations that wait on you lead each card that shows unreads first.
+  const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
+  const waitingChannels = useWaitingChannels(
+    queries.unread,
+    preferences.data?.muted,
+    current?.id,
+  );
+  const orderedSections = useMemo(
+    () =>
+      sortedSections.map((section) => {
+        if (!showsUnreadsFirst(section.key)) return section;
+        const rows = unreadsFirst(
+          section.rows,
+          waitingChannels,
+          (channel) => channel.id,
+        );
+        return rows === section.rows
+          ? section
+          : { ...section, rows: [...rows] };
+      }),
+    [sortedSections, showsUnreadsFirst, waitingChannels],
+  );
+  // Filtering keeps the open conversation and any that need you; the card's
+  // size then cuts off what the filter leaves.
+  const shownSections = useSidebarFilters(
+    orderedSections
       .filter(({ key }) => !workspaceFrames.has(key))
       .map((section) =>
         composedChatSections.has(section.key)
           ? { ...section, rows: [] }
           : section,
       ),
-    Object.fromEntries(
-      Object.entries(preferences.data?.filters ?? {}).map(([key, mode]) => [
-        key.startsWith("section:") ? `group:${key.slice(8)}` : key,
-        mode,
-      ]),
-    ),
+    sectionPreferences(preferences.data?.filters),
     current?.id,
-    queries.unread,
-    Object.fromEntries(
-      Object.entries(preferences.data?.activeWindowSeconds ?? {}).map(
-        ([key, seconds]) => [
-          key.startsWith("section:") ? `group:${key.slice(8)}` : key,
-          seconds,
-        ],
-      ),
-    ),
+    moved ? new Set([...waitingChannels, moved.channelId]) : waitingChannels,
+    sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );
-  const firstChannelSection = filteredSections.find(({ key }) =>
-    isChannelSectionKey(key),
-  )?.key;
-  // Menu dismissal may run before a moved row mounts at its new placement.
-  // Only an actual filter exclusion should return focus to a section summary.
-  const hiddenRowSections = useRef(new Map<string, string>());
-  useLayoutEffect(() => {
-    hiddenRowSections.current = new Map(
-      filteredSections.flatMap((section) =>
-        section.hiddenRows.map(({ id }) => [id, section.key] as const),
-      ),
-    );
-  }, [filteredSections]);
-  const channelSectionKey = useCallback(
-    (channelId: string) => {
-      const data = queries.sidebarPreferences.snapshot().data;
-      const sectionId = regions.managed.has(channelId)
-        ? undefined
-        : data?.assignments[channelId];
-      const channel = queries.channels
-        .list()
-        .channels.find((row) => row.id === channelId);
-      return data?.starred.includes(channelId)
-        ? "starred"
-        : sectionId
-          ? `group:${sectionId}`
-          : channel
-            ? sidebarHome(channel)
-            : "channels";
-    },
-    [queries, regions.managed],
-  );
+  const movedId = moved?.channelId;
+  useReleaseOnLeave(movedId, () => setMoved(undefined));
+  useReleaseOnLeave(actingOn, () => setActingOn(undefined));
+  // Opening any conversation lets the filter apply again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clears on change
+  useEffect(() => {
+    setMoved(undefined);
+    setActingOn(undefined);
+  }, [current?.id]);
   const focusChannelPlacement = (channelId: string) => {
-    sidebar.toggle(channelSectionKey(channelId), true);
+    if (
+      queries.channels.list().channels.find(({ id }) => id === channelId)
+        ?.channelType !== "solo"
+    )
+      sidebar.toggle(channelSectionKey(channelId), true);
     setRowFocus(channelId);
   };
   const moveChannel = (
@@ -992,9 +1180,11 @@ export function ChannelInventory({
       surface.focus();
     } else {
       closeRowMenu();
+      setMoved({ channelId, key: channelSectionKey(channelId) });
       focusChannelPlacement(channelId);
     }
     void saving.catch(() => {
+      setMoved((last) => (last?.channelId === channelId ? undefined : last));
       // The session exposes retry even after page/menu unmount. Restore a row
       // focus lost to rollback, but never steal focus from another control.
       if (
@@ -1035,7 +1225,7 @@ export function ChannelInventory({
   // Group drags land on the placement drop targets, so they need both writers.
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
-  const visibleGroupIds = filteredSections.map(({ key }) => key);
+  const visibleGroupIds = shownSections.map(({ key }) => key);
   // Saved order uses the same section keys as collapse and drag.
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({
@@ -1086,6 +1276,18 @@ export function ChannelInventory({
       down: next ? () => moveGroup(key, groupIds.indexOf(next)) : undefined,
     };
   };
+  const setSectionFilter = (
+    key: string,
+    mode: SidebarFilterMode,
+    activeWindowSeconds?: number | null,
+  ) =>
+    preferences.setFilter(
+      preferenceGroup(key),
+      mode,
+      preferences.data?.sections.map((section) => section.id) ?? [],
+      undefined,
+      activeWindowSeconds,
+    );
   const setSectionSort = (key: string, mode: SidebarSortMode) => {
     void preferences
       .setSort(
@@ -1094,19 +1296,6 @@ export function ChannelInventory({
         preferences.data?.sections.map((section) => section.id) ?? [],
       )
       .catch(() => {});
-  };
-  const setSectionFilter = (
-    key: string,
-    mode: "all" | "unreads" | "active",
-    activeWindowSeconds?: number | null,
-  ) => {
-    return preferences.setFilter(
-      key.startsWith("group:") ? `section:${key.slice(6)}` : key,
-      mode,
-      preferences.data?.sections.map((section) => section.id) ?? [],
-      undefined,
-      activeWindowSeconds,
-    );
   };
   // Compose actual items here; menu availability is their count, not the policy
   // of any one action. Sibling actions keep their own eligibility checks.
@@ -1186,7 +1375,7 @@ export function ChannelInventory({
             >
               <MenuRadioItem value="starred" closeOnClick={false}>
                 <MenuIcon>★</MenuIcon>
-                Starred
+                Favorites
               </MenuRadioItem>
               {preferences.data?.sections.map((group) => (
                 <MenuRadioItem
@@ -1282,6 +1471,38 @@ export function ChannelInventory({
         </MenuItem>,
       );
     }
+    for (const item of sidebarRowMenuItems(
+      rowContributions,
+      sidebarRow(
+        channel,
+        pluginRowSectionKey(channel, sectionKey),
+        rowUnread.get(channel.id) ??
+          queries.unread.snapshot({ kind: "channel", channelId: channel.id }),
+      ),
+    ))
+      actions.push(
+        <ContributionBoundary
+          key={item.key}
+          fallback={null}
+          resetIdentity={rowContributions}
+        >
+          <MenuItem
+            disabled={surface?.pending ?? readWrite?.pending ?? false}
+            onClick={() => {
+              try {
+                void Promise.resolve(item.onSelect()).catch((error) =>
+                  console.error(`Row menu item failed: ${item.key}`, error),
+                );
+              } catch (error) {
+                console.error(`Row menu item failed: ${item.key}`, error);
+              }
+            }}
+          >
+            <MenuIcon>{item.icon}</MenuIcon>
+            {item.label}
+          </MenuItem>
+        </ContributionBoundary>,
+      );
     if (readable)
       actions.push(
         <ChannelReadMenuItem
@@ -1355,12 +1576,19 @@ export function ChannelInventory({
     rowMenu,
     open: openMenu,
     close: closeMenu,
-  } = useChannelRowMenu(filteredSections, rowActions);
+  } = useChannelRowMenu(shownSections, rowActions);
+  const [actionsMenuHandle] = useState(() => createMenuHandle());
   const openRowMenu = useCallback(
-    (channel: ChannelSummary, sectionKey: string, anchor?: HTMLElement) => {
+    (
+      channel: ChannelSummary,
+      sectionKey: string,
+      anchor?: HTMLElement,
+      triggerId?: string,
+    ) => {
       readAction.reset();
       removedRowFocus.current = undefined;
-      openMenu(channel, sectionKey, anchor);
+      setActingOn(channel.id);
+      openMenu(channel, sectionKey, anchor, triggerId);
     },
     [openMenu, readAction.reset],
   );
@@ -1371,6 +1599,40 @@ export function ChannelInventory({
   const currentRowMenu = useRef(rowMenu);
   // Hidden-state callbacks run in child layout effects, before parent effects.
   currentRowMenu.current = rowMenu;
+  const actionsRowMenu = rowMenu?.triggerId ? rowMenu : undefined;
+  const actionsChannel = actionsRowMenu
+    ? shownSections
+        .find((section) => section.key === actionsRowMenu.sectionKey)
+        ?.rows.find((channel) => channel.id === actionsRowMenu.channelId)
+    : undefined;
+  const actionsMenuOpen = !!(actionsRowMenu && actionsChannel);
+  const actionsMenuContent =
+    actionsRowMenu && actionsChannel ? (
+      <>
+        {rowActions(actionsChannel, actionsRowMenu.sectionKey)}
+        {readWrite?.pending && <p role="status">Saving…</p>}
+        {readWrite?.error && <p role="alert">{readWrite.error}</p>}
+      </>
+    ) : undefined;
+  const lastActionsMenu = useRef<
+    { channelId: string; label: string; content: ReactNode } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    if (actionsChannel && actionsMenuContent !== undefined) {
+      lastActionsMenu.current = {
+        channelId: actionsChannel.id,
+        label: `Actions for ${actionsChannel.name}`,
+        content: actionsMenuContent,
+      };
+    }
+  }, [actionsChannel, actionsMenuContent]);
+  const activeActionsMenu = actionsChannel
+    ? {
+        channelId: actionsChannel.id,
+        label: `Actions for ${actionsChannel.name}`,
+        content: actionsMenuContent,
+      }
+    : lastActionsMenu.current;
   const setRowHidden = useCallback(
     (id: string, hidden: boolean) => {
       const registration = {};
@@ -1417,14 +1679,13 @@ export function ChannelInventory({
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
-      const sectionKey = hiddenRowSections.current.get(channelId);
-      return sectionKey
-        ? list?.querySelector<HTMLElement>(
-            `[data-sidebar-section="${CSS.escape(sectionKey)}"] details > summary`,
-          )
-        : undefined;
+      const sectionKey = channelSectionKey(channelId);
+      if (!sidebar.collapsed.includes(sectionKey)) return;
+      return list?.querySelector<HTMLElement>(
+        `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, button[aria-expanded]:not([aria-haspopup]))`,
+      );
     },
-    [sidebar.list],
+    [channelSectionKey, sidebar.collapsed, sidebar.list],
   );
   const rowMenuFinalFocus = useCallback(
     (channelId: string) =>
@@ -1545,7 +1806,7 @@ export function ChannelInventory({
   useLayoutEffect(() => {
     if (!soloNeighborsRef || composesChats) return;
     const neighbors = (id: string) => {
-      const shown = filteredSections.flatMap(({ key, rows }) =>
+      const shown = shownSections.flatMap(({ key, rows }) =>
         sidebar.collapsed.includes(key)
           ? []
           : rows.flatMap((row) =>
@@ -1565,7 +1826,7 @@ export function ChannelInventory({
       if (soloNeighborsRef.current === neighbors)
         soloNeighborsRef.current = undefined;
     };
-  }, [composesChats, filteredSections, sidebar.collapsed, soloNeighborsRef]);
+  }, [composesChats, shownSections, sidebar.collapsed, soloNeighborsRef]);
   // The shown rows nearest the confirmed channel and the open one: its own
   // section's, then the nearest expanded sections'. Captured while each is
   // still listed: completion, or removal while it is open, can drop it first.
@@ -1580,10 +1841,10 @@ export function ChannelInventory({
         delete lifecycleNeighbors.current[key];
         return;
       }
-      const at = filteredSections.findIndex((section) =>
+      const at = shownSections.findIndex((section) =>
         section.rows.some((row) => row.id === anchor),
       );
-      const placement = filteredSections[at];
+      const placement = shownSections[at];
       if (!placement) return;
       const shown = (section: typeof placement) =>
         sidebar.collapsed.includes(section.key)
@@ -1601,8 +1862,8 @@ export function ChannelInventory({
         ids: [
           ...own.slice(index + 1),
           ...own.slice(0, index).reverse(),
-          ...filteredSections.slice(at + 1).flatMap(shown),
-          ...filteredSections.slice(0, at).flatMap(shown).reverse(),
+          ...shownSections.slice(at + 1).flatMap(shown),
+          ...shownSections.slice(0, at).flatMap(shown).reverse(),
         ],
       };
     };
@@ -1613,7 +1874,7 @@ export function ChannelInventory({
     );
     // Its neighbor takes its place, so the sidebar stays where it is.
     const successor = (id: string) => {
-      const listed = filteredSections
+      const listed = shownSections
         .flatMap((section) => section.rows)
         .filter((row) => !pluginHiddenRows.current.has(row.id));
       return (
@@ -1672,30 +1933,45 @@ export function ChannelInventory({
     },
     [lifecycleCallbacks, openSuccessor],
   );
-  const workspaceNewAction = (workspace: string, name: string) => (
+  // New things start in a workspace, or in Favorites.
+  const newMenu = (
+    placement: Pick<SoloDraft, "project" | "starred">,
+    name: string,
+    menuAnchor?: RefObject<HTMLButtonElement | null>,
+  ) => (
     <WorkspaceNewMenu
-      key={`${scope}:${workspace}`}
+      key={`${scope}:${placement.project ?? "starred"}`}
       scope={scope}
-      workspace={workspace}
+      id={placement.project ?? "starred"}
       name={name}
       channelAvailable={queries.channelCreation.available}
       dmAvailable={queries.directMessages.available}
+      menuAnchor={menuAnchor}
       choose={(action, trigger) => {
         if (relay.snapshot().session !== queries) return;
-        if (action === "chat") newChat(workspace);
+        if (action === "chat") newChat(placement);
         else if (action === "channel") {
           createChannelTrigger.current = trigger;
-          setInitialStarred(false);
-          setInitialGroup(workspace);
+          setInitialStarred(!!placement.starred);
+          setInitialGroup(placement.project ?? "");
           setCreateChannelOpen(true);
         } else {
           const partition = splitPartition(scope);
           if (partition)
-            void navigator.open(workspaceMessageTarget(partition, workspace));
+            void navigator.open(
+              placement.project
+                ? workspaceMessageTarget(partition, placement.project)
+                : starredMessageTarget(partition),
+            );
         }
       }}
     />
   );
+  const workspaceNewAction: WorkspaceSidebarComposition["newAction"] = (
+    workspace,
+    name,
+    menuAnchor,
+  ) => newMenu({ project: workspace }, name, menuAnchor);
   return render({
     sidebar,
     workspaceComposition: {
@@ -1720,6 +1996,13 @@ export function ChannelInventory({
     },
     before: (
       <>
+        <p role="status" className="sr-only">
+          {moved &&
+            `Moved to ${
+              orderedSections.find(({ key }) => key === moved.key)?.title ??
+              "its new section"
+            }.`}
+        </p>
         {/* The sidebar mounts the one automatic relay-recovery notice.
               Other failures need the user and keep their own message and Retry. */}
         {kitState.status === "error" && !kitState.transient && (
@@ -1764,19 +2047,6 @@ export function ChannelInventory({
     team: (children) => (
       <ChannelSidebarDnd
         writable={placementWritable}
-        onCreateSection={(channelId) => {
-          const channel = sidebarChannels.find(({ id }) => id === channelId);
-          // Finish releasing the pointer before giving the modal its focus.
-          requestAnimationFrame(() => {
-            if (
-              mounted.current &&
-              channel &&
-              !prepareSoloMove(queries, channelId) &&
-              queries.sidebarPreferences.sectionCreationWritable
-            )
-              setCreatingFor({ channel, position: "first" });
-          });
-        }}
         onMove={(channelId, sectionKey) => {
           if (prepareSoloMove(queries, channelId)) return;
           if (sectionKey === "starred") setChannelStar(channelId, true);
@@ -1804,7 +2074,7 @@ export function ChannelInventory({
             const title = section?.title ?? contribution?.title;
             if (!title) return null;
             return (
-              <div className={styles.channelDragOverlay}>
+              <>
                 {section?.icon ? (
                   <SidebarGroupIcon icon={section.icon} session={queries} />
                 ) : contribution?.icon ? (
@@ -1815,8 +2085,8 @@ export function ChannelInventory({
                     {contribution.icon}
                   </ContributionBoundary>
                 ) : null}
-                <span>{title}</span>
-              </div>
+                <span className={styles.sectionTitle}>{title}</span>
+              </>
             );
           }
           const channel = sidebarChannels.find((channel) => channel.id === id);
@@ -1832,23 +2102,33 @@ export function ChannelInventory({
       >
         <TeamSidebarSections
           value={[
-            ...filteredSections.map((section, index) => ({
+            ...shownSections.map((section, index) => ({
               id: section.key,
               title: section.title,
               defaultPosition: index,
               element: (
                 <TeamSidebarSection
-                  render={() => {
-                    return (
+                  render={() =>
+                    section.key === SIDEBAR_PAGES_SECTION ? (
                       <DroppableSidebarSection
                         key={section.key}
-                        createSectionTarget={
-                          section.key === firstChannelSection
-                            ? preferences.sectionCreationWritable
-                              ? "available"
-                              : "unavailable"
-                            : undefined
-                        }
+                        groupIndex={groupIds.indexOf(section.key)}
+                        // A section drop target that accepts no rows.
+                        disabled={false}
+                        accepts={[]}
+                        reorderable={orderWritable}
+                        move={sectionMove(section.key)}
+                        sectionKey={section.key}
+                        title={section.title}
+                        hideMoreActions={!orderWritable}
+                        open={!sidebar.collapsed.includes(section.key)}
+                        onToggle={(open) => sidebar.toggle(section.key, open)}
+                      >
+                        {pages}
+                      </DroppableSidebarSection>
+                    ) : (
+                      <DroppableSidebarSection
+                        key={section.key}
                         groupIndex={groupIds.indexOf(section.key)}
                         disabled={
                           !placementWritable ||
@@ -1865,6 +2145,44 @@ export function ChannelInventory({
                           !sidebar.collapsed.includes(section.key) ||
                           renamingSection === section.key
                         }
+                        rename={
+                          section.key.startsWith("group:") &&
+                          // An open editor keeps its draft while writes are
+                          // briefly unavailable; its save reports why.
+                          (preferences.sectionRenameWritable ||
+                            namingWorkspace?.key === section.key)
+                            ? {
+                                editing: namingWorkspace?.key === section.key,
+                                start: () =>
+                                  setNamingWorkspace({
+                                    key: section.key,
+                                    edit: ++workspaceEdits.current,
+                                  }),
+                                save: (name, openedWith) =>
+                                  preferences.renameSection(
+                                    section.key.slice("group:".length),
+                                    name,
+                                    openedWith,
+                                  ),
+                                stop: (focus) => {
+                                  const edit = namingWorkspace?.edit;
+                                  setNamingWorkspace((current) =>
+                                    current?.edit === edit
+                                      ? undefined
+                                      : current,
+                                  );
+                                  if (focus)
+                                    requestAnimationFrame(() =>
+                                      sidebar.list.current
+                                        ?.querySelector<HTMLElement>(
+                                          `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
+                                        )
+                                        ?.focus({ preventScroll: true }),
+                                    );
+                                },
+                              }
+                            : undefined
+                        }
                         onToggle={(open) =>
                           sidebar.toggle(
                             section.key,
@@ -1874,38 +2192,6 @@ export function ChannelInventory({
                           )
                         }
                         channelCount={section.allRows.length}
-                        filter={
-                          preferences.data
-                            ? {
-                                value:
-                                  preferences.data.filters?.[
-                                    section.key.startsWith("group:")
-                                      ? `section:${section.key.slice(6)}`
-                                      : section.key
-                                  ] ?? "all",
-                                disabled: !preferences.filterWritable,
-                                activeWindowSeconds:
-                                  preferences.data.activeWindowSeconds?.[
-                                    section.key.startsWith("group:")
-                                      ? `section:${section.key.slice(6)}`
-                                      : section.key
-                                  ],
-                                change: (mode, seconds) =>
-                                  setSectionFilter(section.key, mode, seconds),
-                                dismissError: () =>
-                                  preferences.dismissFilterError(
-                                    section.key.startsWith("group:")
-                                      ? `section:${section.key.slice(6)}`
-                                      : section.key,
-                                  ),
-                              }
-                            : undefined
-                        }
-                        channels={{
-                          rows: section.hiddenRows,
-                          selected: preserveSidebar ? undefined : current?.id,
-                          select,
-                        }}
                         onRemove={
                           preferences.removeSectionWritable &&
                           section.key.startsWith("group:")
@@ -1945,29 +2231,32 @@ export function ChannelInventory({
                               section.key.slice(6),
                               section.title,
                             )
+                          ) : section.key === "starred" ? (
+                            newMenu({ starred: true }, section.title)
                           ) : section.key === "solo" ? (
                             <IconButton
                               size="compact"
-                              aria-label={`New chat in ${section.title}`}
+                              aria-label="New Solo chat"
                               title="New chat"
                               icon={<PlusIcon size={15} strokeWidth={2.5} />}
                               onClick={() => newChat()}
                             />
                           ) : null
                         }
+                        heightScope={scope}
+                        iconView={section.key !== "solo"}
                         removalFocus={() =>
                           sidebar.list.current?.querySelector<HTMLButtonElement>(
                             '[data-sidebar-section="channels"] button',
                           )
                         }
                         createChannel={
-                          section.key === "starred" ||
                           section.key === "channels"
                             ? {
                                 available: queries.channelCreation.available,
                                 open: (trigger) => {
                                   createChannelTrigger.current = trigger;
-                                  setInitialStarred(section.key === "starred");
+                                  setInitialStarred(false);
                                   setInitialGroup("");
                                   setCreateChannelOpen(true);
                                 },
@@ -2013,6 +2302,36 @@ export function ChannelInventory({
                                     },
                                   });
                               }
+                            : undefined
+                        }
+                        filter={
+                          preferences.data
+                            ? (() => {
+                                const group = preferenceGroup(section.key);
+                                return {
+                                  // A saved Unreads filter is no longer offered
+                                  // and shows everything.
+                                  days:
+                                    preferences.data.filters?.[group] ===
+                                    "active"
+                                      ? (preferences.data.activeWindowSeconds?.[
+                                          group
+                                        ] ?? DEFAULT_ACTIVE_WINDOW_SECONDS) /
+                                        86400
+                                      : undefined,
+                                  disabled: !preferences.filterWritable,
+                                  change: (days: number | undefined) =>
+                                    days === undefined
+                                      ? setSectionFilter(section.key, "all")
+                                      : setSectionFilter(
+                                          section.key,
+                                          "active",
+                                          days * 86400,
+                                        ),
+                                  dismissError: () =>
+                                    preferences.dismissFilterError(group),
+                                };
+                              })()
                             : undefined
                         }
                         sort={
@@ -2089,9 +2408,13 @@ export function ChannelInventory({
                                   : undefined;
                               // Every row offers Copy link; build items only for the open
                               // menu. useChannelRowMenu closes a menu left with none.
-                              const menuOpen =
+                              const rowMenuMatches =
                                 rowMenu?.channelId === channel.id &&
                                 rowMenu.sectionKey === section.key;
+                              const contextMenuOpen =
+                                rowMenuMatches && !rowMenu.triggerId;
+                              const rowActionsOpen =
+                                rowMenuMatches && !!rowMenu.triggerId;
                               return (
                                 <ChannelSidebarItem
                                   profile={
@@ -2116,8 +2439,12 @@ export function ChannelInventory({
                                   selected={
                                     composingMessage ? undefined : selected
                                   }
+                                  held={
+                                    movedId === channel.id ||
+                                    actingOn === channel.id ||
+                                    lifecycleDialog?.channel.id === channel.id
+                                  }
                                   onSelect={select}
-                                  onShareChat={shareChat}
                                   navigation={navigator}
                                   pendingClick={pendingChatClick}
                                   onRename={
@@ -2132,6 +2459,8 @@ export function ChannelInventory({
                                   onOpenWorkingAgent={openWorkingAgent}
                                   onOpenAgentActivity={openAgentActivity}
                                   menuEnabled
+                                  actionsMenuHandle={actionsMenuHandle}
+                                  actionsMenuOpen={rowActionsOpen}
                                   sectionKey={section.key}
                                   selectFrame={
                                     regions.managed.has(channel.id)
@@ -2139,12 +2468,12 @@ export function ChannelInventory({
                                       : DraggableChannel
                                   }
                                   onOpenMenu={openRowMenu}
-                                  menuOpen={menuOpen}
+                                  menuOpen={contextMenuOpen}
                                   menuAnchor={
-                                    menuOpen ? rowMenu.anchor : undefined
+                                    contextMenuOpen ? rowMenu.anchor : undefined
                                   }
                                   menuContent={
-                                    menuOpen ? (
+                                    contextMenuOpen ? (
                                       <>
                                         {rowActions(channel, section.key)}
                                         {readWrite?.pending && (
@@ -2165,8 +2494,8 @@ export function ChannelInventory({
                           ]}
                         </ChannelSidebarRows>
                       </DroppableSidebarSection>
-                    );
-                  }}
+                    )
+                  }
                 />
               ),
             })),
@@ -2178,7 +2507,7 @@ export function ChannelInventory({
               return {
                 id: sectionKey,
                 title: entry.title,
-                defaultPosition: filteredSections.length + index,
+                defaultPosition: shownSections.length + index,
                 element: (
                   <SidebarContributionSection
                     key={entry.key}
@@ -2227,6 +2556,8 @@ export function ChannelInventory({
     ),
     content: (
       <>
+        {/* Pages stay reachable until their orderable section can render. */}
+        {!startup.ready && pages}
         {!startup.ready && (
           <p className={styles.empty} role="status">
             Loading your sidebar…
@@ -2425,22 +2756,66 @@ export function ChannelInventory({
             Saved groups and stars aren’t supported by this host yet.
           </p>
         ) : null}
-        {list.activityStatus === "error" && !activityErrorDismissed && (
-          <ToastNotice
-            title="Couldn’t refresh recent activity"
-            description="Activity filters and Recent sorting may be out of date."
-            tone="warning"
-            onDismiss={() => setActivityErrorDismissed(true)}
-          >
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => queries.channels.refreshList?.()}
+        {list.activityStatus === "error" &&
+          !list.activityTransient &&
+          !activityErrorDismissed && (
+            <ToastNotice
+              title="Couldn’t refresh recent activity"
+              description="Recent sorting may be out of date."
+              tone="warning"
+              onDismiss={() => setActivityErrorDismissed(true)}
             >
-              Retry
-            </Button>
-          </ToastNotice>
-        )}
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => queries.channels.refreshList?.()}
+              >
+                Retry
+              </Button>
+            </ToastNotice>
+          )}
+        <MenuRoot
+          handle={actionsMenuHandle}
+          open={actionsMenuOpen}
+          triggerId={actionsMenuOpen ? actionsRowMenu.triggerId : null}
+          onOpenChange={(open, details) => {
+            const trigger =
+              details.trigger instanceof HTMLElement ? details.trigger : null;
+            if (open && trigger) {
+              const sectionKey = trigger.dataset.rowActionSection;
+              const channelId = trigger.dataset.rowActionChannel;
+              const channel =
+                sectionKey && channelId
+                  ? shownSections
+                      .find((section) => section.key === sectionKey)
+                      ?.rows.find((candidate) => candidate.id === channelId)
+                  : undefined;
+              if (channel && sectionKey && trigger.id)
+                openRowMenu(channel, sectionKey, trigger, trigger.id);
+            } else if (!open && currentRowMenu.current?.triggerId) {
+              closeRowMenu();
+            }
+          }}
+          onOpenChangeComplete={(open) => {
+            if (!open) {
+              const closedId = lastActionsMenu.current?.channelId;
+              lastActionsMenu.current = undefined;
+              if (closedId) rowMenuClosed(closedId);
+            }
+          }}
+        >
+          <MenuPopup
+            align="end"
+            aria-label={activeActionsMenu?.label}
+            finalFocus={() =>
+              activeActionsMenu
+                ? rowMenuFinalFocus(activeActionsMenu.channelId)
+                : false
+            }
+          >
+            {activeActionsMenu?.content}
+          </MenuPopup>
+        </MenuRoot>
       </>
     ),
     dialogs: (
@@ -2469,11 +2844,6 @@ export function ChannelInventory({
             signal={chatTool.visit}
             trigger={{
               get current() {
-                if (
-                  chatTool.trigger?.isConnected &&
-                  !chatTool.trigger.closest("[inert]")
-                )
-                  return chatTool.trigger;
                 return (
                   activeChannelRows(sidebar.list.current).find(
                     (row) => row.dataset.channelId === chatTool.channel.id,
@@ -2529,7 +2899,10 @@ export function ChannelInventory({
                   : {}),
               });
             }}
-            onCreated={(id) => sidebar.toggle(`group:${id}`, true)}
+            onCreated={(id) => {
+              if (creatingFor.channel.channelType !== "solo")
+                sidebar.toggle(`group:${id}`, true);
+            }}
             finalFocus={() =>
               creatingFor.surface
                 ? false

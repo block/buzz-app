@@ -8,6 +8,7 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import { publicationRefusal } from "../developer/traffic";
+import { migrationSource } from "./migration";
 import { avatarSource } from "../../shared/avatar-source";
 import { brokerUpload, hostUpload, type AttachmentUpload } from "./attachments";
 import type { ChannelKitHost } from "../channel-templates/host";
@@ -260,15 +261,17 @@ export interface ReadTransport {
     signal: AbortSignal,
     priority: "foreground" | "background",
   ): Promise<RelayEvent[]>;
-  /** Display URL for a media URL, or undefined when this transport cannot fetch it. */
-  media(url: string, size?: "small"): string | undefined;
+  /** Display URL for a media URL, or undefined when this transport cannot
+   * fetch it. `channel` names the channel whose message shows it. */
+  media(url: string, size?: "small", channel?: string): string | undefined;
 }
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
-  relayProxy: ((url: string) => string) | undefined,
+  relayProxy: ((url: string, channel?: string) => string) | undefined,
   relayOrigin: string | undefined,
   size?: "small",
+  channel?: string,
 ): string | undefined {
   if (url.startsWith("data:")) return avatarSource(url);
   if (url.startsWith(`${relayOrigin}/media/`)) {
@@ -282,7 +285,7 @@ export function mediaUrl(
             "/$1.thumb.webp",
           )
         : still;
-    return relayProxy?.(media);
+    return relayProxy?.(media, channel);
   }
   return /^https:\/\//.test(url) ? url : undefined;
 }
@@ -293,8 +296,9 @@ export interface Signer {
   request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
-  /** Native hosts serve relay `/media/` URLs through an authenticated proxy. */
-  media?(url: string): string;
+  /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
+   * and save images by the channel that shows them. */
+  media?(url: string, channel?: string): string;
   /** Native hosts check incoming signatures with libsecp256k1, off the main thread. */
   verifySignatures?: SignatureVerifier;
 }
@@ -496,6 +500,18 @@ async function readResponseError(response: Response) {
     response.status === 401 || response.status === 403
       ? "denied"
       : "unavailable",
+    failure.error,
+    response.status,
+    failure.retryAfterMs,
+  );
+}
+
+/** A failed relay read. Only the relay's own 401/403 is a denial; an edge or
+ * proxy page with that status (a VPN still reconnecting) is an outage. */
+async function relayReadError(response: Response) {
+  const failure = await readApiFailure(response);
+  return new ReadError(
+    failure.denied ? "denied" : "unavailable",
     failure.error,
     response.status,
     failure.retryAfterMs,
@@ -1415,7 +1431,7 @@ export async function connectBrokerTransport(
                 ),
                 signal,
               });
-              if (!result.ok) throw httpReadError(result.status);
+              if (!result.ok) throw await relayReadError(result);
               return parseEvents(
                 JSON.parse(sized(await result.text())),
                 verify,
@@ -1463,15 +1479,7 @@ export async function connectBrokerTransport(
           body: JSON.stringify(filters),
           signal: signal ?? null,
         });
-        if (!result.ok) {
-          const failure = await readApiFailure(result);
-          throw new ReadError(
-            failure.denied ? "denied" : "unavailable",
-            failure.error,
-            result.status,
-            failure.retryAfterMs,
-          );
-        }
+        if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
           parseEvents(JSON.parse(sized(await result.text())), verify, signal),
@@ -1611,8 +1619,8 @@ export async function connectSignedTransport(
     relayHttpUrl: httpOrigin,
     viewer,
     relayAuthor,
-    media: (url, size) =>
-      mediaUrl(url, signer.media?.bind(signer), httpOrigin, size),
+    media: (url, size, channel) =>
+      mediaUrl(url, signer.media?.bind(signer), httpOrigin, size, channel),
     writer: {
       sign: (event) => signer.signEvent(event),
       async publish(event, signal) {
@@ -1628,6 +1636,8 @@ export async function connectSignedTransport(
             event.kind === ARTIFACT_KIND ? "artifact" : "foreground",
             false,
             refusalText,
+            (event.kind === 9000 || event.kind === 9007) &&
+              migrationSource(event.tags) !== undefined,
           ).catch((error) => {
             if (error instanceof ApiPaused || error instanceof ApiNotSent)
               throw new PublishNotSent(error.message);
@@ -1668,15 +1678,7 @@ export async function connectSignedTransport(
           principal().api,
           priority,
         );
-        if (!result.ok) {
-          const failure = await readApiFailure(result);
-          throw new ReadError(
-            failure.denied ? "denied" : "unavailable",
-            failure.error,
-            result.status,
-            failure.retryAfterMs,
-          );
-        }
+        if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
           parseEvents(JSON.parse(sized(await result.text())), verify, signal),
@@ -1696,11 +1698,19 @@ async function signedPost(
   priority: Parameters<typeof admittedApiRequest>[3] = "foreground",
   optionalPresence = false,
   reason?: (body: unknown, status: number) => string | undefined,
+  migrationWrite = false,
 ) {
   const dispatch = (request: () => Promise<Response>) =>
     optionalPresence
       ? admission.prepare(request)
-      : admittedApiRequest(admission, request, signal, priority, reason);
+      : admittedApiRequest(
+          admission,
+          request,
+          signal,
+          priority,
+          reason,
+          migrationWrite,
+        );
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
@@ -1747,10 +1757,16 @@ const KEPT_PREFIXES = new Set(["rate-limited", "conflict", "auth-required"]);
  * can answer the same statuses with JSON `{error}`, so only relay-shaped
  * text (a NIP-01 prefix) is kept. The prefix is a shape, not proof of origin. */
 const refusalText = (body: unknown, status: number) => {
-  const error = (body as { error?: unknown } | null)?.error;
-  return REFUSAL_STATUSES.includes(status) &&
-    typeof error === "string" &&
-    NIP01_PREFIX.test(error)
+  const { error, sent } =
+    (body as { error?: unknown; sent?: unknown } | null) ?? {};
+  if (typeof error !== "string") return;
+  if (
+    (status === 429 || status === 503) &&
+    sent === false &&
+    error.startsWith("rate-limited:")
+  )
+    return publicationRefusal(error);
+  return REFUSAL_STATUSES.includes(status) && NIP01_PREFIX.test(error)
     ? error
     : undefined;
 };

@@ -1,5 +1,10 @@
-import { isSidebarSortMode, type SidebarSortMode } from "./sidebar-sort.ts";
+import {
+  isSidebarSortMode,
+  SIDEBAR_PAGES_SECTION,
+  type SidebarSortMode,
+} from "./sidebar-sort.ts";
 export type { SidebarSortMode } from "./sidebar-sort.ts";
+export { SIDEBAR_PAGES_SECTION } from "./sidebar-sort.ts";
 import {
   MAX_WORKSPACES,
   MAX_WORKSPACE_ASSIGNMENTS,
@@ -27,8 +32,6 @@ export const HOME_SIDEBAR_SECTIONS = [
   "forums",
   "dms",
 ] as const;
-/** Sidebar-placed pages, such as Activity, ordered among the sections. */
-export const SIDEBAR_PAGES_SECTION = "pages";
 export const SIDEBAR_COORDINATES = [
   "channel-sections",
   "channel-stars",
@@ -105,7 +108,7 @@ export function workspaceBaseRecord(groups: SidebarGroups) {
     version: 1,
     sections: groups.sections,
     assignments: groups.assignments,
-    sectionOrder: [],
+    sectionOrder: groups.sectionOrder ?? [],
     ...(groups.legacyTemplates
       ? { legacyTemplates: groups.legacyTemplates }
       : {}),
@@ -115,7 +118,11 @@ export function workspaceBaseRecord(groups: SidebarGroups) {
 
 export function decodeLegacyWorkspaceEnvelope(value: unknown): SidebarGroups {
   const data = object(value);
-  return projectWorkspaceGroups({ ...data, version: 1, sectionOrder: [] });
+  return projectWorkspaceGroups({
+    ...data,
+    version: 1,
+    sectionOrder: data.sectionOrder ?? [],
+  });
 }
 
 type WorkspaceRecord = SidebarGroups & {
@@ -385,12 +392,16 @@ export function projectWorkspaceGroups(workspaces: unknown): SidebarGroups {
 export function workspaceSectionOrder(
   groups: Pick<SidebarGroups, "sections" | "sectionOrder"> | undefined,
 ): readonly string[] {
-  const [starred, ...home] = HOME_SIDEBAR_SECTIONS;
+  const [starred, solo, ...rest] = HOME_SIDEBAR_SECTIONS;
+  // Forums list under Channels; "forums" stays valid in saved preferences.
+  const otherHomes = rest.filter((key) => key !== "forums");
+  const home = [solo, ...otherHomes];
   const defaults = [
     SIDEBAR_PAGES_SECTION,
+    solo,
     starred,
     ...(groups?.sections ?? []).map(({ id }) => `group:${id}`),
-    ...home,
+    ...otherHomes,
   ];
   if (!groups?.sectionOrder?.length) return defaults;
   const available = new Set(defaults);
@@ -468,6 +479,8 @@ export type SidebarPreferences = SidebarGroups &
     activeWindowSeconds?: Readonly<Record<string, number>>;
     /** A first write still needs both verified legacy workspace records. */
     workspaceMigrationPending?: true;
+    /** Workspace IDs from the old Solo sidebar, read from its legacy record. */
+    soloWorkspaces?: readonly string[];
   }>;
 export type SidebarSectionDraft = Readonly<{
   id: string;

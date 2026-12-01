@@ -1,3 +1,5 @@
+import { hostComposerProvenance } from "../messages/mention-draft";
+import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable, canMessageAgent } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -40,7 +42,7 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
-import type { Recipient } from "./usePeople";
+import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
@@ -52,6 +54,7 @@ type Pending = {
   id: string;
   channelId: string;
   workspace?: string;
+  starred?: true;
   recipients: string;
   draft: MentionDraft;
   attachments: readonly (readonly string[])[];
@@ -61,17 +64,16 @@ const keyFor = (people: readonly Recipient[]) =>
     .map((person) => person.pubkey)
     .sort()
     .join(":");
-// Persist identity and a bounded label, never the directory's full metadata.
-const recipientView = ({ pubkey, name, isAgent }: Recipient): Recipient => ({
-  pubkey,
-  name: name.slice(0, 500),
-  ...(isAgent === true ? { isAgent: true } : {}),
-});
 function savedRecipients(scope: string, viewer?: string) {
   return validRecipients(
     readView<unknown>(scope, "direct-message:recipients", []),
     viewer,
   );
+}
+/** Whether `intent` is a choice newer than the last one this draft took. */
+function untaken(scope: string, intent: MessageIntent | undefined) {
+  const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
+  return !!intent && !(typeof taken === "number" && intent.at <= taken);
 }
 function validRecipients(saved: unknown, viewer?: string) {
   if (!Array.isArray(saved)) return [];
@@ -133,7 +135,9 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
     value.workspace.trim() &&
     value.workspace.length <= 256
       ? { workspace: value.workspace }
-      : {}),
+      : value.starred === true
+        ? { starred: true as const }
+        : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
     attachments: item.event.tags.filter(([name]) => name === "imeta"),
@@ -154,12 +158,15 @@ export function NewMessage({
   visit,
   intent,
   workspace,
+  starred,
 }: {
   session: RelaySession;
   scope: string;
   /** The person this visit was opened from, such as by their profile's Message. */
   intent?: MessageIntent | undefined;
   workspace?: string | undefined;
+  /** File the conversation in Favorites once it is delivered. */
+  starred?: boolean | undefined;
   /** The visit presenting this composer, a Back stop only once drafted. */
   visit?: PageNavigation | undefined;
   extensions?: ConversationExtensions | undefined;
@@ -222,6 +229,9 @@ export function NewMessage({
   const [ready, setReady] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState<MentionDraft>();
   const [draftRevision, setDraftRevision] = useState(0);
+  // A draft opened from a person starts in the message, so To keeps its list
+  // closed rather than open it only to lose focus.
+  const [addressing] = useState(() => untaken(scope, intent));
   const [composerFocus, setComposerFocus] = useState(0);
   const focusComposer = useCallback(() => {
     setComposerFocus((request) => request + 1);
@@ -347,11 +357,10 @@ export function NewMessage({
   // message held for delivery, even a failed one, keeps its recipients, so a
   // retry never reaches someone new. A choice made while a send is under way
   // waits for it, so the send keeps its recipients and the choice is not lost.
+  // With To already filled, the caret starts in the message.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
-    if (!ready || !intent || busy) return;
-    const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
-    if (typeof taken === "number" && intent.at <= taken) return;
+    if (!ready || !intent || busy || !untaken(scope, intent)) return;
     writeView(scope, "direct-message:addressed-at", intent.at);
     const { to } = intent;
     if (pending || to === session.viewer) return;
@@ -364,8 +373,13 @@ export function NewMessage({
         ...(profile?.isAgent ? { isAgent: true } : {}),
       },
     ]);
+    focusComposer();
   }, [ready, busy, intent?.to, intent?.at]);
-  async function send(draft: MentionDraft, files?: AttachmentDraft) {
+  async function send(
+    draft: MentionDraft,
+    files?: AttachmentDraft,
+    explicitRecipientIds?: readonly string[],
+  ) {
     const content = composerMarkdown(draft);
     if (
       attempt.current ||
@@ -438,24 +452,31 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
-        const messageId = session.messages.send(
-          id,
-          content,
-          draft.recipients.map((person) => person.pubkey),
-          uploaded,
-          {
-            key: recoveryKey,
-            value: JSON.stringify({
-              people: recipients.map(recipientView),
-              draft,
-              ...(workspace ? { workspace } : {}),
-            }),
-          },
+        const messageId = sendWithOwnerMentions(
+          session,
+          explicitRecipientIds,
+          () =>
+            session.messages.send(
+              id,
+              content,
+              draft.recipients.map((person) => person.pubkey),
+              uploaded,
+              {
+                key: recoveryKey,
+                value: JSON.stringify({
+                  people: recipients.map(recipientView),
+                  draft,
+                  ...(workspace ? { workspace } : {}),
+                  ...(starred ? { starred } : {}),
+                }),
+              },
+            ),
         );
         current = {
           id: messageId,
           channelId: id,
           ...(workspace ? { workspace } : {}),
+          ...(starred ? { starred: true as const } : {}),
           recipients: key,
           draft,
           attachments,
@@ -471,6 +492,10 @@ export function NewMessage({
         // Placement can recover through the sidebar without repeating delivery.
         void session.sidebarPreferences
           .assign(current.channelId, current.workspace)
+          .catch(() => {});
+      } else if (current.starred) {
+        void session.sidebarPreferences
+          .setStar(current.channelId, true)
           .catch(() => {});
       }
       // Clear disposable views before releasing durable recovery. A failed clear
@@ -558,6 +583,7 @@ export function NewMessage({
         labels={named}
         disabled={locked}
         onChange={change}
+        initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
       />
@@ -608,8 +634,11 @@ export function NewMessage({
           </p>
         )}
         {uploadFailed && (
+          // A failed send also pauses the files queued behind the one that
+          // failed, and each chip names its own way out.
           <p role="status">
-            A file couldn’t upload. Retry or remove it, then send again.
+            A file couldn’t upload. Follow the guidance on each file that shows
+            an error, then send again.
           </p>
         )}
         {!session.directMessages.available && (
@@ -642,6 +671,7 @@ export function NewMessage({
       </div>
       <DraftMentionRoster.Provider value={roster}>
         <MessageComposer
+          evidenceOwner={hostComposerProvenance}
           key={`${ready ? "ready" : "hydrating"}:${draftRevision}`}
           session={session}
           scope={scope}
@@ -665,7 +695,15 @@ export function NewMessage({
               !recipients.length ||
               typed ||
               !session.directMessages.available,
-            submit: (draft, files) => void send(draft, files),
+            submit: (
+              draft,
+              files,
+              _addressed,
+              _picks,
+              _draftPicks,
+              _revision,
+              explicitRecipientIds,
+            ) => void send(draft, files, explicitRecipientIds),
           }}
         />
       </DraftMentionRoster.Provider>

@@ -1,3 +1,4 @@
+import { animationsSettled } from "./animations.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
@@ -479,8 +480,8 @@ confirmedPresence(
       await avatar.click();
       await expect(account).toBeHidden();
       await avatar.click();
-      // The dock account popup opens beside the bottom controls.
-      // Click exposed content above it to exercise outside dismissal.
+      // The account popup opens below the header controls.
+      // Click exposed content beside it to exercise outside dismissal.
       const main = page.getByRole("main");
       const bounds = await main.boundingBox();
       await main.click({
@@ -517,13 +518,7 @@ confirmedPresence(
       await expect(
         page.getByRole("button", { name: /^Community switcher:/ }),
       ).toBeFocused();
-      await tab(true);
-      await expect(
-        page
-          .getByRole("navigation", { name: "Apps dock" })
-          .getByRole("tab")
-          .and(page.locator('[tabindex="0"]')),
-      ).toBeFocused();
+      // The account controls follow search in the header; there is no dock.
       await tab(true);
       await expect(button(page, "Search Buzz")).toBeFocused();
     }
@@ -694,6 +689,7 @@ confirmedPresence(
         "Shortcuts",
         "Agent setup",
         "Decisions API",
+        "Speech to text",
         "Channel templates",
         "Software updates",
         "Manage plugins",
@@ -1066,10 +1062,19 @@ test("Settings loads and publishes the selected community profile", async ({
     }),
   ).toBeFocused();
   await expect(save()).toHaveCount(0);
-  await expect(
-    page.getByRole("dialog", { name: "Profile updated" }),
-  ).toBeVisible();
+  const updated = page.getByRole("dialog", { name: "Profile updated" });
+  await expect(updated).toBeVisible();
   await expect(reopenedName).toHaveValue("Updated community profile");
+  // The notice lands over Close Settings, and a pointer resting on it holds
+  // its expiry. Dismiss it so the click below cannot arrive as it slides in.
+  const toast = page.locator("[data-sonner-toast]").filter({ has: updated });
+  await expect(toast).toHaveAttribute("data-mounted", "true");
+  await animationsSettled(toast, { subtree: true });
+  await toast.hover();
+  await updated
+    .getByRole("button", { name: "Dismiss notification", exact: true })
+    .click();
+  await expect(updated).toHaveCount(0);
   // The account avatar is behind the modal; check it from the workspace. The
   // pointer left on Close can briefly open a tooltip for the control beneath it.
   await closeSettings(page);
@@ -1373,9 +1378,11 @@ test("Local settings saves a device name without changing the community identity
   ).toHaveValue("https://primary.example");
   await name.fill("My work");
   await name.press("Enter");
-  await expect(region.getByRole("status")).toHaveText(
-    "Display name saved on this device.",
-  );
+  await expect(
+    region
+      .getByRole("status")
+      .filter({ hasText: "Display name saved on this device." }),
+  ).toBeVisible();
   await closeSettings(page);
   await expect(button(page, "Community switcher: My work")).toBeVisible();
   await openSettings(page);

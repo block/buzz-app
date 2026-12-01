@@ -3,7 +3,7 @@ import {
   parseCommonMark,
   type CommonMarkScan,
   type MarkdownNode,
-} from "../markdown/parse-cache";
+} from "../markdown/parse-cache.ts";
 
 export const MAX_MARKDOWN_LENGTH = 100_000;
 export { MAX_MARKDOWN_DEPTH };

@@ -5,7 +5,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfm } from "micromark-extension-gfm";
 import { gfmTable } from "micromark-extension-gfm-table";
 import remarkGfm from "remark-gfm";
-import { ByteLru } from "../relay/budget";
+import { ByteLru } from "../relay/budget.ts";
 
 export const MAX_MARKDOWN_DEPTH = 100;
 

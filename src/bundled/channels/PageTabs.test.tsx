@@ -116,7 +116,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function fixture(visits?: boolean) {
+function fixture(visits?: boolean, placeThreads?: boolean) {
   const channels = [
     { id: "alpha", name: "alpha" },
     { id: "beta", name: "beta" },
@@ -186,6 +186,7 @@ function fixture(visits?: boolean) {
       host={host}
       extensions={{} as ConversationExtensions}
       visits={visits}
+      placeThreads={placeThreads}
     >
       {(next, closer, opened) => {
         open = next;
@@ -253,6 +254,35 @@ it("keeps the page in view, opening threads in the side pane", () => {
   expect(side()).toEqual(["Root text"]);
   expect(screen.getByText("Chat list")).toBeVisible();
   expect(screen.getByText("thread in alpha")).toBeVisible();
+});
+
+it("places a page's threads by the setting when it asks, leaving open ones in place", async () => {
+  const page = fixture(undefined, true);
+  // Inline: over the page, which stays in view.
+  expect(page.open({ channelId: "alpha", threadId: "root" })).toBe(true);
+  const dialog = screen.getByRole("dialog", { name: "Thread" });
+  expect(within(dialog).getByText("thread in alpha")).toBeInTheDocument();
+  expect(screen.getByText("Chat list")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: /Root text/, hidden: true }),
+  ).toBeNull();
+  // A new setting leaves the open thread where it is.
+  act(() => setThreadPlacementPreference("main"));
+  expect(screen.getByRole("dialog", { name: "Thread" })).toBeInTheDocument();
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Move to side panel" }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+  expect(side()).toEqual(["Root text"]);
+  // Under inline, a thread with a tab focuses it instead.
+  act(() => setThreadPlacementPreference("inline"));
+  expect(page.open({ channelId: "alpha", threadId: "root" })).toBe(true);
+  expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+  // Main: a tab beside the page's own.
+  act(() => setThreadPlacementPreference("main"));
+  expect(page.open({ channelId: "beta", threadId: "root" })).toBe(true);
+  expect(tabs("Switchboard tabs")).toEqual(["Switchboard", "Root text"]);
+  expect(side()).toEqual(["Root text"]);
 });
 
 it("replaces the last opened tab unless asked to keep it", () => {

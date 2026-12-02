@@ -39,6 +39,9 @@ import type { Attachment } from "../../src/features/relay/contracts";
 import "../../src/shared/styles/globals.css";
 
 const strictWindows = new URLSearchParams(location.search).has("threadWindow");
+const legacyThread = new URLSearchParams(location.search).has(
+  "failLegacyContinuation",
+);
 const nestedWindow = new URLSearchParams(location.search).has("nestedWindow");
 // The thread's height in px. Without it the thread is as tall as its content
 // allows, which a journey cannot set.
@@ -52,12 +55,8 @@ const threadParent = new URLSearchParams(location.search).has("threadParent")
       open: () => report.parentOpens++,
     }
   : undefined;
-const channelOne = strictWindows
-  ? "00000000-0000-0000-0000-000000000001"
-  : "one";
-const channelTwo = strictWindows
-  ? "00000000-0000-0000-0000-000000000002"
-  : "two";
+const channelOne = "one";
+const channelTwo = "two";
 const context = new Context();
 const plugins = createPluginManager(context, {
   bundled: [],
@@ -132,8 +131,10 @@ function channelOf(event: RelayEvent) {
   if (!id) throw new Error("Missing fixture channel");
   return id;
 }
+const count = forwarded ? 1 : strictWindows ? 303 : legacyThread ? 60 : 9;
+const markdownIndex = strictWindows ? 59 : count - 1;
 const replies = roots.flatMap((root) =>
-  Array.from({ length: forwarded ? 1 : strictWindows ? 303 : 60 }, (_, i) =>
+  Array.from({ length: count }, (_, i) =>
     i === 0 && root === roots[0]
       ? signed(viewer, {
           kind: 9,
@@ -148,7 +149,7 @@ const replies = roots.flatMap((root) =>
       : message(
           viewer,
           channelOf(root),
-          i === 59 && root === roots[0]
+          i === markdownIndex && root === roots[0]
             ? `## Markdown reply
 **Bold**, *italic*, and ~~done~~
 
@@ -178,7 +179,7 @@ const message = "${"wide-content-".repeat(35)}";
           10 + i,
           [
             ["e", root.id, "", "reply"],
-            ...(i === 59 && root === roots[0]
+            ...(i === markdownIndex && root === roots[0]
               ? ([
                   ["emoji", "_lead", "https://emoji.test/lead.png"],
                   ["emoji", "trail_", "https://emoji.test/trail.png"],
@@ -269,9 +270,7 @@ let holdOlderPage = new URLSearchParams(location.search).has("holdOlderPage");
 let failOlderPages = Number(
   new URLSearchParams(location.search).get("failOlderPages") ?? 0,
 );
-let failLegacyContinuation = new URLSearchParams(location.search).has(
-  "failLegacyContinuation",
-);
+let failLegacyContinuation = legacyThread;
 const owner = createRelaySession({
   scope: "https://fixture.test",
   viewer: viewer.pubkey,
@@ -342,7 +341,7 @@ const owner = createRelaySession({
             if (!rootId) throw new Error("Missing fixture thread root");
             report.pages.push(rootId);
             report.filters.push(filter);
-            if (filter.thread_window) {
+            if (filter.thread_window && !legacyThread) {
               if (holdOlderPage && filter.until !== undefined) {
                 await new Promise<void>((resolve) => {
                   releaseOlderPage = resolve;

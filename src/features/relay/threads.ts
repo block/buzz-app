@@ -2,7 +2,6 @@ import { ReadError, transientStatus } from "./errors";
 import { isRetryableRead, retryRead } from "./read-retry";
 import { readSubthread, subthreadMessages } from "./subthread";
 import {
-  canonicalChannel,
   MissingThreadBounds,
   threadBounds,
   type ThreadCursor,
@@ -244,9 +243,7 @@ export function createThreadView({
   let selectedReply = false;
   // Strict reads require transport-supplied binding authority. Missing scope is
   // a configuration error, not evidence of an old relay that permits fallback.
-  let mode: "probe" | "older" | "legacy" = canonicalChannel.test(channelId)
-    ? "probe"
-    : "legacy";
+  let mode: "probe" | "older" | "legacy" = "probe";
   let cursor: ThreadCursor | undefined;
   let pages = 0;
   const isReply = (event: RelayEvent) =>

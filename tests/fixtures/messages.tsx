@@ -32,6 +32,7 @@ import {
   profile,
   roster,
   signed,
+  threadWindowPage,
 } from "../../src/features/relay/testing";
 import type { ReadFilter, RelayEvent } from "../../src/features/relay/events";
 import type { Attachment } from "../../src/features/relay/contracts";
@@ -353,67 +354,11 @@ const owner = createRelaySession({
                 failOlderPages--;
                 throw new Error("Older page failed");
               }
-              const eligible = events
-                .filter(
-                  (event) =>
-                    threadReference(event)?.rootId === rootId &&
-                    (filter.until === undefined ||
-                      event.created_at < filter.until ||
-                      (event.created_at === filter.until &&
-                        event.id > (filter.before_id ?? ""))),
-                )
-                .sort(
-                  (a, b) =>
-                    b.created_at - a.created_at || a.id.localeCompare(b.id),
-                );
-              const page = eligible.slice(0, filter.limit);
-              const last = page.at(-1);
-              const canonical = JSON.stringify([
-                "tw",
-                1,
-                "older",
-                "fixture.test",
-                viewer.pubkey,
-                filter["#h"]?.[0],
-                rootId,
-                filter.limit,
-                100,
-                [9, 40002],
-                filter.until === undefined
-                  ? null
-                  : [filter.until, filter.before_id],
-                true,
-              ]);
-              const digest = [
-                ...new Uint8Array(
-                  await crypto.subtle.digest(
-                    "SHA-256",
-                    new TextEncoder().encode(canonical),
-                  ),
-                ),
-              ]
-                .map((byte) => byte.toString(16).padStart(2, "0"))
-                .join("");
-              return [
-                ...page,
-                signed(relay, {
-                  kind: 39007,
-                  tags: [
-                    ["d", `tw:1:${digest}`],
-                    ["h", channelOf(roots[0])],
-                    ["e", rootId],
-                  ],
-                  content: JSON.stringify({
-                    version: 1,
-                    direction: "older",
-                    has_more: eligible.length > page.length,
-                    next_cursor:
-                      eligible.length > page.length && last
-                        ? { created_at: last.created_at, id: last.id }
-                        : null,
-                  }),
-                }),
-              ];
+              return threadWindowPage(
+                { relay, scope: "https://fixture.test", viewer: viewer.pubkey },
+                filter,
+                events,
+              );
             }
             if (failLegacyContinuation && filter.thread_cursor !== undefined) {
               failLegacyContinuation = false;

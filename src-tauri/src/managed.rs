@@ -441,7 +441,7 @@ async fn install_package(
         if installed() {
             return Ok("already-installed");
         }
-        sweep_staging(&root);
+        sweep_staging(&root, &part.0);
         let staging = Staging(root.join(format!(".tmp-{version}-{tag}")));
         let entry = target(Path::new(""), &managed, &program_name, "");
         crate::managed_unpack::place(&part.0, &staging.0, &root.join(&version), &entry, installed)
@@ -460,9 +460,9 @@ impl Drop for Staging {
 }
 
 /// Removes the `.tmp-*` folders and `.part-*` downloads an install that
-/// crashed left in `root`. Downloads run outside `.lock`, so only a part no
-/// write has touched for longer than a download may stall is taken as left.
-fn sweep_staging(root: &Path) {
+/// crashed left in `root`, except the caller's own download `keep`. Downloads
+/// run outside `.lock`, so only a part untouched for an hour is taken as left.
+fn sweep_staging(root: &Path, keep: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -474,20 +474,28 @@ fn sweep_staging(root: &Path) {
         let name = name.to_str().unwrap_or_default();
         if name.starts_with(".tmp-") && metadata.is_dir() && !is_link(&metadata) {
             let _ = std::fs::remove_dir_all(entry.path());
-        } else if name.starts_with(".part-") && metadata.is_file() && left(&metadata) {
+        } else if name.starts_with(".part-")
+            && metadata.is_file()
+            && !is_link(&metadata)
+            && entry.path() != keep
+            && left(&metadata)
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// Whether nothing has written a file for longer than a download may stall.
+/// Whether nothing has written a file for an hour, far longer than any
+/// download stalls or waits on `.lock`.
 fn left(metadata: &std::fs::Metadata) -> bool {
     metadata
         .modified()
         .ok()
         .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|idle| idle > STALL * 2)
+        .is_some_and(|idle| idle > LEFT)
 }
+
+const LEFT: Duration = Duration::from_secs(60 * 60);
 
 /// Whether the version's program is already installed with these bytes; if
 /// so, it is made executable again.
@@ -1038,18 +1046,21 @@ mod tests {
         std::fs::write(root.join(".tmp-file"), "x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("keep"), root.join(".tmp-link")).unwrap();
-        for name in [".part-old", ".part-live"] {
+        for name in [".part-old", ".part-live", ".part-mine"] {
             std::fs::write(root.join(name), "x").unwrap();
         }
-        std::fs::File::options()
-            .write(true)
-            .open(root.join(".part-old"))
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - STALL * 3)
-            .unwrap();
-        sweep_staging(root);
+        for name in [".part-old", ".part-mine"] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - LEFT * 2)
+                .unwrap();
+        }
+        sweep_staging(root, &root.join(".part-mine"));
         assert!(!root.join(".part-old").exists());
         assert!(root.join(".part-live").is_file());
+        assert!(root.join(".part-mine").is_file());
         assert!(!root.join(".tmp-1.0.0-a").exists());
         assert!(root.join("1.0.0/bin").is_dir());
         assert!(root.join(".tmp-file").is_file());

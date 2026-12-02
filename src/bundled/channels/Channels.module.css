@@ -1229,3 +1229,48 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
     transition: none;
   }
 }
+
+/* "See all": a row under the last conversation that shows, while some don't. */
+.cardSeeAll {
+  display: flow-root;
+}
+
+/* One card's conversations, in a sheet over the sidebar's list. */
+.sheetHost:empty {
+  display: none;
+}
+/* Holds the sheet over the list; the sheet rises and sinks in
+   SidebarSectionSheet's scripted motion. */
+.sheetLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+/* A drawer over the whole list, full width. Its foot meets the
+   conversation's, with the card's rounded corners, and it rises from there
+   like PR #3551's rail sheet. Its top shadow lifts it. */
+.sectionSheet {
+  position: absolute;
+  inset: 0 0 var(--sidebar-scroll-overhang-end, 0px);
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+/* The card's own surface, corners and padding (the sidebar card rule in
+   components.css paints them), from `.channelSection[data-sidebar-card]`;
+   only the elevation, above its top edge, is the sheet's. */
+.sectionSheetCard {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) var(--space-2);
+  box-shadow: var(--shadow-sheet);
+}
+.sheetHeadingButtons {
+  display: flex;
+}
+.sectionSheetRows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}

@@ -15,14 +15,14 @@ const none = new Set<string>();
 const relay = createRelaySession(null);
 const noUnreads = relay.session.unread;
 
-/** Unreads where `unread` lists the channels whose rows show unread. */
+/** Unreads where `unread` lists the channels with ordinary unread messages. */
 const unreadsOf = (unread: ReadonlySet<string>): UnreadCapability => ({
   ...noUnreads,
   snapshot: (target) => {
-    const state = noUnreads.snapshot(target);
+    const { row: _, ...state } = noUnreads.snapshot(target);
     return target.kind === "channel" && unread.has(target.channelId)
-      ? { ...state, manual: "local-only" }
-      : state;
+      ? { ...state, observedCount: 1, attentionCount: 0 }
+      : noUnreads.snapshot(target);
   },
 });
 
@@ -66,6 +66,7 @@ it("keeps the open conversation and ones that need you, and expires idle activit
         current,
         new Set(["waiting"]),
         noUnreads,
+        undefined,
       ),
     { initialProps: { current: "old", mode: "active" as SidebarFilter } },
   );
@@ -98,6 +99,7 @@ it("reschedules activity deadlines beyond the browser timeout limit", () => {
       undefined,
       none,
       noUnreads,
+      undefined,
     ),
   );
   act(() => {
@@ -126,6 +128,7 @@ it("uses each section's saved window", () => {
         undefined,
         none,
         noUnreads,
+        undefined,
         { channels: seconds },
       ),
     { initialProps: { seconds: age } },
@@ -150,6 +153,7 @@ it("preserves unknown activity until a successful read", () => {
         undefined,
         none,
         noUnreads,
+        undefined,
         {},
         ready,
       ),
@@ -162,32 +166,44 @@ it("preserves unknown activity until a successful read", () => {
 });
 
 it("shows only unreads, keeping the open conversation and ones that need you", () => {
+  const unread = new Set(["unread", "muted", "muted-dm"]);
   const sections = sidebarSections([
     { id: "read", name: "Read" },
     { id: "unread", name: "Unread" },
     { id: "waiting", name: "Waiting" },
     { id: "open", name: "Open" },
+    { id: "muted", name: "Muted" },
+    { id: "muted-dm", name: "Muted DM", channelType: "dm" },
   ]);
   const { result, rerender, unmount } = renderHook(
     ({ unread, mode }) =>
       useSidebarFilters(
         sections,
-        { channels: mode },
+        { channels: mode, dms: mode },
         "open",
         new Set(["waiting"]),
         unread,
+        ["muted", "muted-dm"],
       ),
     {
       initialProps: {
-        unread: unreadsOf(new Set(["unread"])),
+        unread: unreadsOf(unread),
         mode: "unreads" as SidebarFilter,
       },
     },
   );
+  // A muted channel's ordinary messages leave its row quiet; a DM's don't.
   expect(rowsOf(result)).toEqual(["open", "unread", "waiting"]);
+  expect(rowsOf(result, "dms")).toEqual(["muted-dm"]);
   rerender({ unread: unreadsOf(new Set()), mode: "unreads" });
   expect(rowsOf(result)).toEqual(["open", "waiting"]);
   rerender({ unread: unreadsOf(new Set()), mode: "all" });
-  expect(rowsOf(result)).toEqual(["open", "read", "unread", "waiting"]);
+  expect(rowsOf(result)).toEqual([
+    "muted",
+    "open",
+    "read",
+    "unread",
+    "waiting",
+  ]);
   unmount();
 });

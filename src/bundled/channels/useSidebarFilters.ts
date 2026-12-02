@@ -6,10 +6,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DEFAULT_ACTIVE_WINDOW_SECONDS } from "../../features/relay/sidebar-preferences";
-import type {
-  MentionActivityItem,
-  ThreadActivityItem,
-  UnreadCapability,
+import {
+  type MentionActivityItem,
+  rowUnread,
+  type ThreadActivityItem,
+  type UnreadCapability,
 } from "../../features/relay/unread";
 import type { sidebarSections } from "./sidebar-sections";
 
@@ -30,18 +31,22 @@ export function useSidebarFilters<
   current: string | undefined,
   keep: ReadonlySet<string>,
   unread: UnreadCapability,
+  muted: readonly string[] | undefined,
   windows: Readonly<Record<string, number>> = {},
   activityReady = true,
 ) {
-  const ids = JSON.stringify(
+  const targets = JSON.stringify(
     sections.flatMap((section) =>
       filters[section.key] === "unreads"
-        ? section.rows.map((row) => row.id)
+        ? section.rows.map((row) => [
+            row.id,
+            row.channelType === "dm",
+            !!muted?.includes(row.id),
+          ])
         : [],
     ),
   );
-  // What the rows show, so reading a conversation takes it out once you leave.
-  const unreadIds = useUnreadChannelIds(unread, ids, true);
+  const unreadIds = useShownUnreads(unread, targets);
   const [clock, tick] = useState(0);
   const now = Date.now();
   let nextExpiry = Infinity;
@@ -80,6 +85,44 @@ export function useSidebarFilters<
     return () => window.clearTimeout(timer);
   }, [nextExpiry, clock]);
   return visible;
+}
+
+/** Channels among `targets` (a JSON array of `[id, dm, muted]`) whose rows
+ * show unread, as their badges do: a muted channel's ordinary traffic doesn't
+ * count. Reading a conversation takes it out once you leave it. */
+function useShownUnreads(unread: UnreadCapability, targets: string) {
+  const channels = useMemo(
+    () => JSON.parse(targets) as [string, boolean, boolean][],
+    [targets],
+  );
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = channels.map(([channelId]) =>
+        unread.subscribe({ kind: "channel", channelId }, listener),
+      );
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [channels, unread],
+  );
+  const snapshot = useCallback(
+    () =>
+      JSON.stringify(
+        channels
+          .filter(([channelId, dm, muted]) =>
+            rowUnread(
+              unread.snapshot({ kind: "channel", channelId }),
+              dm,
+              muted,
+            ),
+          )
+          .map(([channelId]) => channelId),
+      ),
+    [channels, unread],
+  );
+  const ids = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useMemo(() => new Set<string>(JSON.parse(ids)), [ids]);
 }
 
 /** Whether a channel has unread messages, a manual mark or unread threads.

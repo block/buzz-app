@@ -28,12 +28,12 @@ export type SidebarViewSort = {
 export const SIDEBAR_FILTER_DAYS = [1, 3, 7, 30] as const;
 
 export type SidebarViewFilter = {
-  /** Shows only conversations with unreads. */
+  /** Unreads: shows only conversations with unreads. */
   unreads?: boolean | undefined;
   /** Days a conversation must have been active within; undefined shows all. */
   days: number | undefined;
   disabled?: boolean | undefined;
-  /** Saves the choice, Unreads only or a window in days; a rejection means it
+  /** Saves the choice, Unreads or a window in days; a rejection means it
    * wasn't saved. */
   change: (days: number | "unreads" | undefined) => unknown;
   dismissError?: (() => void) | undefined;
@@ -157,7 +157,7 @@ export function SidebarViewMenuItems({
                 selection="highlight"
                 disabled={filter.disabled}
               >
-                Unreads only
+                Unreads
               </MenuRadioItem>
               {SIDEBAR_FILTER_DAYS.map((days) => (
                 <MenuRadioItem

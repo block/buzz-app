@@ -205,7 +205,7 @@ it("filters from the card's Filter submenu and applies a custom window", async (
       .map((item) => item.textContent),
   ).toEqual([
     "All",
-    "Unreads only",
+    "Unreads",
     "1 day",
     "3 days",
     "7 days",
@@ -249,7 +249,7 @@ it("filters from the card's Filter submenu and applies a custom window", async (
     within(filter).getByRole("menuitemradio", { name: "Custom…" }),
   ).not.toBeChecked();
   fireEvent.click(
-    within(filter).getByRole("menuitemradio", { name: "Unreads only" }),
+    within(filter).getByRole("menuitemradio", { name: "Unreads" }),
   );
   expect(change).toHaveBeenLastCalledWith("unreads");
   await user.keyboard("{Escape}{Escape}");
@@ -257,7 +257,7 @@ it("filters from the card's Filter submenu and applies a custom window", async (
   rerender(card(undefined, true));
   filter = await openFilter();
   expect(
-    within(filter).getByRole("menuitemradio", { name: "Unreads only" }),
+    within(filter).getByRole("menuitemradio", { name: "Unreads" }),
   ).toBeChecked();
   expect(
     within(filter).getByRole("menuitemradio", { name: "All" }),

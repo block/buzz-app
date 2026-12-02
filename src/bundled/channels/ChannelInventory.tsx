@@ -1136,8 +1136,9 @@ export function ChannelInventory({
       }),
     [sortedSections, showsUnreadsFirst, waitingChannels],
   );
-  // Filtering keeps the open conversation and any that need you; the card's
-  // size then cuts off what the filter leaves.
+  // Filtering keeps the open conversation, any that need you and the row being
+  // acted on, so Mark read in an Unreads card keeps your place; the card's size
+  // then cuts off what the filter leaves.
   const shownSections = useSidebarFilters(
     orderedSections
       .filter(({ key }) => !workspaceFrames.has(key))
@@ -1148,8 +1149,15 @@ export function ChannelInventory({
       ),
     sectionPreferences(preferences.data?.filters),
     current?.id,
-    moved ? new Set([...waitingChannels, moved.channelId]) : waitingChannels,
+    moved || actingOn
+      ? new Set(
+          [...waitingChannels, moved?.channelId, actingOn].filter(
+            (id): id is string => !!id,
+          ),
+        )
+      : waitingChannels,
     queries.unread,
+    preferences.data?.muted,
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );

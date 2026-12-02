@@ -1,3 +1,4 @@
+import { networkRecorder } from "../developer/network-diagnostics";
 import { assert, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
 import { createRelaySession } from "./session";
@@ -375,6 +376,8 @@ it("retries a transient activity failure quietly and reports a lasting one at on
   }
 });
 it("leaves an activity outage past its quiet retries to session recovery, which reads it again", async () => {
+  networkRecorder.setEnabled(true);
+  networkRecorder.clear();
   const h = setup();
   try {
     await h.initial();
@@ -397,6 +400,15 @@ it("leaves an activity outage past its quiet retries to session recovery, which 
     expect(h.channels.list().activityStatus).toBe("error");
     expect(h.activity).toHaveBeenCalledTimes(4);
     expect(h.channels.list().activityTransient).toBe(true);
+    expect(networkRecorder.snapshot().events).toContainEqual(
+      expect.objectContaining({
+        event: "recovery",
+        outcome: "recovering",
+        sources: expect.arrayContaining([
+          { name: "channel-activity", status: "failed" },
+        ]),
+      }),
+    );
     // Recovery, not the sidebar, owns the next read: its first delay.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.activity).toHaveBeenCalledTimes(5);
@@ -404,6 +416,15 @@ it("leaves an activity outage past its quiet retries to session recovery, which 
     await vi.advanceTimersByTimeAsync(0);
     const after = h.channels.list();
     expect(after.activityStatus).toBe("ready");
+    expect(networkRecorder.snapshot().events).toContainEqual(
+      expect.objectContaining({
+        event: "recovery",
+        outcome: "settled",
+        sources: expect.arrayContaining([
+          { name: "channel-activity", status: "settled" },
+        ]),
+      }),
+    );
     expect(after.activityTransient).toBeUndefined();
     expect(after.channels.find((c) => c.id === "beta")?.lastActivityAt).toBe(
       100,
@@ -416,6 +437,8 @@ it("leaves an activity outage past its quiet retries to session recovery, which 
   } finally {
     vi.useRealTimers();
     h.owner.dispose();
+    networkRecorder.setEnabled(false);
+    networkRecorder.clear();
   }
 });
 it("projects activity read before a later batch failed and leaves only unread channels unknown", async () => {

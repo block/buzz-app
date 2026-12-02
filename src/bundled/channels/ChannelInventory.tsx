@@ -210,6 +210,8 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
+const sameOrder = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((key, index) => key === b[index]);
 const emptyContributions: readonly RegisteredSidebarCard[] = [];
 const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
@@ -1271,6 +1273,8 @@ export function ChannelInventory({
     ids.splice(to, 0, sectionId);
     void preferences.reorderSections(sectionId, ids).catch(() => {});
   };
+  const cardOrder = useRef(sidebar.contributionOrder);
+  cardOrder.current = sidebar.contributionOrder;
   const reorderSection = (sectionKey: string, overKey: string) => {
     const card = cardIndex.has(sectionKey);
     const order = [...sidebarOrder];
@@ -1282,15 +1286,20 @@ export function ChannelInventory({
     }
     order.splice(from, 1);
     order.splice(to, 0, sectionKey);
-    if (!card) {
-      const ids = order.filter((key) => !cardIndex.has(key));
-      if (ids.some((key, index) => key !== groupIds[index]))
-        void preferences.reorderSections(sectionKey, ids).catch(() => {});
-    }
-    if (cardIndex.size)
-      sidebar.setContributionOrder(
-        mergeSidebarOrder(sidebar.contributionOrder, order, groupIds),
-      );
+    const previous = sidebar.contributionOrder;
+    const next = cardIndex.size
+      ? mergeSidebarOrder(previous, order, groupIds)
+      : undefined;
+    if (next) sidebar.setContributionOrder(next);
+    if (card) return;
+    const ids = order.filter((key) => !cardIndex.has(key));
+    if (ids.every((key, index) => key === groupIds[index])) return;
+    void preferences.reorderSections(sectionKey, ids).catch(() => {
+      // The sections fall back to their saved order; put the cards back
+      // beside them, unless the order has changed again since.
+      if (next && sameOrder(cardOrder.current, next))
+        sidebar.setContributionOrder(previous);
+    });
   };
   const sectionMove = (key: string) => {
     if (!cardIndex.has(key) && !orderWritable) return undefined;

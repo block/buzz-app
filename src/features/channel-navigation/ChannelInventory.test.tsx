@@ -2928,9 +2928,46 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     writeOrder: order,
   });
   await preferences.queries.ensure();
-  const h = fixture(preferences.queries, "ready", [
-    { id: "beta", name: "beta", channelType: "stream" },
-  ]);
+  const rows = [{ id: "c-row", label: "C item" }];
+  const card: RegisteredSidebarCard = {
+    ...sidebarRowsCard({
+      version: 1,
+      id: "c",
+      title: "C",
+      icon: "★",
+      rows: { snapshot: () => rows, subscribe: () => () => {} },
+      select: () => ({ version: 1, kind: "home" }),
+    }),
+    key: "example.plugin/c",
+    pluginId: "example.plugin",
+    revision: "one",
+  };
+  const cards = [card];
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [{ id: "beta", name: "beta", channelType: "stream" }],
+    registry,
+  );
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  // A plugin card placed after Later stays there when moving Work fails.
+  writeView(scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+    ],
+    scrollTop: 0,
+  });
   const user = userEvent.setup();
   const groups = () =>
     [
@@ -2938,6 +2975,10 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
         '[data-sidebar-section^="group:"]',
       ),
     ].map((section) => section.dataset.sidebarSection);
+  const sidebarKeys = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
   try {
     render(h.view("beta"));
     await waitFor(() =>
@@ -2953,6 +2994,14 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
       await screen.findByText("Couldn’t save the move for Work. offline"),
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
+    const keys = sidebarKeys();
+    expect(keys.slice(keys.indexOf("group:work"))).toEqual([
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+      "dms",
+    ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
     await act(() => preferences.queries.refresh());
     const retry = screen.getByRole("button", { name: "Retry move" });

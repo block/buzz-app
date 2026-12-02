@@ -178,10 +178,13 @@ function scroller(node: HTMLElement) {
   return undefined;
 }
 
-const headerOf = (id: string) =>
-  document.querySelector<HTMLElement>(
-    `[data-sidebar-section="${CSS.escape(id)}"] summary`,
+/** A card's header, or the card itself when it draws none. */
+const headerOf = (id: string) => {
+  const card = document.querySelector<HTMLElement>(
+    `[data-sidebar-section="${CSS.escape(id)}"]`,
   );
+  return card?.querySelector<HTMLElement>("summary") ?? card;
+};
 
 /**
  * Cards keep their size while one is dragged. If anything does shift when the

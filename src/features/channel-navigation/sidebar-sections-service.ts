@@ -211,7 +211,7 @@ export class SidebarSectionsService extends Service implements SidebarSections {
     )
       throw new Error("A sidebar card needs an id, title and component");
     if (card.header !== undefined && card.header !== false)
-      throw new Error("A sidebar card's header is false or left out");
+      throw new Error("A sidebar card's header must be false or left out");
     if (card.header === false && card.actions?.length)
       throw new Error("A sidebar card without a header has no header actions");
     this.cards.register(this.ctx, card);

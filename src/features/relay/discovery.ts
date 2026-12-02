@@ -10,7 +10,7 @@ import { objectBody } from "./body";
 import { newer, hasTag, tag, type RelayEvent } from "./events";
 import type { ChannelSummary } from "./contracts";
 import { channelIdentity } from "./channel-labels";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 const names = new WeakMap<RelayEvent, string | undefined>();
 /** Display name from signed channel metadata; the content body overrides the tag. */
@@ -29,7 +29,7 @@ const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
 function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
-  return Object.freeze(
+  return publishStable(
     [
       ...new Set(
         roster.tags.flatMap(([name, value, , hint]) =>

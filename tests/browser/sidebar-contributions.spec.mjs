@@ -201,20 +201,24 @@ test.describe("plugin sidebar contributions", () => {
       if (before.indexOf(card) < before.indexOf(target))
         throw new Error(`Unexpected starting order: ${before.join(", ")}`);
 
-      const from = await page
-        .locator(`[data-sidebar-section="${card}"] summary`)
-        .boundingBox();
-      const to = await page
-        .locator(`[data-sidebar-section="${target}"] summary`)
-        .boundingBox();
-      if (!from || !to) throw new Error("A card header is unavailable");
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      const from = await source.locator("summary").boundingBox();
+      if (!from) throw new Error("The card header is unavailable");
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
       await page.mouse.down();
       await page.mouse.move(from.x + from.width / 2, from.y - 12, {
         steps: 3,
       });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
       // Above the section's header middle lands before it.
-      await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
       await page.mouse.up();
 
       const after = before.filter((key) => key !== card);

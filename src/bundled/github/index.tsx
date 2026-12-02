@@ -516,6 +516,7 @@ function ObjectPanel({
             loaded.checklist.state === "merged"
               ? Number(reference.label.slice(1))
               : undefined,
+          id: loaded.checklist.id,
           diff,
         }
       : undefined;
@@ -662,6 +663,7 @@ function ObjectPanel({
             url={reference.url}
             pull={files}
             diff={files.diff}
+            review={gh && { gh, id: files.id }}
             visible={showChanges}
           />
         </div>

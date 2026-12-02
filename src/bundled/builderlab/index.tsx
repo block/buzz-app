@@ -1,4 +1,5 @@
-import { isPubkeyAlreadyBound } from "./LinkSettingsAction";
+import { LinkSettingsAction } from "./LinkSettingsAction";
+import { createLinkOutcomes } from "./link-outcomes";
 import { BuilderlabIdentityRow } from "./login/IdentityRow";
 import {
   useLayoutEffect,
@@ -158,7 +159,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         }),
       );
   }
-  const agents = createAgentClient(agentSession);
+  // Every link attempt as this sign-in reports here, whichever client or
+  // surface made it, so Settings explains the latest refusal.
+  const linkOutcomes = createLinkOutcomes();
+  const agents = createAgentClient(agentSession, undefined, linkOutcomes);
   if (loginAvailable)
     ctx.effect(() =>
       startTurnStatusRecovery({
@@ -226,6 +230,16 @@ export const apply: PluginModule["apply"] = (ctx) => {
         openIdentity,
         openSettings,
       ),
+      // Settings manages the build's sign-in, so it can explain only that
+      // sign-in's refusals; a community's own server gets no action.
+      SetupErrorAction: ({ error }) => (
+        <LinkSettingsAction
+          error={error}
+          outcomes={linkOutcomes}
+          session={session}
+          openSettings={() => openSettings("block.builderlab/login")}
+        />
+      ),
       provider: {
         snapshot: () => providerState,
         subscribe: (listener) => {
@@ -256,41 +270,23 @@ export const apply: PluginModule["apply"] = (ctx) => {
     );
     ctx.provide("builderlab", hostedAgentSettings(agentSession, agents));
   }
-  // Link the Buzz key at sign-in; keep a refused key visible in Settings.
-  let linkError: Error | undefined;
-  const linkListeners = new Set<() => void>();
-  const linkSnapshot = () => linkError;
-  const subscribeLink = (listener: () => void) => {
-    linkListeners.add(listener);
-    return () => {
-      linkListeners.delete(listener);
-    };
-  };
-  const publishLinkError = (error?: Error) => {
-    linkError = error;
-    for (const listener of linkListeners) listener();
-  };
+  // Link the Buzz key at sign-in. Best effort: activation links again and
+  // reports why when it cannot. A refused key stays explained in Settings.
   let linked: unknown;
   let linking = Promise.resolve();
   const accountAgents =
-    agentSession === session ? agents : createAgentClient(session);
+    agentSession === session
+      ? agents
+      : createAgentClient(session, undefined, linkOutcomes);
   ctx.effect(() =>
     session.subscribe(() => {
-      if (session.snapshot().status !== "signed-in") {
-        linked = undefined;
-        publishLinkError();
-        return;
-      }
+      if (session.snapshot().status !== "signed-in") return;
       const credential = session.credential();
       if (linked === credential) return;
       linked = credential;
-      publishLinkError();
       linking = accountAgents
         .link(new AbortController().signal)
-        .catch((error: unknown) => {
-          if (linked === credential && isPubkeyAlreadyBound(error))
-            publishLinkError(error);
-        });
+        .catch(() => {});
     }),
   );
   // Desktop communities use this sign-in. Live development with a pinned
@@ -301,9 +297,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ? brokerApi
       : loginAvailable
         ? createApi(
-            createNativeBackend(agentSession, () =>
+            createNativeBackend(
+              agentSession,
               // Only the build's sign-in links automatically.
-              agentSession.target ? Promise.resolve() : linking,
+              () => (agentSession.target ? Promise.resolve() : linking),
+              undefined,
+              linkOutcomes,
             ),
           )
         : null);
@@ -342,7 +341,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
           initialCreate={initialCreate}
           onCreateClose={onCreateClose}
           navigation={navigation}
-          openSettings={() => openSettings("block.builderlab/login")}
           api={communities}
           active={active}
           onOverview={onOverview}
@@ -365,7 +363,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
             ? viewer.broker.revision
             : `${sessionTarget(agentSession)}:${state.account?.subject}`
         }
-        openSettings={() => openSettings("block.builderlab/login")}
         api={communities}
         active={active}
         onOverview={onOverview}
@@ -402,6 +399,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       heading
     );
   };
+  const subscribeLinkRefusal = (listener: () => void) =>
+    linkOutcomes.subscribe(session, listener);
   const Settings = ({
     active,
     navigation,
@@ -410,7 +409,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     navigation?: PageNavigation | undefined;
   }) => {
     const state = useSyncExternalStore(session.subscribe, session.snapshot);
-    const linkFailure = useSyncExternalStore(subscribeLink, linkSnapshot);
+    const linkRefusal = useSyncExternalStore(subscribeLinkRefusal, () =>
+      linkOutcomes.current(session),
+    );
     useSyncExternalStore(agentSession.subscribe, agentSession.snapshot);
     const agentServer =
       agentSession.providerName !== session.providerName
@@ -447,7 +448,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         // always keeps the account row so its explanation stays visible.
         keepAccountVisible={
           (state.status !== "signed-in" && !agentSession.target) ||
-          !!linkFailure
+          !!linkRefusal
         }
         summaries={{
           communities: communityOverview,
@@ -458,7 +459,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         account={
           <Login
             notice
-            linkError={linkFailure}
+            linkRefusal={linkRefusal}
             showHeading={false}
             session={session}
             available={loginAvailable}
@@ -498,7 +499,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
         }
         agents={
           <RemoteAgents
-            openSettings={() => openSettings("block.builderlab/login")}
             client={agents}
             session={agentSession}
             signIn={

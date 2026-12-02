@@ -1182,6 +1182,12 @@ All of them refuse an undeclared slot and work only while your plugin is running
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`, `deviceSettingWrites`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 
+### Handing files to agents
+
+A plugin tool returns a file; the agent posts it. Fetch up to 16 MiB with `ctx.host.requestBytes` from a declared origin, save it with `ctx.host.saveBytes` (`host.managedFiles`), and return `{ path, name, type }`. The agent passes that object in `send`'s `files`. `name` is the file name people see and `type` a MIME hint; the path alone decides what is read, and recognized bytes beat the hint. [The test consumer](../tests/fixtures/file-handoff-consumer/plugin.ts) does this.
+
+For a provider job that finishes later, return its job ID at once and keep a small entry per unfinished job (ID, conversation, expiry) in `ctx.artifactStorage.open(...).preferences`. Prune finished and expired entries. A guarded `ctx.agents.wake` can tell the agent when the job is done; without a wake, the agent can ask again. Keep these facts apart: finished at the provider, saved and available, wake delivered, sent. Only the agent's send receipt says it was sent. If a saved file, path or wake is lost, fetch the same job's result again, which may save another temporary file. Never start a new job, post or retry an uncertain send on the agent's behalf. Saved files are temporary: expiry, quota sweeps or the owner can remove them. Stored job IDs grant no authority to act later.
+
 ## Inline embeds on desktop
 
 macOS builds allow plugins to frame the Buzz Pages relay at `https://block.github.io/buzz/embed/` ([source](https://github.com/block/buzz/blob/pages/embed/index.html)). The default development window loads from `http://localhost:1430`, which is outside the relay's accepted parent origins, so the relay replies `refused` there. Windows and Linux keep their existing frame policy (no `frame-src` allowlist, so `default-src 'self'` applies): WebView2 adds the app's initialization scripts to subframes on Windows, and the `webkit2gtk` bindings do not expose the target frame to distinguish subframes from page navigations on Linux. Keep the original destination available as a link on every platform.

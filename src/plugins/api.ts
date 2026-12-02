@@ -80,15 +80,15 @@ export type PluginManifest = Readonly<{
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */
     mcp?: boolean;
-    /** The plugin may read files with `host.readFile`, resolve directories
-     * with `host.resolveDirectory`, read a process's folder variable with
+    /** The plugin may read files with `host.readFile` and resolve
+     * directories with `host.resolveDirectory`, with the user's own access.
+     * A bundled plugin may also read a process's folder variable with
      * `host.envFolder`, and write, copy, link and remove files with
      * `host.writeFile`, `host.copyFile`, `host.link`, `host.removeFile` and
-     * `host.deletePrivate`, with the user's own access. No write follows a
-     * link. */
+     * `host.deletePrivate`. No write follows a link. */
     files?: boolean;
-    /** Buzz's private folders, by name, that `host.deletePrivate` may delete
-     * in. Needs `files`. */
+    /** Buzz's private folders, by name, that a bundled plugin's
+     * `host.deletePrivate` may delete in. Needs `files`. */
     privateFolders?: readonly string[];
     /** Pathless temporary saves in host-selected private storage; no read access. */
     managedFiles?: boolean;

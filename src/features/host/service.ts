@@ -294,24 +294,24 @@ export interface Host {
   ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
   /** Writes `bytes` to `path`, replacing it whole through a temp file beside
    * it. Refuses a link at `path` or any folder above it, as every write does.
-   * `host.files`. */
+   * `host.files`, bundled plugins only. */
   writeFile?: (path: string, bytes: Uint8Array) => Promise<void>;
   /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
    * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
    * adds it only when nothing is at `to`, resolving `false` if something was.
-   * `host.files`. */
+   * `host.files`, bundled plugins only. */
   copyFile?: (
     from: string,
     to: string,
     options?: HostCopyOptions,
   ) => Promise<boolean>;
-  /** Removes a file; a missing one is fine. `host.files`. */
+  /** Removes a file; a missing one is fine. `host.files`, bundled plugins only. */
   removeFile?: (path: string) => Promise<void>;
   /** Deletes a whole private folder, or anything in one; a link goes, never
-   * what it names. `host.files`. */
+   * what it names. `host.files`, bundled plugins only. */
   deletePrivate?: (path: string) => Promise<void>;
   /** Links `path` to `target` unless something is there: a symlink, or on
-   * Windows a junction, for folders only. `host.files`. */
+   * Windows a junction, for folders only. `host.files`, bundled plugins only. */
   link?: (target: string, path: string) => Promise<void>;
   /** The names directly in the folder `dir`, which must not be a link.
    * `host.files`. */
@@ -320,7 +320,7 @@ export interface Host {
    * `host.files`. */
   readLink?: (path: string) => Promise<string | null>;
   /** The folder the variable `name` names in the environment the declared
-   * process would start with, when that is an absolute path. `host.files`. */
+   * process would start with, when that is an absolute path. `host.files`, bundled plugins only. */
   envFolder?: (processId: string, name: string) => Promise<string | null>;
   /** Buzz's private folder `name` beside its data, created only the user can
    * open; refuses one that is a link. `host.files`. */

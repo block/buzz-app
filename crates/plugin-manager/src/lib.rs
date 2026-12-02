@@ -103,13 +103,13 @@ pub struct HostGrants {
     /// runs, answering their messages itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,
-    /// The plugin may read, write, copy, link and remove files and resolve
-    /// directories with the user's own access, without starting a program for
-    /// it. Writes never go through a link.
+    /// The plugin may read files and resolve directories with the user's own
+    /// access, without starting a program for it. A bundled plugin may also
+    /// write, copy, link and remove files; writes never go through a link.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
     /// Buzz's private folders that `host.deletePrivate` may delete in, by
-    /// name. Needs `files`.
+    /// name. Needs `files`; bundled plugins only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_folders: Vec<String>,
     /// Pathless temporary saves in host-selected private storage; no read access.

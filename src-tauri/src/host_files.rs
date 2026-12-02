@@ -1206,6 +1206,26 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_plugin_with_files_cannot_write() {
+        let fixture = managed_tests::Fixture::new(false, true);
+        let file = dunce::canonicalize(fixture.temp.path())
+            .unwrap()
+            .join("written.txt");
+        let error = fixture
+            .ipc(
+                "plugin_host_write_file",
+                tauri::ipc::InvokeBody::Json(serde_json::json!({
+                    "id": "example.bytes", "revision": fixture.revision,
+                    "path": file.to_str().unwrap(), "bytes": [120]
+                })),
+                Default::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error, "\"File writes are not granted\"");
+        assert!(!file.exists());
+    }
+
+    #[test]
     fn repository_folders_check_the_file_grant_before_listing() {
         let list = |fixture: &managed_tests::Fixture, command: &str, body: serde_json::Value| {
             fixture

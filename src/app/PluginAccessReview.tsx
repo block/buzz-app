@@ -303,23 +303,16 @@ function hostDeclarations(
       ? [
           {
             key: "files",
-            signature: `Files: read, change and remove any file · private folders: ${JSON.stringify(manifest.host.privateFolders ?? [])} · full user access`,
+            signature:
+              "Files: read any file and resolve folders · full user access",
             title: "Files:",
-            label: "Read and change your files",
-            hint: "Can read, write, copy, link and remove any file your account can; changes never go through a link.",
+            label: "Read your files",
+            hint: "Can read any file your account can, and create folders it resolves.",
             icon: FolderOpenIcon,
             details: (
               <p className="m-0">
-                Reads, writes, copies, links and removes files and resolves
-                folders with your account’s full access. Reads follow links;
-                changes refuse a link at the file or at any folder above it, and
-                delete folders only inside its own private ones:{" "}
-                {manifest.host.privateFolders?.length ? (
-                  <code>{manifest.host.privateFolders.join(", ")}</code>
-                ) : (
-                  "none"
-                )}
-                .
+                Reads files and resolves folders with your account’s full
+                access.
               </p>
             ),
           },

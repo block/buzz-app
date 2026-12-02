@@ -1084,7 +1084,7 @@ pub(crate) fn env_present(command: &Command, name: &str) -> bool {
 
 /// The folder `name` names in the environment a declared process would start
 /// with, when that is an absolute path, for a name its manifest lists in
-/// `managed.envFolders`. Needs `host.files`.
+/// `managed.envFolders`. Only for a bundled plugin with `host.files`.
 #[tauri::command]
 pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1097,8 +1097,8 @@ pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
 ) -> Result<Option<String>, String> {
     let lookup = revision.clone();
     let grants = with_manager(manager, move |manager| manager.host_grants(&id, &lookup)).await?;
-    if !grants.files {
-        return Err("Files are not declared".into());
+    if !crate::host_files::writes::writes_granted(&grants, &revision) {
+        return Err("File writes are not granted".into());
     }
     let declared = grants
         .processes

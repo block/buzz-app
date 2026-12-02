@@ -1,4 +1,4 @@
-//! Files a plugin granted file writes changes, with the user's own access.
+//! Files a bundled plugin granted file writes changes, with the user's own access.
 //! Nothing here follows a link: a symlink or Windows reparse point at the
 //! path, or at any folder above it, is refused, so a link someone planted
 //! can't send a write elsewhere. Every write goes to a new temp file beside
@@ -13,10 +13,11 @@ use std::path::{Component, Path, PathBuf};
 /// The largest file a plugin writes or copies, as for reads.
 const MAX_BYTES: u64 = super::MAX_READ_BYTES;
 
-/// Whether `grants` let a plugin write files: `host.files`, which also reads
-/// them. The one place the permission is decided.
-pub(crate) fn writes_granted(grants: &HostGrants) -> bool {
-    grants.files
+/// Whether a plugin at `revision` with `grants` may write files: only a
+/// bundled one with `host.files`. For an installed plugin, `host.files`
+/// stays read-only. The one place the permission is decided.
+pub(crate) fn writes_granted(grants: &HostGrants, revision: &str) -> bool {
+    grants.files && revision == "bundled"
 }
 
 async fn granted(
@@ -24,11 +25,12 @@ async fn granted(
     id: String,
     revision: String,
 ) -> Result<HostGrants, String> {
-    let grants = with_manager(manager, move |manager| manager.host_grants(&id, &revision)).await?;
-    if writes_granted(&grants) {
+    let lookup = revision.clone();
+    let grants = with_manager(manager, move |manager| manager.host_grants(&id, &lookup)).await?;
+    if writes_granted(&grants, &revision) {
         Ok(grants)
     } else {
-        Err("Files are not declared".into())
+        Err("File writes are not granted".into())
     }
 }
 

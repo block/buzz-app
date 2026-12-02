@@ -108,8 +108,15 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         panel?: "members";
         /** Message selected for the forwarding dialog; never submission state. */
         forward?: string;
-        /** Read-only content selected beside this conversation; never an action. */
-        detail?: Readonly<{ target: string; rootId?: string }>;
+        /** Read-only content selected beside this conversation; never an
+         * action. `channelId` is the conversation it was opened in, when it
+         * is not this one: a panel moved here from a thread of another, read
+         * inline over this one, still acts where it was opened. */
+        detail?: Readonly<{
+          target: string;
+          rootId?: string;
+          channelId?: string;
+        }>;
         /** The thread read inline over this conversation's composer: its
          * root. Presentation only; at most one per conversation. */
         inline?: string;
@@ -528,14 +535,20 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           value.panel !== "shared-sessions"
         )
           throw invalid();
-        let detail: { target: string; rootId?: string } | undefined;
+        let detail:
+          | { target: string; rootId?: string; channelId?: string }
+          | undefined;
         if (value.detail !== undefined) {
           const input = record(value.detail);
-          fields(input, ["target", "rootId"]);
+          fields(input, ["target", "rootId", "channelId"]);
+          if (input.channelId === value.channelId) throw invalid();
           detail = Object.freeze({
             target: text(input.target, /^[!-~]{1,4096}$/),
             ...(input.rootId !== undefined
               ? { rootId: text(input.rootId, hex).toLowerCase() }
+              : {}),
+            ...(input.channelId !== undefined
+              ? { channelId: text(input.channelId, channelPattern) }
               : {}),
           });
         }

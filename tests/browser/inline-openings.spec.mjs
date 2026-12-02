@@ -203,10 +203,12 @@ test.describe("Inline", () => {
     await expect(pullHeading(tab)).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
     await expect(beta).toBeVisible();
-    expect(await address(page)).toMatchObject({
+    // Its address is this channel's, and names the thread it acts in.
+    const moved = {
       channelId: "beta",
-      detail: { target: pull },
-    });
+      detail: { target: pull, rootId: root.id, channelId: "alpha" },
+    };
+    expect(await address(page)).toMatchObject(moved);
     // Back is the linked thread again, the tab still beside it. The same
     // link there selects the tab, beside the reader's channel as before.
     await page.goBack();
@@ -216,10 +218,12 @@ test.describe("Inline", () => {
     await expect(pullHeading(tab)).toBeVisible();
     await expect(github(page)).toHaveCount(0);
     await expect(beta).toBeVisible();
-    expect(await address(page)).toMatchObject({
-      channelId: "beta",
-      detail: { target: pull },
-    });
+    expect(await address(page)).toMatchObject(moved);
+    // A reload restores the tab from that address, in this channel.
+    await page.reload();
+    await expect(pullHeading(tab)).toBeVisible();
+    await expect(beta).toBeVisible();
+    expect(await address(page)).toMatchObject(moved);
   });
 
   test("a bare link here to a reply opens its thread inline at that reply, from a click or Open link", async ({

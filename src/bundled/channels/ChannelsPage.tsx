@@ -37,6 +37,7 @@ import {
   layerDismissal,
   layerVisit,
   linkedInline,
+  panelVisit,
   routedInline,
   sameScope,
   threadTabVisit,
@@ -161,6 +162,7 @@ import {
 import {
   panelBeside,
   panelOpening,
+  panelSide,
   type PanelOpening,
   type Panels,
 } from "../../features/panels/service";
@@ -1378,23 +1380,16 @@ function ChannelWorkspace({
         pendingReturn.current.reopen = entry;
         return;
       }
+      const visit = panelVisit(target, entry);
       if (
-        target.channelId === entry.channelId &&
+        target.channelId === visit.channelId &&
         target.detail?.target === entry.target &&
-        target.detail.rootId === entry.rootId
+        target.detail.rootId === entry.rootId &&
+        target.detail.channelId === visit.detail.channelId
       )
         return;
       tabState.leaveVisit();
-      void navigator.open({
-        version: 1,
-        kind: "conversation",
-        scope: target.scope,
-        channelId: entry.channelId,
-        detail: {
-          target: entry.target,
-          ...(entry.rootId ? { rootId: entry.rootId } : {}),
-        },
-      });
+      void navigator.open(visit);
     },
     [navigator, tabState.leaveVisit],
   );
@@ -1422,9 +1417,10 @@ function ChannelWorkspace({
         : undefined;
     const selected =
       pane === "main" ? tabState.getMainSelected() : tabState.getSelected();
-    const detail = entries.find(
+    const panel = entries.find(
       (entry) => panelTabId(entry) === selected && historyPanel(entry),
     );
+    const detail = panel && panelVisit(target, panel);
     const shown =
       tabState.tabs.find((tab) => tab.id === selected) ??
       (pane === "side"
@@ -1451,10 +1447,7 @@ function ChannelWorkspace({
         target.channelId,
       ...(detail
         ? {
-            detail: {
-              target: detail.target,
-              ...(detail.rootId ? { rootId: detail.rootId } : {}),
-            },
+            detail: detail.detail,
           }
         : thread?.kind === "thread"
           ? {
@@ -1690,7 +1683,7 @@ function ChannelWorkspace({
         tabs,
         entries.flatMap((entry) =>
           historyPanel(entry)
-            ? tabState.detailVisits(entry.channelId, entry.target)
+            ? tabState.detailVisits(panelSide(entry), entry.target)
             : [],
         ),
       );
@@ -1707,7 +1700,7 @@ function ChannelWorkspace({
       const fallback = closeTarget(pane, remaining);
       if (fallback)
         dismissContent(
-          tabState.detailVisits(entry.channelId, entry.target),
+          tabState.detailVisits(panelSide(entry), entry.target),
           fallback,
           pane,
           remaining,
@@ -2033,12 +2026,15 @@ function ChannelWorkspace({
       // A re-render while the return is pending must not reapply the detail
       // that was just closed.
       if (detail && currentId && navigation.entryId !== returned?.from) {
-        const entry = panelOpening(
+        // The panel acts where it was opened, which the detail names when
+        // it is not this conversation; its tab is beside this one.
+        const origin = panelOpening(
           panels,
-          currentId,
+          detail.channelId ?? currentId,
           detail.target,
           detail.rootId,
         );
+        const entry = origin && panelBeside(origin, currentId);
         if (entry && historyPanel(entry)) {
           open(entry, false, detailSource ? "side" : undefined);
           if (detailSource && !detailReply) tabState.selectMain(undefined);
@@ -2405,6 +2401,17 @@ function ChannelWorkspace({
       panel,
       target: layer.target,
     };
+    // What leaves the linked thread's sheet for a tab stays beside the
+    // conversation on screen, as the sheet keeps the reader in it. A thread
+    // tab of another conversation is unchanged: its panels' tabs, like its
+    // links, go to the thread's conversation.
+    const leaving = (panel: PanelOpening) =>
+      currentId &&
+      linkedInlineThread &&
+      layer.channelId === inlineChannelId &&
+      layer.rootId === inlineThread
+        ? panelBeside(panel, currentId)
+        : panel;
     const content = secondary.renderLayerPanel(opening, {
       navigate: (target) => {
         const next = panelOpening(
@@ -2414,9 +2421,7 @@ function ChannelWorkspace({
           layer.threadId,
         );
         if (!next) return false;
-        // What can't be read over the view opens beside the conversation.
-        if (!openInView(next, layer))
-          open(currentId ? panelBeside(next, currentId) : next, true);
+        if (!openInView(next, layer)) open(leaving(next), true);
         return true;
       },
       close: () => dismissLayer(),
@@ -2432,22 +2437,11 @@ function ChannelWorkspace({
         if (entry?.target.kind !== "conversation") return;
         const target = entry.target;
         const { layer: _layer, ...under } = target;
-        // The tab is beside the conversation on screen, whichever
-        // conversation's thread the layer was read over.
-        const moved = panelBeside(opening, target.channelId);
+        const moved = leaving(opening);
         if (historyPanel(moved)) {
           // The tab's own address replaces the layer's, as Move to side
           // panel does for a thread.
-          dismissLayer({
-            version: 1,
-            kind: "conversation",
-            scope: target.scope,
-            channelId: moved.channelId,
-            detail: {
-              target: moved.target,
-              ...(moved.rootId ? { rootId: moved.rootId } : {}),
-            },
-          });
+          dismissLayer(panelVisit(target, moved));
           open(moved, true);
           return;
         }
@@ -2719,9 +2713,12 @@ function ChannelWorkspace({
                 document.activeElement instanceof HTMLElement
                   ? document.activeElement
                   : null;
-              open(undefined);
-              if (visit) void navigator.open(visit);
-              else
+              // A visit replaces the transient tabs, as every link's does.
+              // Selecting a tab closes none: nothing would bring them back.
+              if (visit) {
+                open(undefined);
+                void navigator.open(visit);
+              } else
                 tabState.openThreadTab(
                   target.channelId,
                   target.messageId,
@@ -2761,8 +2758,9 @@ function ChannelWorkspace({
             : null);
         // Thread-origin details cover the live thread instead of retiring it.
         if (!fromThread && routedThread && !historyPanel(next)) select(shownId);
-        // A tab is beside the conversation on screen, and so is its visit,
-        // even when the link was in another conversation's thread.
+        // Only the linked thread's sheet names another conversation
+        // (`viewChannel`). A tab its link opens is beside the conversation
+        // on screen, and so is its visit; the panel acts in the thread's.
         open(panelBeside(next, shownId), fromThread);
         return true;
       }

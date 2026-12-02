@@ -20,7 +20,9 @@ import {
   type MarkdownNode,
 } from "../../features/markdown/parse-cache";
 import {
+  panelBeside,
   panelOpening,
+  panelSide,
   type PanelOpening,
   type Panels,
 } from "../../features/panels/service";
@@ -388,6 +390,7 @@ export function useConversationTabs({
         wanted &&
         (existing.channelId !== wanted.channelId ||
           existing.rootId !== wanted.rootId ||
+          existing.beside !== wanted.beside ||
           existing.channelContext !== wanted.channelContext)
           ? wanted
           : undefined;
@@ -480,7 +483,8 @@ export function useConversationTabs({
       if (!panelActive(entry)) return false;
       const next = panelOpening(panels, entry.channelId, target, entry.rootId);
       if (!next) return false;
-      open(next, true);
+      // A child's tab is beside the conversation its parent's is.
+      open(panelBeside(next, panelSide(entry)), true);
       return true;
     },
   });
@@ -1087,7 +1091,13 @@ export function useConversationTabs({
             scope={scope}
             channelId={entry.channelId}
             channelName={
-              entry.channelContext?.channelName ?? current?.name ?? ""
+              entry.channelContext?.channelName ??
+              // A tab beside this conversation that acts in another.
+              (entry.beside
+                ? listedChannel({ kind: "thread", channelId: entry.channelId })
+                : current
+              )?.name ??
+              ""
             }
             extensions={extensions}
             isActive={() =>

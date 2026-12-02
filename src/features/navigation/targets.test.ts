@@ -130,6 +130,17 @@ describe("open target boundary", () => {
       Object.isFrozen(target.kind === "conversation" && target.detail),
     ).toBe(true);
     expect(targetKey(target)).not.toBe(targetKey(conversation));
+    // A panel opened in another conversation names it.
+    const moved = parseOpenTarget({
+      ...conversation,
+      detail: { ...detail, target: "nostr:npub1example", channelId: "beta" },
+    });
+    expect(moved.kind === "conversation" && moved.detail).toEqual({
+      target: "nostr:npub1example",
+      rootId: "c".repeat(64),
+      channelId: "beta",
+    });
+    expect(targetKey(moved)).not.toBe(targetKey(target));
     for (const detail of [
       null,
       {},
@@ -137,6 +148,8 @@ describe("open target boundary", () => {
       { target: "x".repeat(4097) },
       { target: "profile:x", rootId: "invalid" },
       { target: "profile:x", action: "delete" },
+      { target: "profile:x", channelId: conversation.channelId },
+      { target: "profile:x", channelId: "with space" },
     ])
       expect(() => parseOpenTarget({ ...conversation, detail })).toThrow();
   });

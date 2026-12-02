@@ -1,6 +1,7 @@
 import type { OpenLayer } from "../../features/messages/view-layer";
 import type { OpenTarget, ViewLayer } from "../../features/navigation/targets";
 import { sheetVisits } from "../../features/panels/opening-pane";
+import { panelSide, type PanelOpening } from "../../features/panels/service";
 
 /** The inline thread and the layer over a view live in the conversation's
  * address. These are the transforms its openings and closings make to it:
@@ -185,6 +186,27 @@ export function linkedInline(
     inline: threadRootId ?? messageId,
     ...(messageId !== threadRootId ? { inlineMessage: messageId } : {}),
     inlineChannel: link.channelId,
+  };
+}
+
+/** The visit of `opening`'s tab, for `current`'s viewer: the conversation
+ * the tab is beside, with the panel as its detail. The detail names the
+ * conversation the panel was opened in when that is another one, so the
+ * address restores the panel acting where it was opened. */
+export function panelVisit(
+  current: ConversationTarget,
+  opening: Pick<PanelOpening, "channelId" | "rootId" | "beside" | "target">,
+) {
+  return {
+    version: 1 as const,
+    kind: "conversation" as const,
+    scope: current.scope,
+    channelId: panelSide(opening),
+    detail: {
+      target: opening.target,
+      ...(opening.rootId ? { rootId: opening.rootId } : {}),
+      ...(opening.beside ? { channelId: opening.channelId } : {}),
+    },
   };
 }
 

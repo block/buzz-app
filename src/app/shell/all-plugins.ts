@@ -1,10 +1,9 @@
 import type { ReactNode } from "react";
 
-/** One plugin as the All plugins popover shows it: a plugin that is on and has
- * a page. The host builds these; the popover owns layout and sorting only. */
+/** One launchable page. All pages belonging to a plugin share its pin. */
 export type AllPluginsEntry = {
-  /** The plugin id, such as `buzz.reminders`. */
   key: string;
+  pluginId: string;
   label: string;
   /** Rendered by the host from the plugin's page. */
   icon: ReactNode;
@@ -16,8 +15,8 @@ export type AllPluginsEntry = {
 
 export type AllPluginsProps = {
   plugins: readonly AllPluginsEntry[];
-  onOpen: (key: string) => void;
-  onPinnedChange: (key: string, pinned: boolean) => void;
+  onOpen: (pageKey: string) => void;
+  onPinnedChange: (pluginId: string, pinned: boolean) => void;
   /** The complete pinned order after a move. */
-  onPinnedOrderChange: (keys: readonly string[]) => void;
+  onPinnedOrderChange: (pluginIds: readonly string[]) => void;
 };

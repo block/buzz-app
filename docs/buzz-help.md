@@ -80,8 +80,9 @@ if that desktop app is up and running.
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
   Your agent’s latest message** to **Collapsed**.
-- **Left Sidebar**: a stack of cards. The **Plugins** card lists **Messages**,
-  **Agents**, **Activity** and any pages plugins add. Then come **Solo**,
+- **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
+  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
+  or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Drag a card to move it, or its bottom edge to choose how many rows it

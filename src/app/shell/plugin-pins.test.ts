@@ -55,3 +55,15 @@ test("a plugin turned on waits to be pinned until it has started", () => {
   pinPluginsTurnedOn(on, shown, undefined, () => true);
   expect(savedPluginPins()).toEqual(["buzz.inbox", "fixture.clock"]);
 });
+
+test("a full managed catalog and bundled plugins can keep their pins", () => {
+  const managed = Array.from({ length: 256 }, (_, index) => `managed.${index}`);
+  const on = [...managed, "buzz.inbox"];
+  savePluginPins(on);
+  expect(savedPluginPins()).toEqual(on);
+
+  pinPluginsTurnedOn(on, on);
+  savePluginPins(managed);
+  pinPluginsTurnedOn(on, managed);
+  expect(savedPluginPins()).toEqual(managed);
+});

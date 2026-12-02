@@ -10,14 +10,13 @@ import {
 // chose, and the built-in pages stand in as pins.
 const SCOPE = "shell";
 const KEY = "plugin-pins";
-const MAX_PINS = 256;
 
 function parse(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const ids = value.filter(
     (id): id is string => typeof id === "string" && id.length > 0,
   );
-  return [...new Set(ids)].slice(0, MAX_PINS);
+  return [...new Set(ids)];
 }
 
 // The parsed list is cached by its stored text, so snapshots are stable.
@@ -37,7 +36,7 @@ export function savedPluginPins(): readonly string[] | undefined {
 }
 
 export function savePluginPins(ids: readonly string[]) {
-  writeView(SCOPE, KEY, [...new Set(ids)].slice(0, MAX_PINS));
+  return writeView(SCOPE, KEY, [...new Set(ids)]);
 }
 
 const subscribe = (listener: () => void) => subscribeView(SCOPE, listener, KEY);
@@ -73,7 +72,7 @@ export function pinPluginsTurnedOn(
     const before = new Set(seen);
     next = on.filter((id) => before.has(id) || started(id));
     const added = next.filter((id) => !before.has(id) && !pins.includes(id));
-    if (added.length) savePluginPins(add(pins, added));
+    if (added.length && !savePluginPins(add(pins, added))) return;
   }
   if (seen?.join() !== next.join()) writeView(SCOPE, ON_KEY, next);
 }

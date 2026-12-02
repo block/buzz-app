@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   ALL_PLUGINS_SEARCH_THRESHOLD,
@@ -19,6 +20,7 @@ const entry = (
   overrides: Partial<AllPluginsEntry> = {},
 ): AllPluginsEntry => ({
   key,
+  pluginId: key,
   label: (key[0] ?? "").toUpperCase() + key.slice(1),
   icon: null,
   pinned: false,
@@ -38,7 +40,7 @@ function setup(plugins: AllPluginsEntry[]) {
 
 async function openPopover() {
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "See more" }));
+  await user.click(screen.getByRole("button", { name: "All plugins" }));
   return { user, popup: await screen.findByRole("dialog") };
 }
 
@@ -97,12 +99,50 @@ it("opens and pins from the list, without switches", async () => {
   expect(props.onOpen).toHaveBeenCalledWith("agents");
 });
 
-it("moves between plugins with the arrow keys", async () => {
-  setup([entry("reminders", { pinned: true }), entry("agents")]);
-  const { user, popup } = await openPopover();
-  within(popup).getByRole("button", { name: "Reminders" }).focus();
+it("opens on the first destination and moves between plugins with the arrow keys", async () => {
+  const props = setup([
+    entry("reminders", { pinned: true }),
+    entry("agents", { pinned: true }),
+  ]);
+  const user = userEvent.setup();
+  screen.getByRole("button", { name: "All plugins" }).focus();
+  await user.keyboard("{Enter}");
+  const popup = await screen.findByRole("dialog");
+  expect(
+    within(popup).getByRole("button", { name: "Reminders" }),
+  ).toHaveFocus();
   await user.keyboard("{ArrowDown}");
   expect(within(popup).getByRole("button", { name: "Agents" })).toHaveFocus();
+  expect(props.onPinnedOrderChange).not.toHaveBeenCalled();
+});
+
+it("keeps focus on the pin button and secondary destinations reachable after unpinning", async () => {
+  const onOpen = vi.fn();
+  function Launcher() {
+    const [pinned, setPinned] = useState(true);
+    return (
+      <AllPlugins
+        plugins={[
+          entry("docs", { pinned }),
+          entry("archive", { pluginId: "docs", pinned }),
+        ]}
+        onOpen={onOpen}
+        onPinnedChange={(_, next) => setPinned(next)}
+        onPinnedOrderChange={vi.fn()}
+      />
+    );
+  }
+  render(<Launcher />);
+  const { user, popup } = await openPopover();
+  within(popup).getByRole("button", { name: "Unpin Archive" }).focus();
+  await user.keyboard("{Enter}");
+  expect(
+    within(popup).getByRole("button", { name: "Pin Archive" }),
+  ).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(within(popup).getByRole("button", { name: "Docs" })).toHaveFocus();
+  await user.keyboard("{ArrowUp}{Enter}");
+  expect(onOpen).toHaveBeenCalledWith("archive");
 });
 
 it("reorders pinned plugins with the arrow keys on the handle", async () => {
@@ -137,6 +177,22 @@ it("resolves drags between pinned and unpinned plugins", () => {
   expect(resolvePluginDrop(plugins, "docs", "agents", "before")).toEqual({
     pins: ["docs", "agents", "bestie"],
     line: { key: "agents", edge: "before" },
+  });
+  const archive = entry("archive", { pluginId: "docs" });
+  const agentsArchive = entry("agents-archive", {
+    pluginId: "agents",
+    pinned: true,
+  });
+  expect(
+    resolvePluginDrop(
+      [...plugins.slice(0, 1), agentsArchive, ...plugins.slice(1), archive],
+      "archive",
+      "agents",
+      "after",
+    ),
+  ).toEqual({
+    pins: ["agents", "docs", "bestie"],
+    line: { key: "agents-archive", edge: "after" },
   });
   // A pin dropped among the rest is unpinned; the line marks its A–Z spot.
   expect(resolvePluginDrop(plugins, "bestie", "workflows", "after")).toEqual({

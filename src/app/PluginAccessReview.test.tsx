@@ -58,6 +58,27 @@ it.each([
   },
 );
 
+it("reviews another private folder to delete in as changed file access", async () => {
+  const folders = (privateFolders: string[]): PluginManifest => ({
+    ...manifest(true),
+    host: { files: true, privateFolders },
+  });
+  render(
+    <PluginAccessReview
+      manifest={folders(["agent-home", "other-home"])}
+      previousManifest={folders(["agent-home"])}
+    />,
+  );
+  fireEvent.click(
+    within(
+      screen.getByRole("region", { name: "Changed declarations" }),
+    ).getByRole("button", { name: /Read and change your files/ }),
+  );
+  await waitFor(() =>
+    expect(screen.getByText("agent-home, other-home")).toBeVisible(),
+  );
+});
+
 it("keeps unchanged native file access in the unchanged view", () => {
   const { rerender } = render(
     <PluginAccessReview

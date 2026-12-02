@@ -1083,7 +1083,8 @@ pub(crate) fn env_present(command: &Command, name: &str) -> bool {
 }
 
 /// The folder `name` names in the environment a declared process would start
-/// with, when that is an absolute path. Needs `host.files`.
+/// with, when that is an absolute path, for a name its manifest lists in
+/// `managed.envFolders`. Needs `host.files`.
 #[tauri::command]
 pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1104,6 +1105,13 @@ pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
         .into_iter()
         .find(|process| process.id == process_id)
         .ok_or("Process is not declared")?;
+    if !declared
+        .managed
+        .as_ref()
+        .is_some_and(|managed| managed.env_folders.contains(&name))
+    {
+        return Err("The variable is not declared".into());
+    }
     let command = spawn_environment(&app, &declared, &revision, env_agent.as_deref()).await?;
     Ok(inherited(&command, &name)
         .and_then(|value| value.into_string().ok())

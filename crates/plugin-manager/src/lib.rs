@@ -108,6 +108,10 @@ pub struct HostGrants {
     /// it. Writes never go through a link.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// Buzz's private folders that `host.deletePrivate` may delete in, by
+    /// name. Needs `files`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_folders: Vec<String>,
     /// Pathless temporary saves in host-selected private storage; no read access.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed_files: bool,
@@ -195,6 +199,10 @@ pub struct ManagedCopy {
     /// environment the program would start with.
     #[serde(default, rename = "envPresence", skip_serializing_if = "Vec::is_empty")]
     pub env_presence: Vec<String>,
+    /// Variables naming a folder that `host.envFolder` may read from the
+    /// environment the program would start with.
+    #[serde(default, rename = "envFolders", skip_serializing_if = "Vec::is_empty")]
+    pub env_folders: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -253,23 +261,30 @@ fn valid_managed(managed: &ManagedCopy) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     };
-    !managed.dir.is_empty()
-        && managed.dir.len() <= 64
-        && managed
-            .dir
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    let variables = |names: &[String]| {
+        names.len() <= 16
+            && names.iter().all(|name| {
+                (1..=64).contains(&name.len())
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+    };
+    valid_folder_name(&managed.dir)
         && managed.entry.as_deref().is_none_or(|entry| {
             let parts: Vec<_> = entry.split('/').collect();
             parts.len() <= 4 && parts.into_iter().all(segment)
         })
-        && managed.env_presence.len() <= 16
-        && managed.env_presence.iter().all(|name| {
-            (1..=64).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        })
+        && variables(&managed.env_presence)
+        && variables(&managed.env_folders)
+}
+/// A folder name of lowercase letters, digits and `-`, as Buzz's data folder
+/// holds them.
+fn valid_folder_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 fn valid_program(program: &str, args: &[String]) -> bool {
     !program.is_empty()
@@ -330,6 +345,7 @@ impl Manifest {
                 || host.commands.len() > 16
                 || host.network_origins.len() > 16
                 || host.processes.len() > 16
+                || host.private_folders.len() > 16
             {
                 return Err("Too many host declarations".into());
             }
@@ -433,6 +449,15 @@ impl Manifest {
                 {
                     return Err("Invalid host process declaration".into());
                 }
+            }
+            if !host.private_folders.is_empty()
+                && (!host.files
+                    || !host
+                        .private_folders
+                        .iter()
+                        .all(|name| valid_folder_name(name)))
+            {
+                return Err("Invalid private folder declaration".into());
             }
             let mut origins = std::collections::HashSet::new();
             for origin in &host.network_origins {
@@ -2866,6 +2891,43 @@ mod tests {
             duplicate.discovery.as_mut().unwrap().tags = pair.map(String::from).to_vec();
             assert!(duplicate.validate().is_err());
         }
+    }
+
+    #[test]
+    fn validates_private_folders_and_env_folders() {
+        let manifest = |host: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "id": "example.page", "name": "Example", "apiVersion": 1, "host": host
+            }))
+            .unwrap()
+        };
+        let process = |names: serde_json::Value| {
+            serde_json::json!({"files": true, "processes": [{
+                "id": "agent", "program": "agent",
+                "managed": {"dir": "agent", "envFolders": names}
+            }]})
+        };
+        assert!(
+            manifest(serde_json::json!({"files": true, "privateFolders": ["agent-home"]}))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            manifest(serde_json::json!({"privateFolders": ["agent-home"]}))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            manifest(serde_json::json!({"files": true, "privateFolders": ["../home"]}))
+                .validate()
+                .is_err()
+        );
+        assert!(manifest(process(serde_json::json!(["AGENT_HOME"])))
+            .validate()
+            .is_ok());
+        assert!(manifest(process(serde_json::json!(["agent_home"])))
+            .validate()
+            .is_err());
     }
 
     #[test]

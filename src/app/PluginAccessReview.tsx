@@ -237,6 +237,12 @@ function hostDeclarations(
                     ))
                   : "none"}
               </p>
+              {!!process.managed.envFolders?.length && (
+                <p className="m-0">
+                  May read the folder these variables name:{" "}
+                  <code>{process.managed.envFolders.join(", ")}</code>
+                </p>
+              )}
               {!!process.managed.envPresence?.length && (
                 <p className="m-0">
                   May check whether these variables are set:{" "}
@@ -297,8 +303,7 @@ function hostDeclarations(
       ? [
           {
             key: "files",
-            signature:
-              "Files: read, change and remove any file · full user access",
+            signature: `Files: read, change and remove any file · private folders: ${JSON.stringify(manifest.host.privateFolders ?? [])} · full user access`,
             title: "Files:",
             label: "Read and change your files",
             hint: "Can read, write, copy, link and remove any file your account can; changes never go through a link.",
@@ -308,7 +313,13 @@ function hostDeclarations(
                 Reads, writes, copies, links and removes files and resolves
                 folders with your account’s full access. Reads follow links;
                 changes refuse a link at the file or at any folder above it, and
-                delete folders only inside Buzz’s private ones.
+                delete folders only inside its own private ones:{" "}
+                {manifest.host.privateFolders?.length ? (
+                  <code>{manifest.host.privateFolders.join(", ")}</code>
+                ) : (
+                  "none"
+                )}
+                .
               </p>
             ),
           },

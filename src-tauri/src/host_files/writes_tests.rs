@@ -156,6 +156,23 @@ fn private(base: &Path, name: &str) -> PathBuf {
     folder
 }
 
+/// The private folders these tests' plugin declares.
+fn owned() -> Vec<String> {
+    ["codex-login", "review-home", "codex"]
+        .map(String::from)
+        .to_vec()
+}
+
+#[test]
+fn delete_private_stays_inside_its_own_private_folders() {
+    let (_temp, data) = dir();
+    let theirs = private(&data, "claude-code-review-home");
+    std::fs::write(theirs.join("keep"), "x").unwrap();
+    assert!(delete_private(&data, &owned(), &theirs.join("keep")).is_err());
+    assert!(delete_private(&data, &owned(), &theirs).is_err());
+    assert!(theirs.join("keep").exists());
+}
+
 #[test]
 fn a_link_above_the_base_is_not_refused() {
     let (_temp, real) = dir();
@@ -179,9 +196,9 @@ fn delete_private_stays_inside_private_folders() {
     let folder = private(&data, "codex-login");
     std::fs::create_dir_all(folder.join("a/b")).unwrap();
     std::fs::write(folder.join("a/b/auth.json"), "x").unwrap();
-    delete_private(&data, &folder.join("a")).unwrap();
+    delete_private(&data, &owned(), &folder.join("a")).unwrap();
     assert!(!folder.join("a").exists());
-    delete_private(&data, &folder).unwrap();
+    delete_private(&data, &owned(), &folder).unwrap();
     assert!(!folder.exists());
 
     std::fs::create_dir(data.join("codex")).unwrap();
@@ -190,11 +207,11 @@ fn delete_private_stays_inside_private_folders() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(data.join("codex"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
-        assert!(delete_private(&data, &data.join("codex")).is_err());
+        assert!(delete_private(&data, &owned(), &data.join("codex")).is_err());
     }
-    assert!(delete_private(&data, &data).is_err());
+    assert!(delete_private(&data, &owned(), &data).is_err());
     let (_outside, outside) = dir();
-    assert!(delete_private(&data, &outside).is_err());
+    assert!(delete_private(&data, &owned(), &outside).is_err());
 }
 
 #[test]
@@ -204,12 +221,12 @@ fn delete_private_removes_a_link_but_not_what_it_names() {
     std::fs::write(outside.join("keep"), "x").unwrap();
     let folder = private(&data, "review-home");
     symlink(&outside, &folder.join("tmp"));
-    delete_private(&data, &folder.join("tmp")).unwrap();
+    delete_private(&data, &owned(), &folder.join("tmp")).unwrap();
     assert!(outside.join("keep").exists());
     assert!(folder.join("tmp").symlink_metadata().is_err());
     // A path through a link is refused.
     symlink(&outside, &folder.join("tmp"));
-    assert!(delete_private(&data, &folder.join("tmp/keep")).is_err());
+    assert!(delete_private(&data, &owned(), &folder.join("tmp/keep")).is_err());
     assert!(outside.join("keep").exists());
 }
 
@@ -220,12 +237,12 @@ fn delete_private_refuses_a_link_at_the_private_folder() {
     let target = private(&outside, "codex-login");
     std::fs::write(target.join("keep"), "x").unwrap();
     symlink(&target, &data.join("codex-login"));
-    assert!(delete_private(&data, &data.join("codex-login")).is_err());
-    assert!(delete_private(&data, &data.join("codex-login/keep")).is_err());
+    assert!(delete_private(&data, &owned(), &data.join("codex-login")).is_err());
+    assert!(delete_private(&data, &owned(), &data.join("codex-login/keep")).is_err());
     assert!(target.join("keep").exists());
     // A dangling link is refused too, not taken as nothing to delete.
     std::fs::remove_dir_all(&target).unwrap();
-    assert!(delete_private(&data, &data.join("codex-login")).is_err());
+    assert!(delete_private(&data, &owned(), &data.join("codex-login")).is_err());
     assert!(data.join("codex-login").symlink_metadata().is_ok());
 }
 

@@ -74,6 +74,7 @@ export type PluginManifest = Readonly<{
         dir: string;
         entry?: string;
         envPresence?: readonly string[];
+        envFolders?: readonly string[];
       }>;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
@@ -86,6 +87,9 @@ export type PluginManifest = Readonly<{
      * `host.deletePrivate`, with the user's own access. No write follows a
      * link. */
     files?: boolean;
+    /** Buzz's private folders, by name, that `host.deletePrivate` may delete
+     * in. Needs `files`. */
+    privateFolders?: readonly string[];
     /** Pathless temporary saves in host-selected private storage; no read access. */
     managedFiles?: boolean;
     /** `host.requestBytes` may also read raster images from any public HTTPS

@@ -23,10 +23,10 @@ async fn granted(
     manager: tauri::State<'_, PluginManager>,
     id: String,
     revision: String,
-) -> Result<(), String> {
+) -> Result<HostGrants, String> {
     let grants = with_manager(manager, move |manager| manager.host_grants(&id, &revision)).await?;
     if writes_granted(&grants) {
-        Ok(())
+        Ok(grants)
     } else {
         Err("Files are not declared".into())
     }
@@ -225,13 +225,16 @@ fn is_private(folder: &Path) -> Result<bool, String> {
 }
 
 /// Deletes `path`, a link itself or a folder and everything in it, when it is
-/// one of the private folders directly in `data` or inside one.
-fn delete_private(data: &Path, path: &Path) -> Result<(), String> {
+/// one of the private folders `owned` directly in `data` or inside one.
+fn delete_private(data: &Path, owned: &[String], path: &Path) -> Result<(), String> {
     let outside = || format!("{} is not in a private folder", path.display());
     let rest = path.strip_prefix(data).map_err(|_| outside())?;
     let Some(Component::Normal(name)) = rest.components().next() else {
         return Err(outside());
     };
+    if !owned.iter().any(|owned| name == owned.as_str()) {
+        return Err(outside());
+    }
     let folder = data.join(name);
     refuse_links(path.parent().ok_or_else(outside)?)?;
     // The private folder itself must be real: a link there, even a dangling
@@ -372,8 +375,8 @@ pub(crate) async fn plugin_host_remove_file(
     bounded(&READS, move || remove(&file)).await
 }
 
-/// Deletes anything inside Buzz's private folders, or one whole, for a
-/// plugin granted file writes.
+/// Deletes anything inside the private folders a plugin granted file writes
+/// declares, or one whole.
 #[tauri::command]
 pub(crate) async fn plugin_host_delete_private(
     manager: tauri::State<'_, PluginManager>,
@@ -381,10 +384,10 @@ pub(crate) async fn plugin_host_delete_private(
     revision: String,
     path: String,
 ) -> Result<(), String> {
-    granted(manager, id, revision).await?;
+    let owned = granted(manager, id, revision).await?.private_folders;
     let target = writable(&path)?;
     let data = crate::managed::root("")?;
-    bounded(&READS, move || delete_private(&data, &target)).await
+    bounded(&READS, move || delete_private(&data, &owned, &target)).await
 }
 
 /// Links `path` to `target`, for a plugin granted file writes.

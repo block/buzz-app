@@ -15,6 +15,12 @@
       "https://persistent.oaistatic.com"
     ],
     "files": true,
+    "privateFolders": [
+      "codex-home",
+      "codex-login",
+      "codex-review-home",
+      "codex-review-state"
+    ],
     "processes": [
       {
         "id": "read-protected",
@@ -32,7 +38,8 @@
         "agentEnv": true,
         "managed": {
           "dir": "codex",
-          "entry": "bin/codex"
+          "entry": "bin/codex",
+          "envFolders": ["CODEX_HOME"]
         }
       }
     ]

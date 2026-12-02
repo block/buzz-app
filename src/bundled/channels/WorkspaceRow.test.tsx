@@ -219,6 +219,46 @@ it("a resize moves the aside and wakes reading only when its place changes, and 
   expect(box).toHaveAttribute("data-workspace-aside", "floating");
 });
 
+it("places a history that appears later at its next resize report, without reading layout as it mounts", async () => {
+  function Loading() {
+    const [loaded, setLoaded] = useState(false);
+    return (
+      <WorkspaceRow
+        aside={<aside aria-label="Plan" />}
+        width={undefined}
+        open={undefined}
+        onOpenChange={undefined}
+        onFloatingChange={undefined}
+      >
+        <button type="button" onClick={() => setLoaded(true)}>
+          Load
+        </button>
+        {loaded && <div data-message-scroller>History</div>}
+      </WorkspaceRow>
+    );
+  }
+  render(<Loading />);
+  const reads = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  reads.mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-message-scroller")
+      ? new DOMRect(0, 40, width, 560)
+      : new DOMRect(0, 0, width, 600);
+  });
+  reads.mockClear();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+  });
+  expect(reads, "layout reads as the history mounts").toHaveBeenCalledTimes(0);
+  const history = screen.getByText("History");
+  let woken = 0;
+  history.addEventListener("reading-positioned", () => woken++);
+  resize(width);
+  expect(plan()?.parentElement?.style.getPropertyValue("--aside-top")).toBe(
+    "40px",
+  );
+  expect(woken).toBe(1);
+});
+
 it("an aside that first measures narrow starts closed", () => {
   width = 700;
   const changes: boolean[] = [];

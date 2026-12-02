@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type { WorkspaceAsideWidth } from "../../features/conversation/contracts";
 import {
   ReadingCovers,
@@ -153,22 +154,27 @@ export function WorkspaceRow({
     // as the observer's first report after a measure does, changes nothing
     // the box covers, so it neither renders the row nor wakes reading.
     let placed: string | undefined;
-    const measure = () => {
-      if (!scroller?.isConnected) return find();
+    // `apply` sets the place before paint: directly in this effect, and with
+    // flushSync from the resize observer, which reports after layout.
+    const measure = (apply: (place: () => void) => void) => {
+      if (!scroller?.isConnected) return find(apply);
       const outer = container.getBoundingClientRect();
       const history = scroller.getBoundingClientRect();
       const top = `${history.top - outer.top}px`;
       const scrollbar = `${scroller.offsetWidth - scroller.clientWidth}px`;
       if (placed === `${top} ${scrollbar}`) return;
       placed = `${top} ${scrollbar}`;
-      setGeometry({ top, scrollbar });
+      apply(() => setGeometry({ top, scrollbar }));
       readingPositioned(scroller);
     };
     // A removed history reports one last resize, so only a reader without
     // one is watched for it to appear.
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(() => measure(flushSync));
+    // A history that appears is placed by the resize observer's first
+    // report. Read here, as the reader's new content mounts, its place would
+    // lay out the whole page before that content is done changing.
     const appear = new MutationObserver(() => find());
-    const find = () => {
+    const find = (apply?: (place: () => void) => void) => {
       resize.disconnect();
       appear.disconnect();
       scroller = frame.querySelector<HTMLElement>("[data-message-scroller]");
@@ -179,9 +185,9 @@ export function WorkspaceRow({
       }
       resize.observe(container);
       resize.observe(scroller);
-      measure();
+      if (apply) measure(apply);
     };
-    find();
+    find((place) => place());
     return () => {
       resize.disconnect();
       appear.disconnect();

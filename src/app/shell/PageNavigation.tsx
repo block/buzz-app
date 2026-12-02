@@ -153,8 +153,10 @@ function PagePreview({
     >(null);
   useEffect(() => {
     if (enabled) return;
-    if (open && actions.current) actions.current.close();
-    else setOpen(false);
+    if (open && actions.current) {
+      handoff.current = true;
+      actions.current.close();
+    } else setOpen(false);
   }, [enabled, open]);
   // Content that opens something hands focus to it; Base UI would otherwise
   // return focus to this row after closing.
@@ -185,14 +187,22 @@ function PagePreview({
       onOpenChange={(next, details) => {
         // Hover only: pressing the row selects the page instead, and Base UI's
         // useClick would otherwise mark openEvent as "click" on a closed
-        // controlled popover and block subsequent hover previews.
+        // controlled popover and block subsequent hover previews. Closing
+        // through actionsRef also clears any pending hover-rest timer and
+        // blocks mousemove reopening until the pointer leaves and re-enters.
         if (next && (!enabled || details.reason === "trigger-press")) {
           details.cancel();
+          if (details.reason === "trigger-press") {
+            handoff.current = true;
+            actions.current?.close();
+          }
           return;
         }
         if (next) {
           handoff.current = false;
           setBoundary(details.trigger?.closest(".shell-workspace") ?? null);
+        } else if (details.reason === "trigger-press") {
+          handoff.current = true;
         }
         setOpen(next);
       }}

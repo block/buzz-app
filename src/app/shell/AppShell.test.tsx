@@ -25,6 +25,7 @@ import type {
 } from "../../features/pages/service";
 import { createServices, type AppServices } from "../services";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { AppShell } from "./AppShell";
 import { createAppearance } from "../../shared/theme/service";
 import { Context } from "@deepseek-ai/cordis";
@@ -970,12 +971,12 @@ it.each(["sidebar", "topbar"] as const)(
       const reopened = await screen.findByRole("dialog", { name: "Inbox" });
       expect(reopened).toBeVisible();
       // Clicking immediately while the preview just opened (<500ms stickIfOpen)
-      // also leaves future hover previews working.
+      // closes the card and leaves future hover previews working.
       await user.click(inbox);
-      view.rerender(shell("example/Inbox"));
       await waitFor(() =>
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
       );
+      view.rerender(shell("example/Inbox"));
       await user.unhover(inbox);
       await user.hover(inbox);
       view.rerender(shell("example/Home"));
@@ -985,6 +986,34 @@ it.each(["sidebar", "topbar"] as const)(
         await screen.findByRole("dialog", { name: "Inbox" }),
       ).toBeVisible();
       view.unmount();
+
+      // Clicking a row cancels its pending hover-rest timer and blocks
+      // mousemove reopening when returning before PREVIEW_REST_MS.
+      vi.useFakeTimers();
+      try {
+        const quick = render(shell("example/Home"));
+        const quickInbox = within(
+          screen.getByRole("navigation", { name: landmark }),
+        ).getByRole(role, { name: "Inbox" });
+        fireEvent.mouseEnter(quickInbox);
+        fireEvent.mouseMove(quickInbox, { movementX: 4 });
+        fireEvent.click(quickInbox);
+        quick.rerender(shell("example/Inbox"));
+        quick.rerender(shell("example/Home"));
+        await act(() => vi.advanceTimersByTimeAsync(PREVIEW_REST_MS));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        fireEvent.mouseMove(quickInbox, { movementX: 4 });
+        await act(() => vi.advanceTimersByTimeAsync(PREVIEW_REST_MS));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        fireEvent.mouseLeave(quickInbox);
+        fireEvent.mouseEnter(quickInbox);
+        fireEvent.mouseMove(quickInbox, { movementX: 4 });
+        await act(() => vi.advanceTimersByTimeAsync(PREVIEW_REST_MS));
+        expect(screen.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+        quick.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
 
       // Devices without hover never get one.
       hover = false;

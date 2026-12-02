@@ -47,17 +47,21 @@ export function PluginMessageBody({
     />
   );
   // The legacy box model is the one every engine clamps across block children.
+  // Line clamping skips tables, code blocks and plugin cards, so the height is
+  // capped as well: the lines of message text and the body's top margin.
+  // Messages.module.css drops the gaps between blocks so the cap holds them.
   const clamp: CSSProperties | undefined =
     lines && lines > 0
       ? {
           display: "-webkit-box",
           WebkitBoxOrient: "vertical",
           WebkitLineClamp: Math.floor(lines),
+          maxHeight: `calc(${Math.floor(lines)} * var(--text-message) * var(--text-message--line-height) + var(--space-1))`,
           overflow: "hidden",
         }
       : undefined;
   return (
-    <div style={clamp}>
+    <div style={clamp} data-clamped={clamp ? "" : undefined}>
       {extensions.messages ? (
         <MessageBody registry={extensions.messages} message={row}>
           {markdown}

@@ -169,14 +169,14 @@
   padding: var(--space-4);
 }
 /* A thread of another conversation names it beside the title. A long name
-   gives way; the title and the header's controls never do. */
+   gives way; the title and the header's controls never do. The name
+   shortens its own label: clipping this line would cut its focus ring. */
 .sheet[data-contained-composer] > .content > .header .name {
   flex: none;
 }
 .sheet[data-contained-composer] > .content > .header .time {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
 }
 .headerMaterial {
   display: block;

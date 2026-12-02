@@ -182,12 +182,14 @@ export function InlineThreadSheet({
         title="Thread"
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.
+        // A long name ends in an ellipsis inside its own button, which keeps
+        // the button's focus ring whole.
         description={
           parent && (
-            <span className="text-caption">
+            <span className="flex min-w-0 items-baseline whitespace-pre text-caption [&>button]:shrink">
               In{" "}
               <Button variant="link" size="inline" onClick={parent.open}>
-                {parent.label}
+                <span className="truncate">{parent.label}</span>
               </Button>
             </span>
           )

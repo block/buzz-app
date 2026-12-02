@@ -94,6 +94,7 @@ test.describe("Inline", () => {
     page,
     app,
   }) => {
+    await routePull(page);
     await open(page, app);
     const [root] = roots(app);
     const reply = app.append(
@@ -175,10 +176,49 @@ test.describe("Inline", () => {
     await expect(channel).toHaveCount(0);
     // Back returns to the first channel, its sheet still open.
     await page.goBack();
+    await expect(channel).toBeVisible();
     await expect(thread(page).getByText("Linked reply")).toBeVisible();
     expect(await address(page)).toMatchObject({
       channelId: "beta",
       inlineChannel: "alpha",
+    });
+    // A pull request followed in the linked thread reads over it, and moves
+    // to the side of the channel the reader is in, never the thread's.
+    const tab = page.getByRole("complementary", { name: "GitHub" });
+    app.append("primary", "alpha", `Review ${pull}`, true, false, root.id);
+    // The restored thread ends its reveal with focus on the reply it was
+    // opened at.
+    const opened = thread(page).locator(`[data-message-id="${reply.id}"]`);
+    await expect(opened).toBeFocused();
+    await activate(pullLink(thread(page)));
+    await expect(pullHeading(github(page))).toBeVisible();
+    expect(await address(page)).toMatchObject({
+      channelId: "beta",
+      inlineChannel: "alpha",
+      layer: { target: pull, channelId: "alpha", rootId: root.id },
+    });
+    await github(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(pullHeading(tab)).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+    await expect(beta).toBeVisible();
+    expect(await address(page)).toMatchObject({
+      channelId: "beta",
+      detail: { target: pull },
+    });
+    // Back is the linked thread again, the tab still beside it. The same
+    // link there selects the tab, beside the reader's channel as before.
+    await page.goBack();
+    await expect(channel).toBeVisible();
+    await expect(opened).toBeFocused();
+    await activate(pullLink(thread(page)));
+    await expect(pullHeading(tab)).toBeVisible();
+    await expect(github(page)).toHaveCount(0);
+    await expect(beta).toBeVisible();
+    expect(await address(page)).toMatchObject({
+      channelId: "beta",
+      detail: { target: pull },
     });
   });
 

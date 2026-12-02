@@ -138,6 +138,18 @@ export const panelOpening = (
   const panel = panels.resolve(target);
   return panel && { channelId, ...(rootId && { rootId }), panel, target };
 };
+/** `opening` as a tab beside `channelId`'s conversation, the one on screen.
+ * A panel opened in a thread of another conversation leaves that thread
+ * behind: its tab, and the visit that addresses it, belong to the
+ * conversation it is beside, never the thread's. */
+export const panelBeside = (
+  opening: PanelOpening,
+  channelId: string,
+): PanelOpening => {
+  if (opening.channelId === channelId) return opening;
+  const { rootId: _root, ...rest } = opening;
+  return { ...rest, channelId };
+};
 /** A target to open beside a conversation, as if the viewer clicked a link
  * to it there. */
 export type PanelOpenRequest = Readonly<{

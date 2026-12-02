@@ -737,102 +737,6 @@ it("resolves canonical marked ancestry, never arbitrary references or a lone roo
   });
 });
 
-async function legacySeeded() {
-  const h = seeded();
-  const loading = h.view.refresh();
-  (await h.sent()).respond([root]);
-  (await h.sent()).respond([reply("Old relay probe", 2)]);
-  return { ...h, loading, page: await h.sent() };
-}
-
-it("keeps exact forward page cursors separate from concurrent live rows and auxiliary timestamps", async () => {
-  const h = await legacySeeded();
-  const first = reply("first", 10),
-    second = reply("second", 20),
-    live = reply("live", 100);
-  const { loading, page } = h;
-  expect(page.filters).toEqual([
-    { ids: [root.id], "#h": ["a"], limit: 1 },
-    {
-      kinds: [40002, 40008, 9],
-      "#h": ["a"],
-      "#e": [root.id],
-      depth_limit: 100,
-      include_aux: true,
-      limit: 50,
-    },
-  ]);
-  h.traffic.receive([live]);
-  page.respond([
-    root,
-    first,
-    second,
-    signed(alice, {
-      kind: 40003,
-      content: "edited",
-      created_at: 200,
-      tags: [["e", first.id]],
-    }),
-  ]);
-  await loading;
-  expect(h.view.snapshot().replies.map((row) => row.content)).toEqual([
-    "edited",
-    "second",
-    "live",
-  ]);
-  const more = h.view.loadMore();
-  const next = h.next();
-  expect(next.filters[1]).toMatchObject({
-    thread_cursor: 20,
-    thread_cursor_id: second.id,
-  });
-  next.respond([root, reply("third", 30)]);
-  await more;
-  expect(h.view.snapshot().replies.map((row) => row.createdAt)).toEqual([
-    10, 20, 30, 100,
-  ]);
-});
-
-it("pages same-second ties, counts non-rendered content and keeps short pages continuable", async () => {
-  const h = await legacySeeded();
-  const tied = [reply("one", 10), reply("two", 10)].sort((a, b) =>
-    a.id.localeCompare(b.id),
-  );
-  h.page.respond([root, ...tied]);
-  await h.loading;
-  const more = h.view.loadMore();
-  const page = h.next();
-  expect(page.filters[1]).toMatchObject({
-    thread_cursor: 10,
-    thread_cursor_id: tied[1]?.id,
-  });
-  const other = signed(alice, {
-    kind: 45003,
-    content: "other content kind",
-    created_at: 11,
-    tags: [
-      ["h", "a"],
-      ["e", root.id, "", "reply"],
-    ],
-  });
-  page.respond([root, other]);
-  await more;
-  expect(h.view.snapshot().canLoadMore).toBe(true);
-  const end = h.view.loadMore();
-  const empty = h.next();
-  expect(empty.filters[1]).toMatchObject({
-    thread_cursor: 11,
-    thread_cursor_id: other.id,
-  });
-  empty.respond([root]);
-  await end;
-  expect(h.view.snapshot()).toMatchObject({
-    status: "ready",
-    canLoadMore: false,
-    limited: false,
-  });
-});
-
 it("resolves a selected broadcast reply to its actual root", async () => {
   const h = setup();
   const selected = reply("nested", 3, "b".repeat(64));
@@ -1082,52 +986,6 @@ it("keeps a failed establishment repair visible and drops the older page request
   expect(h.pending).toHaveLength(0);
   expect(h.view.snapshot()).toMatchObject({ status: "error" });
   expect(h.view.snapshot().error).toContain("offline");
-});
-
-it("offers retry on a failed read without erasing readable rows", async () => {
-  const h = seeded();
-  const first = h.view.refresh();
-  h.next().fail(new Error("offline"));
-  await first;
-  expect(h.view.snapshot()).toMatchObject({
-    status: "error",
-    root: { id: root.id },
-  });
-  const retry = h.view.refresh();
-  const one = reply("one", 10);
-  await respondThread(h, [one]);
-  await retry;
-  expect(h.view.snapshot()).toMatchObject({
-    status: "ready",
-    root: { id: root.id },
-    replies: [{ id: one.id }],
-  });
-});
-
-it("drops stale root content when the finite root is missing and exposes explicit page limits", async () => {
-  const h = seeded();
-  const missing = h.view.refresh();
-  h.next().respond([]);
-  await missing;
-  expect(h.view.snapshot().root).toBeUndefined();
-  const page = async (number: number) => {
-    const row = reply(String(number), (51 - number) * 10);
-    await respondThread(h, [row], row);
-  };
-  const retry = h.view.refresh();
-  await page(1);
-  await retry;
-  for (let number = 2; number <= 50; number++) {
-    const more = h.view.loadMore();
-    await page(number);
-    await more;
-  }
-  expect(h.view.snapshot()).toMatchObject({
-    limited: true,
-    canLoadMore: false,
-  });
-  await h.view.loadMore();
-  expect(h.pending).toHaveLength(0);
 });
 
 it("explicitly limits oversized evidence rather than evicting aux and resurrecting deleted rows", async () => {
@@ -1418,39 +1276,6 @@ it("keeps deleted edits and reactions removed, including a delete-of-aux arrivin
     signed(viewer, { kind: 5, content: "", tags: [["e", reaction.id]] }),
   ]);
   expect(h.view.snapshot().replies[0]?.reactions).toEqual([]);
-});
-
-it("does not lose tombstones through missing-root recovery, and clears handles on cache/session disposal", async () => {
-  const h = seeded();
-  const row = reply("deleted", 10);
-  const first = h.view.refresh();
-  await respondThread(h, [row]);
-  await first;
-  h.traffic.receive([
-    signed(alice, { kind: 5, content: "", tags: [["e", row.id]] }),
-  ]);
-  const missing = h.view.refresh();
-  h.next().respond([]);
-  await missing;
-  expect(h.view.snapshot().root).toBeUndefined();
-  const retry = h.view.refresh();
-  await respondThread(h, [row]);
-  await retry;
-  expect(h.view.snapshot().root?.id).toBe(root.id);
-  expect(h.view.snapshot().replies).toEqual([]);
-  const pending = h.view.refresh();
-  const stale = h.next();
-  await h.clearCache();
-  expect(stale.signal?.aborted).toBe(true);
-  await pending;
-  expect(h.view.snapshot().root).toBeUndefined();
-  const disposed = h.view.refresh();
-  const read = h.next();
-  h.dispose();
-  expect(read.signal?.aborted).toBe(true);
-  await disposed;
-  h.traffic.receive([root, row]);
-  expect(h.view.snapshot().root).toBeUndefined();
 });
 
 it.each([

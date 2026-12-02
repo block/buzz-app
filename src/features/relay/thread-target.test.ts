@@ -120,6 +120,8 @@ it("retains the selected reply beyond traversal limits without using it as a cur
     targetStatus: "ready",
     target: { id: reply.id },
   });
+  await h.view.loadMore();
+  expect(h.pending).toHaveLength(0);
   expect(h.session.channels.window("a").rows.map((row) => row.id)).toEqual([
     head.id,
   ]);

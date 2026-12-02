@@ -24,7 +24,6 @@ import styles from "../../src/features/messages/Messages.module.css";
 import { ForwardMessageProvider } from "../../src/features/messages/ForwardMessage";
 import { createRelaySession } from "../../src/features/relay/session";
 import { PublishRejected } from "../../src/features/relay/outbox";
-import { threadReference } from "../../src/features/relay/threads";
 import {
   keypair,
   message,
@@ -39,9 +38,6 @@ import type { Attachment } from "../../src/features/relay/contracts";
 import "../../src/shared/styles/globals.css";
 
 const strictWindows = new URLSearchParams(location.search).has("threadWindow");
-const legacyThread = new URLSearchParams(location.search).has(
-  "failLegacyContinuation",
-);
 const nestedWindow = new URLSearchParams(location.search).has("nestedWindow");
 // The thread's height in px. Without it the thread is as tall as its content
 // allows, which a journey cannot set.
@@ -131,7 +127,7 @@ function channelOf(event: RelayEvent) {
   if (!id) throw new Error("Missing fixture channel");
   return id;
 }
-const count = forwarded ? 1 : strictWindows ? 303 : legacyThread ? 60 : 9;
+const count = forwarded ? 1 : strictWindows ? 303 : 9;
 const markdownIndex = strictWindows ? 59 : count - 1;
 const replies = roots.flatMap((root) =>
   Array.from({ length: count }, (_, i) =>
@@ -270,7 +266,6 @@ let holdOlderPage = new URLSearchParams(location.search).has("holdOlderPage");
 let failOlderPages = Number(
   new URLSearchParams(location.search).get("failOlderPages") ?? 0,
 );
-let failLegacyContinuation = legacyThread;
 const owner = createRelaySession({
   scope: "https://fixture.test",
   viewer: viewer.pubkey,
@@ -336,48 +331,27 @@ const owner = createRelaySession({
                     name === "e" && filter["#e"]?.includes(value),
                 ),
             );
-          if (filter.depth_limit) {
+          if (filter.thread_window) {
             const rootId = filter["#e"]?.[0];
             if (!rootId) throw new Error("Missing fixture thread root");
             report.pages.push(rootId);
             report.filters.push(filter);
-            if (filter.thread_window && !legacyThread) {
-              if (holdOlderPage && filter.until !== undefined) {
-                await new Promise<void>((resolve) => {
-                  releaseOlderPage = resolve;
-                });
-                holdOlderPage = false;
-                releaseOlderPage = undefined;
-              }
-              if (filter.until !== undefined && failOlderPages > 0) {
-                failOlderPages--;
-                throw new Error("Older page failed");
-              }
-              return threadWindowPage(
-                { relay, scope: "https://fixture.test", viewer: viewer.pubkey },
-                filter,
-                events,
-              );
+            if (holdOlderPage && filter.until !== undefined) {
+              await new Promise<void>((resolve) => {
+                releaseOlderPage = resolve;
+              });
+              holdOlderPage = false;
+              releaseOlderPage = undefined;
             }
-            if (failLegacyContinuation && filter.thread_cursor !== undefined) {
-              failLegacyContinuation = false;
-              throw new Error("Legacy continuation failed");
+            if (filter.until !== undefined && failOlderPages > 0) {
+              failOlderPages--;
+              throw new Error("Older page failed");
             }
-            return events
-              .filter((event) => {
-                if (threadReference(event)?.rootId !== rootId) return false;
-                return (
-                  filter.thread_cursor === undefined ||
-                  event.created_at > filter.thread_cursor ||
-                  (event.created_at === filter.thread_cursor &&
-                    event.id > (filter.thread_cursor_id ?? ""))
-                );
-              })
-              .sort(
-                (a, b) =>
-                  a.created_at - b.created_at || a.id.localeCompare(b.id),
-              )
-              .slice(0, filter.limit);
+            return threadWindowPage(
+              { relay, scope: "https://fixture.test", viewer: viewer.pubkey },
+              filter,
+              events,
+            );
           }
           return [];
         }),

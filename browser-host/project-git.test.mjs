@@ -147,11 +147,11 @@ it("reads authenticated Git content and the exact commit through real smart HTTP
   const host = repoGitHost(async () => Response.json(result));
   expect(await host.read(input, new AbortController().signal)).toEqual(result);
   await expect(
-    repoGitHost(async () => Response.json({ ...result, branch: "a b" })).read(
+    repoGitHost(async () => Response.json({ ...result, branch: "a\nb" })).read(
       input,
       new AbortController().signal,
     ),
-  ).rejects.toThrow("Invalid repository response");
+  ).resolves.toEqual({ ...result, branch: null });
 });
 it("shows binary content honestly and rejects missing files without a false snapshot", async () => {
   const read = (input) =>

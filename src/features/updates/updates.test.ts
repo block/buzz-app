@@ -103,25 +103,29 @@ it("downloads a background update, offers restart, then installs the newest rele
   expect(platform.relaunch).toHaveBeenCalledOnce();
 });
 
-it("installs the ready download when no newer release can be fetched", async () => {
+it("installs the ready download unless the refresh downloads a newer release", async () => {
   const updates = start();
   const { update, download, install } = handle();
   (await check(0)).resolve(update);
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
+  // A stale feed can still offer a release older than the ready download.
+  const older = handle("1.2.3-beta.4");
   const newer = handle("1.2.4");
   newer.download.reject(new Error("download interrupted"));
   platform.check
     .mockRejectedValueOnce(new Error("network down"))
+    .mockResolvedValueOnce(older.update)
     .mockResolvedValueOnce(newer.update);
   install.reject(new Error("signature mismatch"));
   await updates.installAndRelaunch();
-  expect(update.install).toHaveBeenCalledOnce();
-
+  await updates.installAndRelaunch();
   update.install.mockResolvedValueOnce(undefined);
   await updates.installAndRelaunch();
+  expect(older.update.download).not.toHaveBeenCalled();
+  expect(older.update.close).toHaveBeenCalledOnce();
   expect(newer.update.close).toHaveBeenCalledOnce();
-  expect(update.install).toHaveBeenCalledTimes(2);
+  expect(update.install).toHaveBeenCalledTimes(3);
   expect(platform.relaunch).toHaveBeenCalledOnce();
 });
 

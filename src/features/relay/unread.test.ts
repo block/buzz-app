@@ -266,6 +266,26 @@ it("messages at or before the retention floor count as read", () => {
   expect(h.snapshot()).toMatchObject({ observedCount: 1 });
 });
 
+it.each(["toString", "constructor", "valueOf"])(
+  "counts unread in a channel named %s, not NaN",
+  async (channelId) => {
+    const h = setup();
+    h.grant(channelId);
+    h.emit([
+      message(h.alice, channelId, "one", 11),
+      message(h.alice, channelId, "two", 12),
+    ]);
+    const target = { kind: "channel" as const, channelId };
+    expect(h.session.unread.snapshot(target)).toMatchObject({
+      observedCount: 2,
+    });
+    await h.session.unread.markChannelRead(channelId);
+    expect(h.session.unread.snapshot(target)).toMatchObject({
+      observedCount: 0,
+    });
+  },
+);
+
 it("unread repair observes history without seeding the channel window or consuming its cursor", async () => {
   const h = setup();
   const rows = Array.from({ length: 60 }, (_, i) =>

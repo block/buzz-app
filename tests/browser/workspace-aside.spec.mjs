@@ -194,13 +194,14 @@ test("the wheel beside or below a short docked plan scrolls the history", async 
     await settle(page, region);
     const before = await anchor(page);
     await page.mouse.move(point.x, point.y);
-    // Linux WebKit can leave a wheel's scroll unfinished until it renders
-    // again, so wait for the history's scrollend, not a scrollTop poll.
+    // Completes only when the history itself gets the wheel and then ends a
+    // scroll, so a wheel that the aside takes fails here.
     await wheel(page, -360, region);
     // Follow a message on screen: Virtua adds the growth of rows that measure
-    // above the viewport back to scrollTop. Linux WebKit can move this gesture
-    // under 100px, so require movement past expectAnchor's 4px "unmoved"
-    // tolerance, not a distance.
+    // above the viewport back to scrollTop. Linux WebKit animates a wheel, and
+    // Virtua's correction for a row measured above the viewport ends that
+    // animation wherever it has reached, so require movement past
+    // expectAnchor's 4px "unmoved" tolerance, not a distance.
     const after = await region.evaluate(
       (element, id) =>
         element

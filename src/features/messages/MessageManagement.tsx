@@ -1,7 +1,7 @@
 import { viewerMember } from "../relay/membership";
 import {
-  BellIcon,
-  BellSlashIcon,
+  BellMinusIcon,
+  BellPlusIcon,
   EnvelopeIcon,
   EnvelopeOpenIcon,
   PencilSimpleIcon,
@@ -620,7 +620,7 @@ function FollowThreadItem({
           );
       }}
     >
-      <MenuIcon>{following ? <BellSlashIcon /> : <BellIcon />}</MenuIcon>
+      <MenuIcon>{following ? <BellMinusIcon /> : <BellPlusIcon />}</MenuIcon>
       {following ? "Unfollow thread" : "Follow thread"}
     </MenuItem>
   );

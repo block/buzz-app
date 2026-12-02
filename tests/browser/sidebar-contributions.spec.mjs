@@ -177,6 +177,58 @@ test.describe("plugin sidebar contributions", () => {
     },
   );
 
+  appTest(
+    "moves a contributed card among Buzz's own sections",
+    async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/work";
+      const before = await order();
+      const builtIns = before.filter((key) => !key?.startsWith("plugin:"));
+      const target = builtIns[0];
+      if (!target || before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+
+      const from = await page
+        .locator(`[data-sidebar-section="${card}"] summary`)
+        .boundingBox();
+      const to = await page
+        .locator(`[data-sidebar-section="${target}"] summary`)
+        .boundingBox();
+      if (!from || !to) throw new Error("A card header is unavailable");
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y - 12, {
+        steps: 3,
+      });
+      // Above the first section's header middle lands before it.
+      await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
+      await page.mouse.up();
+
+      await expect
+        .poll(order)
+        .toEqual([card, ...before.filter((key) => key !== card)]);
+      // The move stays local: Buzz's own sections keep their order.
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect
+        .poll(order)
+        .toEqual([card, ...before.filter((key) => key !== card)]);
+    },
+  );
+
   appTest.describe("failed section icon recovery", () => {
     appTest.use({ expectedSidebarIconFailure: true });
 

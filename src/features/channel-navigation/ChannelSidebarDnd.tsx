@@ -485,7 +485,9 @@ export function DroppableSidebarSection({
   const { setNodeRef, isOver, active } = useDroppable({
     id: section.sectionKey,
     data: {
-      group: reorderable,
+      // A card lands beside any section, even one that can't move itself:
+      // plugin cards save their place locally.
+      group: true,
       groupIndex,
       groupDomain,
       accepts,

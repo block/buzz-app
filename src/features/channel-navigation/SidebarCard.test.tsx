@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -612,4 +618,62 @@ it("draws a card registered without a header as its body alone", () => {
   expect(screen.getByRole("group", { name: "Agenda" })).toBeVisible();
   expect(screen.getByText("Standup at 10:30")).toBeVisible();
   expect(screen.queryByText("Agenda")).not.toBeInTheDocument();
+});
+
+it("moves a card without a header by its body, but not from its fields", () => {
+  const entry: RegisteredSidebarCard = {
+    id: "agenda",
+    title: "Agenda",
+    header: false,
+    component: () => (
+      <>
+        <p>Standup at 10:30</p>
+        <input aria-label="Note" />
+      </>
+    ),
+    key: "fixture/agenda",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+  const card = screen.getByRole("group", { name: "Agenda" });
+  const pull = (from: Element) => {
+    fireEvent.pointerDown(from, {
+      isPrimary: true,
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(document, {
+      isPrimary: true,
+      clientX: 0,
+      clientY: 20,
+    });
+  };
+  const dragging = () => card.closest("[data-section-dragging]") !== null;
+  pull(screen.getByRole("textbox", { name: "Note" }));
+  expect(dragging()).toBe(false);
+  fireEvent.pointerUp(document);
+  pull(screen.getByText("Standup at 10:30"));
+  expect(dragging()).toBe(true);
+  fireEvent.pointerUp(document);
 });

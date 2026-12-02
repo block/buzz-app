@@ -299,7 +299,8 @@ scrolls inside the card.
 
 `header: false` draws no title row, so the body is the whole card. Such a
 card can't be collapsed and takes no `actions`; its `title` still names it to
-assistive technology and in the drag preview, and it is dragged by its body.
+assistive technology and in the drag preview, and it is dragged by its body;
+a press in a text field, select or editable text edits it instead.
 It has no menu, so the keyboard can move its neighbours past it but not the
 card itself. An older host ignores `header` and draws the title row.
 

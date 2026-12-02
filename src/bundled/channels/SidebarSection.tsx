@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type DOMAttributes,
+  type PointerEvent,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -190,6 +191,17 @@ export function SidebarSection({
         "aria-label": title,
         ref: dragHandle?.ref as Ref<HTMLDivElement> | undefined,
         ...dragHandle?.listeners,
+        // A press in a field or slider edits it rather than moving the card.
+        onPointerDown: (event: PointerEvent<HTMLElement>) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest(
+              'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+            )
+          )
+            return;
+          dragHandle?.listeners?.onPointerDown?.(event);
+        },
       }
     : undefined;
   const canRemove = !!onRemove && sectionKey.startsWith("group:");

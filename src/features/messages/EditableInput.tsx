@@ -60,7 +60,10 @@ import {
   resourceBlockingMarks,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
-import { pastedMentionRanges } from "./pasted-mentions";
+import {
+  hasProtectedClipboardMentions,
+  pastedMentionRanges,
+} from "./pasted-mentions";
 import type {
   AnnotationObservation,
   ComposerResource,
@@ -637,6 +640,8 @@ export function EditableInput({
       current.current.markdownMode,
     );
     let editor: EditorView;
+    // Retained by the pending token/history, including mixed inline marks.
+    const pastedMentionFragments = new WeakMap<object, Fragment>();
     let separateHistory = false;
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
@@ -931,7 +936,8 @@ export function EditableInput({
           tr.replaceWith(
             from,
             to,
-            composerSchema.text(token.node.attrs.source, token.node.marks),
+            pastedMentionFragments.get(token.node.attrs.pending) ??
+              composerSchema.text(token.node.attrs.source, token.node.marks),
           );
         }
         // Adjacent edits (a leading `!`, surrounding backticks) can change what
@@ -1505,7 +1511,11 @@ export function EditableInput({
                   null,
                   token.node.marks,
                 )
-              : composerSchema.text(token.node.attrs.source, token.node.marks),
+              : (pastedMentionFragments.get(token.node.attrs.pending) ??
+                  composerSchema.text(
+                    token.node.attrs.source,
+                    token.node.marks,
+                  )),
           )
           .setMeta("composer-normalized", true)
           .setMeta("addToHistory", false);
@@ -1983,15 +1993,20 @@ export function EditableInput({
     };
     /** Pasted identity links become recipients when the host accepts them; the
      * rest stay display chips. One transaction, so undo removes the paste whole. */
-    const promoteRecipients = (start: number, end: number) => {
+    const promoteRecipients = (
+      start: number,
+      end: number,
+      handlesSafe = true,
+    ) => {
       const accept = current.current.acceptRecipient;
       const pasted = current.current.onPastedMentions;
       if (!accept && !pasted) return;
       const source = projection();
       const { tokens, draft } = source;
-      const handles = pasted
-        ? pastedMentionRanges(editor.state.doc, start, end)
-        : [];
+      const handles =
+        pasted && handlesSafe
+          ? pastedMentionRanges(editor.state.doc, start, end)
+          : [];
       const tr = editor.state.tr;
       let from = -1;
       let last = -1;
@@ -2033,23 +2048,24 @@ export function EditableInput({
       }
       const chips: PendingChip[] = [];
       for (const handle of handles.reverse()) {
-        if (count >= 32) break;
         const from = tr.mapping.map(source.position(handle.start));
         const to = tr.mapping.map(source.position(handle.end, -1));
         const pending = { id: `pending-${++pendingChips}`, name: handle.name };
+        const literal = tr.doc.slice(from, to).content;
+        pastedMentionFragments.set(pending, literal);
         tr.replaceWith(
           from,
           to,
           composerSchema.nodes.token.create(
             { source: `@${handle.name}`, pending, editAsText: false },
             null,
-            tr.doc.resolve(from).marks(),
+            literal.firstChild?.marks,
           ),
         );
         chips.push(pending);
-        count++;
       }
-      if (chips.length) pasted?.(chips);
+      // Resolve in paste order; only resolved recipients consume the cap.
+      if (chips.length) pasted?.(chips.reverse());
       if (tr.docChanged) {
         for (const handle of handles) {
           const position = source.position(handle.start);
@@ -3098,7 +3114,11 @@ export function EditableInput({
                   ),
                 );
               }
-              promoteRecipients(start, inserted);
+              promoteRecipients(
+                start,
+                inserted,
+                !!copy || !hasProtectedClipboardMentions(html),
+              );
               return true;
             };
             const silentTooLong = current.current.onPasteTooLong

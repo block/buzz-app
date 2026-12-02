@@ -22,7 +22,7 @@ import {
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
 import { pastedFiles } from "./composer-clipboard";
-import { resolvePastedMentions } from "./pasted-mentions";
+import { pastedMentionResolver } from "./pasted-mentions";
 import { chatLinkIds } from "./chat-cards";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { TypingPresentation } from "../conversation/typing-presentation";
@@ -4828,28 +4828,16 @@ function Composer({
                     : (chips) => {
                         // Every handle shares one roster read. Pending chips already
                         // provide send-waiting, cancellation, limits and refusal UI.
-                        const resolved = resolvePastedMentions(
+                        const resolve = pastedMentionResolver(
                           session,
                           channelId,
                           agentChoices,
+                          chips.map((chip) => chip.name),
                           mentionRoster,
-                        ).catch(
-                          () => new Map<string, MentionRecipient | null>(),
                         );
                         for (const { id, name } of chips)
                           pendingMentions.current.set(id, {
-                            resolve: async (signal) => {
-                              const people = await resolved;
-                              const person = people.get(normalizeName(name));
-                              return !signal.aborted &&
-                                person &&
-                                mentionChannel(
-                                  session,
-                                  channelId,
-                                )?.members?.includes(person.pubkey)
-                                ? person
-                                : null;
-                            },
+                            resolve: (signal) => resolve(name, signal),
                             ...(hasHumanMentionSelection()
                               ? { explicit: true as const }
                               : {}),

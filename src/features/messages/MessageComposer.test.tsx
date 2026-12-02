@@ -410,6 +410,7 @@ function mount(
     messages,
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
+      verifiedAuthority: () => undefined,
       snapshot: () => profiles,
       subscribe(listener: () => void) {
         profileListeners.add(listener);
@@ -11575,13 +11576,14 @@ it("inserts readable literal mention links without new notification recipients d
   readable(saved);
 });
 
-const pasteText = (input: ComposerInputElement, text: string) =>
+const pasteText = (input: ComposerInputElement, text: string, html = "") =>
   act(() => {
     input.focus();
     fireEvent.paste(input, {
       clipboardData: {
         items: [],
-        getData: (type: string) => (type === "text/plain" ? text : ""),
+        getData: (type: string) =>
+          type === "text/plain" ? text : type === "text/html" ? html : "",
       },
     });
   });
@@ -11632,7 +11634,7 @@ it("turns pasted release-note handles into member mentions, with one undo step",
     ]),
   );
   const text =
-    "**Changes**\n+++ [abc123](https://example.com/commit/abc123) Fix search @honey (Tuesday)\n+++ Fix layout @Robin\nAgain @honey; unknown @nobody\n`@Robin` user@Robin.test https://example.com/@Robin\n> @Robin";
+    "**Changes**\n+++ [abc123](https://example.com/commit/abc123) Fix search @honey (Tuesday)\n+++ Fix layout @Robin\nAgain @honey; unknown @nobody\n`@Robin` user@Robin.test https://example.com/@Robin example.com/search?authors=(@Robin)\n> @Robin";
   pasteText(h.input(), text);
   await waitFor(() => expect(h.input().value).toContain("@Honey Bee"));
   const promoted = text.replaceAll("@honey", "@Honey Bee");
@@ -11717,6 +11719,172 @@ it.each(["resolved", "unknown", "member left"])(
       expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
       expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
     }
+  },
+);
+
+it.each(["namesake", "no verified alias"])(
+  "waits for verified aliases before resolving pasted handles (%s)",
+  async (outcome) => {
+    const h = mount();
+    let checked: ReadonlySet<string> = new Set();
+    h.session.profiles.verifiedAuthority = () => ({
+      pubkey: "f".repeat(64),
+      multipleIssuers: false,
+    });
+    h.session.profiles.verifiedChecked = () => checked;
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]);
+    h.setProfiles(profiles);
+    pasteText(h.input(), "Hi @Honey");
+    await act(async () => {});
+    expect(
+      within(h.input()).getByRole("img", { name: "Resolving mention Honey" }),
+    ).toBeInTheDocument();
+    h.submit();
+    expect(h.messages.send).not.toHaveBeenCalled();
+    checked = new Set([first.pubkey, second.pubkey]);
+    if (outcome === "namesake")
+      profiles.set(second.pubkey, {
+        name: "Robin",
+        verified: {
+          username: "honey",
+          displayName: "Robin",
+          issuerLabel: "Example",
+          verifiedAt: 1,
+          status: "checked",
+          multipleIssuers: false,
+        },
+      });
+    h.setProfiles(new Map(profiles));
+    if (outcome === "namesake") {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "@Honey could not be confirmed",
+      );
+      expect(h.messages.send).not.toHaveBeenCalled();
+      h.submit();
+    }
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual(
+      outcome === "namesake" ? [] : [first.pubkey],
+    );
+  },
+);
+
+it.each(["authority", "completion"])(
+  "keeps pasted handles literal when verified-read %s evidence is unavailable",
+  async (missing) => {
+    const h = mount();
+    h.session.profiles.verifiedAuthority = () => ({
+      pubkey: "f".repeat(64),
+      multipleIssuers: false,
+    });
+    if (missing === "authority") delete h.session.profiles.verifiedAuthority;
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey" }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    pasteText(h.input(), "Hi @Honey");
+    await act(async () => {});
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["member joins", "alias changes"])(
+  "rechecks pasted handles after undo and redo (%s)",
+  async (change) => {
+    const h = mount();
+    const lookup = deferred<void>();
+    vi.mocked(h.session.profiles.ensure).mockReturnValueOnce(lookup.promise);
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]);
+    h.setProfiles(profiles);
+    pasteText(h.input(), "Hi @Honey");
+    act(() => h.input().undo(false));
+    await act(async () => lookup.resolve());
+    if (change === "member joins") {
+      const newcomer = "e".repeat(64);
+      const list = h.session.channels.list();
+      vi.spyOn(h.session.channels, "list").mockReturnValue({
+        ...list,
+        channels: list.channels.map((channel) => ({
+          ...channel,
+          members: [...(channel.members ?? []), newcomer],
+        })),
+      });
+      profiles.set(newcomer, { name: "Honey" });
+    } else profiles.set(second.pubkey, { name: "Honey" });
+    h.setProfiles(new Map(profiles));
+    act(() => h.input().undo(true));
+    await waitFor(() =>
+      expect(
+        within(h.input()).queryByRole("img", { name: /^Resolving mention / }),
+      ).toBeNull(),
+    );
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["code", "pre", "blockquote", "a", "encoded"])(
+  "keeps external clipboard %s handles literal",
+  async (tag) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey" }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    pasteText(
+      h.input(),
+      "Hi @Honey",
+      tag === "encoded"
+        ? "Hi <code>&#64;Honey</code>"
+        : `Hi <${tag}>@Honey</${tag}>`,
+    );
+    await act(async () => {});
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["@Robin @unknown", "@unknown @Robin @Honey"])(
+  "applies the pasted recipient cap after resolving %s",
+  async (text) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey" }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    act(() => {
+      for (let i = 0; i < 31; i++) h.commands().insertMention(first);
+    });
+    pasteText(h.input(), text);
+    await waitFor(() =>
+      expect(
+        within(h.input()).queryByRole("img", { name: /^Resolving mention / }),
+      ).toBeNull(),
+    );
+    expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(32);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(new Set(h.messages.send.mock.calls[0]?.[2])).toEqual(
+      new Set([first.pubkey, second.pubkey]),
+    );
   },
 );
 

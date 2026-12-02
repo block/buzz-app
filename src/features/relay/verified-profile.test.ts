@@ -924,10 +924,17 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     ).rejects.toThrow("budget");
     await Promise.resolve();
     expect(requests).toBe(0);
-    await owner.session.profiles.ensure([alice.pubkey]);
+    await owner.session.profiles.ensure([alice.pubkey, bob.pubkey]);
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     assert(sink);
-    sink.event(projection());
+    const before = owner.session.profiles.snapshot();
     sink.eose();
+    await tick();
+    expect(owner.session.profiles.snapshot()).toBe(before);
+    expect(owner.session.profiles.verifiedChecked?.()).toEqual(
+      new Set([alice.pubkey, bob.pubkey]),
+    );
+    sink.event(projection());
     await tick(); // Verified changes publish on the next macrotask.
     expect(owner.session.profiles.snapshot().get(alice.pubkey)?.name).toBe(
       "Alice",
@@ -940,6 +947,7 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     expect(
       owner.session.profiles.snapshot().get(alice.pubkey)?.verified?.status,
     ).toBe("cached");
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     live.state({ status: "connected", routes: [] });
     await Promise.resolve();
     expect(refresh).toHaveBeenCalledTimes(1);

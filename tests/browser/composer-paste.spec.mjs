@@ -504,11 +504,17 @@ test("pasted release notes send member notification tags, while plain paste stay
   await input.click();
   await pasteInto(input, { text, html: "" });
   await expect(
+    input.getByRole("img", { name: /^Resolving mention / }),
+  ).toHaveCount(0);
+  await expect(
     input.locator(".inline-chip", { hasText: "@ReleaseAuthor" }),
   ).toHaveCount(2);
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveJSProperty("value", "");
   await input.press("ControlOrMeta+Shift+z");
+  await expect(
+    input.getByRole("img", { name: /^Resolving mention / }),
+  ).toHaveCount(0);
   await expect(
     input.locator(".inline-chip", { hasText: "@ReleaseAuthor" }),
   ).toHaveCount(2);

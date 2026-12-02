@@ -8,7 +8,8 @@ import {
 } from "./composer-document";
 import type { ComposerSession } from "./composer-session";
 import type { MentionRecipient } from "./mention-draft";
-import { mentionChannel, pastedMentionRecipient } from "./mention-admission";
+import { mentionAdmission, mentionChannel } from "./mention-admission";
+import { bareHostParts, messageLinkParts } from "./message-link-parts";
 
 /** Only standalone handles in pasted prose, never existing chips, links, code,
  * quoted text or a partial handle joined to text outside the paste. */
@@ -23,6 +24,15 @@ export function pastedMentionRanges(
   const { tree, tooDeep } = scanMarkdown(context.text);
   if (tooDeep) return [];
   const blocked = [...context.protected, ...source.tokens];
+  messageLinkParts(context.text, undefined, (start, end) =>
+    blocked.push({ start, end }),
+  );
+  let offset = 0;
+  for (const part of bareHostParts(context.text)) {
+    if (part.url)
+      blocked.push({ start: offset, end: offset + part.text.length });
+    offset += part.text.length;
+  }
   const pending = [tree];
   while (pending.length) {
     const node = pending.pop();
@@ -75,10 +85,12 @@ export function pastedMentionRanges(
 /** One budgeted roster read per paste, shared by every pending handle. No
  * directory searches or outside invitations: external handles are not identity
  * proof. An incomplete roster cannot establish that a name is unique. */
-export async function resolvePastedMentions(
+async function resolvePastedMentions(
   session: ComposerSession,
   channelId: string,
   inviteAgents: boolean,
+  names: ReadonlySet<string>,
+  signal: AbortSignal,
   roster?: readonly MentionRecipient[],
 ): Promise<ReadonlyMap<string, MentionRecipient | null>> {
   const channel = mentionChannel(session, channelId);
@@ -90,6 +102,8 @@ export async function resolvePastedMentions(
     session.profiles.limit?.() ?? PROFILE_CACHE_BASE,
   );
   await session.profiles.ensure(members.slice(0, limit), "background");
+  if (signal.aborted || !(await verifiedAliasesReady(session, members, signal)))
+    return result;
   // Membership may have changed while reading. Never use an old roster to
   // decide uniqueness, or promote someone who has since left.
   const current = mentionChannel(session, channelId)?.members;
@@ -104,6 +118,7 @@ export async function resolvePastedMentions(
   const unnamed = session.profiles.unnamed?.();
   if (members.some((key) => !profiles.has(key) && !unnamed?.has(key)))
     return result;
+  const admits = mentionAdmission(session, channelId, inviteAgents, roster);
   for (const pubkey of members) {
     const profile = profiles.get(pubkey);
     if (!profile || profile.nameIsFallback) continue;
@@ -112,15 +127,113 @@ export async function resolvePastedMentions(
         .filter((name): name is string => !!name)
         .map(normalizeName),
     );
-    const recipient = pastedMentionRecipient(
-      session,
-      channelId,
-      pubkey,
-      inviteAgents,
-      roster,
-    );
-    for (const name of aliases)
-      result.set(name, result.has(name) ? null : recipient);
+    for (const name of aliases) {
+      if (!names.has(name)) continue;
+      result.set(
+        name,
+        result.has(name) || !admits(pubkey)
+          ? null
+          : { pubkey, name: profile.name },
+      );
+    }
   }
   return result;
+}
+
+/** Ordinary profiles and verified aliases arrive independently. A completed
+ * empty verified read is evidence too; a cached or unsupported read is not. */
+async function verifiedAliasesReady(
+  session: ComposerSession,
+  members: readonly string[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  const profiles = session.profiles;
+  if (!profiles.verifiedAuthority) return false;
+  if (!profiles.verifiedAuthority()) return true;
+  if (!profiles.verifiedChecked || signal.aborted) return false;
+  const ready = () => {
+    if (!profiles.verifiedAuthority?.()) return true;
+    const checked = profiles.verifiedChecked?.();
+    return members.every((key) => checked?.has(key));
+  };
+  if (ready()) return true;
+  return new Promise((resolve) => {
+    const finish = (value: boolean) => {
+      stop();
+      signal.removeEventListener("abort", abort);
+      resolve(value);
+    };
+    const abort = () => finish(false);
+    const changed = () => {
+      if (ready()) finish(true);
+    };
+    const stop = profiles.subscribe(changed);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    else changed();
+  });
+}
+
+/** Share only an in-flight read. Redo starts a fresh read of membership and
+ * aliases, and removing the last pending chip releases the subscription. */
+export function pastedMentionResolver(
+  session: ComposerSession,
+  channelId: string,
+  inviteAgents: boolean,
+  handles: readonly string[],
+  roster?: readonly MentionRecipient[],
+) {
+  const names = new Set(handles.map(normalizeName));
+  let batch:
+    | {
+        controller: AbortController;
+        users: Set<AbortSignal>;
+        result: Promise<ReadonlyMap<string, MentionRecipient | null>>;
+      }
+    | undefined;
+  return async (name: string, signal: AbortSignal) => {
+    if (signal.aborted) return null;
+    if (!batch) {
+      const controller = new AbortController();
+      batch = {
+        controller,
+        users: new Set(),
+        result: resolvePastedMentions(
+          session,
+          channelId,
+          inviteAgents,
+          names,
+          controller.signal,
+          roster,
+        ).catch(() => new Map<string, MentionRecipient | null>()),
+      };
+    }
+    const read = batch;
+    read.users.add(signal);
+    const release = () => {
+      read.users.delete(signal);
+      if (!read.users.size) {
+        read.controller.abort();
+        if (batch === read) batch = undefined;
+      }
+    };
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      const people = await read.result;
+      return signal.aborted ? null : (people.get(normalizeName(name)) ?? null);
+    } finally {
+      signal.removeEventListener("abort", release);
+      release();
+    }
+  };
+}
+
+/** External HTML's code/quote/link structure may be lost on the plain-text
+ * path. Without a reliable mapping, leave this paste's handles literal. */
+export function hasProtectedClipboardMentions(html: string) {
+  if (!html) return false;
+  const body = new DOMParser().parseFromString(html, "text/html").body;
+  return [...body.querySelectorAll("pre, code, blockquote, a")].some((node) =>
+    node.textContent?.includes("@"),
+  );
 }

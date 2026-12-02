@@ -357,6 +357,9 @@ export function createVerifiedProfileDirectory(
     /** The current authority, or undefined while discovery disables marks. */
     authority: (): VerifiedProfileAuthority | undefined =>
       enabled ? authority : undefined,
+    /** Completed current reads, including identities with no verified head. */
+    checked: (): ReadonlySet<string> =>
+      enabled && discoveryFresh ? new Set(checked) : new Set(),
     /** Whether a head is held for `subject`: its snapshot entry, or its absence
      * for an inactive or malformed head, is then the answer. */
     holds: (subject: string) => enabled && !!heads.peek(subject),

@@ -367,13 +367,20 @@ mention is never a recipient or a reference (section 8).
 An ordinary paste promotes standalone, single-word `@handles` in prose when
 one current channel member has that exact name or verified username (section 3
 normalization). This is not a directory search or an external-service identity
-mapping. The host reads member profiles once for the whole paste; incomplete
-names, ambiguous names and unknown names cannot select anyone. Existing roster
+mapping. The host shares one member-profile read across the paste and waits for
+current verified-alias reads, including confirmed absences, where enabled.
+Incomplete evidence, ambiguous names and unknown names cannot select anyone.
+Hosts without identity-read completeness keep handles literal. Existing roster
 and archive restrictions still apply. Code, links, quotes and text outside the
-paste are excluded, and Paste as plain text opts out.
+paste are excluded, and Paste as plain text opts out. When external clipboard
+HTML contains handles inside code, quotes or links whose positions cannot be
+preserved, all handles in that paste stay literal.
 
 While names load, the host uses the same pending chips and send/refusal rules
-as section 5. The paste and its chips undo together. Edits add no recipients.
+as section 5. Only resolved recipients consume the recipient limit, in paste
+order. A literal fallback preserves the original inline formatting. The paste
+and its chips undo together; redo of pending chips rereads membership and aliases.
+Edits add no recipients.
 The browser journey in `tests/browser/composer-paste.spec.mjs` verifies the
 resulting signed notification tags.
 

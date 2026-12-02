@@ -95,6 +95,7 @@ function mount(
     onPasteTooLong?: () => void;
     links?: boolean;
     acceptRecipient?: EditableInputProps["acceptRecipient"];
+    onPastedMentions?: EditableInputProps["onPastedMentions"];
     onEditLink?: EditableInputProps["onEditLink"];
   } = {},
 ) {
@@ -126,6 +127,7 @@ function mount(
             ...(options.links ? linkDecorations(current.text) : []),
           ].sort((a, b) => a.start - b.start)
         }
+        onPastedMentions={options.onPastedMentions}
         {...(options.acceptRecipient
           ? { acceptRecipient: options.acceptRecipient }
           : {})}
@@ -3888,6 +3890,31 @@ it.each([
   const target = mount();
   paste(target.input, copied.text ?? "", copied.html);
   expect(target.markdown()).toBe(h.markdown());
+});
+
+it("restores the formatted pasted fragment when a pending handle stays literal", () => {
+  let id = "";
+  const h = mount("", {
+    onPastedMentions: (chips) => {
+      id = chips[0]?.id ?? "";
+    },
+  });
+  paste(
+    h.input,
+    "Hi @unknown",
+    copyHtml("Hi <strong>@unk<em>nown</em></strong>"),
+  );
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => h.input.settlePendingMention(id, null));
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input).toHaveValue("Hi @unknown");
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
+  act(() => h.input.undo(false));
+  expect(h.input).toHaveValue("");
+  act(() => h.input.undo(true));
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
 });
 
 it("uses plain text when pasting rich content into an existing code block", async () => {

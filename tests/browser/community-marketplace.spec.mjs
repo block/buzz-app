@@ -50,3 +50,38 @@ test("the web host keeps browsing and hands installs off to the desktop app", as
     0,
   );
 });
+
+test("the Add your plugin dialog keeps its actions in view in a short window", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await openPage(page, "Community Marketplace");
+  await page.setViewportSize({ width: 900, height: 400 });
+  await page.getByRole("button", { name: "Add your plugin" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add your plugin" });
+  await expect(dialog).toBeVisible();
+  await dialog.locator(".bm-dialog-body").evaluate((body) => {
+    const long = document.createElement("p");
+    long.textContent = "A long description. ".repeat(400);
+    body.append(long);
+  });
+  const close = dialog
+    .getByRole("button", { name: "Close", exact: true })
+    .last();
+  await expect(close).toBeInViewport({ ratio: 1 });
+  const box = await dialog.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(400);
+  const scroller = await dialog.evaluate(
+    (popup) =>
+      [popup, ...popup.querySelectorAll("*")].find(
+        (element) =>
+          element.scrollHeight > element.clientHeight + 1 &&
+          /auto|scroll/.test(getComputedStyle(element).overflowY),
+      )?.className,
+  );
+  expect(scroller).toBeTruthy();
+  await expect(dialog.locator(".buzz-dialog-actions")).toBeInViewport({
+    ratio: 1,
+  });
+});

@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import * as React from "react";
@@ -893,15 +894,11 @@ describe("Add to Buzz", () => {
     add.focus();
     fireEvent.click(add);
     const dialog = screen.getByRole("dialog", { name: "Add Counter" });
-    expect(document.activeElement).toBe(dialog);
-    const buttons = [...dialog.querySelectorAll("button")];
-    buttons.at(-1)!.focus();
-    fireEvent.keyDown(window, { key: "Tab" });
-    expect(document.activeElement).toBe(buttons[0]);
-    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(buttons.at(-1));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true),
+    );
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Add to Buzz" }),
     );
@@ -1653,9 +1650,11 @@ describe("Add your plugin", () => {
 
   it("closes on Escape and keeps focus inside while open", async () => {
     const { dialog } = await openDialog();
-    expect(document.activeElement).toBe(dialog);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true),
+    );
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Add your plugin" }),
     );

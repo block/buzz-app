@@ -15,9 +15,12 @@ import { accessSummary, INDEX_URL } from "./catalog";
 import {
   communityListing,
   gitOrigin,
+  legacySlugOf,
+  listingSlug,
   loadCommunity,
   npub,
   pluginFolders,
+  repositoryHeads,
   SHARE_PROMPT,
   shortKey,
 } from "./community";
@@ -52,6 +55,8 @@ type Repo = {
   readme?: string;
   fails?: boolean | string;
   hidden?: boolean;
+  deleted?: boolean;
+  channel?: string;
   at?: number;
 };
 function relayWith(
@@ -73,7 +78,26 @@ function relayWith(
         pubkey: repo.owner ?? OWNER,
         created_at: repo.at ?? 1_800_000_000 + index,
       };
-      return [{ ...base, kind: 30617, tags: [["d", repo.dtag]] }];
+      return [
+        {
+          ...base,
+          kind: 30617,
+          tags: [
+            ["d", repo.dtag],
+            ...(repo.channel ? [["buzz-channel", repo.channel]] : []),
+          ],
+        },
+        ...(repo.deleted
+          ? [
+              {
+                ...base,
+                created_at: base.created_at + 1,
+                kind: 5,
+                tags: [["a", `30617:${base.pubkey}:${repo.dtag}`]],
+              },
+            ]
+          : []),
+      ];
     });
   const running = { now: 0, most: 0 };
   const read = vi.fn(
@@ -117,8 +141,10 @@ function relayWith(
         return () => channelListeners.delete(listener);
       },
     },
-    read: vi.fn(async ([filter]: readonly { kinds: number[] }[]) =>
-      events().filter((event) => filter!.kinds.includes(event.kind)),
+    read: vi.fn(async (filters: readonly { kinds: number[] }[]) =>
+      events().filter((event) =>
+        filters.some((filter) => filter.kinds.includes(event.kind)),
+      ),
     ),
     ...(options.git === false ? {} : { projectGit: { read } }),
     profiles: {
@@ -335,6 +361,47 @@ describe("communityListing", () => {
     ).toBe(false);
   });
 
+  it("gives folders whose names differ only in punctuation their own routes", () => {
+    const slugs = [
+      ["tools-foo", ""],
+      ["tools", "foo"],
+      ["tools", "foo-bar"],
+      ["tools", "foo/bar"],
+      ["tools--foo", ""],
+      ["Tools", "foo"],
+      ["tools", "Foo"],
+    ].map(([dtag, folder]) => {
+      const listing = communityListing({
+        ...input,
+        dtag: dtag!,
+        folder: folder!,
+        manifest: manifest(),
+      })!;
+      expect(listing.slug).toBe(listingSlug(OWNER, dtag!, folder!));
+      expect(listing.slug).toMatch(/^[a-z0-9-]{1,120}$/);
+      return listing.slug;
+    });
+    expect(new Set(slugs).size).toBe(slugs.length);
+    expect(listingSlug(OWNER, "tools", "foo")).not.toBe(
+      listingSlug("b".repeat(64), "tools", "foo"),
+    );
+    expect(listingSlug(OWNER, "tools", "foo")).toBe(
+      listingSlug(OWNER, "tools", "foo"),
+    );
+  });
+
+  it("recomputes the route links that were copied before the route held the whole key", () => {
+    const old = (folder: string) =>
+      `shared-${OWNER.slice(0, 16)}-tools--${folder}`;
+    const slash = communityListing({
+      ...input,
+      dtag: "tools",
+      folder: "foo",
+      manifest: manifest(),
+    })!;
+    expect(legacySlugOf(slash)).toBe(old("foo"));
+  });
+
   it("rejects a manifest that isn't JSON or has no valid id", () => {
     expect(communityListing({ ...input, manifest: "{" })).toBeNull();
     expect(
@@ -405,6 +472,60 @@ describe("loadCommunity", () => {
       ["Shelf", { member: "Ada", npub: npub(OWNER) }, "trunk"],
     ]);
     expect(listings[1]!.description).toBe("# Shelf");
+  });
+
+  it("lists folders whose names differ only in punctuation, each on its own route", async () => {
+    const { relay } = relayWith([
+      {
+        dtag: "tools",
+        files: {
+          "foo-bar/manifest.json": manifest({
+            id: "example.dash",
+            name: "Dash",
+          }),
+          "foo-bar/plugin.js": "",
+          "foo/bar/manifest.json": manifest({
+            id: "example.slash",
+            name: "Slash",
+          }),
+          "foo/bar/plugin.js": "",
+        },
+      },
+      {
+        dtag: "tools-foo",
+        files: {
+          "bar/manifest.json": manifest({ id: "example.other", name: "Other" }),
+          "bar/plugin.js": "",
+        },
+      },
+    ]);
+    const listings = await load(relay);
+    expect(listings.map((listing) => listing.name).sort()).toEqual([
+      "Dash",
+      "Other",
+      "Slash",
+    ]);
+    expect(new Set(listings.map((listing) => listing.slug)).size).toBe(3);
+  });
+
+  it("leaves out a repository whose announcement was deleted", async () => {
+    const { relay } = relayWith([
+      {
+        dtag: "gone",
+        deleted: true,
+        files: { "manifest.json": manifest(), "plugin.js": "" },
+      },
+      {
+        dtag: "kept",
+        files: {
+          "manifest.json": manifest({ id: "example.kept", name: "Kept" }),
+          "plugin.js": "",
+        },
+      },
+    ]);
+    expect((await load(relay)).map((listing) => listing.name)).toEqual([
+      "Kept",
+    ]);
   });
 
   it("keeps what it read from a repository when a later read fails", async () => {
@@ -846,6 +967,157 @@ describe("channel access", () => {
     ).toBeNull();
   });
 
+  describe("when only the repository announcement changes", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const tick = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    const detail = async (relay: unknown, slug: string) => {
+      const Page = pageFor(relay);
+      await act(async () =>
+        render(
+          <Page navigation={{ target: { route: { params: { slug } } } }} />,
+        ),
+      );
+    };
+
+    it("clears a listing and its README when its repository is deleted, though the channel list never changed", async () => {
+      const shared = [{ ...repos[0]! }];
+      const { relay } = relayWith(shared);
+      const listing = (await load(relay))[0]!;
+      await detail(relay, listing.slug);
+      expect(await screen.findByText("About the shelf.")).toBeTruthy();
+      shared[0]!.deleted = true;
+      await tick();
+      expect(screen.queryByText("About the shelf.")).toBeNull();
+      expect(
+        await screen.findByRole("heading", {
+          name: "Community Marketplace",
+          level: 1,
+        }),
+      ).toBeTruthy();
+    });
+
+    it("drops a listing whose repository moved to a channel this person can't read", async () => {
+      const shared = [{ ...repos[0]! }];
+      const { relay, read } = relayWith(shared);
+      const listing = (await load(relay))[0]!;
+      await detail(relay, listing.slug);
+      expect(await screen.findByText("About the shelf.")).toBeTruthy();
+      shared[0]!.channel = "private";
+      shared[0]!.fails = true;
+      shared[0]!.at = 1_800_000_100;
+      const reads = read.mock.calls.length;
+      await tick();
+      expect(read.mock.calls.length).toBeGreaterThan(reads);
+      expect(screen.queryByText("About the shelf.")).toBeNull();
+    });
+
+    it("leaves the shelf alone while nothing was announced anew", async () => {
+      const { relay, read } = relayWith(repos);
+      const Page = pageFor(relay);
+      await act(async () => render(<Page />));
+      await screen.findByRole("heading", { name: "From this community" });
+      const reads = read.mock.calls.length;
+      await tick();
+      expect(read.mock.calls.length).toBe(reads);
+      expect(
+        screen.getByRole("heading", { name: "From this community" }),
+      ).toBeTruthy();
+    });
+
+    it("discards a read still pending when its repository is withdrawn", async () => {
+      let release: () => void = () => {};
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const shared = [{ ...repos[0]! }];
+      const { relay } = relayWith(shared, { hold });
+      const Page = pageFor(relay);
+      await act(async () => render(<Page />));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+      shared[0]!.deleted = true;
+      await tick();
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(
+        screen.queryByRole("heading", { name: "From this community" }),
+      ).toBeNull();
+    });
+
+    it("stops asking once the page is gone", async () => {
+      const { relay, read } = relayWith(repos);
+      const Page = pageFor(relay);
+      const view = render(<Page />);
+      await screen.findByRole("heading", { name: "From this community" });
+      view.unmount();
+      const reads = read.mock.calls.length;
+      await tick();
+      expect(read.mock.calls.length).toBe(reads);
+    });
+  });
+
+  it("opens a listing from a link copied before routes carried the whole key", async () => {
+    const { relay } = relayWith(repos);
+    const listing = (await load(relay))[0]!;
+    const Page = pageFor(relay);
+    await act(async () =>
+      render(
+        <Page
+          navigation={{
+            target: { route: { params: { slug: legacySlugOf(listing) } } },
+          }}
+        />,
+      ),
+    );
+    expect(await screen.findByText("About the shelf.")).toBeTruthy();
+  });
+
+  it("opens neither of two listings for a link that fits both old routes", async () => {
+    const { relay } = relayWith([
+      {
+        dtag: "tools",
+        files: {
+          "foo-bar/manifest.json": manifest({
+            id: "example.dash",
+            name: "Dash",
+          }),
+          "foo-bar/plugin.js": "",
+          "foo/bar/manifest.json": manifest({
+            id: "example.slash",
+            name: "Slash",
+          }),
+          "foo/bar/plugin.js": "",
+        },
+        readme: "About tools.",
+      },
+    ]);
+    const listings = await load(relay);
+    expect(new Set(listings.map(legacySlugOf)).size).toBe(1);
+    expect(listings).toHaveLength(2);
+    const ambiguous = legacySlugOf(listings[0]!);
+    const Page = pageFor(relay);
+    await act(async () =>
+      render(
+        <Page
+          navigation={{ target: { route: { params: { slug: ambiguous } } } }}
+        />,
+      ),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "From this community" }),
+    ).toBeTruthy();
+  });
+
   it("reads again when the channels change, without waiting for the connection to", async () => {
     const { relay, setChannels, read } = relayWith(repos);
     const Page = pageFor(relay);
@@ -855,6 +1127,31 @@ describe("channel access", () => {
     await act(async () => setChannels(["alpha"]));
     await screen.findByRole("heading", { name: "From this community" });
     expect(read.mock.calls.length).toBeGreaterThan(reads);
+  });
+});
+
+describe("repository announcements", () => {
+  const files = { "manifest.json": manifest(), "plugin.js": "" };
+
+  it("changes what it says about a repository when it moves channel, and drops it when deleted", async () => {
+    const shared: Repo[] = [{ dtag: "shelf", files }];
+    const { relay } = relayWith(shared);
+    const context = contextWith(relay);
+    const before = await repositoryHeads(context);
+    expect([...before!.keys()]).toEqual([`${OWNER}/shelf`]);
+    expect(await repositoryHeads(context)).toEqual(before);
+    shared[0]!.channel = "elsewhere";
+    const moved = await repositoryHeads(context);
+    expect(moved!.get(`${OWNER}/shelf`)).not.toBe(
+      before!.get(`${OWNER}/shelf`),
+    );
+    shared[0]!.deleted = true;
+    expect((await repositoryHeads(context))!.size).toBe(0);
+  });
+
+  it("is unavailable when the community isn't ready", async () => {
+    const { relay } = relayWith([], { status: "connecting" });
+    expect(await repositoryHeads(contextWith(relay))).toBeNull();
   });
 });
 

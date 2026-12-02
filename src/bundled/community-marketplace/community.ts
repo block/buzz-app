@@ -1,10 +1,13 @@
 import type { Context } from "@deepseek-ai/cordis";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { type AuditTier, categories, type Listing } from "./catalog";
 
 // Plugins a member keeps in a git repository on this community's relay. The relay's
 // signed repository announcements are the list, so nothing extra has to be published.
 
 type RelayEvent = Readonly<{
+  id?: string;
   pubkey: string;
   kind: number;
   created_at: number;
@@ -356,6 +359,38 @@ export function pluginFolders(
     .slice(0, MAX_PLUGINS_PER_REPOSITORY);
 }
 
+/** Hashes the whole key, so no two folders or repositories share a route. */
+export function listingSlug(owner: string, dtag: string, folder: string) {
+  return `shared-${bytesToHex(sha256(utf8ToBytes(JSON.stringify([owner, dtag, folder]))))}`;
+}
+
+const legacySlug = (owner: string, dtag: string, folder: string) =>
+  `shared-${owner.slice(0, 16)}-${`${dtag}${folder ? `--${folder}` : ""}`.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(
+    0,
+    120,
+  );
+
+const repositoryParts = (listing: Listing) => {
+  const match = /\/git\/([0-9a-f]{64})\/([^/]+)$/.exec(
+    listing.source.repository,
+  );
+  return match?.[1] && match[2] ? { owner: match[1], dtag: match[2] } : null;
+};
+
+/** The route links used before routes were derived from the whole key. */
+export function legacySlugOf(listing: Listing): string | null {
+  const repository = repositoryParts(listing);
+  return repository
+    ? legacySlug(repository.owner, repository.dtag, listing.source.path ?? "")
+    : null;
+}
+
+/** Names the repository a listing came from, as `owner/dtag`. */
+export function repositoryOf(listing: Listing): string | null {
+  const repository = repositoryParts(listing);
+  return repository ? `${repository.owner}/${repository.dtag}` : null;
+}
+
 export function communityListing(input: {
   origin: string;
   owner: string;
@@ -400,10 +435,7 @@ export function communityListing(input: {
   const key = `${repository.replace(/^https:\/\//, "")}${input.folder ? `/${input.folder}` : ""}`;
   return {
     key,
-    slug: `shared-${input.owner.slice(0, 16)}-${`${input.dtag}${input.folder ? `--${input.folder}` : ""}`.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(
-      0,
-      120,
-    ),
+    slug: listingSlug(input.owner, input.dtag, input.folder),
     id: raw.id,
     name:
       typeof raw.name === "string" && raw.name.trim()
@@ -441,20 +473,22 @@ export function communityListing(input: {
   };
 }
 
-/** Built plugins in the repositories this person can read here; empty when this Buzz can't read them. */
-export async function loadCommunity(
-  ctx: Context,
-  signal: AbortSignal,
-): Promise<Listing[]> {
-  const {
-    status,
-    origin: community,
-    viewer,
-    session,
-  } = relayOf(ctx)?.snapshot() ?? { status: "disconnected" };
-  const git = session?.projectGit;
-  const origin = community ? gitOrigin(community) : null;
-  if (status !== "ready" || !origin || !session || !git) return [];
+const deletes = (
+  deletion: RelayEvent,
+  announcement: RelayEvent,
+  address: string,
+) =>
+  deletion.kind === 5 &&
+  deletion.pubkey === announcement.pubkey &&
+  deletion.created_at >= announcement.created_at &&
+  deletion.tags.some(
+    ([name, value]) =>
+      (name === "a" && value === address) ||
+      (name === "e" && !!announcement.id && value === announcement.id),
+  );
+
+/** The newest announcement of each repository that hasn't been deleted, by `owner/dtag`. */
+async function announcements(session: Session) {
   const announced = await session.read([{ kinds: [ANNOUNCEMENT], limit: 200 }]);
   const newest = new Map<string, RelayEvent>();
   for (const event of announced) {
@@ -466,10 +500,79 @@ export async function loadCommunity(
       !DTAG.test(dtag)
     )
       continue;
-    const id = `${event.kind}:${event.pubkey}:${dtag}`;
+    const id = `${event.pubkey}/${dtag}`;
     if ((newest.get(id)?.created_at ?? -1) < event.created_at)
       newest.set(id, event);
   }
+  if (!newest.size) return newest;
+  const heads = [...newest.values()];
+  const deletions = await session.read([
+    {
+      kinds: [5],
+      authors: [...new Set(heads.map((event) => event.pubkey))],
+      "#a": heads.map(
+        (event) => `${event.kind}:${event.pubkey}:${tag(event, "d")}`,
+      ),
+      limit: 500,
+    },
+    {
+      kinds: [5],
+      authors: [...new Set(heads.map((event) => event.pubkey))],
+      "#e": heads.flatMap((event) => (event.id ? [event.id] : [])),
+      limit: 500,
+    },
+  ]);
+  for (const [id, event] of newest) {
+    const address = `${event.kind}:${event.pubkey}:${tag(event, "d")}`;
+    if (deletions.some((deletion) => deletes(deletion, event, address)))
+      newest.delete(id);
+  }
+  return newest;
+}
+
+const fingerprint = (event: RelayEvent) =>
+  JSON.stringify([event.created_at, event.tags]);
+
+/** What each live repository announcement says now, by `owner/dtag`; null when it can't be read. */
+export async function repositoryHeads(
+  ctx: Context,
+): Promise<ReadonlyMap<string, string> | null> {
+  const { status, session } = relayOf(ctx)?.snapshot() ?? {
+    status: "disconnected",
+  };
+  if (status !== "ready" || !session) return null;
+  try {
+    return new Map(
+      [...(await announcements(session))].map(([id, event]) => [
+        id,
+        fingerprint(event),
+      ]),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Built plugins in the repositories this person can read here; empty when this Buzz can't read them.
+ * `heard` gets what the announcements said when they were read, before anything else is.
+ */
+export async function loadCommunity(
+  ctx: Context,
+  signal: AbortSignal,
+  heard?: (heads: ReadonlyMap<string, string>) => void,
+): Promise<Listing[]> {
+  const {
+    status,
+    origin: community,
+    viewer,
+    session,
+  } = relayOf(ctx)?.snapshot() ?? { status: "disconnected" };
+  const git = session?.projectGit;
+  const origin = community ? gitOrigin(community) : null;
+  if (status !== "ready" || !origin || !session || !git) return [];
+  const newest = await announcements(session);
+  heard?.(new Map([...newest].map(([id, event]) => [id, fingerprint(event)])));
   const perOwner = new Map<string, number>();
   const repositories = [...newest.values()]
     // Your own first, then the newest.

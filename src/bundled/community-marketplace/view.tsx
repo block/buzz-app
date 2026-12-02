@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import type { Context } from "@deepseek-ai/cordis";
+import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
 import {
   accessSummary,
   authorKey,
@@ -24,8 +25,11 @@ import {
 } from "./install";
 import {
   accessKey,
+  legacySlugOf,
   loadCommunity,
   relayOf,
+  repositoryHeads,
+  repositoryOf,
   SHARE_PROMPT,
   shortKey,
   subscribeAccess,
@@ -47,6 +51,8 @@ type Phase = "review" | InstallResult | "failed";
 type Node = ReturnType<ReactLike["createElement"]> | string | null;
 export const PLUGIN_ID = "buzz.community-marketplace";
 export const PAGE_ID = "marketplace";
+
+const REVALIDATE_MS = 30_000;
 
 export const VERIFIED_LABEL = "Verified plugin: Buzz reviewed this version";
 
@@ -552,68 +558,23 @@ export function createViews(
   function Dialog({
     label,
     onClose,
+    actions,
     children,
   }: {
     label: string;
     onClose(): void;
+    actions: Node | Node[];
     children: Node | Node[];
   }) {
-    const dialog = React.useRef<HTMLDivElement>(null);
-    const close = React.useRef(onClose);
-    close.current = onClose;
-    useEffect(() => {
-      const trigger = document.activeElement as HTMLElement | null;
-      dialog.current?.focus();
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape") return close.current();
-        if (event.key !== "Tab" || !dialog.current) return;
-        const focusable = [
-          ...dialog.current.querySelectorAll<HTMLElement>(
-            "button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex='-1'])",
-          ),
-        ];
-        const first = focusable[0];
-        const last = focusable.at(-1);
-        if (!first || !last) return event.preventDefault();
-        const inside = dialog.current.contains(document.activeElement);
-        if (
-          event.shiftKey &&
-          (!inside ||
-            document.activeElement === first ||
-            document.activeElement === dialog.current)
-        ) {
-          event.preventDefault();
-          last.focus();
-        } else if (
-          !event.shiftKey &&
-          (!inside || document.activeElement === last)
-        ) {
-          event.preventDefault();
-          first.focus();
-        }
-      };
-      window.addEventListener("keydown", onKey);
-      return () => {
-        window.removeEventListener("keydown", onKey);
-        if (trigger?.isConnected) trigger.focus();
-      };
-    }, []);
     return (
-      // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Escape already closes the dialog; the backdrop click is a pointer shortcut.
-      <div className="bm-dialog-backdrop" onClick={onClose}>
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: The click only stops the backdrop's dismissal. */}
-        <div
-          ref={dialog}
-          tabIndex={-1}
-          className="bm-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label={label}
-          onClick={(event) => event.stopPropagation()}
-        >
-          {children}
-        </div>
-      </div>
+      <SharedDialog
+        open
+        onOpenChange={(next) => !next && onClose()}
+        title={label}
+        actions={actions}
+      >
+        <div className="bm-dialog-body">{children}</div>
+      </SharedDialog>
     );
   }
 
@@ -625,8 +586,36 @@ export function createViews(
     onClose(): void;
   }) {
     return (
-      <Dialog label={`Add ${listing.name}`} onClose={onClose}>
-        <h2>Add {listing.name}</h2>
+      <Dialog
+        label={`Add ${listing.name}`}
+        onClose={onClose}
+        actions={
+          <div className="bm-actions">
+            <button
+              type="button"
+              className="bm-button"
+              data-variant="quiet"
+              onClick={onClose}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              className="bm-button"
+              onClick={() => {
+                void ctx.navigation.open({
+                  version: 1,
+                  kind: "settings",
+                  section: "plugins",
+                });
+                onClose();
+              }}
+            >
+              Open plugin settings
+            </button>
+          </div>
+        }
+      >
         <ol>
           <li>
             Open <strong>Settings → Plugins → Manage plugins</strong> and choose{" "}
@@ -656,30 +645,6 @@ export function createViews(
           This Buzz can't install plugins for you yet, so these are the manual
           steps.
         </p>
-        <div className="bm-actions">
-          <button
-            type="button"
-            className="bm-button"
-            data-variant="quiet"
-            onClick={onClose}
-          >
-            Close
-          </button>
-          <button
-            type="button"
-            className="bm-button"
-            onClick={() => {
-              void ctx.navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "plugins",
-              });
-              onClose();
-            }}
-          >
-            Open plugin settings
-          </button>
-        </div>
       </Dialog>
     );
   }
@@ -705,6 +670,7 @@ export function createViews(
     const [ref, setRef] = useState("");
     const [state, setState] = useState<AddState>({ step: "idle" });
     const latest = React.useRef(0);
+    const formId = React.useId();
     const busy = state.step === "checking";
     const edit = (set: (value: string) => void) => (value: string) => {
       latest.current++;
@@ -732,9 +698,9 @@ export function createViews(
     };
     const found = state.step === "ready" ? state.source : null;
     const links = found ? listingLinks(found) : null;
+    const { body, actions } = everyone ? publicListing() : communityShare();
     return (
-      <Dialog label="Add your plugin" onClose={onClose}>
-        <h2>Add your plugin</h2>
+      <Dialog label="Add your plugin" onClose={onClose} actions={actions}>
         {canShare ? (
           <fieldset className="bm-chips" aria-label="Who gets it">
             <button
@@ -755,42 +721,48 @@ export function createViews(
             </button>
           </fieldset>
         ) : null}
-        {everyone ? publicListing() : communityShare()}
+        {body}
       </Dialog>
     );
 
     // Called, not rendered: as components they would remount, and lose the form, on every keystroke.
     function communityShare() {
-      return (
-        <>
-          <p className="bm-dialog-lede">
-            Push a plugin you run in Buzz to a git repository in one of this
-            community's channels. It then shows under From this community, to
-            the people in that channel.
-          </p>
-          <p className="bm-dialog-lede">
-            The repository needs the built <code>manifest.json</code> and{" "}
-            <code>plugin.js</code>, at its root or in a folder. Your agent can
-            do it for you. Ask it in the channel:
-          </p>
-          <Copy value={SHARE_PROMPT} />
+      return {
+        body: (
+          <>
+            <p className="bm-dialog-lede">
+              Push a plugin you run in Buzz to a git repository in one of this
+              community's channels. It then shows under From this community, to
+              the people in that channel.
+            </p>
+            <p className="bm-dialog-lede">
+              The repository needs the built <code>manifest.json</code> and{" "}
+              <code>plugin.js</code>, at its root or in a folder. Your agent can
+              do it for you. Ask it in the channel:
+            </p>
+            <Copy value={SHARE_PROMPT} />
+          </>
+        ),
+        actions: (
           <div className="bm-actions">
             <button type="button" className="bm-button" onClick={onClose}>
               Done
             </button>
           </div>
-        </>
-      );
+        ),
+      };
     }
 
     function publicListing() {
       if (!desktop())
-        return (
-          <>
+        return {
+          body: (
             <p className="bm-dialog-lede">
               Checking a repository before it is listed needs the Buzz desktop
               app, because this browser can't make the requests it takes.
             </p>
+          ),
+          actions: (
             <div className="bm-actions">
               <button
                 type="button"
@@ -802,153 +774,161 @@ export function createViews(
               </button>
               <DesktopHandoff href={pageLink} />
             </div>
-          </>
-        );
-      return (
-        <>
-          <p className="bm-dialog-lede">
-            List a Buzz plugin whose source is in a public GitHub repository. It
-            needs:
-          </p>
-          <ul className="bm-requirements">
-            <li>
-              A built <code>manifest.json</code> and <code>plugin.js</code>{" "}
-              committed on a branch or tag, at the repository root or in a
-              folder.
-            </li>
-            <li>
-              Optionally, a <code>buzz-listing.yaml</code> next to them with a
-              tagline, description, category, tags and screenshots.
-            </li>
-          </ul>
-          <form
-            className="bm-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!busy) void run();
-            }}
-          >
-            <label className="bm-field">
-              <span>Repository</span>
-              <input
-                value={repository}
-                placeholder="owner/repo or owner/repo/path/to/plugin"
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-                onChange={(event) => edit(setRepository)(event.target.value)}
-              />
-            </label>
-            <label className="bm-field">
-              <span>Branch or tag (optional)</span>
-              <input
-                value={ref}
-                placeholder="Default branch"
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-                onChange={(event) => edit(setRef)(event.target.value)}
-              />
-            </label>
-            <div className="bm-check" role="status" aria-live="polite">
-              {state.step === "invalid" ? (
-                <p className="bm-check-error">
-                  Enter a GitHub repository as owner/repo, owner/repo/folder or
-                  a github.com link.
-                </p>
-              ) : state.step === "checking" ? (
-                <p>
-                  Checking that the repository is public and has a built plugin…
-                </p>
-              ) : state.step === "rejected" ? (
-                <p className="bm-check-error">{state.message}</p>
-              ) : null}
-              {found ? (
-                <div className="bm-check-found">
-                  <strong>{found.name}</strong>
-                  <span className="bm-note">
-                    {found.id} · {describeSource(found)} @ {found.ref}
-                  </span>
-                  {found.description ? (
-                    <span className="bm-check-description">
-                      {found.description}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-              {state.step === "ready" && state.listed ? (
-                <p className="bm-check-success">
-                  {state.listed.name} is already listed.
-                </p>
-              ) : found ? (
-                <>
-                  <p className="bm-check-success">
-                    It can be listed. Add this line to <code>sources.txt</code>{" "}
-                    in a pull request, or ask for it in an issue:
-                  </p>
-                  <Copy value={sourceLine(found)} />
-                </>
-              ) : null}
-            </div>
-            <p className="bm-note">
-              Listings are unreviewed community content. Buzz still shows what a
-              plugin can access, and the exact commit, before anyone installs
-              it.
+          ),
+        };
+      return {
+        body: (
+          <>
+            <p className="bm-dialog-lede">
+              List a Buzz plugin whose source is in a public GitHub repository.
+              It needs:
             </p>
-            <div className="bm-actions">
+            <ul className="bm-requirements">
+              <li>
+                A built <code>manifest.json</code> and <code>plugin.js</code>{" "}
+                committed on a branch or tag, at the repository root or in a
+                folder.
+              </li>
+              <li>
+                Optionally, a <code>buzz-listing.yaml</code> next to them with a
+                tagline, description, category, tags and screenshots.
+              </li>
+            </ul>
+            <form
+              id={formId}
+              className="bm-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy) void run();
+              }}
+            >
+              <label className="bm-field">
+                <span>Repository</span>
+                <input
+                  value={repository}
+                  placeholder="owner/repo or owner/repo/path/to/plugin"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  onChange={(event) => edit(setRepository)(event.target.value)}
+                />
+              </label>
+              <label className="bm-field">
+                <span>Branch or tag (optional)</span>
+                <input
+                  value={ref}
+                  placeholder="Default branch"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  onChange={(event) => edit(setRef)(event.target.value)}
+                />
+              </label>
+              <div className="bm-check" role="status" aria-live="polite">
+                {state.step === "invalid" ? (
+                  <p className="bm-check-error">
+                    Enter a GitHub repository as owner/repo, owner/repo/folder
+                    or a github.com link.
+                  </p>
+                ) : state.step === "checking" ? (
+                  <p>
+                    Checking that the repository is public and has a built
+                    plugin…
+                  </p>
+                ) : state.step === "rejected" ? (
+                  <p className="bm-check-error">{state.message}</p>
+                ) : null}
+                {found ? (
+                  <div className="bm-check-found">
+                    <strong>{found.name}</strong>
+                    <span className="bm-note">
+                      {found.id} · {describeSource(found)} @ {found.ref}
+                    </span>
+                    {found.description ? (
+                      <span className="bm-check-description">
+                        {found.description}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {state.step === "ready" && state.listed ? (
+                  <p className="bm-check-success">
+                    {state.listed.name} is already listed.
+                  </p>
+                ) : found ? (
+                  <>
+                    <p className="bm-check-success">
+                      It can be listed. Add this line to{" "}
+                      <code>sources.txt</code> in a pull request, or ask for it
+                      in an issue:
+                    </p>
+                    <Copy value={sourceLine(found)} />
+                  </>
+                ) : null}
+              </div>
+              <p className="bm-note">
+                Listings are unreviewed community content. Buzz still shows what
+                a plugin can access, and the exact commit, before anyone
+                installs it.
+              </p>
+            </form>
+          </>
+        ),
+        actions: (
+          <div className="bm-actions">
+            <button
+              type="button"
+              className="bm-button"
+              data-variant="quiet"
+              onClick={onClose}
+            >
+              {found ? "Done" : "Cancel"}
+            </button>
+            {state.step === "ready" && state.listed ? (
               <button
                 type="button"
                 className="bm-button"
-                data-variant="quiet"
-                onClick={onClose}
+                onClick={() => {
+                  const slug = state.listed?.slug;
+                  if (slug) void open(slug);
+                  onClose();
+                }}
               >
-                {found ? "Done" : "Cancel"}
+                View listing
               </button>
-              {state.step === "ready" && state.listed ? (
-                <button
-                  type="button"
+            ) : links ? (
+              <>
+                <a
                   className="bm-button"
-                  onClick={() => {
-                    const slug = state.listed?.slug;
-                    if (slug) void open(slug);
-                    onClose();
-                  }}
+                  data-variant="quiet"
+                  href={links.issue}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  View listing
-                </button>
-              ) : links ? (
-                <>
-                  <a
-                    className="bm-button"
-                    data-variant="quiet"
-                    href={links.issue}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Request in an issue
-                  </a>
-                  <a
-                    className="bm-button"
-                    href={links.pullRequest}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open a pull request
-                  </a>
-                </>
-              ) : (
-                <button
-                  type="submit"
+                  Request in an issue
+                </a>
+                <a
                   className="bm-button"
-                  disabled={busy || !repository.trim()}
+                  href={links.pullRequest}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  {busy ? "Checking…" : "Check"}
-                </button>
-              )}
-            </div>
-          </form>
-        </>
-      );
+                  Open a pull request
+                </a>
+              </>
+            ) : (
+              <button
+                type="submit"
+                form={formId}
+                className="bm-button"
+                disabled={busy || !repository.trim()}
+              >
+                {busy ? "Checking…" : "Check"}
+              </button>
+            )}
+          </div>
+        ),
+      };
     }
   }
 
@@ -1409,20 +1389,60 @@ export function createViews(
     useEffect(() => {
       setCommunity([]);
       if (!access) return;
-      const controller = new AbortController();
-      loadCommunity(ctx, controller.signal).then(
-        (listings) => {
-          if (!controller.signal.aborted) setCommunity(listings);
-        },
-        () => {},
-      );
-      return () => controller.abort();
+      let controller = new AbortController();
+      let heard: ReadonlyMap<string, string> | null = null;
+      const refresh = () => {
+        controller.abort();
+        const mine = new AbortController();
+        controller = mine;
+        heard = null;
+        loadCommunity(ctx, mine.signal, (heads) => {
+          if (!mine.signal.aborted) heard = heads;
+        }).then(
+          (listings) => {
+            if (!mine.signal.aborted) setCommunity(listings);
+          },
+          () => {},
+        );
+      };
+      // Announcements aren't pushed to this page, so it asks again: a repository that
+      // changed, moved to another channel or was deleted must not keep its listing.
+      const check = async () => {
+        const mine = controller;
+        const next = await repositoryHeads(ctx);
+        const before = heard;
+        if (!next || !before || mine.signal.aborted || mine !== controller)
+          return;
+        const changed = new Set<string>();
+        for (const id of new Set([...before.keys(), ...next.keys()]))
+          if (before.get(id) !== next.get(id)) changed.add(id);
+        if (!changed.size) return;
+        setCommunity((listings) =>
+          listings.filter((item) => !changed.has(repositoryOf(item) ?? "")),
+        );
+        refresh();
+      };
+      const poll = () => {
+        if (!document.hidden) void check();
+      };
+      refresh();
+      const timer = setInterval(poll, REVALIDATE_MS);
+      document.addEventListener("visibilitychange", poll);
+      return () => {
+        clearInterval(timer);
+        document.removeEventListener("visibilitychange", poll);
+        controller.abort();
+      };
     }, [access]);
     const slug = slugFromTarget(navigation?.target);
+    // Links copied before routes carried the whole repository and folder.
+    const legacy = (old: string) => {
+      const matches = community.filter((item) => legacySlugOf(item) === old);
+      return matches.length === 1 ? matches[0] : undefined;
+    };
+    const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug
-      ? [...(state?.index.plugins ?? []), ...community].find(
-          (plugin) => plugin.slug === slug,
-        )
+      ? (listings.find((plugin) => plugin.slug === slug) ?? legacy(slug))
       : undefined;
     return (
       <div className="bm-page">

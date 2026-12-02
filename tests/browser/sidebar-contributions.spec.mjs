@@ -196,9 +196,9 @@ test.describe("plugin sidebar contributions", () => {
           );
       const card = "plugin:fixture.sidebar-sections/work";
       const before = await order();
-      const builtIns = before.filter((key) => !key?.startsWith("plugin:"));
-      const target = builtIns[0];
-      if (!target || before.indexOf(card) < before.indexOf(target))
+      // Team takes rows, which can't move in this host: cards still land by it.
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
         throw new Error(`Unexpected starting order: ${before.join(", ")}`);
 
       const from = await page
@@ -213,19 +213,17 @@ test.describe("plugin sidebar contributions", () => {
       await page.mouse.move(from.x + from.width / 2, from.y - 12, {
         steps: 3,
       });
-      // Above the first section's header middle lands before it.
+      // Above the section's header middle lands before it.
       await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
       await page.mouse.up();
 
-      await expect
-        .poll(order)
-        .toEqual([card, ...before.filter((key) => key !== card)]);
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
       // The move stays local: Buzz's own sections keep their order.
       await page.reload();
       await openPage(page, "Messages");
-      await expect
-        .poll(order)
-        .toEqual([card, ...before.filter((key) => key !== card)]);
+      await expect.poll(order).toEqual(after);
     },
   );
 

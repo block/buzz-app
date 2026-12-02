@@ -2152,11 +2152,14 @@ export function ChannelInventory({
                       <DroppableSidebarSection
                         key={section.key}
                         groupIndex={groupIds.indexOf(section.key)}
-                        disabled={
-                          !placementWritable ||
-                          !sidebarDropRowKinds(section.key).length
+                        // Cards still land beside it when rows can't move:
+                        // a card's place is local.
+                        disabled={false}
+                        accepts={
+                          placementWritable
+                            ? sidebarDropRowKinds(section.key)
+                            : []
                         }
-                        accepts={sidebarDropRowKinds(section.key)}
                         reorderable={orderWritable}
                         move={sectionMove(section.key)}
                         sectionKey={section.key}

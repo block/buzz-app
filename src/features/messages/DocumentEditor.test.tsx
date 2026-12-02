@@ -766,6 +766,46 @@ it.each([true, false])(
   },
 );
 
+it("copies nested list items without copying their unselected parent task", () => {
+  const children = "Parent\nChild one\nChild two";
+  const start = children.indexOf("Child one") + 1;
+  const plain = "- Parent\n  - Child one\n  - Child two";
+  const h = mount({}, { initialValue: plain });
+  const expected = copySelection(richInput(), start, children.length);
+  const task = replaceMarkdown(h, plain.replace("- Parent", "- [x] Parent"));
+  expect(copySelection(task, start, children.length)).toEqual(expected);
+});
+
+it.each([
+  ["Done", 4, "Task"],
+  ["DoneNext", 4, "Next"],
+] as const)(
+  "starts a new unchecked task when splitting %s",
+  (value, caret, next) => {
+    const h = mount({}, { initialValue: `- [x] ${value}` });
+    selectText(richInput(), caret, caret);
+    fireEvent.keyDown(richInput(), { key: "Enter" });
+    expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: next })).not.toBeChecked();
+    const markdown: string = h.change.mock.lastCall?.[0];
+    expect(markdown).toBeDefined();
+    cleanup();
+    mount({}, { initialValue: markdown });
+    expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: next })).not.toBeChecked();
+  },
+);
+
+it("disables task checkboxes while the document editor is disabled", () => {
+  const h = mount({}, { initialValue: "- [ ] Draft" });
+  const checkbox = screen.getByRole("checkbox", { name: "Draft" });
+  expect(checkbox).toBeEnabled();
+  h.rerender({ disabled: true });
+  expect(checkbox).toBeDisabled();
+  h.rerender({ disabled: false });
+  expect(checkbox).toBeEnabled();
+});
+
 it.each([true, false])(
   "preserves selected table rows through the document clipboard (rich=%s)",
   (rich) => {

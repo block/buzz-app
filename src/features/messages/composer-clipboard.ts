@@ -174,7 +174,11 @@ export function composerClipboard(
               "li",
               {
                 ...spread(node),
-                "data-buzz-checked": node.attrs.checked,
+                // A slice that selects only nested items can omit this label.
+                "data-buzz-checked":
+                  node.firstChild?.type === composerSchema.nodes.paragraph
+                    ? node.attrs.checked
+                    : null,
               },
               0,
             ],

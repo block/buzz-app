@@ -256,6 +256,15 @@ test("continues editing through creation and a background save", async ({
   await expect(ship).toBeChecked();
   await done.press("Space");
   await expect(done).not.toBeChecked();
+  await updated
+    .getByRole("textbox", { name: "Doc body" })
+    .evaluate((editor) => {
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    });
+  await done.press("Enter");
+  await done.press("Tab");
+  await expect(done).not.toBeFocused();
   await pageAction(page, updated, "Markdown source");
   await expect(
     updated.getByRole("textbox", { name: "Markdown", exact: true }),

@@ -16,7 +16,7 @@ import {
 } from "./composer-document";
 import { composerLinkUrl } from "./composer-link";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
-import { composerMarkdown } from "./composer-markdown";
+import { composerMarkdown, EMPTY_TASK_LABEL } from "./composer-markdown";
 import {
   MAX_MARKDOWN_LENGTH,
   safeMessageUrl,
@@ -177,14 +177,27 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
           ...(node.ordered ? { order: node.start ?? 1 } : {}),
           spread: node.spread,
         },
-        node.children.map((item) =>
-          schema.nodes.list_item.create(
+        node.children.map((item) => {
+          const first = item.children[0];
+          const label =
+            first?.type === "paragraph" && first.children.length === 1
+              ? first.children[0]
+              : undefined;
+          const emptyTask =
+            item.checked != null &&
+            label?.type === "text" &&
+            raw(label) === EMPTY_TASK_LABEL;
+          return schema.nodes.list_item.create(
             { spread: item.spread, checked: item.checked ?? null },
             item.children.length
-              ? item.children.map(block)
+              ? item.children.map((child, index) =>
+                  emptyTask && index === 0
+                    ? schema.nodes.paragraph.create()
+                    : block(child),
+                )
               : schema.nodes.paragraph.create(),
-          ),
-        ),
+          );
+        }),
       );
     return schema.nodes.paragraph.create(null, text(raw(node)));
   };

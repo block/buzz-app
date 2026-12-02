@@ -563,10 +563,24 @@ export function composerBlockLineBreak(
   if (
     formats.some((name) => name === "bullet_list" || name === "ordered_list")
   ) {
-    return apply(tr, splitListItemKeepMarks(schema.nodes.list_item)) ||
-      apply(tr, liftListItem(schema.nodes.list_item))
-      ? tr
-      : undefined;
+    const item = schema.nodes.list_item;
+    if (apply(tr, splitListItemKeepMarks(item))) {
+      const { $from: caret } = tr.selection;
+      if (
+        caret.depth >= 2 &&
+        caret.node(-1).type === item &&
+        caret.node(-1).attrs.checked === true
+      ) {
+        // Splitting inherits attributes, including for a caret in the middle
+        // of the label. Only the original task keeps its completion state.
+        const marks = tr.storedMarks;
+        tr.setNodeAttribute(caret.before(-1), "checked", false).setStoredMarks(
+          marks,
+        );
+      }
+      return tr;
+    }
+    return apply(tr, liftListItem(item)) ? tr : undefined;
   }
   if (formats.includes("blockquote")) {
     return apply(tr, empty && !$from.parent.content.size ? lift : splitBlock)

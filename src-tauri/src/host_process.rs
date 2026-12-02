@@ -1105,17 +1105,21 @@ pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
         .into_iter()
         .find(|process| process.id == process_id)
         .ok_or("Process is not declared")?;
-    if !declared
-        .managed
-        .as_ref()
-        .is_some_and(|managed| managed.env_folders.contains(&name))
-    {
+    if !folder_declared(&declared, &name) {
         return Err("The variable is not declared".into());
     }
     let command = spawn_environment(&app, &declared, &revision, env_agent.as_deref()).await?;
     Ok(inherited(&command, &name)
         .and_then(|value| value.into_string().ok())
         .filter(|value| std::path::Path::new(value).is_absolute()))
+}
+
+/// Whether `process` lists `name` in `managed.envFolders`.
+fn folder_declared(process: &HostProcess, name: &str) -> bool {
+    process
+        .managed
+        .as_ref()
+        .is_some_and(|managed| managed.env_folders.iter().any(|declared| declared == name))
 }
 
 /// A declared process's NO_PROXY and no_proxy, empty where unset, and whether

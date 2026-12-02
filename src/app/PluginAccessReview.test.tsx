@@ -378,7 +378,12 @@ const copy = (
 it("shows a managed copy's folder, entry and download origins", async () => {
   render(
     <PluginAccessReview
-      manifest={copy({ dir: "tool", entry: "bin/tool", envPresence: ["KEY"] })}
+      manifest={copy({
+        dir: "tool",
+        entry: "bin/tool",
+        envPresence: ["KEY"],
+        envFolders: ["TOOL_HOME"],
+      })}
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: /Start tool/ }));
@@ -389,10 +394,17 @@ it("shows a managed copy's folder, entry and download origins", async () => {
     screen.getAllByText("https://downloads.example")[0],
   ).toBeInTheDocument();
   expect(screen.getByText("KEY")).toBeVisible();
+  expect(screen.getByText("TOOL_HOME")).toBeVisible();
 });
 it.each([
   ["adding", undefined, { dir: "tool" }, undefined],
   ["changing", { dir: "tool" }, { dir: "tool", entry: "other" }, undefined],
+  [
+    "adding a folder variable to",
+    { dir: "tool" },
+    { dir: "tool", envFolders: ["TOOL_HOME"] },
+    undefined,
+  ],
   [
     "widening the origins of",
     { dir: "tool" },

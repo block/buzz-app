@@ -215,11 +215,31 @@ export function createMessages(
         other.tags.some(([name, value]) => name === "h" && value === channelId),
     );
   };
+  const resolved = (url: string) => {
+    try {
+      return new URL(url, relayOrigin).href;
+    } catch {
+      return url;
+    }
+  };
+  /** Whether an imeta tag describes one of these URLs. Admitted metadata may
+   * use a root-relative URL that the row resolved against the relay. */
+  const describes = (tag: readonly string[], urls: Iterable<string>) => {
+    if (tag[0] !== "imeta") return false;
+    const wanted = new Set([...urls].map(resolved));
+    return tag.some(
+      (field, index) =>
+        index > 0 &&
+        field.startsWith("url ") &&
+        wanted.has(resolved(field.slice(4))),
+    );
+  };
   const edit = (
     messageId: string,
     content: string,
     attachmentSourceId: string,
     authorization?: AgentOwnerAuthorization,
+    keep?: readonly string[],
   ) => {
     const original = find(messageId);
     if (!original || ![9, 40002].includes(original.kind))
@@ -250,8 +270,7 @@ export function createMessages(
           ) ||
           attachmentSource.tags.some(
             ([name, id]) => name === "h" && id !== channelId,
-          ) ||
-          !attachmentSource.tags.some(([name]) => name === "imeta")))
+          )))
     )
       throw new Error("Reload the message before editing its attachments.");
     const sendEdit = (targetId: string) =>
@@ -261,7 +280,9 @@ export function createMessages(
         tags: [
           ["h", channelId],
           ["e", targetId],
-          ...attachmentSource.tags.filter((tag) => tag[0] === "imeta"),
+          ...attachmentSource.tags.filter(
+            (tag) => tag[0] === "imeta" && (!keep || describes(tag, keep)),
+          ),
           ...emojiTags(content),
         ],
       });
@@ -386,27 +407,12 @@ export function createMessages(
       throw new Error("Reload the message attachments before forwarding it.");
     const snapshot = snapshotMessage(row, authorName, profiles?.snapshot());
     const sourceAttachments = snapshotAttachments(row);
-    const sourceUrls = new Set(
-      [...sourceAttachments, ...(snapshot.emoji ?? [])].map(({ url }) => {
-        try {
-          return new URL(url, relayOrigin).href;
-        } catch {
-          return url;
-        }
-      }),
-    );
-    const mediaTags = attachmentSource.tags.filter(
-      ([name, ...fields]) =>
-        name === "imeta" &&
-        (!row.forward ||
-          fields.some((field) => {
-            if (!field.startsWith("url ")) return false;
-            try {
-              return sourceUrls.has(new URL(field.slice(4), relayOrigin).href);
-            } catch {
-              return sourceUrls.has(field.slice(4));
-            }
-          })),
+    // The source may list attachments a later text-only edit dropped.
+    const mediaTags = attachmentSource.tags.filter((tag) =>
+      describes(
+        tag,
+        [...sourceAttachments, ...(snapshot.emoji ?? [])].map(({ url }) => url),
+      ),
     );
     // Free-text local media URLs grant no destination download access. An
     // admitted upload tag is required; never invent MIME/hash/size metadata.
@@ -658,7 +664,12 @@ export function createMessages(
             emoji.url,
           ]),
           ...attachmentSource.tags.filter(
-            ([name]) => name === "imeta" || name === "link-preview",
+            (tag) =>
+              tag[0] === "link-preview" ||
+              describes(
+                tag,
+                row.attachments.map(({ url }) => url),
+              ),
           ),
         ],
       });
@@ -708,9 +719,14 @@ export function createMessages(
         ],
       });
     },
-    /** Supply the current folded attachmentSourceId, or the row ID for original media. */
-    edit: (messageId: string, content: string, attachmentSourceId: string) =>
-      edit(messageId, content, attachmentSourceId),
+    /** Supply the current folded attachmentSourceId, or the row ID for original
+     * media. `keep` lists the attachment URLs to retain; omitted keeps them all. */
+    edit: (
+      messageId: string,
+      content: string,
+      attachmentSourceId: string,
+      keep?: readonly string[],
+    ) => edit(messageId, content, attachmentSourceId, undefined, keep),
     /** Verified owner edit. Empty text removes the message, as in the composer.
      * As a guest it signs only once `profiles.owner` names the viewer; an
      * earlier call fails delivery as read-only, and `retry(id)` resends it. */

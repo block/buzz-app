@@ -198,7 +198,9 @@ test("the wheel beside or below a short docked plan scrolls the history", async 
     // again, so wait for the history's scrollend, not a scrollTop poll.
     await wheel(page, -360, region);
     // Follow a message on screen: Virtua adds the growth of rows that measure
-    // above the viewport back to scrollTop.
+    // above the viewport back to scrollTop. Linux WebKit can move this gesture
+    // under 100px, so require movement past expectAnchor's 4px "unmoved"
+    // tolerance, not a distance.
     const after = await region.evaluate(
       (element, id) =>
         element
@@ -206,7 +208,7 @@ test("the wheel beside or below a short docked plan scrolls the history", async 
           .getBoundingClientRect().top - element.getBoundingClientRect().top,
       before.id,
     );
-    expect(after).toBeGreaterThan(before.y + 100);
+    expect(after).toBeGreaterThan(before.y + 4);
   }
 });
 

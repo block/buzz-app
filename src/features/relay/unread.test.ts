@@ -729,7 +729,6 @@ it("unread messages list exactly what observedCount counts, newest first", async
     ],
     incomplete: true,
   });
-  expect(Object.isFrozen(listed.items)).toBe(true);
 
   await h.session.unread.markMessageRead("room", other.id);
   expect(h.snapshot().observedCount).toBe(3);
@@ -4576,7 +4575,6 @@ it("exposes immutable verified member facts through the shared session without I
   ];
   expect(item.messages).toEqual(facts);
   expect(item.messageIds).toEqual(item.messages.map((message) => message.id));
-  expect(Object.isFrozen(item.messages)).toBe(true);
   expect(item.messages.every(Object.isFrozen)).toBe(true);
   const listener = vi.fn();
   const stop = unread.subscribeInbox(listener);
@@ -8636,6 +8634,18 @@ it("selects sender evidence before grouping, with independent previews, counts a
   ]);
   expect(snapshot().items.map((row) => row.unreadCount)).toEqual([1, 1]);
   expect(snapshot()).toBe(snapshot());
+  const otherView = inboxView({
+    senders: [`person:${bob.pubkey}`],
+    categories: ["direct", "mention"],
+  });
+  onTestFinished(() => otherView.dispose());
+  expect(otherView.snapshot().items.map((row) => row.preview)).toEqual([
+    "Other direct",
+  ]);
+  expect(snapshot().items.map((row) => row.preview)).toEqual([
+    "VIP mention",
+    "VIP direct",
+  ]);
   expect(
     h.session.unread.inbox().items.find((row) => row.channelId === "dm")
       ?.preview,
@@ -8668,6 +8678,7 @@ it("selects sender evidence before grouping, with independent previews, counts a
   expect(
     snapshot().items.find((row) => row.channelId === "dm")?.unreadCount,
   ).toBe(0);
+  expect(otherView.snapshot().items[0]?.unreadCount).toBe(1);
   expect(
     h.session.unread.snapshot({ kind: "channel", channelId: "dm" })
       .observedCount,

@@ -109,6 +109,9 @@ if that desktop app is up and running.
     checks.
   - **Plugins**: **Manage plugins**, plus each plugin's own page (Builderlab,
     Attention, Claude, GitHub, Focus and so on).
+    Owners delete an archived hosted community on the web: in Builderlab,
+    open **Communities → Archived**, open the community's menu and pick
+    **Delete on the web**.
 
 ## Getting started
 
@@ -154,6 +157,8 @@ if that desktop app is up and running.
   draft reply of its own, or its original thread was found deleted.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
+- **Web links.** Right-click a link in a message to open or copy it. When a
+  plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250; the pin button in the header lists
   them. Solo chats have no pins.
@@ -161,10 +166,11 @@ if that desktop app is up and running.
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
 - **Composer.** **#** links a channel. On desktop, **!** gives your agents a
-  folder and **/** a skill. Attach files by pasting or dragging them in. Typed
-  Markdown formats as you type; **Settings → Appearance → Disable formatting
-  while typing** leaves it as plain characters until you send, and hides the
-  formatting toolbar.
+  folder and **/** a skill. Right-click a link to open or copy it. When a
+  plugin offers a panel action, it appears below **Copy link**. Attach files by
+  pasting or dragging them in. Markdown formats as you type.
+  **Settings → Appearance → Disable formatting while typing** leaves the
+  Markdown as plain characters until you send and hides the formatting toolbar.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
@@ -381,7 +387,11 @@ Conflicting edits preserve the draft until you reconcile the newer revision.
 Doc references open beside the conversation, with normal Back/Forward and tab
 close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
 actions to see the same doc in the main Docs view. Tables display as grids in
-Viewing and formatted Editing. Use Markdown source to change table cells.
+Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
+Formatted Editing previews inline image syntax and keeps reference-style images
+as editable Markdown. Images that fail to load show their alt text or “Image
+unavailable”. Docs displays up to 50 previews per document.
+Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
 host must have Docs enabled. Saving requires relay support for NIP-AR doc

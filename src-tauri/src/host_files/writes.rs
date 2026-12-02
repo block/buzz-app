@@ -42,10 +42,23 @@ fn writable(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Refuses `path` when it, or a folder above it, is a link. Parts that don't
-/// exist yet are fine.
+/// exist yet are fine. Inside Buzz's data folder, only the parts below the
+/// folder that holds it are checked, as `private_folder::make` does, so a
+/// link the user or Windows put above it doesn't stop every write there.
 fn refuse_links(path: &Path) -> Result<(), String> {
-    let mut at = PathBuf::new();
-    for part in path.components() {
+    let base = crate::managed::root("")
+        .ok()
+        .and_then(|data| data.parent().map(Path::to_path_buf))
+        .filter(|base| path.starts_with(base));
+    refuse_links_below(base.as_deref(), path)
+}
+
+fn refuse_links_below(base: Option<&Path>, path: &Path) -> Result<(), String> {
+    let (mut at, rest) = match base {
+        Some(base) => (base.to_path_buf(), path.strip_prefix(base).unwrap_or(path)),
+        None => (PathBuf::new(), path),
+    };
+    for part in rest.components() {
         at.push(part);
         if matches!(part, Component::Prefix(_) | Component::RootDir) {
             continue;

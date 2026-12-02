@@ -157,6 +157,23 @@ fn private(base: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
+fn a_link_above_the_base_is_not_refused() {
+    let (_temp, real) = dir();
+    let (_links, links) = dir();
+    std::fs::create_dir_all(real.join("Buzz/codex-home")).unwrap();
+    symlink(&real, &links.join("data"));
+    let path = links.join("data/Buzz/codex-home/config.toml");
+    assert!(refuse_links_below(None, &path).is_err());
+    refuse_links_below(Some(&links.join("data")), &path).unwrap();
+    symlink(&real, &real.join("Buzz/codex-home/skills"));
+    assert!(refuse_links_below(
+        Some(&links.join("data")),
+        &links.join("data/Buzz/codex-home/skills/x")
+    )
+    .is_err());
+}
+
+#[test]
 fn delete_private_stays_inside_private_folders() {
     let (_temp, data) = dir();
     let folder = private(&data, "codex-login");

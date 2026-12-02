@@ -131,11 +131,28 @@ export function createUpdates(
   };
 
   const installAndRelaunch = async () => {
-    const current = update;
+    let current = update;
     if (installInFlight || !current) return;
     installInFlight = true;
     try {
       setStatus({ state: "installing" });
+      // Background checks pause while an update is ready, so a newer release
+      // may have shipped since this one downloaded. If there is none, or its
+      // check or download fails, install the download already on disk.
+      const latest = await platform
+        .check(channelState.selected || undefined)
+        .catch(() => null);
+      const newer =
+        latest &&
+        latest.version !== current.version &&
+        (await latest
+          .download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS })
+          .then(
+            () => true,
+            () => false,
+          ));
+      await (newer ? current : latest)?.close();
+      if (newer) update = current = latest;
       await current.install();
       update = null;
       await platform.relaunch();

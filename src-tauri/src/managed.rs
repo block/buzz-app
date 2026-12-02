@@ -459,22 +459,34 @@ impl Drop for Staging {
     }
 }
 
-/// Removes the `.tmp-*` folders an install that crashed left in `root`.
+/// Removes the `.tmp-*` folders and `.part-*` downloads an install that
+/// crashed left in `root`. Downloads run outside `.lock`, so only a part no
+/// write has touched for longer than a download may stall is taken as left.
 fn sweep_staging(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
-        let staging = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(".tmp-"));
-        let real_folder = std::fs::symlink_metadata(entry.path())
-            .is_ok_and(|metadata| metadata.is_dir() && !is_link(&metadata));
-        if staging && real_folder {
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        if name.starts_with(".tmp-") && metadata.is_dir() && !is_link(&metadata) {
             let _ = std::fs::remove_dir_all(entry.path());
+        } else if name.starts_with(".part-") && metadata.is_file() && left(&metadata) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Whether nothing has written a file for longer than a download may stall.
+fn left(metadata: &std::fs::Metadata) -> bool {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|idle| idle > STALL * 2)
 }
 
 /// Whether the version's program is already installed with these bytes; if
@@ -793,6 +805,7 @@ mod tests {
             dir: "agent".into(),
             entry: entry.map(str::to_owned),
             env_presence: Vec::new(),
+            env_folders: Vec::new(),
         }
     }
 
@@ -1016,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn sweeping_removes_only_leftover_staging() {
+    fn sweeping_removes_only_leftover_staging_and_downloads() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for name in [".tmp-1.0.0-a/bin", "1.0.0/bin", "keep"] {
@@ -1025,7 +1038,18 @@ mod tests {
         std::fs::write(root.join(".tmp-file"), "x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("keep"), root.join(".tmp-link")).unwrap();
+        for name in [".part-old", ".part-live"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(".part-old"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STALL * 3)
+            .unwrap();
         sweep_staging(root);
+        assert!(!root.join(".part-old").exists());
+        assert!(root.join(".part-live").is_file());
         assert!(!root.join(".tmp-1.0.0-a").exists());
         assert!(root.join("1.0.0/bin").is_dir());
         assert!(root.join(".tmp-file").is_file());

@@ -238,7 +238,7 @@ function CardContents({
       <Card value={state}>
         {/* A tall body scrolls inside its card instead of pushing the cards
             below it away. */}
-        <div className={styles.cardBody} data-card-body="">
+        <div className={styles.contributionCardBody} data-contribution-body="">
           {/* A body that suspends waits in its own card, not the sidebar's. */}
           <Suspense fallback={null}>
             <Body
@@ -274,7 +274,7 @@ function SidebarCardRow({
   // so the sidebar's reveal finds it where the card shows it.
   useLayoutEffect(() => {
     const row = item.current;
-    const body = row?.closest<HTMLElement>("[data-card-body]");
+    const body = row?.closest<HTMLElement>("[data-contribution-body]");
     if (!selected || !row || !body) return;
     const rowBox = row.getBoundingClientRect();
     const bodyBox = body.getBoundingClientRect();

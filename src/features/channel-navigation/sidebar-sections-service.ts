@@ -71,12 +71,14 @@ export type SidebarCardBodyProps = Readonly<{
 /**
  * A sidebar card. The host draws its frame: title, icon, header actions,
  * collapse, drag and order, and a Retry when the body fails. The body is the
- * plugin's own component.
+ * plugin's own component. A body taller than the card's limit scrolls inside
+ * the card.
  */
 export type SidebarCardContribution = Readonly<{
   id: string;
   title: string;
-  icon: ReactNode;
+  /** Shown before the title; a card without one shows its title alone. */
+  icon?: ReactNode;
   actions?: readonly SidebarSectionAction[];
   component: ComponentType<SidebarCardBodyProps>;
 }>;
@@ -197,11 +199,10 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       !idPattern.test(card.id) ||
       typeof card.title !== "string" ||
       !card.title.trim() ||
-      card.icon == null ||
       !isComponent(card.component) ||
       !validActions(card.actions)
     )
-      throw new Error("A sidebar card needs an id, title, icon and component");
+      throw new Error("A sidebar card needs an id, title and component");
     this.cards.register(this.ctx, card);
   }
 
@@ -211,6 +212,7 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       return;
     }
     if (
+      section.icon == null ||
       !section.rows ||
       typeof section.rows.snapshot !== "function" ||
       typeof section.rows.subscribe !== "function" ||

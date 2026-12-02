@@ -236,15 +236,19 @@ function CardContents({
       }
     >
       <Card value={state}>
-        {/* A body that suspends waits in its own card, not the sidebar's. */}
-        <Suspense fallback={null}>
-          <Body
-            target={current}
-            open={openDestination}
-            active={active}
-            Row={SidebarCardRow}
-          />
-        </Suspense>
+        {/* A tall body scrolls inside its card instead of pushing the cards
+            below it away. */}
+        <div className={styles.cardBody} data-card-body="">
+          {/* A body that suspends waits in its own card, not the sidebar's. */}
+          <Suspense fallback={null}>
+            <Body
+              target={current}
+              open={openDestination}
+              active={active}
+              Row={SidebarCardRow}
+            />
+          </Suspense>
+        </div>
       </Card>
     </DroppableSidebarSection>
   );
@@ -262,11 +266,24 @@ function SidebarCardRow({
   const selected = isSelectedDestination(destination, card.current);
   // A body's own store updates rerender it, not the sidebar that reveals the
   // open destination: committed rows retry a pending reveal.
+  const item = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     card.rowCommitted();
   });
+  // A selected row past the card's limit scrolls into the card's own view,
+  // so the sidebar's reveal finds it where the card shows it.
+  useLayoutEffect(() => {
+    const row = item.current;
+    const body = row?.closest<HTMLElement>("[data-card-body]");
+    if (!selected || !row || !body) return;
+    const rowBox = row.getBoundingClientRect();
+    const bodyBox = body.getBoundingClientRect();
+    if (rowBox.top < bodyBox.top) body.scrollTop -= bodyBox.top - rowBox.top;
+    else if (rowBox.bottom > bodyBox.bottom)
+      body.scrollTop += rowBox.bottom - bodyBox.bottom;
+  }, [selected]);
   return (
-    <div className={styles.contributionNavigationItem}>
+    <div ref={item} className={styles.contributionNavigationItem}>
       <SpringLoadedNavigationItem
         label={label}
         icon={icon}

@@ -38,7 +38,6 @@ it("registers rows and custom cards from any plugin as one list of cards, dispos
     ctx.sidebarSections?.registerCard?.({
       id: "chart",
       title: "Chart",
-      icon: "C",
       component: Body,
     });
     expect(() =>

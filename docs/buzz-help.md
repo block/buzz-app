@@ -80,7 +80,8 @@ if that desktop app is up and running.
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
-  Your agent’s latest message** to **Collapsed**.
+  Your agent’s latest message** to **Collapsed**. To open every one in full in
+  Solo, set **Longer messages in Solo** to **Open**.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,

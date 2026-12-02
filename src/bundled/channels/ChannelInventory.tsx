@@ -146,6 +146,8 @@ import {
   sidebarHome,
   sidebarDropRowKinds,
   orderContributedSidebarSections,
+  placeContributedSidebarCards,
+  mergeSidebarOrder,
   recentAt,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
@@ -1235,7 +1237,6 @@ export function ChannelInventory({
   // Group drags land on the placement drop targets, so they need both writers.
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
-  const visibleGroupIds = shownSections.map(({ key }) => key);
   // Saved order uses the same section keys as collapse and drag.
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({
@@ -1244,46 +1245,61 @@ export function ChannelInventory({
     })),
     sidebar.contributionOrder,
   ).map(({ entry }) => entry);
-  const reorderContributions = (sectionKey: string, overKey: string) => {
-    const ids = orderedContributions.map(({ key }) =>
-      contributedSidebarSectionKey(key),
-    );
-    const from = ids.indexOf(sectionKey);
-    const to = ids.indexOf(overKey);
-    if (from < 0 || to < 0) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, sectionKey);
-    const activeKeys = new Set(ids);
-    const seenSavedKeys = new Set<string>();
-    const order: string[] = [];
-    let nextActive = 0;
-    for (const savedKey of sidebar.contributionOrder) {
-      if (!activeKeys.has(savedKey)) {
-        order.push(savedKey);
-        continue;
-      }
-      if (seenSavedKeys.has(savedKey)) continue;
-      seenSavedKeys.add(savedKey);
-      order.push(ids[nextActive++] ?? savedKey);
-    }
-    order.push(...ids.slice(nextActive));
-    sidebar.setContributionOrder(order);
-  };
+  // Plugin cards sit among the built-in sections, on their drag-index scale.
+  const cardIndex = placeContributedSidebarCards(
+    groupIds,
+    orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
+    sidebar.contributionOrder,
+  );
+  const indexOf = (key: string) => cardIndex.get(key) ?? groupIds.indexOf(key);
+  const byIndex = (a: string, b: string) => indexOf(a) - indexOf(b);
+  // Every reorderable key, shown or not, in sidebar order.
+  const sidebarOrder = [...groupIds, ...cardIndex.keys()].sort(byIndex);
+  // The cards as shown: each built-in section keeps its place, and each plugin
+  // card goes in ahead of the first built-in section it sorts before.
+  const pendingCards = [...cardIndex.keys()].sort(byIndex);
+  const shownOrder: string[] = [];
+  for (const { key } of shownSections) {
+    const at = groupIds.indexOf(key);
+    while (at >= 0 && pendingCards[0] && indexOf(pendingCards[0]) < at)
+      shownOrder.push(pendingCards.shift() ?? "");
+    shownOrder.push(key);
+  }
+  shownOrder.push(...pendingCards);
   const moveGroup = (sectionId: string, to: number) => {
     const ids = groupIds.filter((id) => id !== sectionId);
     ids.splice(to, 0, sectionId);
     void preferences.reorderSections(sectionId, ids).catch(() => {});
   };
+  const reorderSection = (sectionKey: string, overKey: string) => {
+    const card = cardIndex.has(sectionKey);
+    const order = [...sidebarOrder];
+    const from = order.indexOf(sectionKey);
+    const to = order.indexOf(overKey);
+    if (from < 0 || to < 0) {
+      if (!card) moveGroup(sectionKey, groupIds.indexOf(overKey));
+      return;
+    }
+    order.splice(from, 1);
+    order.splice(to, 0, sectionKey);
+    if (!card) {
+      const ids = order.filter((key) => !cardIndex.has(key));
+      if (ids.some((key, index) => key !== groupIds[index]))
+        void preferences.reorderSections(sectionKey, ids).catch(() => {});
+    }
+    if (cardIndex.size)
+      sidebar.setContributionOrder(
+        mergeSidebarOrder(sidebar.contributionOrder, order, groupIds),
+      );
+  };
   const sectionMove = (key: string) => {
-    if (!orderWritable) return undefined;
-    const index = visibleGroupIds.indexOf(key);
-    const previous = visibleGroupIds[index - 1];
-    const next = visibleGroupIds[index + 1];
+    if (!cardIndex.has(key) && !orderWritable) return undefined;
+    const index = shownOrder.indexOf(key);
+    const previous = shownOrder[index - 1];
+    const next = shownOrder[index + 1];
     return {
-      up: previous
-        ? () => moveGroup(key, groupIds.indexOf(previous))
-        : undefined,
-      down: next ? () => moveGroup(key, groupIds.indexOf(next)) : undefined,
+      ...(previous ? { up: () => reorderSection(key, previous) } : {}),
+      ...(next ? { down: () => reorderSection(key, next) } : {}),
     };
   };
   const setSectionFilter = (
@@ -2068,11 +2084,7 @@ export function ChannelInventory({
                 : undefined,
             );
         }}
-        onReorder={(sectionKey, overKey) =>
-          sectionKey.startsWith("plugin:")
-            ? reorderContributions(sectionKey, overKey)
-            : moveGroup(sectionKey, groupIds.indexOf(overKey))
-        }
+        onReorder={reorderSection}
         overlay={(id, group) => {
           if (group) {
             const section = sections.find(({ key }) => key === id);
@@ -2112,10 +2124,10 @@ export function ChannelInventory({
       >
         <TeamSidebarSections
           value={[
-            ...shownSections.map((section, index) => ({
+            ...shownSections.map((section) => ({
               id: section.key,
               title: section.title,
-              defaultPosition: index,
+              defaultPosition: shownOrder.indexOf(section.key),
               element: (
                 <TeamSidebarSection
                   render={() =>
@@ -2510,15 +2522,13 @@ export function ChannelInventory({
                 />
               ),
             })),
-            ...orderedContributions.map((entry, index) => {
+            ...orderedContributions.map((entry) => {
               const sectionKey = contributedSidebarSectionKey(entry.key);
-              const previousKey = orderedContributions[index - 1]?.key;
-              const nextKey = orderedContributions[index + 1]?.key;
-              const reorderable = contributions.length > 1;
+              const reorderable = shownOrder.length > 1;
               return {
                 id: sectionKey,
                 title: entry.title,
-                defaultPosition: shownSections.length + index,
+                defaultPosition: shownOrder.indexOf(sectionKey),
                 element: (
                   <SidebarCard
                     key={entry.key}
@@ -2528,33 +2538,10 @@ export function ChannelInventory({
                     target={target}
                     open={!sidebar.collapsed.includes(sectionKey)}
                     onToggle={(open) => sidebar.toggle(sectionKey, open)}
-                    groupIndex={index}
+                    groupIndex={indexOf(sectionKey)}
                     reorderable={reorderable}
                     onRowsCommitted={sidebar.retryReveal}
-                    move={
-                      reorderable
-                        ? {
-                            ...(previousKey
-                              ? {
-                                  up: () =>
-                                    reorderContributions(
-                                      sectionKey,
-                                      contributedSidebarSectionKey(previousKey),
-                                    ),
-                                }
-                              : {}),
-                            ...(nextKey
-                              ? {
-                                  down: () =>
-                                    reorderContributions(
-                                      sectionKey,
-                                      contributedSidebarSectionKey(nextKey),
-                                    ),
-                                }
-                              : {}),
-                          }
-                        : undefined
-                    }
+                    move={reorderable ? sectionMove(sectionKey) : undefined}
                   />
                 ),
               };

@@ -95,8 +95,9 @@ export function SidebarCard({
       )
     )?.focus({ preventScroll: true });
   }, [attempt, sectionKey]);
+  // Cards move among Buzz's own sections, but no conversation drops on one.
   const frame = {
-    groupDomain: "contributions",
+    accepts: [],
     disabled: false,
     reorderable,
     groupIndex,

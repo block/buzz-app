@@ -576,3 +576,40 @@ it("draws a plugin's own card body in the host frame, with host rows", async () 
   ).toBeInTheDocument();
   consoleError.mockRestore();
 });
+
+it("draws a card registered without a header as its body alone", () => {
+  const entry: RegisteredSidebarCard = {
+    id: "agenda",
+    title: "Agenda",
+    header: false,
+    component: () => <p>Standup at 10:30</p>,
+    key: "fixture/agenda",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        navigator={navigatorAt(target)}
+        target={target}
+        // Collapsed before it dropped its header: nothing could reopen it.
+        open={false}
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  expect(screen.getByRole("group", { name: "Agenda" })).toBeVisible();
+  expect(screen.getByText("Standup at 10:30")).toBeVisible();
+  expect(screen.queryByText("Agenda")).not.toBeInTheDocument();
+});

@@ -227,6 +227,7 @@ function CardContents({
     <DroppableSidebarSection
       {...frame}
       icon={entry.icon}
+      headerless={entry.header === false}
       headerActions={actions}
       headerNotice={
         actionError && (

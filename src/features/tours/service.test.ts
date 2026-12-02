@@ -187,3 +187,20 @@ it("lets a tour that's showing at 4am finish, and starts no other that day", () 
   vi.advanceTimersByTime(60_000);
   expect(tours.current()).toBeUndefined();
 });
+
+it("turns the day over at 4:00 on the clock when clocks spring forward", () => {
+  // 2026-03-08 is spring-forward day in New York.
+  vi.stubEnv("TZ", "America/New_York");
+  const { tours } = launch(seenFor().seen);
+  vi.setSystemTime(new Date(2026, 2, 7, 23));
+  tours.request(sidebar.key);
+  vi.advanceTimersByTime(1_000);
+  expect(tours.current()).toBe(sidebar.key);
+  tours.end(sidebar.key);
+  tours.request(plugins.key);
+  // The turnover fires once at 4:00, not again and again until 5:00, which
+  // fake timers would abort.
+  vi.advanceTimersByTime(6 * 3_600_000);
+  expect(tours.current()).toBe(plugins.key);
+  vi.unstubAllEnvs();
+});

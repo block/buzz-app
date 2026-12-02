@@ -58,9 +58,14 @@ const SETTLE_MS = 1000;
  * get a new tour as their day winds down. */
 const DAY_STARTS_AT = 4;
 
-/** The calendar date of the day `now` belongs to. */
+/** The calendar date of the day `now` belongs to, read from the clock so it
+ * turns over at 4:00 even on the days clocks change. */
 const dayOf = (now: Date) =>
-  new Date(now.getTime() - DAY_STARTS_AT * 3_600_000);
+  new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - (now.getHours() < DAY_STARTS_AT ? 1 : 0),
+  );
 
 /** Set the day a tour first shows. */
 const dayKey = (now: Date) => {

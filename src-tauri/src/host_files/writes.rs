@@ -48,9 +48,14 @@ fn writable(path: &str) -> Result<PathBuf, String> {
 fn refuse_links(path: &Path) -> Result<(), String> {
     let base = crate::managed::root("")
         .ok()
-        .and_then(|data| data.parent().map(Path::to_path_buf))
-        .filter(|base| path.starts_with(base));
+        .filter(|data| inside(data, path))
+        .and_then(|data| data.parent().map(Path::to_path_buf));
     refuse_links_below(base.as_deref(), path)
+}
+
+/// Whether `path` is in `data`, with no `..` to lead back out.
+fn inside(data: &Path, path: &Path) -> bool {
+    path.starts_with(data) && !path.components().any(|part| part == Component::ParentDir)
 }
 
 fn refuse_links_below(base: Option<&Path>, path: &Path) -> Result<(), String> {

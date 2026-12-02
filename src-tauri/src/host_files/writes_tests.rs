@@ -174,6 +174,15 @@ fn delete_private_stays_inside_its_own_private_folders() {
 }
 
 #[test]
+fn only_a_path_in_the_data_folder_skips_links_above_it() {
+    let (_temp, base) = dir();
+    let data = base.join("Buzz");
+    assert!(inside(&data, &data.join("codex-home/config.toml")));
+    assert!(!inside(&data, &base.join("Other/config.toml")));
+    assert!(!inside(&data, &data.join("../Other/config.toml")));
+}
+
+#[test]
 fn a_link_above_the_base_is_not_refused() {
     let (_temp, real) = dir();
     let (_links, links) = dir();

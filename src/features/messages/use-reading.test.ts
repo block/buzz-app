@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
-import { readingPositioned, useReading } from "./use-reading";
+import { ReadingCovers, readingPositioned, useReading } from "./use-reading";
 import type { RelaySession } from "../relay/session";
 
 afterEach(() => {
@@ -33,6 +33,7 @@ function setup({
   concealed = false,
   focus = "element" as "element" | "composer" | "parent" | "outside" | "header",
   trailing = undefined as (() => number | undefined) | undefined,
+  covers = (() => []) as () => readonly DOMRect[],
 } = {}) {
   vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(focused);
@@ -143,7 +144,7 @@ function setup({
           MessageEditScope,
           null,
           createElement(Composer, { input: composer }),
-          children,
+          createElement(ReadingCovers, { value: covers }, children),
         ),
       ),
   });
@@ -553,7 +554,6 @@ it.each(["blur", "scroll", "unmount"] as const)(
     expect(h.leases[0]?.view).toHaveBeenLastCalledWith(
       [],
       expect.any(Function),
-      false,
     );
     expect(h.leases[0]?.view.mock.lastCall?.[1]("visible", true)).toBe(false);
     // A view-only replacement still reports the row, with no timer of its own.
@@ -786,6 +786,23 @@ it.each([
   },
 );
 
+it("rows under a floating overlay are not read until it closes and dwell wakes", () => {
+  let boxes = [new DOMRect(300, 220, 200, 200)];
+  const h = setup({ latestMessageId: "covered", covers: () => boxes });
+  h.setRows([row("visible", 100, 200), row("covered", 250, 350)]);
+  h.mutation();
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersByTime(300);
+  expect(h.dwelled()?.observe).toHaveBeenCalledExactlyOnceWith(["visible"]);
+  expect(h.dwelled()?.catchUp).not.toHaveBeenCalled();
+  boxes = [];
+  readingPositioned(h.element);
+  vi.advanceTimersByTime(300);
+  expect(h.dwelled()?.catchUp).toHaveBeenCalledExactlyOnceWith(
+    "covered",
+    undefined,
+  );
+});
 it("settled notification starts dwell without changed rows, focus or geometry", () => {
   const h = setup({ focus: "header", settled: false });
   vi.advanceTimersByTime(300);
@@ -820,23 +837,18 @@ it.each(["transitionend", "animationend"])(
     expect(h.leases[0]?.observe).toHaveBeenCalledExactlyOnceWith(["visible"]);
   },
 );
-it("one visit spans dwell renewal and reflow handoffs, whose empty views are not measurements", async () => {
+it("one visit spans dwell renewal and reflow handoffs", async () => {
   const h = setup();
   await vi.advanceTimersByTimeAsync(300);
   const visit = h.reading.mock.calls[0]?.[2];
   expect(visit).toBeDefined();
-  // Dwell renewal: the observed lease's empty view is a handoff.
-  expect(h.dwelled()?.view).toHaveBeenLastCalledWith(
-    [],
-    expect.any(Function),
-    false,
-  );
+  // Dwell renewal hands off to a new lease in the same visit.
+  expect(h.dwelled()?.view).toHaveBeenLastCalledWith([], expect.any(Function));
   // Scroll reflow: the old lease goes, and the deferred one starts empty.
   h.element.dispatchEvent(new Event("scroll"));
   expect(h.leases.at(-1)?.view).toHaveBeenLastCalledWith(
     [],
     expect.any(Function),
-    false,
   );
   await vi.advanceTimersByTimeAsync(16);
   expect(h.leases.at(-1)?.view).toHaveBeenLastCalledWith(

@@ -53,6 +53,7 @@ export const test = base.extend({
   threadPlacement: ["side", { option: true }],
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
+  sidebarTour: [false, { option: true }],
   profilePicture: ["", { option: true }],
   // The viewer profile's `tz`. The empty opt-out keeps launch from sharing the
   // browser's zone into it; null leaves the key out so launch shares one.
@@ -165,6 +166,7 @@ export const test = base.extend({
       agentMessageDeletion,
       threadPlacement,
       threadIntro,
+      sidebarTour,
       profilePicture,
       profileTimeZone,
       readState,
@@ -2831,6 +2833,17 @@ export const test = base.extend({
             `buzz.seen.v1:${viewer}:buzz.channels/inline-thread-intro`,
             "1",
           );
+        }, viewer);
+      // Every test viewer counts as someone from the earlier sidebar, so the
+      // sidebar tour (and its full cards and grip tip) stays away unless a
+      // journey opts in.
+      if (!sidebarTour)
+        await page.addInitScript((viewer) => {
+          for (const key of [
+            "buzz.channels/sidebar-tour-workspaces-1",
+            "buzz.channels/sidebar-grip-tip",
+          ])
+            localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
         }, viewer);
       await page.addInitScript(
         ({

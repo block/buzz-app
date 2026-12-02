@@ -84,8 +84,8 @@ if that desktop app is up and running.
   **Agents**, **Activity** and any pages plugins add. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Drag a card to move it, or its bottom edge to choose how many rows it
-  shows.
+  same. Cards that plugins add start at the bottom. Drag any card to move it,
+  or its bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you

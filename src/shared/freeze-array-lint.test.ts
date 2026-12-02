@@ -65,3 +65,14 @@ it("flags a freeze inside any kind of function and not at module scope", () => {
     [3, 4, 5, 6, 7, 9, 10, 13, 15, 16].sort((a, b) => a - b),
   );
 });
+
+it("honors a suppression comment on a freeze that must stay frozen", () => {
+  const lines = [
+    "export function suppressed(a: number) {",
+    "  // biome-ignore lint/plugin: stays frozen in production",
+    "  return Object.freeze([a]);",
+    "}",
+    "export function flagged(a: number) { return Object.freeze([a]); }",
+  ];
+  expect(flaggedLines(lines.join("\n"))).toEqual([5]);
+});

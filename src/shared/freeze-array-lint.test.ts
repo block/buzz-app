@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 const rule = resolve(import.meta.dirname, "freeze-array.grit");
-const biome = resolve(import.meta.dirname, "../../node_modules/.bin/biome");
+const biome = createRequire(import.meta.url).resolve(
+  "@biomejs/biome/bin/biome",
+);
 
 function flaggedLines(source: string): number[] {
   const dir = mkdtempSync(join(tmpdir(), "freeze-array-lint-"));
@@ -19,14 +22,22 @@ function flaggedLines(source: string): number[] {
     );
     mkdirSync(join(dir, "src"));
     writeFileSync(join(dir, "src/probe.ts"), source);
-    const output = execFileSync(
-      biome,
-      ["lint", "--reporter=json", "--max-diagnostics=none", "src"],
-      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    ).toString();
+    let output: string;
+    try {
+      output = execFileSync(
+        process.execPath,
+        [biome, "lint", "--reporter=json", "--max-diagnostics=none", "src"],
+        { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+    } catch (error) {
+      const { status, stdout } = error as {
+        status?: number | null;
+        stdout?: string;
+      };
+      if (typeof status !== "number" || !stdout) throw error;
+      output = stdout;
+    }
     return diagnosticLines(output);
-  } catch (error) {
-    return diagnosticLines(String((error as { stdout?: string }).stdout));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

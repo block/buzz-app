@@ -518,6 +518,35 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
   });
 
+  // Selecting a tab is local: the visit on screen is still the other thread's.
+  test("Move inline on a tab that isn't the visit on screen opens its sheet", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [first, second] = roots(app);
+    for (const root of [first, second]) {
+      await clickRow(page, viewThread(page, root));
+      await sheet(page)
+        .getByRole("button", { name: "Move to side panel", exact: true })
+        .click();
+      await expect(threadTab(page, root)).toBeVisible();
+    }
+    await threadTab(page, first).click();
+    await expect(threadTab(page, first)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await side(page)
+      .getByRole("button", { name: "Move inline", exact: true })
+      .click();
+    await expect(threadTab(page, first)).toHaveCount(0);
+    await expect(threadTab(page, second)).toBeVisible();
+    await expect(
+      sheet(page).locator(`[data-message-id="${first.id}"]`),
+    ).toBeVisible();
+  });
+
   test("Move inline from the main pane shows the conversation under the sheet", async ({
     page,
     app,

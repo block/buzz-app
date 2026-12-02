@@ -1705,26 +1705,31 @@ function ChannelWorkspace({
           channelId: tab.channelId,
         }),
       run: (tab) => {
-        const target = navigator?.snapshot().entry.target;
+        const current = navigator?.snapshot().entry;
+        const target = current?.target;
         if (!navigator || target?.kind !== "conversation" || !currentId) return;
         const pane = tabPane(tab);
-        // The sheet reads over the conversation, so it shows in the main pane.
-        if (pane === "main") tabState.selectMain(undefined);
+        // The sheet reads over the conversation, so the main pane shows it,
+        // whichever tab it showed before.
+        tabState.selectMain(undefined);
         const rootId = rootOfTab(tab);
-        dismissContent(
-          threadDismissal([tab]),
-          {
-            version: 1,
-            kind: "conversation",
-            scope: target.scope,
-            channelId: currentId,
-            inline: rootId,
-            ...(tab.messageId && tab.messageId !== rootId
-              ? { inlineMessage: tab.messageId }
-              : {}),
-          },
-          pane,
-        );
+        const inline: OpenTarget = {
+          version: 1,
+          kind: "conversation",
+          scope: target.scope,
+          channelId: currentId,
+          inline: rootId,
+          ...(tab.messageId && tab.messageId !== rootId
+            ? { inlineMessage: tab.messageId }
+            : {}),
+        };
+        const visits = threadDismissal([tab]);
+        dismissContent(visits, inline, pane);
+        // A tab selected locally is not the visit on screen, so retiring its
+        // visits leaves that visit where it is: the thread opens as a row's
+        // View thread does.
+        if (!dismissalOf([current], visits)(current))
+          void navigator.open(inline);
       },
     },
     onRetryNavigation: () => void navigator?.retry(),

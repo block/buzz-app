@@ -21,6 +21,7 @@ import {
   npub,
   pluginFolders,
   repositoryHeads,
+  repositoryOf,
   SHARE_PROMPT,
   shortKey,
 } from "./community";
@@ -676,7 +677,7 @@ describe("loadCommunity", () => {
   });
 
   it("stops reading after a fixed number of reads in one refresh, keeping what it has", async () => {
-    const repos = Array.from({ length: 40 }, (_, index) => ({
+    const repos = Array.from({ length: 30 }, (_, index) => ({
       owner: index.toString(16).padStart(4, "0").padEnd(64, "0"),
       dtag: "shelf",
       files: Object.fromEntries(
@@ -690,8 +691,36 @@ describe("loadCommunity", () => {
     const { relay, read } = relayWith(repos);
     const listings = await load(relay);
     expect(read).toHaveBeenCalledTimes(80);
-    expect(listings.length).toBeGreaterThan(50);
-    expect(listings.length).toBeLessThanOrEqual(64);
+    expect(listings).toHaveLength(50);
+    expect(new Set(listings.map((listing) => repositoryOf(listing))).size).toBe(
+      30,
+    );
+  });
+
+  it("reads every repository's tree and first manifest before spending reads on more folders", async () => {
+    const repos = Array.from({ length: 40 }, (_, index) => ({
+      owner: index.toString(16).padStart(4, "0").padEnd(64, "0"),
+      dtag: "shelf",
+      files: Object.fromEntries(
+        [0, 1, 2].flatMap((plugin) => [
+          [`p${plugin}/manifest.json`, manifest()],
+          [`p${plugin}/plugin.js`, ""],
+        ]),
+      ),
+      at: 1_800_000_000 + index,
+    }));
+    const { relay, read } = relayWith(repos);
+    const listings = await load(relay);
+    const reads = read.mock.calls.map(([input]) => input);
+    for (const repo of repos) {
+      const mine = reads.filter((input) => input.owner === repo.owner);
+      expect(mine.some((input) => !input.path)).toBe(true);
+      expect(mine.some((input) => input.path === "p0/manifest.json")).toBe(
+        true,
+      );
+    }
+    expect(read).toHaveBeenCalledTimes(80);
+    expect(listings).toHaveLength(40);
   });
 
   it("skips a manifest over the size cap without reading it, and more than eight plugins in one repository", async () => {
@@ -1066,7 +1095,7 @@ describe("channel access", () => {
     });
   });
 
-  it("opens a listing from a link copied before routes carried the whole key", async () => {
+  it("browses the shelf, with a note, for a link copied before routes carried the whole key", async () => {
     const { relay } = relayWith(repos);
     const listing = (await load(relay))[0]!;
     const Page = pageFor(relay);
@@ -1079,7 +1108,28 @@ describe("channel access", () => {
         />,
       ),
     );
+    expect(
+      await screen.findByRole("heading", { name: "From this community" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/out of date/);
+    expect(screen.queryByText("About the shelf.")).toBeNull();
+  });
+
+  it("opens a listing directly from its hashed route", async () => {
+    const { relay } = relayWith(repos);
+    const listing = (await load(relay))[0]!;
+    const Page = pageFor(relay);
+    await act(async () =>
+      render(
+        <Page
+          navigation={{
+            target: { route: { params: { slug: listing.slug } } },
+          }}
+        />,
+      ),
+    );
     expect(await screen.findByText("About the shelf.")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("opens neither of two listings for a link that fits both old routes", async () => {

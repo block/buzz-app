@@ -25,7 +25,6 @@ import {
 } from "./install";
 import {
   accessKey,
-  legacySlugOf,
   loadCommunity,
   relayOf,
   repositoryHeads,
@@ -1435,15 +1434,15 @@ export function createViews(
       };
     }, [access]);
     const slug = slugFromTarget(navigation?.target);
-    // Links copied before routes carried the whole repository and folder.
-    const legacy = (old: string) => {
-      const matches = community.filter((item) => legacySlugOf(item) === old);
-      return matches.length === 1 ? matches[0] : undefined;
-    };
     const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug
-      ? (listings.find((plugin) => plugin.slug === slug) ?? legacy(slug))
+      ? listings.find((plugin) => plugin.slug === slug)
       : undefined;
+    const outdated =
+      !!slug &&
+      !listing &&
+      slug.startsWith("shared-") &&
+      !/^shared-[0-9a-f]{64}$/.test(slug);
     return (
       <div className="bm-page">
         <div className="bm-inner">
@@ -1452,12 +1451,20 @@ export function createViews(
           ) : listing ? (
             <Detail key={listing.slug} listing={listing} onManual={setManual} />
           ) : (
-            <Browse
-              index={state.index}
-              community={community}
-              onManual={setManual}
-              onAdd={() => setAdding(true)}
-            />
+            <>
+              {outdated ? (
+                <p className="bm-note" role="status">
+                  That link is out of date, or the plugin has moved. Here is
+                  everything on the shelf.
+                </p>
+              ) : null}
+              <Browse
+                index={state.index}
+                community={community}
+                onManual={setManual}
+                onAdd={() => setAdding(true)}
+              />
+            </>
           )}
           {state ? (
             <footer className="bm-footer">

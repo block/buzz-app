@@ -122,7 +122,7 @@ const MAX_PLUGINS_PER_REPOSITORY = 8;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 // The host runs two Git reads at a time, each with its own fetch and a deadline.
 const CONCURRENT_READS = 2;
-// One tree and one manifest for each repository.
+// Reserved first: a tree and the first manifest of every repository. What is left goes to further folders.
 const MAX_READS_PER_REFRESH = MAX_REPOSITORIES * 2;
 const MAX_CACHED_MANIFESTS = 200;
 const manifests = new WeakMap<object, Map<string, string>>();
@@ -595,65 +595,94 @@ export async function loadCommunity(
   };
   const known = manifests.get(git) ?? new Map<string, string>();
   manifests.set(git, known);
-  const found = await pooled(
+  type Shelf = {
+    event: (typeof repositories)[number];
+    owner: string;
+    dtag: string;
+    commit: string;
+    branch: string;
+    readme: string | null;
+    folders: string[];
+    listings: Listing[];
+  };
+  const list = async (shelf: Shelf, folder: string) => {
+    const { owner, dtag, commit } = shelf;
+    const path = folder ? `${folder}/manifest.json` : "manifest.json";
+    const cacheKey = `${owner}/${dtag}/${commit}/${path}`;
+    let manifest = known.get(cacheKey);
+    if (!manifest) {
+      // A read at a commit also builds that commit's full diff, which can exceed the
+      // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
+      const file = await read({ owner, dtag, path });
+      manifest = (file.head === commit && file.file?.content) || undefined;
+      if (manifest && manifest.length <= MAX_MANIFEST_BYTES) {
+        if (known.size >= MAX_CACHED_MANIFESTS)
+          known.delete(known.keys().next().value as string);
+        known.set(cacheKey, manifest);
+      }
+    }
+    if (!manifest) return;
+    const listing = communityListing({
+      origin,
+      owner,
+      dtag,
+      folder,
+      branch: shelf.branch,
+      commit,
+      manifest,
+      // A plugin in a folder never borrows the repository's README.
+      readme: folder ? null : shelf.readme,
+      member:
+        owner === viewer
+          ? "you"
+          : profiles?.get(owner)?.name || "Unnamed member",
+      updatedAt: shelf.event.created_at,
+    });
+    if (listing) shelf.listings.push(listing);
+  };
+  // One unreadable repository must not hide the rest, nor what was already read from it.
+  const first = await pooled(
     repositories,
     CONCURRENT_READS,
-    async (event): Promise<(Listing | null)[]> => {
+    async (event): Promise<Shelf | null> => {
       const owner = event.pubkey;
       const dtag = tag(event, "d");
-      if (!dtag) return [];
-      const listings: (Listing | null)[] = [];
+      if (!dtag) return null;
       try {
         const tree = await read({ owner, dtag });
         const commit = tree.head;
         const branch = tree.branch;
-        if (!commit || !branch) return [];
-        // One at a time: the pool, not the repository, sets how many reads run at once.
-        for (const folder of pluginFolders(tree.files)) {
-          const path = folder ? `${folder}/manifest.json` : "manifest.json";
-          const cacheKey = `${owner}/${dtag}/${commit}/${path}`;
-          let manifest = known.get(cacheKey);
-          if (!manifest) {
-            // A read at a commit also builds that commit's full diff, which can exceed the
-            // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
-            const file = await read({ owner, dtag, path });
-            manifest =
-              (file.head === commit && file.file?.content) || undefined;
-            if (manifest && manifest.length <= MAX_MANIFEST_BYTES) {
-              if (known.size >= MAX_CACHED_MANIFESTS)
-                known.delete(known.keys().next().value as string);
-              known.set(cacheKey, manifest);
-            }
-          }
-          if (!manifest) continue;
-          listings.push(
-            communityListing({
-              origin,
-              owner,
-              dtag,
-              folder,
-              branch,
-              commit,
-              manifest,
-              // A plugin in a folder never borrows the repository's README.
-              readme: folder ? null : tree.readme,
-              member:
-                owner === viewer
-                  ? "you"
-                  : profiles?.get(owner)?.name || "Unnamed member",
-              updatedAt: event.created_at,
-            }),
-          );
-        }
+        if (!commit || !branch) return null;
+        const shelf: Shelf = {
+          event,
+          owner,
+          dtag,
+          commit,
+          branch,
+          readme: tree.readme,
+          folders: pluginFolders(tree.files),
+          listings: [],
+        };
+        if (shelf.folders[0] !== undefined)
+          await list(shelf, shelf.folders[0]).catch(() => {});
+        return shelf;
       } catch {
-        // One unreadable repository must not hide the rest, nor what was already read from it.
+        return null;
       }
-      return listings;
     },
   );
+  const shelves = first.filter((shelf): shelf is Shelf => !!shelf);
+  await pooled(shelves, CONCURRENT_READS, async (shelf) => {
+    try {
+      for (const folder of shelf.folders.slice(1)) await list(shelf, folder);
+    } catch {
+      // Keeps what was read; the budget ran out or the repository stopped answering.
+    }
+  });
+  const found = shelves.flatMap((shelf) => shelf.listings);
   const slugs = new Set<string>();
-  return found.flat().filter((listing): listing is Listing => {
-    if (!listing || slugs.has(listing.slug)) return false;
+  return found.filter((listing) => {
+    if (slugs.has(listing.slug)) return false;
     slugs.add(listing.slug);
     return true;
   });

@@ -183,9 +183,16 @@ describe("connected doc revisions", () => {
         tags: [...doc.event.tags, ["custom", "keep", "all fields"]],
       },
     };
-    expect(
-      docTemplate(doc, { title: "Renamed", markdown: "Edit" }, annotated).tags,
-    ).toContainEqual(["custom", "keep", "all fields"]);
+    expect(doc.event.tags).toContainEqual(["preview", "Original", ""]);
+    const edited = docTemplate(
+      doc,
+      { title: "Renamed", markdown: "Edit" },
+      annotated,
+    );
+    expect(edited.tags).toContainEqual(["custom", "keep", "all fields"]);
+    expect(edited.tags.filter(([key]) => key === "preview")).toEqual([
+      ["preview", "Edit", doc.revision],
+    ]);
     const tombstone = parseDoc({
       ...doc.event,
       ...docTemplate(doc, { title: doc.title, markdown: "" }, doc, "delete"),
@@ -223,7 +230,7 @@ describe("connected doc revisions", () => {
     expect(deleted.event.content).toBe("");
     expect(
       deleted.event.tags.some(([tag]) =>
-        ["title", "doc", "custom"].includes(tag ?? ""),
+        ["title", "doc", "custom", "preview"].includes(tag ?? ""),
       ),
     ).toBe(false);
     const listed = await f.workspace.list();
@@ -243,6 +250,11 @@ describe("connected doc revisions", () => {
     );
     expect(restored.markdown).toBe("Keep history");
     expect(restored.event.tags).toContainEqual(["prev", deleted.revision]);
+    expect(restored.event.tags).toContainEqual([
+      "preview",
+      "Keep history",
+      deleted.revision,
+    ]);
     expect((await f.workspace.history(original)).revisions).toHaveLength(3);
   });
   it("requires read and write permission for current content and retained history", async () => {

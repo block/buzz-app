@@ -236,7 +236,7 @@ export function docTemplate(
     if (preview) {
       const withPreview = {
         ...template,
-        tags: [...tags, ["preview", preview]],
+        tags: [...tags, ["preview", preview, previous?.revision ?? ""]],
       };
       if (bytes(JSON.stringify(withPreview)) <= 60_000) return withPreview;
     }

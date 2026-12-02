@@ -377,6 +377,11 @@ export async function docsFixture(
           cursor === undefined ? undefined : Number(cursor.split(":")[0]),
         ).flatMap((event) => {
           const doc = parseDoc(event);
+          const previousRevision = docTag(event, "prev") ?? null;
+          const [annotation, ...duplicates] = event.tags.filter(
+            ([key]) => key === "preview",
+          );
+          const preview = annotation?.[1];
           return doc
             ? [
                 {
@@ -389,13 +394,19 @@ export async function docsFixture(
                   deleted: doc.deleted,
                   title: doc.deleted ? null : doc.title,
                   preview:
-                    artifact === "history"
-                      ? null
-                      : (docTag(event, "preview") ?? null),
+                    artifact !== "history" &&
+                    !doc.deleted &&
+                    duplicates.length === 0 &&
+                    annotation?.length === 3 &&
+                    annotation[2] === (previousRevision ?? "") &&
+                    preview &&
+                    new TextEncoder().encode(preview).length <= 512
+                      ? preview
+                      : null,
                   ...(artifact === "history"
                     ? { cursor: `${revisions.indexOf(event) + 1}:${event.id}` }
                     : {}),
-                  previousRevision: docTag(event, "prev") ?? null,
+                  previousRevision,
                 },
               ]
             : [];

@@ -246,7 +246,11 @@ test("saves the full Doc when only its signed preview exceeds the frame limit", 
       writer.sign({ ...nearLimit, content: `${markdown}!` }, signal),
     ).rejects.toThrow("This revision exceeds the community’s save limit.");
     expect(h.publications).toHaveLength(2);
-    expect(h.publications[0].tags).toContainEqual(["preview", "First step"]);
+    expect(h.publications[0].tags).toContainEqual([
+      "preview",
+      "First step",
+      "",
+    ]);
     expect(h.publications[1].content).toBe(markdown);
     expect(h.publications[1].tags).toEqual(withoutPreview.tags);
     expect(frameBytes(h.publications[1])).toBe(limit);

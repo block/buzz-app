@@ -17067,6 +17067,47 @@ it("guards automatic recipient changes using the current draft prose", () => {
   act(() => expect(replace?.([second])).toBe(true));
 });
 
+function scheduleExtensions(
+  observe?: (
+    command: import("../conversation/contracts").ComposerSendMenuProps["schedule"],
+  ) => void,
+) {
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const queue = {} as import("./scheduling-contract").SchedulingQueue;
+  const entry: Contribution<
+    import("../conversation/contracts").ComposerSendMenuEntry
+  > = {
+    id: "schedule",
+    key: "fixture/schedule",
+    pluginId: "fixture",
+    revision: "one",
+    queue: () => queue,
+    component: ({ schedule, canSchedule }) => {
+      useLayoutEffect(() => observe?.(schedule), [schedule]);
+      return (
+        <button
+          type="button"
+          disabled={!canSchedule}
+          onClick={() => void schedule?.(Date.now() + 60_000)}
+        >
+          Schedule draft
+        </button>
+      );
+    },
+  };
+  const entries = [entry];
+  return {
+    tools: none,
+    inline: none,
+    sendMenus: { ...none, snapshot: () => entries },
+  };
+}
+
+function submitSchedule() {
+  fireEvent.click(screen.getByRole("button", { name: "Schedule draft" }));
+}
+
 function folderChips() {
   const publishes: ComposerCompletionProps["publish"][] = [];
   function Completion({ publish }: ComposerCompletionProps) {
@@ -17104,11 +17145,16 @@ function folderChips() {
 it("inserts a bundled provider's chip as one atom and signs it into the sent message", async () => {
   const chips = folderChips();
   const { folder } = chips;
-  const empty: [] = [];
-  const none = { snapshot: () => empty, subscribe: () => () => {} };
   const h = mount();
+  const create = vi.fn(async () => {});
   h.retarget({
-    extensions: { tools: none, inline: none, completions: chips.completions },
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+    extensions: { ...scheduleExtensions(), completions: chips.completions },
   });
   chips.type(h, "Use @no");
   // The chip's text is the folder's path; the chip shows its label.
@@ -17116,6 +17162,20 @@ it("inserts a bundled provider's chip as one atom and signs it into the sent mes
   expect(
     within(h.input()).getByRole("img", { name: "Folder @notes" }),
   ).toHaveTextContent(/^@notes$/);
+  const editor = h.input();
+  submitSchedule();
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Messages with chips cannot be scheduled yet",
+    ),
+  );
+  expect(create).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(editor).toHaveValue("Use /notes ");
+  await waitFor(() => expect(h.input()).toHaveValue("Use /notes "));
+  expect(
+    within(h.input()).getByRole("img", { name: "Folder @notes" }),
+  ).toBeVisible();
   // The relay writer reads the chips the composer is signing as it sends.
   let signed: string[][] = [];
   h.messages.send.mockImplementation(() => {
@@ -19748,3 +19808,188 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+it("schedules from the main composer and clears only after relay acceptance", async () => {
+  const h = mount();
+  let accept!: () => void;
+  const create = vi.fn(
+    (_input: unknown) =>
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      }),
+  );
+  h.retarget({
+    extensions: scheduleExtensions(),
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("Send tomorrow morning");
+  const editor = h.input();
+  submitSchedule();
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    content: "Send tomorrow morning",
+    destination: { channelId: "channel" },
+  });
+  expect(editor).toHaveValue("Send tomorrow morning");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  await act(async () => accept());
+  await waitFor(() => expect(editor).toHaveValue(""));
+  expect(h.onSend).not.toHaveBeenCalled();
+});
+
+it("keeps a scheduled draft when the relay refuses it", async () => {
+  const h = mount();
+  const create = vi.fn(async () => {
+    throw new Error("Queue unavailable");
+  });
+  h.retarget({
+    extensions: scheduleExtensions(),
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("Keep this draft");
+  const editor = h.input();
+  submitSchedule();
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("Queue unavailable"),
+  );
+  expect(editor).toHaveValue("Keep this draft");
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps a newer draft when an older scheduled save completes", async () => {
+  const h = mount();
+  let accept!: () => void;
+  const create = vi.fn(
+    (_input: unknown) =>
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      }),
+  );
+  h.retarget({
+    extensions: scheduleExtensions(),
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("Original draft");
+  const editor = h.input();
+  submitSchedule();
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  act(() => {
+    editor.value = "Newer work";
+  });
+  fireEvent.input(editor);
+  await act(async () => accept());
+  await waitFor(() => expect(editor).toHaveValue("Newer work"));
+});
+
+it("refuses scheduling a slash command without executing it or clearing its draft", async () => {
+  const onCommand = vi.fn(async () => true),
+    create = vi.fn(async () => {});
+  const h = mount({ onCommand });
+  h.retarget({
+    extensions: scheduleExtensions(),
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("/leave");
+  const editor = h.input();
+  submitSchedule();
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Commands cannot be scheduled",
+    ),
+  );
+  expect(editor).toHaveValue("/leave");
+  expect(onCommand).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps an attachment added while an older scheduled save is pending", async () => {
+  writeView("scope", "draft:channel", "Original text");
+  const h = mount();
+  let accept!: () => void;
+  const create = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      }),
+  );
+  const upload = vi.fn(() => new Promise<never>(() => {}));
+  h.retarget({
+    extensions: scheduleExtensions(),
+    session: {
+      ...h.session,
+      attachments: { upload },
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("Original text");
+  submitSchedule();
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  h.retarget({ channelId: "other" });
+  h.retarget({ channelId: "channel" });
+  // The remounted composer owns the same tab-local attachment store.
+  fireEvent.change(screen.getByLabelText("Choose attachments"), {
+    target: {
+      files: [new File(["new work"], "newer.txt", { type: "text/plain" })],
+    },
+  });
+  await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  const newerText = h.input().value;
+  await act(async () => accept());
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Remove newer.txt" }),
+    ).toBeVisible(),
+  );
+  expect(h.input()).toHaveValue(newerText);
+});
+
+it("withdraws a captured scheduling command when the reply parent changes", async () => {
+  let command: import("../conversation/contracts").ComposerSendMenuProps["schedule"];
+  const extensions = scheduleExtensions((current) => {
+    command = current;
+  });
+  const h = mount({
+    extensions,
+    threadRootId: "a".repeat(64),
+    replyParentId: "b".repeat(64),
+  });
+  const create = vi.fn(async () => {});
+  h.retarget({
+    session: {
+      ...h.session,
+      scheduledMessages: { create } as unknown as NonNullable<
+        RelaySession["scheduledMessages"]
+      >,
+    },
+  });
+  h.fill("A nested reply");
+  const before = command;
+  expect(before).toBeDefined();
+  h.retarget({ replyParentId: "c".repeat(64) });
+  await expect(before?.(Date.now() + 60_000)).resolves.toEqual({
+    status: "inactive",
+  });
+  expect(create).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("A nested reply");
+});

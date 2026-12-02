@@ -1,3 +1,4 @@
+import { draftsSentRoute, type DraftsSentTab } from "./route";
 import { DraftPreview } from "./DraftPreview";
 import type { ConversationHostServices } from "../conversation/ConversationHost";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -154,6 +155,8 @@ export function DraftsSentPage({
             navigator={navigator}
             host={{ relay, navigation: navigator, panels }}
             extensions={extensions}
+            requestedTab={draftsSentRoute(navigation?.target)}
+            requestKey={navigation?.entryId}
           />
         ) : (
           <div data-buzz-ui="" className={styles.page}>
@@ -193,6 +196,8 @@ function ScopedPage({
   navigator,
   host,
   extensions,
+  requestedTab,
+  requestKey,
 }: {
   session: RelaySession;
   viewer: string;
@@ -200,6 +205,8 @@ function ScopedPage({
   navigator: Navigation;
   host: ConversationHostServices;
   extensions?: ConversationExtensions | undefined;
+  requestedTab?: DraftsSentTab | undefined;
+  requestKey?: string | undefined;
 }) {
   type Visit = {
     entry: Entry;
@@ -240,11 +247,16 @@ function ScopedPage({
   const resolveName = useIdentityNames(session.names);
   const now = useNow();
   const [search, setSearch] = useState("");
-  const [view, setView] = useState<"drafts" | "sent">(() =>
-    readView<unknown>(session.scope, "drafts-sent-tab", "drafts") === "sent"
-      ? "sent"
-      : "drafts",
-  );
+  const [view, setView] = useState<DraftsSentTab>(() => {
+    const saved =
+      requestedTab ??
+      readView<unknown>(session.scope, "drafts-sent-tab", "drafts");
+    return saved === "sent" ? "sent" : "drafts";
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A new navigation visit reapplies the requested tab even when its value is unchanged.
+  useEffect(() => {
+    if (requestedTab) setView(requestedTab);
+  }, [requestKey, requestedTab]);
   const [notice, setNotice] = useState<string>();
   const searchInput = useRef<HTMLInputElement>(null);
   const { sent, refresh: refreshSent } = useSent(session, viewer);

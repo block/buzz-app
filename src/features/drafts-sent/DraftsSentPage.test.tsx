@@ -1080,3 +1080,22 @@ it("focuses search only after an excluded preview closes", async () => {
   act(() => h.hideSelected());
   await waitFor(() => expect(focus).toHaveBeenCalled());
 });
+
+it("opens Drafts for a previously saved Scheduled tab", async () => {
+  saved("drafts-sent-tab", "scheduled");
+  saved("draft:team", "Work in progress");
+  const { page } = harness();
+  const Page = page.component;
+  render(<Page />);
+  expect(screen.getByRole("tab", { name: /^Drafts/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("tab", { name: "Sent" })).toBeVisible();
+  expect(screen.queryByRole("tab", { name: "Scheduled" })).toBeNull();
+  expect(
+    await screen.findByRole("button", {
+      name: /Continue draft.*Work in progress/,
+    }),
+  ).toBeVisible();
+});

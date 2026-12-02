@@ -3251,6 +3251,8 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** Open oldest first: see createThreadView's `from`. */
+        from?: number | undefined;
       },
     ) {
       if (closed || views.size >= 64)
@@ -3294,9 +3296,10 @@ export function createRelaySession(
       };
       const seed = recent.peek(messageId)?.event ?? retainedEvent(messageId);
       const retained = recent.entries().map(([, item]) => item.event);
-      const saved = options?.exact
-        ? undefined
-        : resumes.get(`${channelId}:${messageId}`);
+      const saved =
+        options?.exact || options?.from !== undefined
+          ? undefined
+          : resumes.get(`${channelId}:${messageId}`);
       const resume = saved && resumeAfter(saved, retained);
       const thread = createThreadView({
         channelId,
@@ -3324,6 +3327,7 @@ export function createRelaySession(
         now: storeNow,
         recover:
           options?.reading && recovery ? () => threadRecovery() : undefined,
+        from: options?.from,
       });
       threads.add(thread);
       // Without its root retained, a first open admits none of these; a view

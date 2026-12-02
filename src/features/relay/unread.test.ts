@@ -271,18 +271,24 @@ it.each(["toString", "constructor", "valueOf"])(
   async (channelId) => {
     const h = setup();
     h.grant(channelId);
-    h.emit([
-      message(h.alice, channelId, "one", 11),
-      message(h.alice, channelId, "two", 12),
-    ]);
+    const one = message(h.alice, channelId, "one", 11);
+    h.emit([one, message(h.alice, channelId, "two", 12)]);
     const target = { kind: "channel" as const, channelId };
     expect(h.session.unread.snapshot(target)).toMatchObject({
       observedCount: 2,
     });
-    await h.session.unread.markChannelRead(channelId);
+    const reading = h.session.unread.reading(channelId);
+    await reading.observe([one.id]);
+    reading.dispose();
+    expect(h.session.unread.snapshot(target)).toMatchObject({
+      observedCount: 1,
+    });
+    const result = await h.session.unread.markChannelRead(channelId);
     expect(h.session.unread.snapshot(target)).toMatchObject({
       observedCount: 0,
     });
+    expect(result.undo).toBeUndefined();
+    expect(h.session.unread.snapshot(target).manual).toBe("none");
   },
 );
 

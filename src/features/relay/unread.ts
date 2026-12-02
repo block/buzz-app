@@ -1380,7 +1380,7 @@ export function createUnread({
     const manual = reads.localUnread(key)
       ? "local-only"
       : overrideActive(
-            state.overrides[key],
+            ownValue(state.overrides, key),
             effectiveFrontier(state, key, target.channelId),
           )
         ? "remote"
@@ -2184,7 +2184,8 @@ export function createUnread({
           .clearLocalUnread(
             key,
             [key],
-            (journal) => !closed && journal.localUnread[key] === revision,
+            (journal) =>
+              !closed && ownValue(journal.localUnread, key) === revision,
           )
           .catch(() => undefined)
           .finally(() => clearing.delete(key));
@@ -3284,7 +3285,9 @@ export function createUnread({
       // A newer manual unread cancels this lease. Inside a save, check the
       // journal being replaced: another window may have marked it since.
       const manual = (key: string, journal?: ReadJournal) =>
-        (journal ? journal.localUnread[key] : reads.localUnread(key)) ?? 0;
+        (journal
+          ? ownValue(journal.localUnread, key)
+          : reads.localUnread(key)) ?? 0;
       const valid = (journal?: ReadJournal) =>
         active &&
         !closed &&

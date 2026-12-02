@@ -243,7 +243,7 @@ function invalidateCapturedUndoVersions(
   if (!versions) return EMPTY_CAPTURED_UNDO_VERSIONS;
   const actions = new Set(
     [...keys].flatMap((key) =>
-      versions[key] ? [versions[key] as string] : [],
+      ownValue(versions, key) ? [ownValue(versions, key) as string] : [],
     ),
   );
   if (!actions.size) return versions;
@@ -1424,7 +1424,7 @@ export function createReadState({
           // Automatic observations do not clear explicit local manual-unread intent.
           if (unread === false)
             for (const clearKey of new Set(clearLocalKeys)) {
-              const previous = localUnread[clearKey];
+              const previous = ownValue(localUnread, clearKey);
               if (undoOptions && previous !== undefined) {
                 clearedLocalUnread.push(clearKey);
                 const cover = coverOf(current, clearKey);
@@ -2027,7 +2027,7 @@ export function createReadState({
       coverage = next;
     },
     /** The saved channel of a message that a kept mark names. */
-    home: (id: string) => journal?.homes?.[id],
+    home: (id: string) => ownValue(journal?.homes, id),
     /** Saves channels found for marked messages (from signed events) and
      * drops the marks that they show are covered. Like a synced update, this
      * changes no read, so it publishes nothing. */

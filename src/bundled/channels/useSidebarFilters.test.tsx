@@ -2,6 +2,8 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { createRelaySession } from "../../features/relay/session";
+import type { UnreadCapability } from "../../features/relay/unread";
 import { sidebarSections } from "./sidebar-sections";
 import {
   SIDEBAR_ACTIVE_WINDOW,
@@ -10,6 +12,19 @@ import {
 } from "./useSidebarFilters";
 
 const none = new Set<string>();
+const relay = createRelaySession(null);
+const noUnreads = relay.session.unread;
+
+/** Unreads where `unread` lists the channels whose rows show unread. */
+const unreadsOf = (unread: ReadonlySet<string>): UnreadCapability => ({
+  ...noUnreads,
+  snapshot: (target) => {
+    const state = noUnreads.snapshot(target);
+    return target.kind === "channel" && unread.has(target.channelId)
+      ? { ...state, manual: "local-only" }
+      : state;
+  },
+});
 
 afterEach(() => {
   cleanup();
@@ -50,6 +65,7 @@ it("keeps the open conversation and ones that need you, and expires idle activit
         { channels: mode },
         current,
         new Set(["waiting"]),
+        noUnreads,
       ),
     { initialProps: { current: "old", mode: "active" as SidebarFilter } },
   );
@@ -61,9 +77,6 @@ it("keeps the open conversation and ones that need you, and expires idle activit
   rerender({ current: "quiet", mode: "active" });
   expect(rowsOf(result)).toEqual(["quiet", "waiting"]);
   rerender({ current: "quiet", mode: "all" });
-  expect(rowsOf(result)).toEqual(["fresh", "old", "quiet", "waiting"]);
-  // An older app's Unreads filter is no longer offered and shows everything.
-  rerender({ current: "quiet", mode: "unreads" });
   expect(rowsOf(result)).toEqual(["fresh", "old", "quiet", "waiting"]);
   expect(result.current.find(({ key }) => key === "channels")?.allRows).toEqual(
     sections.find(({ key }) => key === "channels")?.rows,
@@ -79,7 +92,13 @@ it("reschedules activity deadlines beyond the browser timeout limit", () => {
     { id: "fresh", name: "Fresh", lastActivityAt: Date.now() / 1000 },
   ]);
   const { result, unmount } = renderHook(() =>
-    useSidebarFilters(sections, { channels: "active" }, undefined, none),
+    useSidebarFilters(
+      sections,
+      { channels: "active" },
+      undefined,
+      none,
+      noUnreads,
+    ),
   );
   act(() => {
     vi.advanceTimersByTime(2_147_483_647);
@@ -101,9 +120,14 @@ it("uses each section's saved window", () => {
   ]);
   const { result, rerender, unmount } = renderHook(
     ({ seconds }) =>
-      useSidebarFilters(sections, { channels: "active" }, undefined, none, {
-        channels: seconds,
-      }),
+      useSidebarFilters(
+        sections,
+        { channels: "active" },
+        undefined,
+        none,
+        noUnreads,
+        { channels: seconds },
+      ),
     { initialProps: { seconds: age } },
   );
   expect(rowsOf(result)).toEqual([]);
@@ -125,6 +149,7 @@ it("preserves unknown activity until a successful read", () => {
         { channels: "active" },
         undefined,
         none,
+        noUnreads,
         {},
         ready,
       ),
@@ -133,5 +158,36 @@ it("preserves unknown activity until a successful read", () => {
   expect(rowsOf(result)).toEqual(["unknown"]);
   rerender({ ready: true });
   expect(rowsOf(result)).toEqual([]);
+  unmount();
+});
+
+it("shows only unreads, keeping the open conversation and ones that need you", () => {
+  const sections = sidebarSections([
+    { id: "read", name: "Read" },
+    { id: "unread", name: "Unread" },
+    { id: "waiting", name: "Waiting" },
+    { id: "open", name: "Open" },
+  ]);
+  const { result, rerender, unmount } = renderHook(
+    ({ unread, mode }) =>
+      useSidebarFilters(
+        sections,
+        { channels: mode },
+        "open",
+        new Set(["waiting"]),
+        unread,
+      ),
+    {
+      initialProps: {
+        unread: unreadsOf(new Set(["unread"])),
+        mode: "unreads" as SidebarFilter,
+      },
+    },
+  );
+  expect(rowsOf(result)).toEqual(["open", "unread", "waiting"]);
+  rerender({ unread: unreadsOf(new Set()), mode: "unreads" });
+  expect(rowsOf(result)).toEqual(["open", "waiting"]);
+  rerender({ unread: unreadsOf(new Set()), mode: "all" });
+  expect(rowsOf(result)).toEqual(["open", "read", "unread", "waiting"]);
   unmount();
 });

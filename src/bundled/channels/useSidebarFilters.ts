@@ -18,10 +18,9 @@ import type { SidebarFilterMode as SidebarFilter } from "../../features/relay/si
 export const SIDEBAR_ACTIVE_WINDOW = DEFAULT_ACTIVE_WINDOW_SECONDS * 1000;
 
 /**
- * Filter only the existing section roster to rows active within each card's
- * window. The current destination and conversations that need you (`keep`)
- * always stay. A saved Unreads filter, which the sidebar no longer offers,
- * shows everything.
+ * Filter only the existing section roster to rows with unreads, or to rows
+ * active within each card's window. The current destination and conversations
+ * that need you (`keep`) always stay.
  */
 export function useSidebarFilters<
   Section extends ReturnType<typeof sidebarSections>[number],
@@ -30,16 +29,27 @@ export function useSidebarFilters<
   filters: Readonly<Record<string, SidebarFilter>>,
   current: string | undefined,
   keep: ReadonlySet<string>,
+  unread: UnreadCapability,
   windows: Readonly<Record<string, number>> = {},
   activityReady = true,
 ) {
+  const ids = JSON.stringify(
+    sections.flatMap((section) =>
+      filters[section.key] === "unreads"
+        ? section.rows.map((row) => row.id)
+        : [],
+    ),
+  );
+  // What the rows show, so reading a conversation takes it out once you leave.
+  const unreadIds = useUnreadChannelIds(unread, ids, true);
   const [clock, tick] = useState(0);
   const now = Date.now();
   let nextExpiry = Infinity;
   // Unknown activity is not inactivity. Keep those rows during loading or a
   // failed read; a successful read can establish that a channel has no activity.
   const visible = sections.map((section) => {
-    const active = filters[section.key] === "active";
+    const mode = filters[section.key];
+    const active = mode === "active";
     const activeWindow =
       (windows[section.key] ?? DEFAULT_ACTIVE_WINDOW_SECONDS) * 1000;
     const rows = section.rows.filter((channel) => {
@@ -47,13 +57,15 @@ export function useSidebarFilters<
         const expiry = channel.lastActivityAt * 1000 + activeWindow;
         if (expiry > now) nextExpiry = Math.min(nextExpiry, expiry);
       }
+      if (mode !== "active" && mode !== "unreads") return true;
       return (
-        !active ||
         channel.id === current ||
         keep.has(channel.id) ||
-        (channel.lastActivityAt === undefined
-          ? !channel.activityKnown && !activityReady
-          : channel.lastActivityAt * 1000 + activeWindow > now)
+        (mode === "unreads"
+          ? unreadIds.has(channel.id)
+          : channel.lastActivityAt === undefined
+            ? !channel.activityKnown && !activityReady
+            : channel.lastActivityAt * 1000 + activeWindow > now)
       );
     });
     return { ...section, allRows: section.rows, rows };

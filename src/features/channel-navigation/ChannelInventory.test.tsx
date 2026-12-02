@@ -5049,6 +5049,47 @@ it("brings an expired row back under Active when a message leaves the order unch
   }
 });
 
+it("shows only conversations with unreads in an Unreads only card", async () => {
+  const saved = {
+    sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+    assignments: { alpha: "laptop", beta: "laptop" },
+    starred: [],
+    muted: [],
+    filters: { "section:laptop": "unreads" as const },
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries, "ready");
+  const unread = h.session.unread;
+  // One stable snapshot, as the store gives, so subscribers settle.
+  const marked = {
+    ...unread.snapshot({ kind: "channel", channelId: "beta" }),
+    manual: "local-only" as const,
+  };
+  h.session.unread = {
+    ...unread,
+    snapshot: (target) =>
+      target.kind === "channel" && target.channelId === "beta"
+        ? marked
+        : unread.snapshot(target),
+  };
+  try {
+    render(h.view("gamma"));
+    // Its row's name ends with its unread.
+    expect(
+      await screen.findByRole("button", { name: /^beta/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
+  } finally {
+    preferences.dispose();
+  }
+});
+
 it("keeps a channel just moved into an Active card shown and focused until focus leaves it", async () => {
   const day = 86400;
   const now = Math.floor(Date.now() / 1000);

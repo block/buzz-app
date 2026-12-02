@@ -5,6 +5,9 @@ All example plugins live here with `manifest.json` and prebuilt `plugin.js` file
 - `counter` and `notes`: offline playgrounds.
 - `shortcut-counter`: offline keyboard-shortcut consumer; Command+Shift+G /
   Control+Shift+G increments through the injected host service. Requires `shortcuts`.
+- `quick-reactions`: optional, fixed 👍 ❤️ 😂 toggles in desktop message toolbars;
+  requires a host with `conversation.registerQuickReactions`. It is not bundled
+  or enabled by default; see its README before installing.
 - `broken-page`: intentionally fails when its page renders to exercise error handling.
 - `host-controls`: offline switch, name dialog and actions menu built from the host's `ui` controls, with a
   notice on hosts without them.

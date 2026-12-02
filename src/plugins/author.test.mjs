@@ -77,6 +77,8 @@ export function apply(ctx: Context) {
   createElement(ctx.conversation.ui.MembersDialog, picker);
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
+  const quick: import("@buzz/author").QuickReactions = { id: "defaults", emojis: ["👍", "❤️", "😂"] };
+  ctx.conversation.registerQuickReactions(quick);
   const held: OutgoingMessage = { channelId: "record", text: "Later", recipients: [], references: [], attachments: [], picks: {} };
   const sent: Promise<string> = ctx.conversation.publish(ctx.relay.snapshot().session, held);
   void sent;

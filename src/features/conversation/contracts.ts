@@ -272,6 +272,16 @@ export type MessageRenderer = Readonly<{
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
 }>;
+/** Opt-in Unicode emoji shortcuts in message toolbars, never inline or video pickers.
+ * One provider wins by lowest order (default 0), then contribution key. */
+export type QuickReactions = Readonly<{
+  id: string;
+  /** One to three distinct supported Unicode emoji, in display order.
+   * Pictographs, skin tones, flags and keycaps; no ZWJ or tag sequences.
+   * Each is one grapheme and at most 64 UTF-16 code units. */
+  emojis: readonly string[];
+  order?: number;
+}>;
 /** A message action. The host owns placement, focus and row lifetime. */
 export type MessageAction = Readonly<{
   id: string;
@@ -319,6 +329,7 @@ export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;
+  quickReactions?: ContributionReader<QuickReactions>;
   identityMarks?: ContributionReader<IdentityMark>;
   accessories?: ContributionReader<ComposerAccessory>;
   tools: ContributionReader<ComposerTool>;

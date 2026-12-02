@@ -31,6 +31,7 @@ import type {
   ContributionReader,
   InlineRenderer,
   ReactionToolProps,
+  QuickReactions,
 } from "../conversation/contracts";
 import { PublishRejected } from "../relay/outbox";
 import { useSyncExternalStore } from "react";
@@ -51,6 +52,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   for (const owner of owners.splice(0)) owner.dispose();
   localStorage.clear();
+  vi.unstubAllGlobals();
 });
 const registry = <T,>(
   entries: ReturnType<ContributionReader<T>["snapshot"]>,
@@ -139,8 +141,10 @@ async function harness(
     disabled = false,
     onFocusedRemoval,
     audience,
+    quickReactions,
   }: {
     audience?: "agents";
+    quickReactions?: ContributionReader<QuickReactions>;
     disabled?: boolean;
     onFocusedRemoval?: () => void;
   }) {
@@ -160,6 +164,7 @@ async function harness(
               disabled={disabled}
               tools={pickerTools}
               inline={inline}
+              quickReactions={quickReactions}
             />
           </div>
           <MessageReactions
@@ -1313,4 +1318,133 @@ it("keeps the raw emoji when the name table fails to load, and the next reveal r
     process.off("unhandledRejection", unhandled);
     warned.mockRestore();
   }
+});
+
+function desktopShortcuts() {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+}
+
+it("uses one ordered shortcut provider only in the toolbar and keeps its focused toggle through delivery", async () => {
+  desktopShortcuts();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const publish = vi.fn(async (_event: RelayEvent) => {
+    await pending;
+  });
+  const h = await harness([], publish);
+  const choice = (key: string, order: number, emojis: string[]) => ({
+    id: key,
+    key,
+    pluginId: key,
+    revision: "one",
+    order,
+    emojis,
+  });
+  const shortcuts = registry<QuickReactions>([
+    choice("z", 2, ["❤️"]),
+    choice("b", -1, ["👀"]),
+    choice("a", -1, ["👍", "😂", "✅"]),
+  ]);
+  const view = render(<h.Controls quickReactions={shortcuts} />);
+  const controls = within(screen.getByTestId("reaction-controls"));
+  expect(
+    controls
+      .getAllByRole("button", { name: /^React with / })
+      .map((button) => button.textContent),
+  ).toEqual(["👍", "😂", "✅"]);
+  // The inline picker remains a picker, not another copy of the shortcuts.
+  expect(screen.getAllByRole("button", { name: /^React with / })).toHaveLength(
+    3,
+  );
+  const thumb = controls.getByRole("button", { name: "React with 👍" });
+  act(() => thumb.focus());
+  fireEvent.click(thumb);
+  await act(async () => {
+    await flush();
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0]?.[0]).toMatchObject({ kind: 7, content: "👍" });
+  expect(thumb.getAttribute("aria-pressed")).toBe("true");
+  expect(thumb.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(thumb);
+  fireEvent.click(thumb);
+  expect(h.session.outbox?.snapshot()).toHaveLength(1);
+  await act(async () => {
+    release();
+    await flush();
+    await flush();
+  });
+  expect(thumb.getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(thumb);
+  await act(async () => {
+    await flush();
+    await flush();
+  });
+  expect(publish.mock.calls[1]?.[0].kind).toBe(5);
+  expect(thumb.getAttribute("aria-pressed")).toBe("false");
+  expect(document.activeElement).toBe(thumb);
+  view.rerender(<h.Controls quickReactions={shortcuts} disabled />);
+  fireEvent.click(thumb);
+  expect(publish).toHaveBeenCalledTimes(2);
+  view.rerender(<h.Controls quickReactions={registry<QuickReactions>([])} />);
+  expect(controls.queryByRole("button", { name: /^React with / })).toBeNull();
+  expect(
+    controls.getByRole("button", { name: "Choose reaction" }),
+  ).toBeTruthy();
+});
+
+it("revokes stale shortcut choices and reports failed delivery through the existing recovery UI", async () => {
+  desktopShortcuts();
+  const h = await harness(
+    [],
+    vi.fn(async () => {
+      throw new PublishRejected("Nope");
+    }),
+  );
+  const old = {
+    id: "old",
+    key: "old",
+    pluginId: "old",
+    revision: "one",
+    emojis: ["👍"],
+  };
+  let entries: ReturnType<ContributionReader<QuickReactions>["snapshot"]> = [
+    old,
+  ];
+  const shortcuts: ContributionReader<QuickReactions> = {
+    snapshot: () => entries,
+    subscribe: () => () => {},
+  };
+  const view = render(<h.Controls quickReactions={shortcuts} />);
+  const thumb = screen.getByRole("button", { name: "React with 👍" });
+  // Registration can change before a retained row has committed its rerender.
+  entries = [{ ...old, key: "preferred", order: -1 }, old];
+  fireEvent.click(thumb);
+  expect(h.session.outbox?.snapshot()).toHaveLength(0);
+  entries = [];
+  fireEvent.click(thumb);
+  expect(h.session.outbox?.snapshot()).toHaveLength(0);
+  entries = [old];
+  view.rerender(
+    <ConversationPresentation value={false}>
+      <h.Controls quickReactions={shortcuts} />
+    </ConversationPresentation>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "React with 👍" }));
+  expect(h.session.outbox?.snapshot()).toHaveLength(0);
+  view.rerender(<h.Controls quickReactions={shortcuts} />);
+  fireEvent.click(screen.getByRole("button", { name: "React with 👍" }));
+  await act(async () => {
+    await flush();
+    await flush();
+  });
+  expect(screen.getByRole("button", { name: "Retry reaction" })).toBeTruthy();
+  expect(h.session.outbox?.snapshot()).toHaveLength(1);
+  expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("failed");
 });

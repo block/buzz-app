@@ -10,7 +10,7 @@ import { DocumentEditor } from "../messages/DocumentEditor";
 import { inlineMatches } from "./InlineText";
 import type { PluginModule } from "../../plugins/api";
 import type { ChannelMessage } from "../relay/contracts";
-import type { InlineRenderer } from "./contracts";
+import type { InlineRenderer, QuickReactions } from "./contracts";
 import type { Contribution } from "../../plugins/contributions";
 import * as emoji from "../../bundled/emoji";
 import * as mentions from "../../bundled/mentions";
@@ -732,4 +732,54 @@ it("reports which plugin Settings cards a link preview setup card can open", asy
   expect(service.settings.has("tracker/gated")).toBe(false);
   stop();
   await root.fiber.dispose();
+});
+
+it("validates, snapshots and retires data-only quick-reaction choices with their plugin", async () => {
+  const emojis = ["👍🏽", "❤️", "🇨🇦"];
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      for (const invalid of [
+        { id: "bad id", emojis: ["👍"] },
+        { id: "defaults", emojis: [] },
+        { id: "defaults", emojis: ["👍", "❤️", "😂", "✅"] },
+        { id: "defaults", emojis: ["👍", "👍"] },
+        { id: "defaults", emojis: ["text"] },
+        { id: "defaults", emojis: ["👍❤️"] },
+        { id: "defaults", emojis: [" 👍"] },
+        { id: "defaults", emojis: [":party:"] },
+        { id: "defaults", emojis: new Array(1) },
+        { id: "defaults", emojis: ["🇨"] },
+        { id: "defaults", emojis: ["🏽"] },
+        { id: "defaults", emojis: ["👨‍👩‍👧‍👦"] },
+        { id: "defaults", emojis: [`👍${"\u0300".repeat(64)}`] },
+        { id: "defaults", emojis: ["👍"], order: Infinity },
+      ]) {
+        expect(() =>
+          ctx.conversation.registerQuickReactions(invalid as QuickReactions),
+        ).toThrow(/Quick reactions/);
+      }
+      ctx.conversation.registerQuickReactions({
+        id: "defaults",
+        emojis,
+        order: -1,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.quickReactions.snapshot()).toHaveLength(1),
+  );
+  emojis[0] = "😂";
+  const choices = h.service.quickReactions.snapshot()[0];
+  expect(choices).toMatchObject({
+    key: "test.tools/defaults",
+    order: -1,
+    emojis: ["👍🏽", "❤️", "🇨🇦"],
+  });
+  expect(Object.isFrozen(choices?.emojis)).toBe(true);
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.quickReactions.snapshot()).toHaveLength(0),
+  );
 });

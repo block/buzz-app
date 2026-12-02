@@ -135,6 +135,7 @@ export type {
   InlineRenderer,
   LinkRenderer,
   MessageRenderer,
+  QuickReactions,
   MessageAction,
   IdentityMark,
   OutgoingMessage,

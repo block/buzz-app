@@ -39,6 +39,7 @@ import type {
   MessageRenderer,
   IdentityMark,
   MessageAction,
+  QuickReactions,
   ContributionReader,
   PageTabsProps,
   ConversationWorkspaceProps,
@@ -119,6 +120,8 @@ export type Conversation = {
   registerCodeBlock(renderer: CodeBlockRenderer): void;
   actions: ContributionReader<MessageAction>;
   registerMessageAction(action: MessageAction): void;
+  quickReactions: ContributionReader<QuickReactions>;
+  registerQuickReactions(choices: QuickReactions): void;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
@@ -223,6 +226,13 @@ function validate(
 }
 // The navigation target grammar for the card half of a `plugin/card` section.
 const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const emojiGraphemes = new Intl.Segmenter(undefined, {
+  granularity: "grapheme",
+});
+// A conservative syntax subset, not an RGI dataset: no ZWJ or tag sequences.
+// Unicode string properties (/v) would raise the supported WebKit baseline.
+const shortcutEmoji =
+  /^(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Emoji_Modifier_Base}\uFE0F?\p{Emoji_Modifier}|(?![\p{Regional_Indicator}\p{Emoji_Modifier}])\p{Emoji_Presentation}\uFE0F?|(?=\p{Extended_Pictographic})\p{Emoji}\uFE0F)$/u;
 
 export class ConversationService extends Service implements Conversation {
   readonly attachments;
@@ -247,6 +257,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly codeBlockEntries;
   readonly actions;
   private readonly actionEntries;
+  readonly quickReactions;
+  private readonly quickReactionEntries;
   readonly identityMarks;
   private readonly identityMarkEntries;
   readonly sendGates;
@@ -314,6 +326,12 @@ export class ConversationService extends Service implements Conversation {
     const actions = createContributions<MessageAction>(ctx);
     this.actionEntries = actions;
     this.actions = { snapshot: actions.snapshot, subscribe: actions.subscribe };
+    const quickReactions = createContributions<QuickReactions>(ctx);
+    this.quickReactionEntries = quickReactions;
+    this.quickReactions = {
+      snapshot: quickReactions.snapshot,
+      subscribe: quickReactions.subscribe,
+    };
     const identityMarks = createContributions<IdentityMark>(ctx);
     this.identityMarkEntries = identityMarks;
     this.identityMarks = {
@@ -435,6 +453,41 @@ export class ConversationService extends Service implements Conversation {
     )
       throw new Error("A message action needs a matcher");
     this.actionEntries.register(this.ctx, value);
+  }
+  registerQuickReactions(value: QuickReactions) {
+    const invalid = () => {
+      throw new Error(
+        "Quick reactions need an id, a finite order, and one to three distinct supported Unicode emoji (at most 64 code units each)",
+      );
+    };
+    if (
+      !value ||
+      typeof value.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(value.id) ||
+      (value.order !== undefined && !Number.isFinite(value.order)) ||
+      !Array.isArray(value.emojis) ||
+      value.emojis.length < 1 ||
+      value.emojis.length > 3
+    )
+      return invalid();
+    // Densify only after bounding length: sparse arrays cannot skip validation.
+    const emojis = [...value.emojis];
+    if (
+      emojis.some(
+        (emoji) =>
+          typeof emoji !== "string" ||
+          emoji.length > 64 ||
+          !shortcutEmoji.test(emoji) ||
+          Array.from(emojiGraphemes.segment(emoji)).length !== 1,
+      ) ||
+      new Set(emojis).size !== emojis.length
+    )
+      return invalid();
+    this.quickReactionEntries.register(this.ctx, {
+      id: value.id,
+      emojis: Object.freeze(emojis),
+      ...(value.order === undefined ? {} : { order: value.order }),
+    });
   }
   registerIdentityMark(value: IdentityMark) {
     validate(value);

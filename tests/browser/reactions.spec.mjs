@@ -7,6 +7,8 @@ import { watchPageErrors } from "./page-errors.mjs";
 import { animationsSettled } from "./animations.mjs";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
+test.use({ video: "on" });
+
 test("reaction plus opens a visible emoji-only picker, restores focus and publishes custom emoji", async ({
   page,
 }) => {
@@ -448,4 +450,159 @@ test("standalone message gallery hosts clipboard success and failure toasts", as
   ).toBeVisible();
   await expect(row).toBeVisible();
   expect(errors.unexplained()).toEqual([]);
+});
+
+test.describe("opt-in quick-reaction example", () => {
+  test.use({ viewport: { width: 390, height: 850 } });
+
+  test("the external example adds stable keyboard toggles without opening the picker or losing pending focus", async ({
+    page,
+  }) => {
+    const errors = watchPageErrors(page);
+    await page.route("**/emoji-media/**", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"/>',
+      }),
+    );
+    await page.goto(
+      "/tests/fixtures/emoji.html?reactions&quick-reactions&narrow",
+    );
+    await expect
+      .poll(() => page.evaluate(() => window.emojiFixture.quickChoiceCount()))
+      .toBe(1);
+    const row = page
+      .locator("[data-message-id]")
+      .filter({ hasText: "Historic" });
+    await hoverMessage(row);
+    const actions = row.getByRole("group", {
+      name: "Message actions",
+      includeHidden: true,
+    });
+    const thumb = actions.getByRole("button", { name: "React with 👍" });
+    await expect(thumb).toBeVisible();
+    await expect(
+      actions.getByRole("button", { name: /^React with / }),
+    ).toHaveText(["👍", "❤️", "😂"]);
+    await expect(
+      actions.getByRole("button", { name: "Add reaction", exact: true }),
+    ).toBeVisible();
+    await expect(
+      actions.getByRole("button", { name: "More message actions" }),
+    ).toBeVisible();
+    await page.evaluate(() => window.emojiFixture.holdNextReaction("👍"));
+    await thumb.focus();
+    // Native Tab navigation reaches the adjacent choices, then returns.
+    await page.keyboard.press("Tab");
+    await expect(
+      actions.getByRole("button", { name: "React with ❤️" }),
+    ).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(thumb).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.emojiFixture.report.reactionStarted),
+      )
+      .toBe(true);
+    await expect(thumb).toHaveAttribute("aria-pressed", "true");
+    await expect(thumb).toHaveAttribute("aria-disabled", "true");
+    await expect(thumb).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => window.emojiFixture.operations()))
+      .toBe(1);
+    await expect(page.locator("em-emoji-picker")).toHaveCount(0);
+    await page.evaluate(() => window.emojiFixture.releaseReaction());
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.emojiFixture.report.publications.length),
+      )
+      .toBe(1);
+    await expect(thumb).not.toHaveAttribute("aria-disabled", "true");
+    await expect(thumb).toBeFocused();
+    // Selected feedback stays visible when keyboard focus moves elsewhere.
+    const picker = actions.getByRole("button", {
+      name: "Add reaction",
+      exact: true,
+    });
+    await picker.focus();
+    await expect(picker).toBeFocused();
+    await page.screenshot({
+      path: test.info().outputPath("quick-reactions-light.png"),
+    });
+    await page.evaluate(() => {
+      document.documentElement.dataset.colorMode = "dark";
+    });
+    await page.screenshot({
+      path: test.info().outputPath("quick-reactions-dark.png"),
+    });
+    await thumb.focus();
+    await page.keyboard.press("Space");
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.emojiFixture.report.publications.length),
+      )
+      .toBe(2);
+    const publications = await page.evaluate(() =>
+      window.emojiFixture.report.publications.map(({ event }) => event),
+    );
+    expect(publications[0]).toMatchObject({ kind: 7, content: "👍" });
+    expect(publications[1].kind).toBe(5);
+    expect(publications[1].tags).toContainEqual(["e", publications[0].id]);
+    await expect(thumb).toHaveAttribute("aria-pressed", "false");
+    await expect(thumb).toBeFocused();
+    await page.evaluate(() => window.emojiFixture.quickPlugin(false));
+    await expect(
+      actions.getByRole("button", { name: /^React with / }),
+    ).toHaveCount(0);
+    await expect(
+      actions.getByRole("button", { name: "Add reaction", exact: true }),
+    ).toHaveCount(1);
+    expect(errors.unexplained()).toEqual([]);
+  });
+
+  test.describe("coarse pointer", () => {
+    test.use({ hasTouch: true });
+    test("keeps the narrow touch picker and More actions without shortcuts", async ({
+      page,
+    }) => {
+      const errors = watchPageErrors(page);
+      await page.route("**/emoji-media/**", (route) =>
+        route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"/>',
+        }),
+      );
+      await chooseDefaultSkinTone(page);
+      await page.goto(
+        "/tests/fixtures/emoji.html?reactions&quick-reactions&narrow",
+      );
+      await expect
+        .poll(() => page.evaluate(() => window.emojiFixture.quickChoiceCount()))
+        .toBe(1);
+      const row = page
+        .locator("[data-message-id]")
+        .filter({ hasText: "Historic" });
+      const actions = row.getByRole("group", { name: "Message actions" });
+      await expect(
+        page.getByRole("button", { name: /^React with / }),
+      ).toHaveCount(0);
+      await actions.getByRole("button", { name: "More message actions" }).tap();
+      await expect(
+        page.getByRole("menuitem", { name: "Copy message", exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await actions
+        .getByRole("button", { name: "Add reaction", exact: true })
+        .tap();
+      await expect(
+        page.locator('em-emoji-picker input[type="search"]'),
+      ).toBeVisible();
+      await page.screenshot({
+        path: test.info().outputPath("quick-reactions-touch-picker.png"),
+      });
+      expect(errors.unexplained()).toEqual([]);
+    });
+  });
 });

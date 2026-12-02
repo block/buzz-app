@@ -1,0 +1,6 @@
+{
+  "id": "example.quick-reactions",
+  "name": "Quick reactions",
+  "apiVersion": 1,
+  "description": "Add three one-click emoji reactions to desktop message toolbars."
+}

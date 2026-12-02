@@ -161,6 +161,48 @@ For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the 
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
 
+### Opt-in quick reactions
+
+A conversation plugin can supply a data-only list for message-toolbar shortcuts:
+
+```js
+export const inject = ["conversation"];
+export function apply(ctx) {
+  if (typeof ctx.conversation.registerQuickReactions !== "function") {
+    throw new Error("Quick reactions require a newer version of Buzz.");
+  }
+  ctx.conversation.registerQuickReactions({
+    id: "defaults",
+    emojis: ["👍", "❤️", "😂"],
+    order: 0,
+  });
+}
+```
+
+`QuickReactions` is exported from `@buzz/author`. `id` follows contribution-id
+syntax and is at most 128 characters. `emojis` must contain one to three distinct
+strings, each one grapheme and at most 64 UTF-16 code units. The host accepts a
+conservative Unicode subset: default-presentation pictographs (optional VS16),
+text-presentation pictographs with VS16, modifier-base/skin-tone pairs, two
+regional indicators, and keycaps. ZWJ sequences, tag sequences, shortcodes, text,
+whitespace and multiple graphemes are unsupported. This is a syntax check, not an
+RGI emoji catalog or normalization step. Invalid registrations fail activation;
+the host copies and freezes the list.
+
+Optional `order` must be finite and defaults to zero. One contributor wins by
+lowest order, then its namespaced contribution key; that list retains its
+specified order. Lists are not combined. Disabling or replacing the plugin
+retires its choices. With no contribution, the compact toolbar is unchanged.
+
+The host renders accessible toggle buttons immediately before the existing
+picker **only in hover/fine-pointer message toolbars**, never touch toolbars, inline
+reaction rows or video review.
+It owns the current target, permissions, add/remove behavior, delivery errors and
+focus while delivery is pending. Plugins supply no mutation callback and must
+not send a reaction from a component-mount effect. The full picker is unchanged.
+This method is absent on older API-v1 hosts; feature-detect it rather than
+silently activating without buttons.
+
 ### Installed plugin artifact hash
 
 The optional `pluginInstaller` service has an optional `getInstallationArtifactHash(id)` capability on newer hosts. It returns only the native SHA-256 recorded for that plugin's catalogued revision. The lookup and subscription read catalog state; neither rehashes the current package file, so an `available` result is not a fresh integrity check. The `PluginInstallationArtifactHash` result type is exported from `@buzz/author`:

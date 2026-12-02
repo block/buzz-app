@@ -1166,6 +1166,7 @@ function MessageRowContent({
                 scope={scope}
                 tools={extensions.tools}
                 inline={extensions.inline}
+                quickReactions={extensions.quickReactions}
                 disabled={
                   !!row.delivery && !["accepted", "seen"].includes(row.delivery)
                 }

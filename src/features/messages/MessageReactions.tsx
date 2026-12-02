@@ -1,3 +1,5 @@
+import type { Contribution } from "../../plugins/contributions";
+import { useFloatingMessageActions } from "./useFloatingActionBar";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   type CSSProperties,
@@ -13,12 +15,14 @@ import {
 import { SmileyIcon } from "../../shared/design-system/icons";
 import { useReadyImage } from "../../shared/design-system/useReadyImage";
 import { Button } from "../../shared/design-system/ui/Button";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { ReactionDelivery, ReactionTool } from "../conversation/ReactionTool";
 import type {
   ComposerTool,
   ContributionReader,
   InlineRenderer,
+  QuickReactions,
 } from "../conversation/contracts";
 import type {
   ChannelMessage,
@@ -97,8 +101,13 @@ function useReactionAction({ row, session, disabled }: Props) {
   return { toggle, mine, disabled: disabled || busy, busy, error };
 }
 
-/** The emoji contribution owns the single reaction-picker action. */
-export function MessageReactionControls(props: Props) {
+/** The emoji contribution owns the single reaction-picker action; shortcuts
+ * are opt-in host controls only on this message-toolbar surface. */
+export function MessageReactionControls(
+  props: Props & {
+    quickReactions?: ContributionReader<QuickReactions> | undefined;
+  },
+) {
   const { row, session, scope, tools } = props;
   const catalog = useSyncExternalStore(
     session.emoji.subscribe,
@@ -112,6 +121,9 @@ export function MessageReactionControls(props: Props) {
     action.mine(content, catalogEmoji(catalog.entries, content)).length > 0;
   return (
     <>
+      {props.quickReactions && (
+        <QuickReactionButtons registry={props.quickReactions} action={action} />
+      )}
       <ReactionTool
         registry={tools}
         session={session}
@@ -125,6 +137,55 @@ export function MessageReactionControls(props: Props) {
       {action.error && <span role="alert">{action.error}</span>}
     </>
   );
+}
+
+function selectQuickReactions(
+  entries: readonly Contribution<QuickReactions>[],
+) {
+  return [...entries].sort(
+    (a, b) =>
+      (a.order ?? 0) - (b.order ?? 0) ||
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+  )[0];
+}
+
+function QuickReactionButtons({
+  registry,
+  action,
+}: {
+  registry: ContributionReader<QuickReactions>;
+  action: ReturnType<typeof useReactionAction>;
+}) {
+  const entries = useSyncExternalStore(
+    registry.subscribe,
+    registry.snapshot,
+    registry.snapshot,
+  );
+  const floating = useFloatingMessageActions();
+  const choices = floating ? selectQuickReactions(entries) : undefined;
+  return choices?.emojis.slice(0, 3).map((emoji) => {
+    const pressed = action.mine(emoji).length > 0;
+    return (
+      <IconButton
+        key={`${choices.key}/${emoji}`}
+        emoji={emoji}
+        size="toolbar"
+        shape="round"
+        aria-label={`React with ${emoji}`}
+        title={`React with ${emoji}`}
+        aria-pressed={pressed}
+        data-selected={pressed || undefined}
+        disabled={action.disabled}
+        focusableWhenDisabled={action.busy}
+        onClick={(event) => {
+          // A retiring contribution cannot publish from a previously rendered row.
+          if (selectQuickReactions(registry.snapshot()) !== choices) return;
+          event.currentTarget.focus({ preventScroll: true });
+          action.toggle(emoji);
+        }}
+      />
+    );
+  });
 }
 
 function ReactionGlyph({

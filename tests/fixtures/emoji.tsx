@@ -3,6 +3,9 @@ import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 // No broker, credentials or remote writes: real UI/session, ephemeral signed fixture events.
 import { Context } from "@deepseek-ai/cordis";
 import { createPluginManager } from "../../src/plugins/manager";
+import { createPluginStorage } from "../../src/plugins/storage";
+import quickManifest from "../../examples/plugins/quick-reactions/manifest.json";
+import quickModule from "../../examples/plugins/quick-reactions/plugin.js?raw";
 import { ConversationService } from "../../src/features/conversation/service";
 import * as emojiPlugin from "../../src/bundled/emoji";
 import emojiManifest from "../../src/bundled/emoji/manifest.json";
@@ -30,10 +33,57 @@ import type { LiveCallbacks } from "../../src/features/relay/live";
 import "../../src/shared/styles/globals.css";
 
 const ctx = new Context();
+const bundled = [
+  {
+    manifest: { ...emojiManifest, apiVersion: 1 as const },
+    module: emojiPlugin,
+  },
+];
+const quickExample = new URLSearchParams(location.search).has(
+  "quick-reactions",
+);
+let quickEnabled = true;
+const storage = createPluginStorage(() =>
+  bundled.map(({ manifest }) => ({
+    manifest,
+    source: "bundled",
+    enabled: true,
+    revision: "bundled",
+    previous: null,
+    reloadable: false,
+    error: null,
+  })),
+);
+const quickCatalog = async () => {
+  const result = await storage.getCatalog();
+  if (result.status === "ready")
+    result.catalog.plugins.push({
+      manifest: { ...quickManifest, apiVersion: 1 },
+      source: "external",
+      enabled: quickEnabled,
+      revision: "checked-in-example",
+      previous: null,
+      reloadable: false,
+      error: null,
+    });
+  return result;
+};
+// Only the storage/installer boundary is simulated. The actual checked-in
+// module loads through the production external blob loader and plugin runtime.
 const manager = createPluginManager(ctx, {
-  bundled: [
-    { manifest: { ...emojiManifest, apiVersion: 1 }, module: emojiPlugin },
-  ],
+  bundled,
+  ...(quickExample && {
+    storage: {
+      ...storage,
+      getCatalog: quickCatalog,
+      readModule: async () => quickModule,
+      changePlugin: async (action, id) => {
+        if (id !== quickManifest.id) return storage.changePlugin(action, id);
+        quickEnabled = action === "enable";
+        return quickCatalog();
+      },
+    },
+  }),
 });
 const extensions = new ConversationService(ctx);
 window.addEventListener("pagehide", () => {
@@ -438,6 +488,9 @@ const sessions = ["a", "b"].map((community) => {
 Object.assign(window, {
   emojiFixture: {
     report,
+    quickChoiceCount: () => extensions.quickReactions.snapshot().length,
+    quickPlugin: (enabled: boolean) =>
+      manager.change(enabled ? "enable" : "disable", quickManifest.id),
     replace: () => sessions[0]?.replace(),
     remove: () => sessions[0]?.replace(true),
     fail: (value: boolean) => sessions[0]?.fail(value),

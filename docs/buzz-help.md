@@ -152,9 +152,11 @@ if that desktop app is up and running.
   Mentioning a team mentions each member.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
-  shows what it did. **Reply** on a reply copied to the channel with **Send to
-  channel** continues the thread it came from, unless the copy has replies or a
-  draft reply of its own, or its original thread was found deleted.
+  shows what it did. On desktop, an optional plugin can add up to three one-click
+  emoji reactions before the full picker; choosing one again removes your reaction.
+  **Reply** on a reply copied to the channel with **Send to channel** continues
+  the thread it came from, unless the copy has replies or a draft reply of its
+  own, or its original thread was found deleted.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a

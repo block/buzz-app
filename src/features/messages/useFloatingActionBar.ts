@@ -42,6 +42,11 @@ const subscribe = (notify: () => void) => {
 };
 const snapshot = () => floating()?.matches ?? false;
 
+/** The same hover/fine-pointer capability used by floating message toolbars. */
+export function useFloatingMessageActions() {
+  return useSyncExternalStore(subscribe, snapshot, () => false);
+}
+
 const awaitingKeyboard = new Set<() => void>();
 const activateKeyboardActions = (event: KeyboardEvent) => {
   if (event.key !== "Tab" || event.metaKey || event.ctrlKey) return;
@@ -111,7 +116,7 @@ export function useFloatingActionBar(
   slotRef: RefObject<HTMLDivElement | null>,
   open: boolean,
 ) {
-  const floating = useSyncExternalStore(subscribe, snapshot, () => false);
+  const floating = useFloatingMessageActions();
   const compact = useMessageDensity() === "compact";
   const [revealed, setRevealed] = useState(false);
   const contentBounds = useRef<{

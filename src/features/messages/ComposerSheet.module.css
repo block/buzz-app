@@ -168,6 +168,16 @@
   z-index: 2;
   padding: var(--space-4);
 }
+/* A thread of another conversation names it beside the title. A long name
+   gives way; the title and the header's controls never do. */
+.sheet[data-contained-composer] > .content > .header .name {
+  flex: none;
+}
+.sheet[data-contained-composer] > .content > .header .time {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
 .headerMaterial {
   display: block;
   position: absolute;

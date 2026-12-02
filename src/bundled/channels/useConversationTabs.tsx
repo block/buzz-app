@@ -949,6 +949,25 @@ export function useConversationTabs({
       }
     );
   }
+  // The thread read inline over the conversation is a view of its channel as
+  // a thread's tab is: the same channel, and the same way to it.
+  function inlineThread(channelId: string, rootId: string, messageId?: string) {
+    const tab = {
+      id: `thread:${channelId}:${rootId}`,
+      kind: "thread" as const,
+      channelId,
+      messageId: messageId ?? rootId,
+      rootId,
+    };
+    const channel = listedChannel(tab);
+    const confirmed = tabChannel(tab);
+    return {
+      /** The channel as it is listed, confirmed or not. */
+      channel,
+      /** Where the thread lives, when that is not the conversation shown. */
+      parent: confirmed && parentOf(tab, confirmed),
+    };
+  }
   function tabItem(tab: Tab) {
     const target = tabChannel(tab);
     const openChannel = openInChannel(tab, target);
@@ -1194,6 +1213,7 @@ export function useConversationTabs({
     openConversationLink,
     openConversationThread,
     openLinkedThread,
+    inlineThread,
     /** Whether a tab for this conversation could show it. */
     canOpenConversation: (channelId: string) =>
       !!tabChannel({ kind: "conversation", channelId }),

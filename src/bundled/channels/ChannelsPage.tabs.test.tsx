@@ -555,6 +555,66 @@ it.each([
   },
 );
 
+it("reads a linked thread of another joined channel over the conversation, and goes to a channel not joined", async () => {
+  setThreadPlacementPreference("inline");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page("stream", host.navigation);
+  const alpha: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+    channelId: "alpha",
+  };
+  // The page shows the visit the navigator is on.
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      position: () => undefined,
+      savePosition() {},
+      forSession() {
+        return this;
+      },
+      passThrough: () => () => {},
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  act(() => void host.navigation.open(alpha));
+  present();
+  const root = "b".repeat(64);
+  const reply = "c".repeat(64);
+  const follow = (channel: string) => {
+    act(() => {
+      expect(
+        h.panels.requestOpen({
+          channelId: "alpha",
+          target: `buzz://message?channel=${channel}&id=${reply}&thread=${root}`,
+        }),
+      ).toBe(true);
+    });
+    const { target } = host.navigation.snapshot().attempt.entry;
+    present();
+    return target;
+  };
+  // The reader stays in #Alpha, with #Beta's thread named over it.
+  expect(follow("beta")).toEqual({
+    ...alpha,
+    inline: root,
+    inlineMessage: reply,
+    inlineChannel: "beta",
+  });
+  // A channel the viewer hasn't joined owns its preview and its notice.
+  expect(follow("delta")).toMatchObject({
+    channelId: "delta",
+    messageId: reply,
+    threadRootId: root,
+  });
+  host.dispose();
+});
+
 it("X on a thread tab retires its visits from before a reload", async () => {
   setThreadPlacementPreference("side");
   const host = createNavigationController(createMemoryHistory());

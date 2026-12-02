@@ -115,6 +115,10 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         inline?: string;
         /** With inline: the reply a link named, which the thread opens at. */
         inlineMessage?: string;
+        /** With inline: the conversation the thread belongs to, when it is
+         * not this one. A link to it opened it over the conversation it was
+         * chosen in. */
+        inlineChannel?: string;
         /** The one dialog on top of a view: a details message
          * (`messageId`) or a panel such as a profile or a pull request
          * (`target`, opened from a message in `threadId`'s thread). It reads
@@ -493,6 +497,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           "detail",
           "inline",
           "inlineMessage",
+          "inlineChannel",
           "layer",
         ]);
         if (
@@ -509,6 +514,12 @@ export function parseOpenTarget(input: unknown): OpenTarget {
         )
           throw invalid();
         if (value.inlineMessage !== undefined && value.inline === undefined)
+          throw invalid();
+        if (
+          value.inlineChannel !== undefined &&
+          (value.inline === undefined ||
+            value.inlineChannel === value.channelId)
+        )
           throw invalid();
         if (
           value.panel !== undefined &&
@@ -586,6 +597,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             : {}),
           ...(value.inlineMessage !== undefined
             ? { inlineMessage: text(value.inlineMessage, hex).toLowerCase() }
+            : {}),
+          ...(value.inlineChannel !== undefined
+            ? { inlineChannel: text(value.inlineChannel, channelPattern) }
             : {}),
           ...(layer ? { layer } : {}),
         };

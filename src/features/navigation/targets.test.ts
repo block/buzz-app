@@ -176,8 +176,15 @@ describe("open target boundary", () => {
       rootId: "a".repeat(64),
     });
     expect(targetKey(panel)).not.toBe(targetKey(nested));
+    // A thread of another conversation, read over this one, names it.
+    const linked = parseOpenTarget({ ...inline, inlineChannel: "beta" });
+    expect(linked.kind === "conversation" && linked.inlineChannel).toBe("beta");
+    expect(targetKey(linked)).not.toBe(targetKey(inline));
     for (const bad of [
       { inline: "thread" },
+      { inlineChannel: "beta" },
+      { inline: "a".repeat(64), inlineChannel: conversation.channelId },
+      { inline: "a".repeat(64), inlineChannel: "with space" },
       { layer: {} },
       { layer: { messageId: "b".repeat(64), target: "buzz:x" } },
       { layer: { messageId: "b".repeat(64), threadId: "a".repeat(64) } },

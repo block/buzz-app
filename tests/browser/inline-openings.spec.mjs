@@ -90,7 +90,7 @@ test.describe("Side panel", () => {
 test.describe("Inline", () => {
   test.use({ threadPlacement: "inline" });
 
-  test("a thread from the sidebar's preview or a link in another channel opens inline in its channel", async ({
+  test("a thread from the sidebar's preview opens inline in its channel, and a link to it in another channel over that one", async ({
     page,
     app,
   }) => {
@@ -124,24 +124,62 @@ test.describe("Inline", () => {
     await expect(side(page).getByRole("tab")).toHaveCount(0);
     await close(thread(page)).click();
     await expect(thread(page)).toHaveCount(0);
-    // So does a link in another channel to a reply in that thread, as the
-    // app copies one.
+    // A link in another channel to a reply in that thread, as the app copies
+    // one, opens the thread over the channel the reader is in.
     await page.locator('button[data-channel-id="beta"]').click();
+    const beta = page.getByRole("textbox", {
+      name: "Message #Beta",
+      exact: true,
+    });
     const message = app.append(
       "primary",
       "beta",
       `See <buzz://message?channel=alpha&id=${reply.id}&thread=${root.id}>`,
     );
-    await activate(
-      page
-        .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
-        .getByRole("link", { name: /Alpha$/ }),
-    );
+    const link = page
+      .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
+      .getByRole("link", { name: /Alpha$/ });
+    const channel = thread(page).getByRole("button", {
+      name: "#Alpha",
+      exact: true,
+    });
+    await activate(link);
+    await expect(thread(page).getByText("Linked reply")).toBeVisible();
+    await expect
+      .poll(() => address(page))
+      .toMatchObject({
+        channelId: "beta",
+        inline: root.id,
+        inlineMessage: reply.id,
+        inlineChannel: "alpha",
+      });
+    await expect(channel).toBeVisible();
+    await expect(side(page).getByRole("tab")).toHaveCount(0);
+    // Close leaves the reader where they were, on the link they followed.
+    await close(thread(page)).click();
+    await expect(thread(page)).toHaveCount(0);
+    await expect(beta).toBeVisible();
+    expect(await address(page)).toMatchObject({ channelId: "beta" });
+    expect(await address(page)).not.toHaveProperty("inline");
+    expect(await address(page)).not.toHaveProperty("inlineChannel");
+    await expect(link).toBeFocused();
+    // The thread's channel button goes there, with the thread still open.
+    await activate(link);
+    await channel.click();
+    await expect(composer(page)).toBeVisible();
     await expect(thread(page).getByText("Linked reply")).toBeVisible();
     await expect
       .poll(() => address(page))
       .toMatchObject({ channelId: "alpha", inline: root.id });
-    await expect(side(page).getByRole("tab")).toHaveCount(0);
+    expect(await address(page)).not.toHaveProperty("inlineChannel");
+    await expect(channel).toHaveCount(0);
+    // Back returns to the first channel, its sheet still open.
+    await page.goBack();
+    await expect(thread(page).getByText("Linked reply")).toBeVisible();
+    expect(await address(page)).toMatchObject({
+      channelId: "beta",
+      inlineChannel: "alpha",
+    });
   });
 
   test("a bare link here to a reply opens its thread inline at that reply, from a click or Open link", async ({

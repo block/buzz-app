@@ -2850,9 +2850,22 @@ export function createRelaySession(
   function ownsMessages(messages: object): boolean {
     return messages === session.messages;
   }
+  const readArtifactSummaries = transport?.artifactSummaries;
   const session = Object.freeze({
     lifetimeSignal: lifetime.signal,
     artifactIncremental: transport?.artifactIncremental,
+    artifactSummaries: readArtifactSummaries
+      ? ((async (filter, signal, priority) => {
+          const epoch = accessEpoch;
+          const active = AbortSignal.any([signal, lifetime.signal]);
+          active.throwIfAborted();
+          const rows = await readArtifactSummaries(filter, active, priority);
+          active.throwIfAborted();
+          if (closed || epoch !== accessEpoch)
+            throw new DOMException("Stale artifact summary read", "AbortError");
+          return rows;
+        }) satisfies import("./artifact-summaries").ArtifactSummaryReader)
+      : undefined,
     supportsMigrationWrites: true as const,
     memberAdditions,
     presence,

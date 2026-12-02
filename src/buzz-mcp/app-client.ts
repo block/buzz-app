@@ -89,6 +89,7 @@ export function appClient(
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
+  const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
@@ -232,6 +233,20 @@ export function appClient(
         return result;
       },
     },
+    ...(readArtifactSummaries
+      ? {
+          artifactSummaries: async (filter, signal, priority) => {
+            check();
+            const summaries = await readArtifactSummaries(
+              filter,
+              signal,
+              priority,
+            );
+            check();
+            return summaries;
+          },
+        }
+      : {}),
     query: async (filters) => {
       check();
       const events = await agent.query(filters);

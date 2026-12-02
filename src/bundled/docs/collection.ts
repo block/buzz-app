@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ARTIFACT_BODY_MATCH_MAX_BYTES } from "../../features/relay/artifact-summaries";
 import { isTransientFailure, readErrorKind } from "../../features/relay/errors";
 import { retryRead } from "../../features/relay/read-retry";
 import {
@@ -13,7 +14,7 @@ import {
   docKey,
   docTag,
   parseDoc,
-  type Doc,
+  type DocCard,
 } from "./model";
 import type { DocsPage, DocsWorkspace } from "./workspace";
 import { useLiveUpdatesInterrupted } from "./live-updates";
@@ -27,7 +28,7 @@ function cancelledRead(error: unknown) {
 
 /** The Docs browser retains only the loaded, currently readable catalogue. */
 export function useDocsCollection(workspace: DocsWorkspace) {
-  const current = useRef<DocsPage>({ docs: [], more: false });
+  const current = useRef<DocsPage<DocCard>>({ docs: [], more: false });
   const [collection, publish] = useState(current.current);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -39,12 +40,15 @@ export function useDocsCollection(workspace: DocsWorkspace) {
   );
   const listing = useRef<AbortController | undefined>(undefined);
   const reading = useRef<AbortController | null>(null);
-  const queued = useRef(new Map<string, Doc>());
+  const queued = useRef(new Map<string, DocCard>());
   const revoked = useRef(new Set<string>());
-  const setCollection = useCallback((change: (page: DocsPage) => DocsPage) => {
-    current.current = change(current.current);
-    publish(current.current);
-  }, []);
+  const setCollection = useCallback(
+    (change: (page: DocsPage<DocCard>) => DocsPage<DocCard>) => {
+      current.current = change(current.current);
+      publish(current.current);
+    },
+    [],
+  );
   const cancelLoad = useCallback(() => {
     listing.current?.abort();
     setLoading(false);
@@ -65,7 +69,7 @@ export function useDocsCollection(workspace: DocsWorkspace) {
     [cancelLoad, setCollection],
   );
   const changed = useCallback(
-    (doc: Doc) => {
+    (doc: DocCard) => {
       if (revoked.current.has(doc.channel)) return;
       const previous = current.current.docs.find(
         (item) => docKey(item) === docKey(doc),
@@ -171,7 +175,7 @@ export function useDocsCollection(workspace: DocsWorkspace) {
       while (!signal.aborted && queued.current.size) {
         const batch = [...queued.current.values()].slice(0, 32);
         for (const doc of batch) queued.current.delete(doc.channel);
-        const isCurrent = (before: Doc) =>
+        const isCurrent = (before: DocCard) =>
           !revoked.current.has(before.channel) &&
           !queued.current.has(before.channel) &&
           current.current.docs.some(
@@ -258,10 +262,77 @@ export function useDocsCollection(workspace: DocsWorkspace) {
   };
 }
 
+/** Search the bodies of loaded cards without downloading the matching bodies. */
+export function useDocBodyMatches(
+  workspace: DocsWorkspace,
+  entries: readonly DocCard[],
+  query: string,
+) {
+  const match = workspace.matchBodies;
+  const enabled =
+    !!match &&
+    !!query &&
+    !query.includes("\0") &&
+    new TextEncoder().encode(query).byteLength <= ARTIFACT_BODY_MATCH_MAX_BYTES;
+  const [result, setResult] = useState<{
+    entries: readonly DocCard[];
+    query: string;
+    revisions?: ReadonlySet<string>;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!enabled || !match) return;
+    const candidates = entries.filter(
+      (doc) => !doc.deleted && doc.markdown === undefined,
+    );
+    if (!candidates.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const revisions = new Set<string>();
+        for (let offset = 0; offset < candidates.length; offset += DOC_PAGE) {
+          const batch = candidates.slice(offset, offset + DOC_PAGE);
+          const matches = await retryRead(
+            (active) => match(batch, query, active),
+            signal,
+            cancelledRead,
+          );
+          for (const doc of matches) revisions.add(doc.revision);
+        }
+        signal.throwIfAborted();
+        setResult({ entries, query, revisions });
+      } catch (error) {
+        if (!signal.aborted)
+          setResult({
+            entries,
+            query,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Docs could not be searched.",
+          });
+      }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [enabled, entries, match, query]);
+  const applicable =
+    enabled &&
+    entries.some((doc) => !doc.deleted && doc.markdown === undefined);
+  const current =
+    applicable && result?.entries === entries && result.query === query
+      ? result
+      : undefined;
+  return { ...current, loading: applicable && !current };
+}
+
 /** Resolve retained titles only when browsing Trash, in batches of exact revision IDs. */
 export function useTrashTitles(
   workspace: DocsWorkspace,
-  entries: readonly Doc[],
+  entries: readonly DocCard[],
   enabled: boolean,
 ) {
   const [titles, setTitles] = useState(

@@ -1,3 +1,4 @@
+import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -809,6 +810,7 @@ export type RunnerHost = {
         | "release"
         | "publish"
         | "query"
+        | "artifactSummaries"
         | "effectiveEdit"
         | "searchProfiles"
         | "upload"
@@ -4185,6 +4187,19 @@ export class AgentRunners {
         query: async (filters: readonly object[]) => {
           lifetime.throwIfAborted();
           return this.require().query(agent, filters);
+        },
+        artifactSummaries: async (
+          filter: ArtifactSummaryFilter,
+          signal: AbortSignal,
+        ) => {
+          const active = AbortSignal.any([signal, lifetime]);
+          active.throwIfAborted();
+          const native = this.require();
+          if (!native.artifactSummaries)
+            throw new Error("Artifact summaries are unavailable.");
+          const summaries = await native.artifactSummaries(agent, filter);
+          active.throwIfAborted();
+          return summaries;
         },
         effectiveEdit: async (id: string, channel: string) => {
           lifetime.throwIfAborted();

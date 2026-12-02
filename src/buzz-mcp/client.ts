@@ -1,3 +1,4 @@
+import type { ArtifactSummaryReader } from "../features/relay/artifact-summaries";
 import type { ProtectionAction } from "../features/agent-protection/service";
 // What the Buzz tools need from whoever holds the agent's key: the app's native
 // custody in Buzz Desktop, or a key in the environment of a standalone server.
@@ -174,6 +175,7 @@ export interface BuzzClient {
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;
+  artifactSummaries?: ArtifactSummaryReader;
   /** Reads the community as the agent. Every filter names its kinds. A host
    * may stop the read when `signal` aborts. */
   query(

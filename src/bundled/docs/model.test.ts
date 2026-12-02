@@ -25,8 +25,8 @@ const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
 });
-async function fixture() {
-  const f = await docsFixture();
+async function fixture(options?: Parameters<typeof docsFixture>[0]) {
+  const f = await docsFixture(options);
   cleanup.push(f.dispose);
   const workspace = createDocsWorkspace(f.session);
   cleanup.push(workspace.dispose);
@@ -627,6 +627,60 @@ it("runs the human–agent editing loop on the same records with caller-authored
   );
   expect(saved.markdown).toBe("Carl’s update");
   expect(saved.revision).not.toBe(human.revision);
+});
+
+it("lists and browses compact Docs as the agent, then reads one signed version", async () => {
+  const f = await fixture({ artifactReadMode: "compact" });
+  const doc = f.seed("Shared plan", "Original body");
+  const ownerOnly = f.seed("Owner-only plan", "Private body", false);
+  const agent = f.client();
+  const list = JSON.parse(
+    String(await f.tool("doc_get").call(agent, {}, { q: "plan" })),
+  );
+  expect(list.docs.map(({ title }: { title: string }) => title)).toEqual([
+    doc.title,
+  ]);
+  const history = f.tool("doc_history");
+  const address = { id: doc.id, channel: doc.channel };
+  const meta = JSON.parse(
+    String(await history.call(agent, {}, { ...address, metadataOnly: true })),
+  );
+  expect(meta.revisions).toEqual([
+    expect.objectContaining({ revision: doc.revision, title: doc.title }),
+  ]);
+  expect(meta.revisions[0]).not.toHaveProperty("markdown");
+  const privateHistory = JSON.parse(
+    String(
+      await history.call(
+        agent,
+        {},
+        {
+          id: ownerOnly.id,
+          channel: ownerOnly.channel,
+          metadataOnly: true,
+        },
+      ),
+    ),
+  );
+  expect(privateHistory.revisions).toEqual([]);
+  const largeReads = f.queries
+    .flat()
+    .filter((filter) => filter.kinds?.includes(45010));
+  expect(largeReads).toEqual([]);
+  const selected = JSON.parse(
+    String(
+      await history.call(
+        agent,
+        {},
+        {
+          ...address,
+          revision: doc.revision,
+        },
+      ),
+    ),
+  );
+  expect(selected.markdown).toBe("Original body");
+  expect(f.queries.at(-1)?.[0]?.ids).toEqual([doc.revision]);
 });
 
 it("offers the Docs guide without a connected workspace or relay calls", async () => {

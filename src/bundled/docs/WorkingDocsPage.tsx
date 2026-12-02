@@ -19,11 +19,15 @@ import {
   docAddress,
   docUrl,
   parseDocUrl,
-  type Doc,
+  type DocCard,
   type DocAddress,
 } from "./model";
 import type { DocsWorkspace } from "./workspace";
-import { useDocsCollection, useTrashTitles } from "./collection";
+import {
+  useDocBodyMatches,
+  useDocsCollection,
+  useTrashTitles,
+} from "./collection";
 import { docDisplayTitle } from "./DocMetadata";
 import type { PageProps } from "../../features/pages/service";
 import { useDocsUi } from "./ui";
@@ -187,8 +191,13 @@ export function WorkingDocsCommunity({
   } = useDocsCollection(workspace);
   const [query, setQuery] = useState(destination?.query ?? "");
   const [trash, setTrash] = useState(destination?.trash ?? false);
+  const bodyMatches = useDocBodyMatches(
+    workspace,
+    collection.docs,
+    trash ? "" : query,
+  );
   const trashTitles = useTrashTitles(workspace, collection.docs, trash);
-  const title = (doc: Doc) =>
+  const title = (doc: DocCard) =>
     docDisplayTitle(doc, trashTitles.get(doc.revision));
   const { profiles, viewer } = workspace.session;
   const identities = useMemo(
@@ -321,13 +330,14 @@ export function WorkingDocsCommunity({
         selected,
         title,
         query,
+        bodyMatches: bodyMatches.revisions,
         trash,
         searchRef,
         loaded,
-        loading,
+        loading: loading || bodyMatches.loading,
         showRefresh,
         more: collection.more,
-        error,
+        error: error || bodyMatches.error || "",
         search: (value, commit) => {
           setQuery(value);
           if (commit)

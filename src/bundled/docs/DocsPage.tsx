@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
-import { docKey, docUrl, type Doc } from "./model";
+import { docKey, docUrl, type DocCard } from "./model";
 import { plainText } from "../../features/notifications/content";
 import {
   ArrowsClockwiseIcon,
@@ -31,9 +31,10 @@ import styles from "./DocsPage.module.css";
 
 // Collection entries keep their identity through search and are replaced on
 // update. Weak keys let excerpts go when their document leaves the collection.
-const excerpts = new WeakMap<Doc, string>();
+const excerpts = new WeakMap<DocCard, string>();
 
-function previewExcerpt(doc: Doc): string {
+function previewExcerpt(doc: DocCard): string {
+  if (doc.markdown === undefined) return doc.preview ?? "";
   const cached = excerpts.get(doc);
   if (cached !== undefined) return cached;
   const excerpt = plainText(doc.markdown, { limit: 320 });
@@ -43,12 +44,13 @@ function previewExcerpt(doc: Doc): string {
 
 export type DocsPageProps = {
   community: string;
-  entries: readonly Doc[];
-  title(doc: Doc): string;
-  author(doc: Doc): Parameters<typeof DocAuthor>[0];
+  entries: readonly DocCard[];
+  title(doc: DocCard): string;
+  author(doc: DocCard): Parameters<typeof DocAuthor>[0];
   items: readonly { id: string; label: string; content: ReactNode }[];
   selected: string;
   query: string;
+  bodyMatches?: ReadonlySet<string> | undefined;
   trash: boolean;
   searchRef: RefObject<HTMLElement | null>;
   loaded: boolean;
@@ -61,7 +63,7 @@ export type DocsPageProps = {
   create(): void;
   refresh(): void;
   loadMore(): void;
-  open(doc: Doc): void;
+  open(doc: DocCard): void;
   browse(): void;
 };
 
@@ -74,6 +76,7 @@ export function DocsPage({
   items,
   selected,
   query,
+  bodyMatches,
   trash,
   searchRef,
   loaded,
@@ -97,10 +100,12 @@ export function DocsPage({
   }, [selected]);
   const match = query.toLowerCase();
   const visible = entries
-    .filter((doc) =>
-      `${title(doc)}\n${doc.markdown}\n${doc.event.pubkey}`
-        .toLowerCase()
-        .includes(match),
+    .filter(
+      (doc) =>
+        bodyMatches?.has(doc.revision) ||
+        `${title(doc)}\n${doc.markdown ?? ""}\n${doc.event.pubkey}`
+          .toLowerCase()
+          .includes(match),
     )
     .sort(
       (a, b) =>
@@ -297,7 +302,7 @@ function DocPreview({
   href,
   onOpen,
 }: {
-  doc: Doc;
+  doc: DocCard;
   title: string;
   author: Parameters<typeof DocAuthor>[0];
   href: string;

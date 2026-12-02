@@ -610,27 +610,33 @@ test("reads each page's preferences in one bounded request", async ({
         .filter((_, n) => n % 2 === 0)
         .map((id) => ({ id, value: { pinned: true } })),
     });
-    // Every 30th of 600 entries, each with a preference: the page spans
-    // more preferences than one batch holds.
+    // Two selected entries span 255 preferences. The read must stay cheap
+    // on the first page and when the same page is read again.
     const spread = window.artifactTest.open("viewer", "relay", "test", {
       name: "spread",
       project: ({ record }) =>
-        Number(record.id.slice(5)) % 30
-          ? []
-          : [{ index: "spread", value: "", order: record.id }],
+        record.id === name(0) || record.id === name(254)
+          ? [{ index: "spread", value: "", order: record.id }]
+          : [],
     });
-    const many = Array.from({ length: 600 }, (_, n) => name(n));
+    const many = Array.from({ length: 255 }, (_, n) => name(n));
     await spread.importBatch({
       records: many.map((id) => ({ id, local: {} })),
       preferences: many.map((id) => ({ id, value: { seen: id } })),
     });
-    const counts = { requests: 0, transactions: 0 };
+    const counts = { requests: 0, transactions: 0, batchedPreferences: 0 };
     const methods = ["get", "getAll", "getAllKeys", "openCursor", "count"];
     const originals = methods.map((method) => IDBObjectStore.prototype[method]);
     for (const [n, method] of methods.entries())
       IDBObjectStore.prototype[method] = function (...args) {
         counts.requests++;
-        return originals[n].apply(this, args);
+        const request = originals[n].apply(this, args);
+        if (method === "getAll" && this.name === "preferences") {
+          request.addEventListener("success", () => {
+            counts.batchedPreferences += request.result.length;
+          });
+        }
+        return request;
       };
     const transaction = IDBDatabase.prototype.transaction;
     IDBDatabase.prototype.transaction = function (...args) {
@@ -640,6 +646,7 @@ test("reads each page's preferences in one bounded request", async ({
     const measure = async (read) => {
       counts.requests = 0;
       counts.transactions = 0;
+      counts.batchedPreferences = 0;
       const page = await read();
       return {
         ...counts,
@@ -650,6 +657,7 @@ test("reads each page's preferences in one bounded request", async ({
       };
     };
     const query = { index: "archive", value: "false", limit: 20 };
+    const spreadQuery = { index: "spread", value: "", limit: 2 };
     try {
       return {
         page: await measure(() => c.page(query)),
@@ -660,12 +668,8 @@ test("reads each page's preferences in one bounded request", async ({
             membership: { index: "pin", value: "true" },
           }),
         ),
-        spread: await measure(() =>
-          spread.page({ index: "spread", value: "", limit: 20 }),
-        ),
-        spreadRepeated: await measure(() =>
-          spread.page({ index: "spread", value: "", limit: 20 }),
-        ),
+        spread: await measure(() => spread.page(spreadQuery)),
+        spreadRepeated: await measure(() => spread.page(spreadQuery)),
       };
     } finally {
       for (const [n, method] of methods.entries())
@@ -682,6 +686,7 @@ test("reads each page's preferences in one bounded request", async ({
   expect(result.page).toEqual({
     transactions: 1,
     requests: 2 + 20 + 1,
+    batchedPreferences: 10,
     rows: rows(range(20)),
   });
   expect(result.repeated).toEqual(result.page);
@@ -689,18 +694,20 @@ test("reads each page's preferences in one bounded request", async ({
   expect(result.matching).toEqual({
     transactions: 1,
     requests: 3 + 20 + 1,
+    batchedPreferences: 20,
     rows: rows(range(20, 2)),
   });
-  // The batch ends at task-255, so the 11 later entries read their own.
+  // The batch ends at task-002. The last entry reads its own preference.
   expect(result.spread).toEqual({
     transactions: 1,
-    requests: 2 + 20 + 1 + 11,
-    rows: range(20, 30).map((n) => [name(n), { seen: name(n) }]),
+    requests: 2 + 2 + 1 + 1,
+    batchedPreferences: 3,
+    rows: [name(0), name(254)].map((id) => [id, { seen: id }]),
   });
   // After a full batch, each entry reads its own preference.
   expect(result.spreadRepeated).toEqual({
     ...result.spread,
-    requests: 2 + 20 + 20,
+    batchedPreferences: 0,
   });
 });
 

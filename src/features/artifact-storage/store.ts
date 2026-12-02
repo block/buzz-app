@@ -649,7 +649,9 @@ export function createArtifactStore(viewer: string, relay: string) {
       // between the page's lowest and highest ID usually finds all of them.
       const lowest = ids[0] as string;
       const highest = ids.at(-1) as string;
-      const batch = Math.max(ids.length, INDEX_BATCH_SIZE);
+      // A full batch includes at least one unselected ID. Bound the values
+      // we decode by the page size even when the selected IDs are far apart.
+      const batch = ids.length + 1;
       then(
         preferences.getAll(IDBKeyRange.bound(key(lowest), key(highest)), batch),
         (found: (StoredPreference & { id: string })[]) => {

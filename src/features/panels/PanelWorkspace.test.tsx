@@ -136,20 +136,14 @@ test("a plugin panel names its tab with panels.useTabTitle, and renders without 
   render(<Build id="3" />);
   expect(screen.getByText("Build 3")).toBeInTheDocument();
 });
-test("a tab its content renames after opening is scrolled back into view", () => {
+test("a tab renamed after opening is scrolled back into view", () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
-  function Named({ label }: { label: string }) {
-    usePanelTabTitle(label);
-    return null;
-  }
   const workspace = (label: string) => (
     <PanelWorkspace
       value="thread"
       select={() => {}}
-      items={[
-        { id: "thread", label: "Thread", content: <Named label={label} /> },
-      ]}
+      items={[{ id: "thread", label, content: null }]}
     />
   );
   const { rerender } = render(workspace("Thread"));

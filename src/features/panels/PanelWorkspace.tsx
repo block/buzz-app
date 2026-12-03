@@ -382,8 +382,8 @@ export function PanelWorkspace({
       closingTab.current = undefined;
     }
   });
-  // Content names its tab after the tab is scrolled into view; a longer name
-  // would push the selected tab's close button past the strip's edge.
+  // A tab can be named after it is scrolled into view (a thread once its first
+  // message loads); a longer name would push its close button past the edge.
   const shownLabel = useRef(active?.label);
   useLayoutEffect(() => {
     if (shownLabel.current === active?.label) return;

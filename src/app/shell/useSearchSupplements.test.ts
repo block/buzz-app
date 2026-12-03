@@ -41,6 +41,8 @@ const supplement = (
 const hasPage = (page: PageTarget) => page.pageId === "task";
 
 it("keeps only rows that open the plugin's own page in this scope", async () => {
+  expect(SUPPLEMENT_LIMIT).toBe(8);
+  let read = false;
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const entry = supplement(() => ({
     status: "Keep typing to narrow it.",
@@ -65,11 +67,15 @@ it("keeps only rows that open the plugin's own page in this scope", async () => 
       { id: "nopage", label: "No page", target: target({ pageId: "gone" }) },
       { id: "lines", label: "Two\nlines", target: target() },
       { id: "one", label: "Repeated id", target: target() },
-      ...Array.from({ length: SUPPLEMENT_LIMIT }, (_, index) => ({
-        id: `extra-${index}`,
-        label: `Extra ${index}`,
+      // Past the limit: never read.
+      {
+        get id() {
+          read = true;
+          return "late";
+        },
+        label: "Late",
         target: target(),
-      })),
+      },
     ],
   }));
   const { result } = renderHook(() =>
@@ -85,11 +91,8 @@ it("keeps only rows that open the plugin's own page in this scope", async () => 
   expect(answer?.rows.map(({ label, detail }) => [label, detail])).toEqual([
     ["Release", "First"],
     ["Release", "Second"],
-    ...Array.from({ length: SUPPLEMENT_LIMIT - 2 }, (_, index) => [
-      `Extra ${index}`,
-      undefined,
-    ]),
   ]);
+  expect(read).toBe(false);
   expect(answer?.rows[0]?.key).toBe("example.tasks/tasks/one");
   expect(answer?.status).toBe("Keep typing to narrow it.");
   expect(warn).toHaveBeenCalledOnce();
@@ -114,12 +117,17 @@ it("drops answers to superseded queries and reports rows as stale", async () => 
   rerender({ query: "release", entries: [entry] });
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[0]?.signal.aborted).toBe(true);
+  let oldRead = false;
   await act(async () =>
     answers[0]?.({
-      items: [{ id: "old", label: "Old", target: target() }],
+      get items() {
+        oldRead = true;
+        return [{ id: "old", label: "Old", target: target() }];
+      },
     }),
   );
   expect(result.current[0]?.rows ?? []).toEqual([]);
+  expect(oldRead).toBe(false);
   await act(async () =>
     answers[1]?.({
       items: [{ id: "new", label: "Release", target: target() }],

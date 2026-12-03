@@ -60,6 +60,7 @@ import type { SearchGroup } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import { SearchResults } from "./SearchResults";
+import type { SearchSupplementResult } from "../../features/pages/service";
 import { useSearchMessages } from "./useSearchMessages";
 import { useSearchSettings } from "./SearchSettings";
 import {
@@ -12208,6 +12209,98 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
       expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
     );
     expect(search).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("lets an exact plugin row take Enter from a chat with the same exact name once it arrives", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "release-chat", "Release", 1700000002, [
+      ["t", "stream"],
+      ["private"],
+      ["t", "buzz.solo"],
+    ]),
+    roster(relay, "release-chat", [viewer.pubkey]),
+    metadata(relay, "release-channel", "release", 1700000001),
+    roster(relay, "release-channel", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.search !== undefined)) return [];
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let answer = (_: SearchSupplementResult) => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+  };
+  const open = vi.fn();
+  const openConversation = vi.fn();
+  const groupNames = () =>
+    within(screen.getByRole("listbox"))
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-label"));
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="release"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={() => {}}
+        openConversation={openConversation}
+      />,
+    );
+    await screen.findByRole("group", { name: "Chats" });
+    await screen.findByRole("group", { name: "Channels" });
+    expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
+    await act(async () =>
+      answer({
+        items: [
+          {
+            id: "task",
+            label: "Release",
+            target: {
+              version: 1,
+              kind: "page",
+              pluginId: "example.tasks",
+              pageId: "task",
+              scope,
+            },
+          },
+        ],
+      }),
+    );
+    await screen.findByRole("group", { name: "Tasks" });
+    // Only the plugin moves ahead; the host groups keep their order.
+    expect(groupNames().slice(0, 3)).toEqual(["Tasks", "Chats", "Channels"]);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledOnce();
+    expect(openConversation).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();

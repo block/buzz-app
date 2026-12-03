@@ -71,7 +71,8 @@ function sameScope(a: NavigationScope, b: NavigationScope) {
 }
 
 /** Keeps the items that open one of the plugin's own registered pages in
- * this exact scope, up to the limit. */
+ * this exact scope. Only the first `SUPPLEMENT_LIMIT` items are read, so a
+ * long answer costs search no more than a short one. */
 function acceptRows(
   entry: RegisteredSearchSupplement,
   result: unknown,
@@ -82,12 +83,13 @@ function acceptRows(
     result && typeof result === "object"
       ? (result as { items?: unknown; status?: unknown })
       : {};
-  const items = Array.isArray(raw.items) ? raw.items : [];
+  const items = Array.isArray(raw.items)
+    ? raw.items.slice(0, SUPPLEMENT_LIMIT)
+    : [];
   const rows: SupplementRow[] = [];
   const ids = new Set<string>();
   let dropped = 0;
   for (const item of items) {
-    if (rows.length >= SUPPLEMENT_LIMIT) break;
     const row = acceptRow(entry, item, scope, hasPage);
     if (!row || ids.has(row.key)) {
       dropped++;
@@ -277,14 +279,14 @@ export function useSearchSupplements({
               signal: controller.signal,
             }),
           ),
-        ).then(
-          (result) =>
-            settle({
-              state: "ready",
-              ...acceptRows(entry, result, scope, hasPageRef.current),
-            }),
-          fail,
-        );
+        ).then((result) => {
+          // A superseded answer is never read.
+          if (controller.signal.aborted) return;
+          settle({
+            state: "ready",
+            ...acceptRows(entry, result, scope, hasPageRef.current),
+          });
+        }, fail);
       } catch (error) {
         fail(error);
       }

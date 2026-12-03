@@ -185,15 +185,16 @@ a one-line `label`, an optional one-line `detail` that tells equal labels
 apart, and a `target`. `status` is one quiet line below the group.
 
 A `target` must be a version 1 `page` target for one of your own registered
-pages, with the request's `scope` and no `join`. Search drops other items,
-items past `limit`, and repeated ids. The page's route validator still decides
+pages, with the request's `scope` and no `join`. Search reads only the first
+`limit` items and drops invalid ones and repeated ids. The page's route validator still decides
 whether its route applies when the row opens. `subscribe(listener)` tells
 search to ask again when your data changes.
 
 Search asks only for plain typed text in a connected community: not in a
 conversation's search, with filters, or with `ask:`. The group ranks with the
 other groups by its best label, and an exact label leads it. Otherwise your
-order stands. A newer query, a change of community, viewer or connection, or
+order stands. An exact label also comes before a chat with the same exact
+name, so Enter opens your row; the chat stays in the list. A newer query, a change of community, viewer or connection, or
 your plugin stopping aborts the `signal` and stops older rows from opening.
 
 ### Installed plugin artifact hash

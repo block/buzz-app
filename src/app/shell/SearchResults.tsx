@@ -2692,50 +2692,68 @@ export function SearchResults({
     },
     ...supplementGroups(),
   ]
-    .map(({ exactName, ...group }) => {
+    .map(({ exactName, ...group }, index) => {
       const named = exactName ?? exact(group.best);
       return {
         ...group,
         named,
+        index,
         lead:
           named ||
           (newChats.size > 0 &&
             (group.label === "Agents" || group.label === "Chats")),
       };
     })
+    .map((group, _index, all) => {
+      // A plugin's exact row names one destination it vouches for, so it
+      // takes Enter ahead of a chat with the same exact name. Both rows
+      // stay, and the host groups keep their order among themselves.
+      const exactChats = all.find(
+        ({ label, named }) => named && label === "Chats",
+      );
+      return {
+        ...group,
+        tieOrder:
+          exactChats && group.named && group.tone === "plugin"
+            ? exactChats.index - 0.5 + group.index / (2 * all.length)
+            : group.index,
+      };
+    })
     .sort(
       (a, b) =>
         Number(b.named) - Number(a.named) ||
         Number(b.lead) - Number(a.lead) ||
-        (a.lead ? 0 : a.best - b.best),
+        (a.lead ? a.tieOrder - b.tieOrder : a.best - b.best),
     )
-    .map(({ best, lead, named, nameTier, ...group }) => {
-      const top = group.destinations[0];
-      const tier = nameTier ?? (top ? rankName(top.label) : undefined);
-      const remembered =
-        !!top && (top.key === picked || top.key === pickedPerson);
-      const why = named
-        ? "Exact name"
-        : lead
-          ? "Your agent"
-          : remembered
-            ? "You picked this before"
+    .map(
+      ({ best, lead, named, nameTier, index: _, tieOrder: __, ...group }) => {
+        const top = group.destinations[0];
+        const tier = nameTier ?? (top ? rankName(top.label) : undefined);
+        const remembered =
+          !!top && (top.key === picked || top.key === pickedPerson);
+        const why = named
+          ? "Exact name"
+          : lead
+            ? "Your agent"
+            : remembered
+              ? "You picked this before"
+              : tier === MatchRank.prefix
+                ? "Name starts with it"
+                : tier === MatchRank.wordStart
+                  ? "Words in the name"
+                  : "Part of a name";
+        const strength =
+          named || lead || remembered
+            ? 100
             : tier === MatchRank.prefix
-              ? "Name starts with it"
+              ? 85
               : tier === MatchRank.wordStart
-                ? "Words in the name"
-                : "Part of a name";
-      const strength =
-        named || lead || remembered
-          ? 100
-          : tier === MatchRank.prefix
-            ? 85
-            : tier === MatchRank.wordStart
-              ? 60
-              : 40;
-      // Inline settings slot in by rank, so they follow too.
-      return { ...group, why, strength, rank: lead ? -Infinity : best };
-    });
+                ? 60
+                : 40;
+        // Inline settings slot in by rank, so they follow too.
+        return { ...group, why, strength, rank: lead ? -Infinity : best };
+      },
+    );
   const words = parsed.text.split(/\s+/).filter(Boolean).length;
   const hits = messages.length;
   // Messages stay below a name that starts with the text (85): a page of 20

@@ -588,6 +588,13 @@ it("refuses invalid Mermaid diagrams before publishing and allows valid or quote
   await expect(
     callTool(client, context, "send", { text: huge, audience: "details" }),
   ).rejects.toThrow(/longer than the limit/);
+  // GFM footnote fences must match the client's GFM parser.
+  await expect(
+    callTool(client, context, "send", {
+      text: "See note[^1].\n\n[^1]:\n    ```mermaid\n    flowchart LR\n      A --> (\n    ```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
   await expect(
     callTool(client, context, "reply_in_subthread", {
       parent: root,

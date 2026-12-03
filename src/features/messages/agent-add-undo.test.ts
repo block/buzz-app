@@ -1,0 +1,103 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { stopAgentWork, undoAgentAdd } from "./agent-add-undo";
+
+const agent = "a".repeat(64);
+const channelId = "channel";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** The relay-backed activity a channel reports, with local work rows only. */
+function activity() {
+  let local: object[] = [];
+  const listeners = new Set<() => void>();
+  const interrupt = vi.fn(async () => {});
+  return {
+    interrupt,
+    snapshot: () => ({ status: "listening", records: [], turns: [], local }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** The mention reaches the agent and its turn starts. */
+    start(messageId: string) {
+      local = [
+        {
+          scope: "scope",
+          agent,
+          channelId,
+          messageId,
+          threadRootId: messageId,
+          state: "working",
+          startedAt: 1,
+          stoppable: true,
+        },
+      ];
+      for (const listener of listeners) listener();
+    },
+    listeners,
+  };
+}
+
+function administration() {
+  const roles: Record<string, string> = { [agent]: "bot" };
+  let operation: object | undefined;
+  return {
+    run: vi.fn(async (_channel: string, change: { pubkey: string }) => {
+      delete roles[change.pubkey];
+      operation = { change, status: "confirmed" };
+    }),
+    refresh: vi.fn(async () => {}),
+    snapshot: () => ({ status: "ready", authority: { roles }, operation }),
+    roles,
+  };
+}
+
+it("Undo removes the agent and stops the turn its mention starts after Undo", async () => {
+  const work = activity();
+  const admin = administration();
+  await undoAgentAdd(
+    { agentActivity: work, memberAdministration: admin } as never,
+    undefined,
+    channelId,
+    agent,
+  );
+  expect(admin.run).toHaveBeenCalledWith(channelId, {
+    pubkey: agent,
+    expectedRole: "bot",
+    role: "remove",
+  });
+  expect(admin.roles).toEqual({});
+  // Nothing ran yet; the mention was still on its way.
+  expect(work.interrupt).not.toHaveBeenCalled();
+  work.start("message");
+  await vi.waitFor(() =>
+    expect(work.interrupt).toHaveBeenCalledWith(agent, channelId, "message"),
+  );
+  expect(work.interrupt).toHaveBeenCalledOnce();
+});
+
+it("stops watching for the agent's work once the Undo window ends", () => {
+  vi.useFakeTimers();
+  const work = activity();
+  stopAgentWork(work as never, undefined, agent, channelId, 1_000);
+  expect(work.listeners.size).toBe(1);
+  vi.advanceTimersByTime(1_000);
+  expect(work.listeners.size).toBe(0);
+  work.start("message");
+  expect(work.interrupt).not.toHaveBeenCalled();
+});
+
+it("Undo reports a removal the relay refused", async () => {
+  const admin = administration();
+  admin.run.mockRejectedValueOnce(new Error("Only owners can remove this."));
+  await expect(
+    undoAgentAdd(
+      { agentActivity: activity(), memberAdministration: admin } as never,
+      undefined,
+      channelId,
+      agent,
+    ),
+  ).rejects.toThrow("Only owners can remove this.");
+});

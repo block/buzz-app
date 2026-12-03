@@ -73,7 +73,7 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
-import { useNonmemberMentions } from "./useNonmemberMentions";
+import { useOutsideMentions } from "./useOutsideMentions";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -1466,8 +1466,14 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
-  const nonmembers = useNonmemberMentions(session, channelId, () => {
-    if (permitted.current) input.current?.focus();
+  const outside = useOutsideMentions({
+    session,
+    channelId,
+    channelName,
+    recipients: value.recipients,
+    focusComposer: () => {
+      if (permitted.current) input.current?.focus();
+    },
   });
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
@@ -3810,15 +3816,15 @@ function Composer({
             references = missing.map((person) => person.pubkey);
             recipients = recipients.filter((key) => !references.includes(key));
           } else if (missing.length) {
+            // The draft carries the decision: the viewer's own agents and
+            // the people switched on join first, everyone else is a reference.
             setSending(true);
             setError(undefined);
-            const decision = await nonmembers.prepare(
+            references = await outside.prepare(
               missing,
               attempt.signal,
               current,
             );
-            if (decision === null) return;
-            references = decision;
             recipients = recipients.filter((key) => !references.includes(key));
           }
         }
@@ -4466,7 +4472,6 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
-      {active && nonmembers.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (
@@ -4492,6 +4497,7 @@ function Composer({
           announcementHost,
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
+        {active && !editing.target && !submission ? outside.strip : null}
         <form
           ref={form}
           className={styles.composer}
@@ -4756,6 +4762,7 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
+                muted={editing.target || submission ? undefined : outside.muted}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {

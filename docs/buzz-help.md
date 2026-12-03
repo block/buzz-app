@@ -161,8 +161,10 @@ if that desktop app is up and running.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
-  menu adds it to the pin list, up to 250; the pin button in the header lists
-  them. Solo chats have no pins.
+  menu adds it to the pin list, up to 250. Open **Channel actions → View
+  pinned messages** to see the Pinned tab. The header pin appears when the
+  channel has pins or the tab is open. The pin beside a message's timestamp
+  opens the same tab. Solo chats have no pins.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.

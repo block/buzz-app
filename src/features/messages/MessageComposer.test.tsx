@@ -2385,9 +2385,11 @@ it("attaches the picked files that fit and names an empty one", async () => {
   });
   expect(notice).toHaveAccessibleDescription("cloud-placeholder.png is empty.");
   for (const name of names)
-    expect(
-      screen.getByRole("button", { name: `Remove ${name}` }),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      ).toBeVisible(),
+    );
   expect(
     screen.queryByRole("button", { name: "Remove cloud-placeholder.png" }),
   ).toBeNull();

@@ -2,7 +2,7 @@
   position: relative;
   width: 100%;
   min-height: 1.5rem;
-  max-height: max(12rem, 50vh);
+  max-height: var(--composer-input-max-height, 12rem);
   overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

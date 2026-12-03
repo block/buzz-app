@@ -62,7 +62,6 @@ function SoloShare({
       <ChatSharedMark
         session={session}
         channel={list.channels.find((item) => item.id === channel.id)}
-        onOpen={() => setOpen(true)}
       />
       {open && (
         <ChannelMembersDialog
@@ -1315,16 +1314,11 @@ it("shows loading and failed current access with refresh, never an empty roster"
     );
     await user.click(refresh);
     await within(access).findByRole("region", { name: "People" });
-    // General access has its own failed metadata read and explicit recovery.
-    const recovery = within(access).getByRole("group", {
-      name: "General access recovery",
-    });
-    expect(within(recovery).getByRole("alert")).toHaveTextContent(
-      "Roster unavailable",
-    );
-    await user.click(
-      within(recovery).getByRole("button", { name: "Reload access" }),
-    );
+    // General access renders from the channel summary, so the failed roster
+    // read leaves it no read of its own to fail or recover.
+    expect(
+      within(access).queryByRole("group", { name: "General access recovery" }),
+    ).toBeNull();
     await waitFor(() => expect(within(access).queryByRole("alert")).toBeNull());
     t.failRoster(true);
     await findDestination(user, dialog);
@@ -1406,21 +1400,20 @@ it("shows Shared on cold render from verified members and cached human evidence 
     "ready",
   );
   expect(channel?.cached).not.toBe(true);
-  // The sidebar's mark describes the row and opens its access list.
-  const onOpen = vi.fn();
+  // The sidebar's mark describes the row; it is a mark, not a control.
   render(
     <>
       <button type="button" aria-describedby={soloSharedMarkId(source)}>
         Row
       </button>
-      <ChatSharedMark session={t.session} channel={channel} onOpen={onOpen} />
+      <ChatSharedMark session={t.session} channel={channel} />
     </>,
   );
   expect(
     screen.getByRole("button", { name: "Row" }),
   ).toHaveAccessibleDescription("Shared");
-  await userEvent.click(screen.getByRole("button", { name: "Shared" }));
-  expect(onOpen).toHaveBeenCalledOnce();
+  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",
   );

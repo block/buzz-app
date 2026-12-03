@@ -5,6 +5,7 @@ import {
 } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   WorkspaceCompositionContext,
+  RegionWorkspaceHostContext,
   RegionWorkspace,
   RegionChats,
   RegionChatList,
@@ -28,6 +29,7 @@ import {
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import { SidebarSection } from "./SidebarSection";
 import styles from "./Channels.module.css";
+import rowStyles from "./SoloWorkspaces.module.css";
 import { orderContributedSidebarSections } from "./sidebar-sections";
 import type { useSidebarView } from "./useSidebarView";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -35,7 +37,6 @@ import { Button } from "../../shared/design-system/ui/Button";
 import {
   SlidersHorizontalIcon,
   DotsThreeIcon,
-  PencilSimpleIcon,
   PlusIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -110,36 +111,33 @@ export function SoloRegions({
   if (!service) return fallback ?? null;
   return (
     <>
+      {/* Each region renders its card directly, unwrapped, so the cards'
+          sibling gap rules reach it like every other card. */}
       {regions.map((region, index) => (
-        <div
+        <RegionFrame
           key={`${region.key}:${snapshot.binding?.incarnation ?? "recovery"}`}
-        >
-          <RegionFrame
-            region={region}
-            service={service}
-            session={session}
-            scope={scope}
-            navigator={navigator}
-            pendingClick={pendingClick}
-            target={target}
-            sidebar={sidebar}
-            move={(offset) => {
-              const ids = regions.map((item) => `solo-region:${item.key}`);
-              ids.splice(index, 1);
-              ids.splice(index + offset, 0, `solo-region:${region.key}`);
-              sidebar.setContributionOrder([
-                ...sidebar.contributionOrder.filter(
-                  (key) => !ids.includes(key),
-                ),
-                ...ids,
-              ]);
-            }}
-            first={index === 0}
-            last={index === regions.length - 1}
-            ordinary={index === primary ? ordinary : undefined}
-            composeOrdinary={index === primary ? composeOrdinary : undefined}
-          />
-        </div>
+          region={region}
+          service={service}
+          session={session}
+          scope={scope}
+          navigator={navigator}
+          pendingClick={pendingClick}
+          target={target}
+          sidebar={sidebar}
+          move={(offset) => {
+            const ids = regions.map((item) => `solo-region:${item.key}`);
+            ids.splice(index, 1);
+            ids.splice(index + offset, 0, `solo-region:${region.key}`);
+            sidebar.setContributionOrder([
+              ...sidebar.contributionOrder.filter((key) => !ids.includes(key)),
+              ...ids,
+            ]);
+          }}
+          first={index === 0}
+          last={index === regions.length - 1}
+          ordinary={index === primary ? ordinary : undefined}
+          composeOrdinary={index === primary ? composeOrdinary : undefined}
+        />
       ))}
       {primary < 0 ? fallback : null}
     </>
@@ -178,11 +176,7 @@ function RegionFrame({
   const binding = service.snapshot().binding;
   const source = region.source;
   const [actionError, setActionError] = useState(false);
-  const [revealRequest, setRevealRequest] = useState<{
-    id: string;
-    explicit: boolean;
-  }>();
-  const root = useRef<HTMLDivElement>(null);
+  const [revealRequest, setRevealRequest] = useState<string>();
   const current =
     target.kind === "conversation" &&
     relayPartition(target.scope.communityOrigin, target.scope.viewer) === scope
@@ -190,7 +184,10 @@ function RegionFrame({
       : undefined;
   const sectionKey = `solo-region:${region.key}`;
   useLayoutEffect(() => {
-    const node = root.current;
+    // The card itself, so focus inside it can recover when the region leaves.
+    const node = document.querySelector(
+      `[data-sidebar-section="${CSS.escape(sectionKey)}"]`,
+    );
     return () => {
       if (!node?.contains(document.activeElement)) return;
       // Destinations restore their own same-row/neighbor focus before a heading fallback.
@@ -220,40 +217,58 @@ function RegionFrame({
       source && binding ? service.presentation(source, binding) : undefined,
     [service, source, binding],
   );
-  const active = () =>
-    !!binding &&
-    service.snapshot().binding === binding &&
-    !!source &&
-    service.sources().includes(source);
-  const { toggle, retryReveal, revealAgain } = sidebar;
-  const ownsCurrent =
-    !!current && region.channels.some((channel) => channel.id === current);
+  const { retryReveal, revealAgain } = sidebar;
+  const open = !sidebar.collapsed.includes(sectionKey);
+  const { channels, live } = region;
+  const destination = useMemo(() => {
+    const active = () =>
+      !!binding &&
+      service.snapshot().binding === binding &&
+      !!source &&
+      service.sources().includes(source);
+    const runAction = async (action: () => void | Promise<void>) => {
+      if (!active()) return;
+      setActionError(false);
+      try {
+        await action();
+      } catch {
+        if (active()) setActionError(true);
+      }
+    };
+    return {
+      channels,
+      live,
+      session,
+      navigator,
+      pendingClick,
+      scope,
+      current,
+      active,
+      runAction,
+      retryReveal,
+    };
+  }, [
+    channels,
+    live,
+    session,
+    navigator,
+    pendingClick,
+    scope,
+    current,
+    binding,
+    service,
+    source,
+    retryReveal,
+  ]);
+  const { runAction } = destination;
   useLayoutEffect(() => {
-    let prepared = false;
-    return sidebar.beforeReveal((location) => {
-      if (
-        prepared ||
-        !current ||
-        !ownsCurrent ||
-        location !== `conversation:${current}`
-      )
-        return true;
-      prepared = true;
-      toggle(sectionKey, true);
-      service.reveal(current, false);
-      return false; // Retry against the expanded source path after its commit.
-    });
-  }, [sidebar.beforeReveal, current, ownsCurrent, sectionKey, toggle, service]);
-  useLayoutEffect(() => {
-    if (sidebar.collapsed.includes(sectionKey)) return;
-    if (revealRequest?.explicit && revealRequest.id === current) revealAgain();
-    else retryReveal();
-    if (revealRequest) setRevealRequest(undefined);
-  });
+    if (!revealRequest) return;
+    if (revealRequest === current) revealAgain(sectionKey);
+    setRevealRequest(undefined);
+  }, [current, revealAgain, revealRequest, sectionKey]);
   const reveal = useEffectEvent((id: string, explicit: boolean) => {
     if (!region.channels.some((channel) => channel.id === id)) return false;
-    toggle(sectionKey, true);
-    setRevealRequest({ id, explicit });
+    if (explicit && id === current) setRevealRequest(id);
     return true;
   });
   useLayoutEffect(() => service.subscribeReveal(reveal, true), [service]);
@@ -272,15 +287,8 @@ function RegionFrame({
   } catch {
     /* Actions do not fail the region body. */
   }
-  const run = async (action: Pick<SoloRegionAction, "onSelect">) => {
-    if (!active()) return;
-    setActionError(false);
-    try {
-      await action.onSelect();
-    } catch {
-      if (active()) setActionError(true);
-    }
-  };
+  const run = (action: Pick<SoloRegionAction, "onSelect">) =>
+    runAction(() => action.onSelect());
   const recovery = (
     <>
       <p role={region.reason === "failed" ? "alert" : "status"}>
@@ -322,7 +330,7 @@ function RegionFrame({
   );
   const composing = !!source?.composeWorkspaces && !!composeOrdinary;
   // The region's own create action trails its other actions. Composed
-  // workspaces show a direct create as a pencil and a create menu as actions.
+  // workspaces show a create menu as actions.
   const create = actions.find((action) => action.icon === "plus");
   const headerActions = (
     <>
@@ -334,14 +342,10 @@ function RegionFrame({
       {create && (
         <RegionAction
           action={
-            composing
+            composing && create.menu
               ? {
                   ...create,
-                  icon: create.menu ? (
-                    <DotsThreeIcon size={15} strokeWidth={2.5} />
-                  ) : (
-                    <PencilSimpleIcon size={15} />
-                  ),
+                  icon: <DotsThreeIcon size={15} strokeWidth={2.5} />,
                 }
               : create
           }
@@ -360,6 +364,14 @@ function RegionFrame({
       {recovery}
       {composing && <RegionChats all />}
     </>
+  );
+  const workspaceHost = useMemo(
+    () => ({
+      sectionKey,
+      collapsed: sidebar.collapsed,
+      toggle: sidebar.toggle,
+    }),
+    [sectionKey, sidebar.collapsed, sidebar.toggle],
   );
   const body =
     source &&
@@ -387,7 +399,12 @@ function RegionFrame({
                     Chats: RegionChats,
                     ChatList: RegionChatList,
                   }
-                : destinationUi
+                : source.composeWorkspaces
+                  ? destinationUi
+                  : {
+                      ...destinationUi,
+                      Workspace: RegionWorkspace,
+                    }
             }
           />
         )}
@@ -403,39 +420,34 @@ function RegionFrame({
       ))
     : body;
   return (
-    <RegionDestinationContext.Provider
-      value={{
-        region,
-        session,
-        navigator,
-        pendingClick,
-        scope,
-        current,
-        active,
-        retryReveal,
-      }}
-    >
-      <div ref={root}>
-        <SidebarSection
-          sectionKey={sectionKey}
-          title={region.title}
-          icon={source?.icon}
-          open={!sidebar.collapsed.includes(sectionKey)}
-          onToggle={(open) => sidebar.toggle(sectionKey, open)}
-          move={{
-            ...(!first ? { up: () => move(-1) } : {}),
-            ...(!last ? { down: () => move(1) } : {}),
-          }}
-          hideMoreActions={first && last}
-          headerActions={headerActions}
-          headerNotice={headerNotice}
-        >
+    <RegionDestinationContext.Provider value={destination}>
+      <SidebarSection
+        sectionKey={sectionKey}
+        title={region.title}
+        icon={source?.icon}
+        open={open}
+        onToggle={(open) => sidebar.toggle(sectionKey, open)}
+        move={{
+          ...(!first ? { up: () => move(-1) } : {}),
+          ...(!last ? { down: () => move(1) } : {}),
+        }}
+        hideMoreActions={first && last}
+        headerActions={headerActions}
+        headerNotice={headerNotice}
+      >
+        {/* Source-owned rows outside a host destination read the sidebar
+            row measurements from the region, as destinations do. */}
+        <div className={rowStyles.sidebarContents}>
           <RegionChannelGroups session={session}>
-            {contents}
+            <RegionWorkspaceHostContext
+              value={source?.composeWorkspaces ? undefined : workspaceHost}
+            >
+              {contents}
+            </RegionWorkspaceHostContext>
           </RegionChannelGroups>
-        </SidebarSection>
-        {composing ? null : ordinary}
-      </div>
+        </div>
+      </SidebarSection>
+      {composing ? null : ordinary}
     </RegionDestinationContext.Provider>
   );
 }
@@ -561,4 +573,5 @@ const destinationUi = {
   Card: RegionCard,
   Disclosure: SoloDisclosure,
   ChannelGroup: RegionChannelGroup,
+  headerMenuActions: true as const,
 };

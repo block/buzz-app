@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { StrictMode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
   GhUnavailable,
@@ -18,11 +18,26 @@ import {
   type GitHubCli,
 } from "./gh";
 import { GitHubPanel, REFRESH_MS } from "./index";
+
+// The conversation reads GitHub on its own, beside the store these tests
+// count reads of; PullConversation.test.tsx covers it.
+vi.mock("./PullConversation", () => ({ PullConversation: () => null }));
 import { createPanelMemory } from "./panel-memory";
 import { createPullStates } from "./pull-states";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
+import { PanelHeadingContext } from "../../features/panels/PanelHeading";
 
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -1512,6 +1527,82 @@ it("approves someone else's pull request without a comment, at the head it showe
   ]);
 });
 
+it("places the repository and view tabs before the inline pull request title", async () => {
+  const gh = vi.fn(async () => pullData()) as GitHubCli;
+  render(
+    <PanelHeadingContext.Provider value={true}>
+      <GitHubPanel
+        target={pull}
+        close={() => {}}
+        gh={gh}
+        diff={async () => patch}
+      />
+    </PanelHeadingContext.Provider>,
+    { wrapper: ToastProvider },
+  );
+  const title = await screen.findByRole("heading", {
+    name: "Private change #9",
+  });
+  const tabs = screen.getByRole("tablist", { name: "Pull request view" });
+  const repository = screen.getByRole("link", { name: /^private$/ });
+  expect(
+    repository.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    tabs.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it.each([
+  [
+    "/issues/1",
+    "Issue #1",
+    "A small improvement",
+    { title: "A small improvement" },
+  ],
+  [
+    "/commit/abc1234",
+    "Commit abc1234",
+    "Improve the docs",
+    { commit: { message: "Improve the docs", author: { name: "Fixture" } } },
+  ],
+  ["", "Repository project", "example/project", {}],
+])(
+  "shows inline GitHub metadata above the title for %s",
+  async (path, identity, title, details) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(details))),
+    );
+    render(
+      <PanelHeadingContext.Provider value={true}>
+        <GitHubPanel
+          target={`https://github.com/example/project${path}`}
+          close={() => {}}
+        />
+      </PanelHeadingContext.Provider>,
+    );
+    const heading = await screen.findByRole("heading", {
+      name: title,
+    });
+    expect(
+      screen.getByText("example/project", { selector: "small" }),
+    ).toBeVisible();
+    const metadata = screen.getByText(identity, { exact: true });
+    const external = screen.getByRole("link", {
+      name: "Open on GitHub",
+    });
+    expect(
+      metadata.compareDocumentPosition(external) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      external.compareDocumentPosition(heading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  },
+);
+
 it("shows a pull request's changes under Changes, with its line counts", async () => {
   const user = userEvent.setup();
   const gh = vi.fn(async () => pullData());
@@ -1534,12 +1625,22 @@ it("shows a pull request's changes under Changes, with its line counts", async (
   const changes = screen.getByRole("tab", { name: /^Changes/ });
   expect(changes).toHaveTextContent("+3 −1");
   await user.click(changes);
-  expect(
-    await screen.findByRole("region", { name: "src/app.ts" }),
-  ).toHaveTextContent("+1−1");
-  expect(screen.getByRole("region", { name: "README.md" })).toHaveTextContent(
-    "New file",
-  );
+  const file = await screen.findByRole("region", { name: "src/app.ts" });
+  const added = await screen.findByRole("region", { name: "README.md" });
+  await waitFor(() => {
+    const root = file.querySelector("diffs-container")?.shadowRoot;
+    expect(root?.querySelector("[data-additions-count]")).toHaveTextContent(
+      "+1",
+    );
+    expect(root?.querySelector("[data-deletions-count]")).toHaveTextContent(
+      "-1",
+    );
+    expect(
+      added
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector("[data-diffs-header]"),
+    ).toHaveAttribute("data-change-type", "new");
+  });
   expect(
     screen.queryByRole("heading", { name: "Private change #9" }),
   ).not.toBeInTheDocument();

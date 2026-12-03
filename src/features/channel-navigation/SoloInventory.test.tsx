@@ -304,7 +304,7 @@ it.each(["throw", "invalid", "descendant", "disable"])(
   },
 );
 
-it("reports the saved Solo workspace id rather than its drag target key", async () => {
+it("reports the saved Solo workspace id rather than its drag target key, and which chat is open", async () => {
   const seen = vi.fn();
   const plugin = await contributedRows({
     version: 1,
@@ -335,10 +335,15 @@ it("reports the saved Solo workspace id rather than its drag target key", async 
   seen.mockClear();
   f.replaceSession();
   expect(seen).toHaveBeenCalledWith(
-    expect.objectContaining({ id, kind: "solo", sectionKey: "work" }),
+    expect.objectContaining({
+      id,
+      kind: "solo",
+      sectionKey: "work",
+      selected: false,
+    }),
   );
   expect(seen).toHaveBeenCalledWith(
-    expect.objectContaining({ id: other, sectionKey: "" }),
+    expect.objectContaining({ id: other, sectionKey: "", selected: true }),
   );
 });
 
@@ -658,14 +663,14 @@ it.each([
   { observedCount: 1, attentionCount: 1 },
   { observedCount: 1, attentionCount: 0 },
 ])(
-  "bolds a Solo chat for any unread message, without an attention dot ($observedCount unread, $attentionCount attention)",
+  "bolds a Solo chat for any unread message, without a needs-you cue ($observedCount unread, $attentionCount attention)",
   (counts) => {
     const f = fixture(false, false, undefined, counts);
     const row = screen.getByRole("button", { name: /^Planning/ });
     expect(
       row.querySelector('[data-channel-unread-title="true"]'),
     ).toBeInTheDocument();
-    expect(row.querySelector("[data-channel-priority]")).toBeNull();
+    expect(row.querySelector("[data-channel-needs-you]")).toBeNull();
     f.clearUnread();
     expect(row.querySelector('[data-channel-unread-title="true"]')).toBeNull();
   },
@@ -801,11 +806,11 @@ it("keeps the open, unread and working chats listed past a workspace's cap", () 
       .getAllByRole("button")
       .map((button) => button.getAttribute("data-solo-channel-id"))
       .filter(Boolean);
-  // Seven newest, then unread Planning and open Other past the cap, in order.
+  // Seven newest, then open Other and unread Planning past the cap, in order.
   expect(listed()).toEqual([
     ...Array.from({ length: 7 }, (_, index) => `newer-${index}`),
-    id,
     other,
+    id,
   ]);
   // Reading it does not pull the row away; it stays until the workspace folds.
   f.clearUnread();
@@ -1041,3 +1046,19 @@ it.each([false, true])(
     }
   },
 );
+
+it("orders SoloInventory rows by Recent creation fallback rather than updatedAt", () => {
+  const f = fixture(false);
+  f.roster((channels) =>
+    channels.map((channel) =>
+      channel.id === id
+        ? { ...channel, createdAt: 10, updatedAt: 500, lastActivityAt: 50 }
+        : { ...channel, createdAt: 100 },
+    ),
+  );
+  const listed = screen
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("data-solo-channel-id"))
+    .filter(Boolean);
+  expect(listed).toEqual([other, id]);
+});

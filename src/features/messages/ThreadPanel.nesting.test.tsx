@@ -180,9 +180,9 @@ function setup(messageId = "root") {
         for (const fn of listeners) fn();
       });
     },
-    update(replies: ChannelMessage[]) {
+    update(replies: ChannelMessage[], patch: Partial<ThreadSnapshot> = {}) {
       act(() => {
-        snapshot = { ...snapshot, replies };
+        snapshot = { ...snapshot, ...patch, replies };
         for (const fn of listeners) fn();
       });
     },
@@ -413,28 +413,13 @@ it("retains expansion and parent identity through live zero-to-one child transit
   ).not.toBeInTheDocument();
 });
 it.each([
-  { childDay: 20, peerDay: 20, closedDays: [], openDays: [] },
-  {
-    childDay: 20,
-    peerDay: 21,
-    closedDays: ["2026-10-21"],
-    openDays: ["2026-10-21"],
-  },
-  {
-    childDay: 21,
-    peerDay: 20,
-    closedDays: [],
-    openDays: ["2026-10-21", "2026-10-20"],
-  },
-  {
-    childDay: 21,
-    peerDay: 21,
-    closedDays: ["2026-10-21"],
-    openDays: ["2026-10-21"],
-  },
+  { childDay: 20, peerDay: 20, days: [] },
+  { childDay: 20, peerDay: 21, days: ["2026-10-21"] },
+  { childDay: 21, peerDay: 20, days: [] },
+  { childDay: 21, peerDay: 21, days: ["2026-10-21"] },
 ])(
-  "uses visible message dates around a reply branch (child $childDay, peer $peerDay)",
-  async ({ childDay, peerDay, closedDays, openDays }) => {
+  "marks days only between top-level replies (child $childDay, peer $peerDay)",
+  async ({ childDay, peerDay, days }) => {
     const h = setup();
     const at = (day: number, minute: number) =>
       new Date(2026, 9, day, 13, minute).getTime() / 1000;
@@ -444,12 +429,12 @@ it.each([
       { ...row("child", "parent"), createdAt: at(childDay, 29) },
       { ...row("peer", "root"), createdAt: at(peerDay, 30) },
     ]);
-    const days = () =>
+    const shown = () =>
       Array.from(document.querySelectorAll("[data-day]"), (divider) =>
         divider.getAttribute("data-day"),
       );
     expect(screen.queryByText("child")).not.toBeInTheDocument();
-    expect(days()).toEqual(closedDays);
+    expect(shown()).toEqual(days);
     // A reply summary still separates bubble groups, even within the same day.
     expect(screen.getByText("peer").closest("article")).toHaveAttribute(
       "data-layout",
@@ -459,7 +444,8 @@ it.each([
     expand.focus();
     await userEvent.setup().keyboard("{Enter}");
     expect(screen.getByText("child").closest("article")).toHaveFocus();
-    expect(days()).toEqual(openDays);
+    // Opening the branch neither adds a divider inside it nor moves one.
+    expect(shown()).toEqual(days);
   },
 );
 it("targets a child, cancels on repeated Reply, resets after send and reveals the own branch", () => {
@@ -520,6 +506,21 @@ it("keeps a reply target chosen while a background send is still publishing", ()
   expect(composer).toHaveAttribute("data-parent", "child");
   act(() => heldSend?.("new"));
   expect(composer).toHaveAttribute("data-parent", "child");
+});
+it("says an earlier reply is unavailable only once no history that could hold it is left to read", () => {
+  const h = setup();
+  const orphan = [row("orphan", "missing")];
+  const note = () =>
+    screen.queryByText("Earlier reply unavailable in loaded history.");
+  h.update(orphan, { seeking: true });
+  expect(screen.getByText("orphan")).toBeVisible();
+  expect(note()).not.toBeInTheDocument();
+  h.update(orphan, { seeking: undefined });
+  expect(note()).toBeVisible();
+  // Every reply answers a root that is still loading.
+  h.update([row("orphan", "root")], { root: undefined });
+  expect(screen.getByText("orphan")).toBeVisible();
+  expect(note()).not.toBeInTheDocument();
 });
 it("reveals all available ancestors for a selected descendant, including late history", () => {
   const h = setup("grandchild");

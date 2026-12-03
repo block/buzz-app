@@ -83,6 +83,14 @@ it("reads back its memory and rejects a tampered entry", async () => {
     entries: [{ slug: "mem/notes", body: "keep this" }],
     partial: false,
   });
+  // Only a check around a write asks for a read from the writer.
+  const consistency = () => {
+    const [, init] = vi.mocked(fetch).mock.lastCall ?? [];
+    return JSON.parse(String(init?.body))[0].consistency;
+  };
+  expect(consistency()).toBeUndefined();
+  await buzz.memories("mem/notes", true);
+  expect(consistency()).toBe("strong");
 
   // The newest head would win if its signature went unchecked.
   const entry = stored[0] as { created_at: number };
@@ -222,6 +230,22 @@ it("reports a media folder it cannot write as a tool error", async () => {
   await rm(dir, { recursive: true });
 });
 
+it("stops a query when its caller aborts", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  fetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        ),
+      ),
+  );
+  const stop = new AbortController();
+  const read = client().query([{ kinds: [30382] }], { signal: stop.signal });
+  stop.abort();
+  await expect(read).rejects.toThrow();
+});
+
 it("searches profile names, signed, and reports a community without the search", async () => {
   const wes = signed(owner, { kind: 0, content: '{"name":"Wes"}', tags: [] });
   const fetch = vi.mocked(globalThis.fetch);
@@ -269,25 +293,31 @@ describe("relayAuthority", () => {
       "only the operator-contact pubkey",
       async () => Response.json({ pubkey: key }),
     ],
-    ["a malformed key", async () => Response.json({ self: "A".repeat(64) })],
     ["a non-object", async () => Response.json(null)],
+  ])("learns there is no key from %s", async (_, answer) => {
+    relay(answer);
+    expect(await relayAuthority("wss://relay.test")).toBeUndefined();
+  });
+
+  it.each([
     ["a failed answer", async () => new Response("no", { status: 503 })],
     ["unreadable JSON", async () => new Response("<html>")],
+    ["a malformed key", async () => Response.json({ self: "A".repeat(64) })],
     [
       "a refused redirect",
       async () => {
         throw new TypeError("fetch failed: redirect mode is set to error");
       },
     ],
-  ])("learns nothing from %s", async (_, answer) => {
+  ])("fails, rather than finding no key, on %s", async (_, answer) => {
     relay(answer);
-    expect(await relayAuthority("wss://relay.test")).toBeUndefined();
+    await expect(relayAuthority("wss://relay.test")).rejects.toThrow();
   });
 
   it("asks again after a failed lookup and keeps the key it learns", async () => {
     const fetch = relay(async () => new Response("no", { status: 503 }));
     const lookup = relayAuthorityLookup("wss://relay.test");
-    expect(await lookup()).toBeUndefined();
+    await expect(lookup()).rejects.toThrow("503");
     fetch.mockImplementation(async () => Response.json({ self: key }));
     expect(await lookup()).toBe(key);
     expect(await lookup()).toBe(key);

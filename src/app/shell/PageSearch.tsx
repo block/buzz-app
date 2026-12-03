@@ -11,6 +11,7 @@ import {
 } from "react";
 import { MagnifyingGlassIcon } from "../../shared/design-system/icons/index";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { activeModal } from "../../shared/design-system/overlayLayer";
 import { Button } from "../../shared/design-system/ui/Button";
 import type { RegisteredPage } from "../../features/pages/service";
 import { communityDestination } from "../../features/communities/destination";
@@ -50,6 +51,11 @@ import { attachmentDraftCount } from "../../features/messages/attachment-draft";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { usageScope } from "../../features/search/usage";
 import { unreadFirstPreference } from "../../features/search/unread-first-preference";
+import { useDeviceSearchPreference } from "../../features/search/device-search-preference";
+import {
+  type DeviceIndex,
+  useDeviceIndex,
+} from "../../features/search/device-index";
 
 export type SearchServices = Pick<
   AppServices,
@@ -63,6 +69,7 @@ export type SearchServices = Pick<
       | "plugins"
       | "adminAccess"
       | "settingsCards"
+      | "decisions"
     >
   >;
 const SEARCH_ID = "global-search";
@@ -89,6 +96,11 @@ export function PageSearch({
   services?: SearchServices | undefined;
 }) {
   const pagePresentation = usePagePresentation();
+  // The index fills while search is closed, from what the app receives.
+  const deviceIndex = useDeviceIndex(
+    services?.communities?.relay,
+    useDeviceSearchPreference().enabled,
+  );
   const [open, setOpen] = useState(false);
   const [contentPresent, setContentPresent] = useState(false);
   const [query, setQuery] = useState("");
@@ -177,6 +189,12 @@ export function PageSearch({
   }, [open]);
   const beginScoped = useCallback(() => {
     if (!currentChannelId) return;
+    // From an open search it narrows what is typed, where it is.
+    if (openRef.current) {
+      setScopedChannelId(currentChannelId);
+      input.current?.focus();
+      return;
+    }
     composerChannel.current = undefined;
     returnFocus.current =
       document.activeElement instanceof HTMLElement
@@ -207,7 +225,10 @@ export function PageSearch({
         binding: CONVERSATION_SEARCH_BINDING,
         order: HOST_SHORTCUT_ORDER.search + 1,
         allowInEditable: true,
-        when: () => !!currentChannelId,
+        // Search's own dialog, but no other.
+        allowInModal: true,
+        when: () =>
+          !!currentChannelId && (openRef.current || !activeModal(document)),
         run: beginScoped,
       }),
     [services, currentChannelId, beginScoped],
@@ -252,6 +273,8 @@ export function PageSearch({
     overrides[PREVIOUS_RESULT_ID] ?? DEFAULT_SEARCH_STEPS.previous;
   const next = overrides[NEXT_RESULT_ID] ?? DEFAULT_SEARCH_STEPS.next;
   const steps = useMemo(() => ({ previous, next }), [previous, next]);
+  const conversationBinding =
+    overrides[CONVERSATION_SEARCH_ID] ?? CONVERSATION_SEARCH_BINDING;
   const apple = isApplePlatform(navigator.platform);
   // Every search surface reads pages from here, so rank and underline them
   // here too: the disconnected and personal-space views show this list as is.
@@ -382,12 +405,14 @@ export function PageSearch({
               )}
               scopedChannelId={scopedChannelId}
               currentChannelId={currentChannelId}
+              conversationBinding={conversationBinding}
               onScopeChange={(channelId) => {
                 setScopedChannelId(channelId);
                 input.current?.focus();
               }}
               open={open}
               isOpen={() => openRef.current}
+              deviceIndex={deviceIndex}
               close={(channelId) => {
                 composerChannel.current = channelId;
                 returnFocus.current = document.getElementById("main-content");
@@ -426,10 +451,12 @@ function CommunitySearch({
   enabled,
   scopedChannelId,
   currentChannelId,
+  conversationBinding,
   onScopeChange,
   isOpen,
   close,
   openSection,
+  deviceIndex,
 }: {
   /** Where the results were, kept for the next opening. */
   place: SearchPlace;
@@ -438,12 +465,15 @@ function CommunitySearch({
   enabled: boolean;
   scopedChannelId?: string | undefined;
   currentChannelId?: string | undefined;
+  /** The chord that searches the current conversation, as rebound. */
+  conversationBinding?: KeyBinding | undefined;
   onScopeChange: (channelId?: string) => void;
   /** Whether the palette is still open. A choice that resolves after it
    * closed, such as a DM still opening, must not navigate. */
   isOpen: () => boolean;
   close: (channelId?: string) => void;
   openSection: (section: string) => void;
+  deviceIndex?: DeviceIndex | undefined;
 } & SearchInputProps) {
   const inlineSettings = useSearchSettings({
     query: scopedChannelId ? "" : query,
@@ -511,7 +541,11 @@ function CommunitySearch({
         label={scopedChannelId ? "Search this conversation" : "Search Buzz"}
         scope={
           scopedChannelId
-            ? { label: "This conversation", onRemove: () => onScopeChange() }
+            ? {
+                id: scopedChannelId,
+                label: "This conversation",
+                onRemove: () => onScopeChange(),
+              }
             : undefined
         }
         groups={
@@ -533,7 +567,7 @@ function CommunitySearch({
                 ]
               : [
                   {
-                    label: "Recent activity",
+                    label: "Recents",
                     destinations: [],
                     empty: !enabled
                       ? "Enable Messages to see conversations."
@@ -597,9 +631,13 @@ function CommunitySearch({
         pages={pages}
         scopedChannelId={scopedChannelId}
         currentChannelId={currentChannelId}
+        conversationBinding={conversationBinding}
         onScopeChange={onScopeChange}
         usageScope={usageScope(scope)}
         sidebarScope={connection.scope}
+        decisions={services.decisions}
+        deviceIndex={deviceIndex}
+        community={scope.communityOrigin}
         views={views}
         offline={saved ? offline : undefined}
         openConversation={openConversation}

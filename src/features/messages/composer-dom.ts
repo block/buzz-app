@@ -96,12 +96,15 @@ export type ComposerLinkEdit = {
  * translates them into document positions; callers never manipulate its DOM. */
 export type ComposerInputElement = HTMLDivElement & {
   value: string;
+  /** Includes automatic prefill, staged content and the host's editing/sending state. */
+  isEmptyForShortcuts(): boolean;
   selectionStart: number;
   selectionEnd: number;
   selectionDirection: "forward" | "backward" | "none";
   disabled: boolean;
   readOnly: boolean;
   setSelectionRange(start: number, end: number, direction?: string): void;
+  /** `"typed"`: only the terminator landed; the text did not fit. */
   insertText(
     text: string,
     recipient?: MentionRecipient | readonly MentionRecipient[],
@@ -114,7 +117,7 @@ export type ComposerInputElement = HTMLDivElement & {
     focus?: boolean,
     /** Called when the text would make the draft too long. */
     onTooLong?: () => void,
-  ): boolean;
+  ): boolean | "typed";
   /** The paste now in progress is a plain-text paste (Mod+Shift+V or the
    * desktop menu), which inserts the clipboard's text verbatim. */
   readonly pastingPlain: boolean;
@@ -152,7 +155,7 @@ export type ComposerInputElement = HTMLDivElement & {
     range: { start: number; end: number },
   ): boolean;
   toggleFormat(format: ComposerFormat): void;
-  insertLineBreak(): boolean;
+  insertLineBreak(kind?: "paragraph" | "hard"): boolean;
   editLink(): ComposerLinkEdit | null;
   /** Append source links and this app's copied `text/html` as a quote. Leave
    * the caret on a new line after it; false when the draft cannot take it. */

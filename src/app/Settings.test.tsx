@@ -4681,3 +4681,40 @@ it("reviews a requested plugin artifact in place of the add dialog and cancels i
   view.unmount();
   await expect(outcome).resolves.toBe("cancelled");
 });
+
+it("retries an unavailable managed policy once on Settings open without visiting Plugins", async () => {
+  const refreshManaged = vi.fn(async () => true);
+  const snapshot = {
+    ...pluginState,
+    configuration: {
+      status: "ready" as const,
+      externalPluginsPaused: false,
+      catalog: { profile: "test", location: "test", plugins: [] },
+      managed: {
+        status: "unavailable" as const,
+        url: "https://plugins.example/p.json",
+        reason: "HTTP 503 Service Unavailable",
+      },
+    },
+  };
+  const emptyPending: never[] = [];
+  const plugins = {
+    ...host.plugins,
+    imports: { git: vi.fn(), discard: vi.fn(async () => {}) },
+    requests: {
+      subscribe: () => () => {},
+      pending: () => emptyPending,
+      reject: vi.fn(),
+      install: vi.fn(),
+    },
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    change: vi.fn(async () => true),
+    installImport: vi.fn(async () => true),
+    refreshManaged,
+  } as unknown as Parameters<typeof Settings>[0]["plugins"];
+  render(<Settings {...host} cards={registry([]).cards} plugins={plugins} />);
+  await waitFor(() => expect(refreshManaged).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  expect(refreshManaged).toHaveBeenCalledTimes(1);
+});

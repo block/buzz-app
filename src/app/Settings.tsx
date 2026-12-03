@@ -911,6 +911,17 @@ export function Settings({
   const externalPluginsPaused = ready?.externalPluginsPaused;
   const managed = ready?.managed;
   const pendingCount = pendingManaged(managed).length;
+  // Opening Settings after a failed first policy fetch retries once on open,
+  // even while the Plugins section is lazily unmounted, so the recommended
+  // count on Manage plugins updates without waiting for the native retry.
+  const retriedManaged = useRef(false);
+  const managedUnavailable =
+    !!catalog && !!plugins.imports && managed?.status === "unavailable";
+  useEffect(() => {
+    if (!managedUnavailable || busy || retriedManaged.current) return;
+    retriedManaged.current = true;
+    void plugins.refreshManaged();
+  }, [managedUnavailable, busy, plugins]);
   const [activationAttempt, setActivationAttempt] = useState<{
     id: string;
     revision: string;
@@ -1720,6 +1731,7 @@ export function Settings({
                   busy={busy}
                   authorizeGit={authorizePluginGit}
                   holdReview={installRequests?.holdReview}
+                  retryOnMount={false}
                 />
               )}
               {catalog && (

@@ -387,7 +387,7 @@ it("edits and sends from the real channel composer, then focuses a surviving row
   expect(editor).toHaveTextContent("Ready for launch");
   expect(h.open).not.toHaveBeenCalled();
   fireEvent.click(
-    within(preview).getByRole("button", { name: "Send message" }),
+    within(preview).getByRole("button", { name: /^Send (message|reply)$/ }),
   );
   await waitFor(() =>
     expect(
@@ -429,7 +429,7 @@ it("opens a verified thread draft with the real reply composer and origin action
       messageId: h.root.id,
     }),
   );
-  fireEvent.click(within(region).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(region).getByRole("button", { name: /^Send (message|reply)$/ }));
   await waitFor(() =>
     expect(h.published.some((event) => event.content === "Thread draft")).toBe(
       true,
@@ -493,7 +493,7 @@ it("reopens a saved task draft, edits it, and sends in the task branch", async (
     editor.value = "Edited task draft";
     fireEvent.input(editor);
   });
-  fireEvent.click(within(region).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(region).getByRole("button", { name: /^Send (message|reply)$/ }));
   await waitFor(() =>
     expect(
       h.published.some((event) => event.content === "Edited task draft"),
@@ -530,7 +530,7 @@ it.each([false, true])(
     await within(region).findByRole("textbox");
     vi.useFakeTimers();
     fireEvent.click(
-      within(region).getByRole("button", { name: "Send message" }),
+      within(region).getByRole("button", { name: /^Send (message|reply)$/ }),
     );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_001);
@@ -573,7 +573,7 @@ it("does not let a late send close a newer selected draft", async () => {
       }),
     );
     await screen.findByRole("textbox");
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(h.publish).toHaveBeenCalled());
     fireEvent.click(draftButton("Second draft"));
   } finally {
@@ -713,7 +713,7 @@ it("does not close on delivery if the person has started a new draft in the same
       }),
     );
     const editor = (await screen.findByRole("textbox")) as ComposerInputElement;
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(h.publish).toHaveBeenCalled());
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     act(() => {
@@ -765,7 +765,7 @@ it("waits for a background attachment send whose draft cleanup happens before de
       store.add([new File(["checklist"], "notes.txt", { type: "text/plain" })]);
     });
     await waitFor(() => expect(upload).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() =>
       expect(
         mentionDraft(readView(h.session.scope, "draft:room", "")).text,
@@ -805,7 +805,7 @@ it("does not steal search focus when delayed delivery closes the preview", async
       await screen.findByRole("button", { name: /Continue draft.*Delayed/ }),
     );
     await screen.findByRole("textbox");
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(h.publish).toHaveBeenCalled());
     search.focus();
   } finally {
@@ -1000,7 +1000,7 @@ it("clears the live announcement between two sends to the same conversation", as
     );
     expect(screen.queryByText("Sent to #Design.")).toBeNull();
     await screen.findByRole("textbox");
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await screen.findByText("Sent to #Design.");
   }
   expect(h.published).toHaveLength(2);
@@ -1055,7 +1055,7 @@ it.each([false, true])(
       expect.objectContaining({ messageId: sent.id }),
     );
     fireEvent.click(
-      within(region).getByRole("button", { name: "Send message" }),
+      within(region).getByRole("button", { name: /^Send (message|reply)$/ }),
     );
     await waitFor(() =>
       expect(
@@ -1154,7 +1154,7 @@ it("returns an older Sent channel window to the head after replying", async () =
     ).not.toBeNull();
   });
   fireEvent.click(
-    await within(region).findByRole("button", { name: "Send message" }),
+    await within(region).findByRole("button", { name: /^Send (message|reply)$/ }),
   );
   await waitFor(() => expect(h.published).toHaveLength(1));
   const outgoing = h.published[0];
@@ -1431,7 +1431,7 @@ it("keeps a new attachment-only draft open when the previous text send is delive
       }),
     );
     await screen.findByRole("textbox");
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(h.publish).toHaveBeenCalled());
     const store = attachmentDraft(
       h.session,

@@ -373,7 +373,7 @@ test("Activity sending keeps the conversation and its row open", async ({
     inbox.getByRole("list", { name: "Activity", exact: true }),
   ).toHaveAttribute("aria-busy", "false");
   await typeDraft(editor, "Keep this conversation");
-  await detail.getByRole("button", { name: "Send message" }).click();
+  await detail.getByRole("button", { name: "Send reply", exact: true }).click();
   await expect(editor).toHaveText("");
   await expect(
     detail.getByText("Keep this conversation", { exact: true }),

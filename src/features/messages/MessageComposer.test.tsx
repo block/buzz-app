@@ -2103,7 +2103,7 @@ async function mountUploadComposer(
     within(view.container).getByRole<ComposerInputElement>("textbox");
   const form = () => within(view.container).getByRole("form");
   const send = () =>
-    within(view.container).getByRole("button", { name: "Send message" });
+    within(view.container).getByRole("button", { name: /^Send (message|reply)$/ });
   owners.push(owner);
   return {
     ...view,
@@ -2881,7 +2881,7 @@ it.each(["never", "before the failure", "after the failure"])(
       screen.getByRole("button", { name: "Retry tuned.txt" }),
     );
     fireEvent.click(
-      within(container).getByRole("button", { name: "Send message" }),
+      within(container).getByRole("button", { name: /^Send (message|reply)$/ }),
     );
     await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
     await act(async () => {
@@ -4196,7 +4196,7 @@ function retypableHoney(other: "pending" | "failed") {
     await h.user.keyboard("{Escape}");
   };
   const sentPick = async () => {
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledOnce();
     return h.messages.send.mock.calls[0]?.[6]?.[first.pubkey];
   };
@@ -4757,7 +4757,7 @@ it("acts on the idle session immediately and keeps Send independent while active
     "interrupt",
   );
   await h.user.keyboard("{Escape}");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenLastCalledWith(
     "channel",
     expect.stringContaining("tidy up"),
@@ -4802,7 +4802,7 @@ it.each(["success", "failure", "interrupt"] as const)(
       expect(interrupt).not.toHaveAttribute("aria-disabled", "true");
       expect(screen.getByText("Compacting session…")).toBeInTheDocument();
       await h.user.keyboard("{Escape}");
-      const send = screen.getByRole("button", { name: "Send message" });
+      const send = screen.getByRole("button", { name: /^Send (message|reply)$/ });
       expect(send).toHaveAttribute("aria-disabled", "true");
       await h.user.type(h.input(), "keep editing{Enter}");
       await h.user.click(send);
@@ -4840,9 +4840,9 @@ it.each(["success", "failure", "interrupt"] as const)(
     }
     expect(screen.queryByText("Compacting session…")).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Send message" }),
+      screen.getByRole("button", { name: /^Send (message|reply)$/ }),
     ).not.toHaveAttribute("aria-disabled", "true");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.messages.send.mock.calls[0]?.[1]).toContain("keep editing");
   },
@@ -4891,7 +4891,7 @@ it("blocks plain-text DM sends during compaction even after removing the mention
     await h.user.keyboard("{Escape}");
     await h.user.clear(h.input());
     await h.user.type(h.input(), "plain text");
-    const send = screen.getByRole("button", { name: "Send message" });
+    const send = screen.getByRole("button", { name: /^Send (message|reply)$/ });
     expect(send).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("Compacting session…")).toBeVisible();
     await h.user.keyboard("{Enter}");
@@ -4904,7 +4904,7 @@ it("blocks plain-text DM sends during compaction even after removing the mention
       agents.setSessionState("idle");
     });
   }
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledWith("channel", "plain text", [], []);
 });
 
@@ -4927,7 +4927,7 @@ it.each(["block.builderlab/builderlab", "other/remote", "codex-remote"])(
     expect(
       screen.queryByRole("button", { name: /workspace|Model.*effort/i }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeVisible();
     expect(h.commands().recipients).toEqual([first]);
     expect(h.messages.send).not.toHaveBeenCalled();
   },
@@ -5067,7 +5067,7 @@ it("offers a one-to-one DM's agent its model and effort without a mention", asyn
   await h.user.keyboard("{ArrowRight}");
   expect(slider).toHaveAttribute("aria-valuetext", "High");
   await h.user.keyboard("{Escape}");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenLastCalledWith(
     "channel",
     "think hard",
@@ -5221,7 +5221,7 @@ it.each([
       await screen.findByRole("button", { name: "Model for Honey's next run" }),
     ).toHaveTextContent("Configured Claude");
     await h.user.keyboard("{Escape}");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(publish).toHaveBeenCalledOnce();
     expect(publish.mock.calls[0]?.[0]).toMatchObject({
       tags: [
@@ -5306,7 +5306,7 @@ it("keeps an active Claude model when a follow-up composer picker is untouched",
       await screen.findByRole("button", { name: "Model for Honey's next run" }),
     ).toHaveTextContent("Opus");
     await h.user.keyboard("{Escape}");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledOnce();
     await waitFor(() => expect(fake.prompts).toHaveLength(3));
     expect(fake.models).toEqual(["opus", "haiku", "haiku"]);
@@ -5389,7 +5389,7 @@ it("sends the model and effort shown by an untouched agent picker", async () => 
   ).toHaveAttribute("src", "buzz-media://localhost/honey-small");
   expect(media).toHaveBeenCalledWith("https://art.test/honey.png", "small");
   await h.user.keyboard("{Escape}");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenLastCalledWith(
     "channel",
     expect.stringContaining("use what you show"),
@@ -5493,7 +5493,7 @@ it.each(["settings refresh", "model pick"])(
     if (change === "settings refresh")
       expect(trigger).not.toHaveAttribute("data-selected");
     await h.user.keyboard("{Escape}");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenLastCalledWith(
       "channel",
       expect.stringContaining("follow the shown defaults"),
@@ -5579,7 +5579,7 @@ it("asks a mentioned agent of the viewer's for a model and effort on the next ru
   const send = async () => {
     const sent = h.messages.send.mock.calls.length;
     await h.user.keyboard("{Escape}");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() =>
       expect(h.messages.send).toHaveBeenCalledTimes(sent + 1),
     );
@@ -5736,7 +5736,7 @@ function soloModelPreferenceHarness(
   const send = async (composer: ReturnType<typeof mount>) => {
     await composer.user.keyboard("{Escape}");
     await composer.user.click(
-      screen.getByRole("button", { name: "Send message" }),
+      screen.getByRole("button", { name: /^Send (message|reply)$/ }),
     );
   };
   return { mountChat, write, openPicker, modelButton, send };
@@ -5926,7 +5926,7 @@ it("keeps initial saved choices pending, then supports retry without submitting 
         .closest("form")
         ?.querySelector('.buzz-loading-region[aria-busy="true"]'),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     expect(
       screen.getByRole("button", { name: /Model.*for this chat/ }),
     ).toBeDisabled();
@@ -6731,7 +6731,7 @@ it.each([true, false])(
       /No supported model is listed in the loaded catalog\. Send omits model and effort overrides and uses the agent's defaults\./,
     );
     expect(screen.getByText("Model unavailable")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
     expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
       [first.pubkey]: savedPick,
     });
@@ -7305,7 +7305,7 @@ it("publishes a queued Solo message with the model and effort captured at submit
   effort.focus();
   await h.user.keyboard("{ArrowRight}");
   await h.user.keyboard("{Escape}");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   await screen.findByRole("region", { name: "Queued follow-ups" });
   expect(h.messages.send).not.toHaveBeenCalled();
 
@@ -7387,7 +7387,7 @@ it("opens the effort picker at the effort the agent's next run uses", async () =
   };
   const send = async () => {
     await h.user.keyboard("{Escape}");
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   };
   await h.user.type(h.input(), "think hard");
   await h.user.click(screen.getByRole("button", { name: "First Honey" }));
@@ -7413,7 +7413,7 @@ it("opens the effort picker at the effort the agent's next run uses", async () =
 it("sends channel messages and thread replies through real form and keyboard events", async () => {
   const h = mount();
   await h.user.type(h.input(), "channel draft");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
     "channel draft",
@@ -7496,7 +7496,7 @@ it.each([
     await h.user.keyboard("{Enter}second");
     expect(h.input().querySelectorAll(`${tag} > li`)).toHaveLength(2);
     expect(h.messages.send).not.toHaveBeenCalled();
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
       "channel",
       markdown,
@@ -7686,7 +7686,7 @@ it("prefixes thread replies with the selected media time and clears it after sen
   });
   expect(screen.getByText("Commenting at 1:12")).toBeVisible();
   await h.user.type(h.input(), "trim this ");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.reply).toHaveBeenCalledExactlyOnceWith(
     "channel",
     "root",
@@ -7707,7 +7707,7 @@ it("binds a timed thread reply to its selected media attachment", async () => {
     mediaTargetUrl,
   });
   await h.user.type(h.input(), "love this cut");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.reply).toHaveBeenCalledExactlyOnceWith(
     "channel",
     "root",
@@ -7746,7 +7746,7 @@ it("hides the media time indicator while keeping the send prefix", async () => {
     screen.queryByRole("button", { name: "Remove video time" }),
   ).not.toBeInTheDocument();
   await h.user.type(h.input(), "hidden frame");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.reply).toHaveBeenCalledExactlyOnceWith(
     "channel",
     "root",
@@ -7785,11 +7785,11 @@ it("retains rejected intent and clears the draft only after the outbox accepts i
   h.messages.reply.mockImplementationOnce(() => {
     throw new Error("outbox full");
   });
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.input()).toHaveValue("retry me");
   expect(h.onSend).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent("outbox full");
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.reply).toHaveBeenCalledTimes(2);
   expect(h.input()).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -7842,12 +7842,19 @@ it("labels simultaneous composers independently and prevents disabled or unsuppo
     thread.input(),
   );
   expect(thread.input().id).not.toBe(channel.input().id);
+  // Side by side, each Send button has its own name.
+  expect(screen.getByRole("button", { name: "Send message" })).toBe(
+    within(channel.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(screen.getByRole("button", { name: "Send reply" })).toBe(
+    within(thread.container).getByRole("button", { name: "Send reply" }),
+  );
   thread.fill("retain me");
   thread.retarget({ disabled: true });
   expect(thread.input()).toHaveAttribute("aria-disabled", "true");
   expect(thread.input()).toHaveAttribute("contenteditable", "false");
   await thread.user.click(
-    within(thread.container).getByRole("button", { name: "Send message" }),
+    within(thread.container).getByRole("button", { name: "Send reply" }),
   );
   expect(thread.messages.reply).not.toHaveBeenCalled();
   expect(thread.input()).toHaveValue("retain me");
@@ -9228,7 +9235,7 @@ it.each(["ready", "failed", "unmounted"])(
       expect(refreshMembership).toHaveBeenCalledWith("channel"),
     );
     expect(view.messages.send).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     if (outcome === "unmounted") view.unmount();
     await act(async () => release());
     expect(addAgents).not.toHaveBeenCalled();
@@ -9238,7 +9245,7 @@ it.each(["ready", "failed", "unmounted"])(
       expect(screen.getByRole("alert")).toHaveTextContent("Could not refresh");
       expect(view.input()).toHaveTextContent("Honey");
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeEnabled();
     }
   },
@@ -9257,7 +9264,7 @@ it("keeps retry submission available while a new Solo draft is locked", () => {
   });
   expect(document.querySelector("[data-reserve-typing]")).toBeNull();
   expect(h.input()).toHaveAttribute("aria-disabled", "true");
-  const send = screen.getByRole("button", { name: "Send message" });
+  const send = screen.getByRole("button", { name: /^Send (message|reply)$/ });
   expect(send).toBeEnabled();
   fireEvent.click(send);
   expect(submit).toHaveBeenCalledWith(
@@ -9935,7 +9942,7 @@ it("seeds a Berd draft's pill with the default agent once, never its text", asyn
 
 it("a Berd draft with nobody addressed needs a tag to send", async () => {
   const { h, submit } = mountBerdDraft();
-  const send = screen.getByRole("button", { name: "Send message" });
+  const send = screen.getByRole("button", { name: /^Send (message|reply)$/ });
   // Nothing seeds the pill, and Enter explains even an empty draft.
   expect(h.input()).toHaveValue("");
   fireEvent.keyDown(h.input(), { key: "Enter" });
@@ -11033,7 +11040,7 @@ it("keeps the draft but blocks new messages while archived, then re-enables it o
   archive(true);
   expect(h.input()).toHaveAttribute("aria-disabled", "true");
   expect(h.input()).toHaveValue("Draft survives archive");
-  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
   h.submit();
   expect(h.messages.send).not.toHaveBeenCalled();
   archive(undefined);
@@ -11384,7 +11391,7 @@ it.each(["Do nothing", "Invite"])(
     editor.focus();
     editor.setSelectionRange(editor.value.length, editor.value.length);
     await h.user.type(editor, "again", { skipClick: true });
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     // A reference is not addressed again, so the send needs no second prompt.
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(h.messages.reply).toHaveBeenCalledOnce();
@@ -12730,12 +12737,12 @@ it.each([undefined, "root"])(
         setItem.call(this, key, value);
       });
     try {
-      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
       expect(h.onSend).toHaveBeenCalledOnce();
       expect(retired).not.toHaveBeenCalled();
       expect(h.input()).toHaveValue("");
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeDisabled();
       fireEvent.submit(screen.getByRole("form"));
       expect(
@@ -12771,7 +12778,7 @@ it.each([false, true])(
       h.fill("First message");
       if (remembered)
         await h.user.click(screen.getByRole("button", { name: "First Honey" }));
-      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
       expect(h.messages.send).toHaveBeenCalledOnce();
       expect(h.input()).toHaveValue(remembered ? "@Honey " : "");
       expect(h.input()).not.toHaveAttribute("contenteditable", "false");
@@ -12785,7 +12792,7 @@ it.each([false, true])(
       // Keep the actual inline recipient while appending new work.
       if (remembered) await h.user.keyboard("Second message");
       else h.fill("Second message");
-      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
       expect(h.messages.send).toHaveBeenCalledTimes(2);
       expect(h.messages.send.mock.calls[1]?.[1]).toContain("Second message");
       expect(h.messages.send.mock.calls[1]?.[2]).toEqual(
@@ -12798,7 +12805,7 @@ it.each([false, true])(
       h.retarget({ channelId: "channel" });
       h.fill("After remount");
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeEnabled();
       expect(
         screen.queryByRole("button", { name: "Retry draft cleanup" }),
@@ -12831,7 +12838,7 @@ it.each([false, true])(
         fail.mockRestore();
         return "accepted";
       });
-      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
       expect(readView("scope", "draft:channel", "missing")).toMatchObject({
         text: "",
       });
@@ -12869,11 +12876,11 @@ it.each(["captured", "cleanup"])(
         blocked = true;
         return "accepted";
       });
-      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
       expect(h.messages.send).toHaveBeenCalledOnce();
       expect(retired).not.toHaveBeenCalled();
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeDisabled();
       await h.user.click(
         screen.getByRole("button", { name: "Retry draft cleanup" }),
@@ -12904,7 +12911,7 @@ it.each([false, true])(
         );
       return "accepted";
     });
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.onSend).toHaveBeenCalledExactlyOnceWith("accepted");
     expect(retired).not.toHaveBeenCalled();
@@ -13398,7 +13405,7 @@ it("holds a conflict raised around a failed send until the user resolves it", as
     writeView("scope", "draft:channel", "Changed elsewhere");
     throw Error("outbox full");
   });
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(screen.getByText(/changed elsewhere/)).toBeVisible();
   expect(h.input()).toHaveValue("Unsent body");
@@ -13546,7 +13553,7 @@ it.each([
     if (focus === "blurred") act(() => h.input().blur());
     else if (focus === "control") {
       // Leaving the editor for one of its controls saves the draft.
-      const send = screen.getByRole("button", { name: "Send message" });
+      const send = screen.getByRole("button", { name: /^Send (message|reply)$/ });
       act(() => send.focus());
       expect(send).toHaveFocus();
     } else {
@@ -13649,7 +13656,7 @@ it("follows a draft changed elsewhere in the focused follow-up a send left with 
   h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   h.fill("First message");
   await h.user.click(screen.getByRole("button", { name: "First Honey" }));
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledOnce();
   // The follow-up holds the remembered agent, which the user did not type.
   expect(h.input()).toHaveValue("@Honey ");
@@ -13682,7 +13689,7 @@ it.each(["edit", "send", "clear", "clearDraft"] as const)(
     } else {
       b.fill("Finished in the other composer");
       await b.user.click(
-        within(b.container).getByRole("button", { name: "Send message" }),
+        within(b.container).getByRole("button", { name: /^Send (message|reply)$/ }),
       );
       expect(a.messages.send).toHaveBeenCalledOnce();
       expect(b.input()).toHaveValue("");
@@ -13712,7 +13719,7 @@ it("compares before local edits and Send even if the storage event has not arriv
     'buzz-view.v1:["scope","draft:channel"]',
     JSON.stringify("Saved elsewhere"),
   );
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
   h.fill("Continue local edits");
@@ -13728,7 +13735,7 @@ it("holds a conflict raised by the send-start guard through an unrelated write",
     'buzz-view.v1:["scope","draft:channel"]',
     JSON.stringify("Saved elsewhere"),
   );
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
   // The typed text was saved before the guard ran and focus has left the
@@ -13759,7 +13766,7 @@ it("saves a content-free conflict trace and preserves Keep my draft", async () =
       'buzz-view.v1:["scope","draft:channel"]',
       JSON.stringify("Private saved body"),
     );
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalled());
     const [command, payload] = invoke.mock.calls.at(-1) ?? [];
     expect(command).toBe("draft_diagnostics_save");
@@ -13777,13 +13784,13 @@ it("saves a content-free conflict trace and preserves Keep my draft", async () =
       ]),
     });
     expect(h.messages.send).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
     expect(h.input()).toHaveValue("Private local body");
     expect(readView("scope", "draft:channel", "")).toMatchObject({
       text: "Private local body",
     });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   } finally {
     vi.unstubAllGlobals();
   }
@@ -13796,14 +13803,14 @@ it("keeps the original draft after synchronous outbox rejection without a persis
   h.messages.send.mockImplementationOnce(() => {
     throw Error("outbox full");
   });
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.onSend).not.toHaveBeenCalled();
   expect(retired).not.toHaveBeenCalled();
   expect(h.input()).toHaveValue("Rejected body");
   expect(readView("scope", "draft:channel", "")).toMatchObject({
     text: "Rejected body",
   });
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
 });
 
 it("does not restore accepted cleanup over a replacement made while the composer was closed", async () => {
@@ -13814,7 +13821,7 @@ it("does not restore accepted cleanup over a replacement made while the composer
     throw Error("full");
   });
   try {
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(
       screen.getByRole("button", { name: "Retry draft cleanup" }),
     ).toBeVisible();
@@ -13947,7 +13954,7 @@ it("does not apply ordinary draft reconciliation to submission-owned recovery", 
   });
   act(() => writeView("scope", "solo-retry", "Disposable view state"));
   expect(h.input()).toHaveValue("Durable operation");
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(submit).toHaveBeenCalledExactlyOnceWith(
     {
       text: "Durable operation",
@@ -13997,7 +14004,7 @@ it("rechecks the saved revision after held Solo chat admission before submitting
   h.submit();
   await waitFor(() => expect(refreshMembership).toHaveBeenCalledOnce());
   try {
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     // Event delivery can lag a synchronous read in another page.
     localStorage.setItem(
       'buzz-view.v1:["scope","draft:channel"]',
@@ -14026,9 +14033,9 @@ it("locks the composer until the sent draft's cleanup succeeds, keeping the reme
     throw Error("full");
   });
   try {
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.input()).toHaveValue("@Honey ");
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     fireEvent.submit(screen.getByRole("form"));
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(retired).not.toHaveBeenCalled();
@@ -14186,11 +14193,11 @@ it.each([false, true])(
     const send = vi.fn(() => gate.promise);
     Object.assign(h.session.messages, { send });
     h.fill("Keep until acknowledged");
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(send).toHaveBeenCalledTimes(1);
     expect(h.input()).toHaveValue("Keep until acknowledged");
     expect(h.onSend).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     await act(async () => {
       if (reject) gate.reject(new Error("Owner rejected this send"));
       else gate.resolve("admitted");
@@ -14259,7 +14266,7 @@ it("keeps chat links inline with their caption, persists them, and sends them in
   const h = mount();
   expect(h.input()).toHaveValue(text);
   expect(screen.queryByRole("region", { name: "Chat attachments" })).toBeNull();
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledWith("channel", text, [], []);
 });
 
@@ -14279,7 +14286,7 @@ it("keeps pasted chat links editable and restores their position on remount", as
   await restored.user.keyboard("{Backspace}");
   expect(restored.input()).toHaveValue(" Caption");
   await restored.user.click(
-    screen.getByRole("button", { name: "Send message" }),
+    screen.getByRole("button", { name: /^Send (message|reply)$/ }),
   );
   expect(restored.messages.send).toHaveBeenCalledWith(
     "channel",
@@ -14293,7 +14300,7 @@ it("sends a staged chat without a caption", async () => {
   const link = "[Session: 12345678](buzz://channel/session-id)";
   writeView("scope", "draft:channel", link);
   const h = mount();
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledWith("channel", link, [], []);
 });
 
@@ -14327,7 +14334,7 @@ it("restores and sends an older chat-link draft with its selected mention intact
   });
   const h = mount();
   expect(h.input()).toHaveValue(`@Honey ${link}`);
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.send).toHaveBeenCalledWith(
     "channel",
     `@Honey ${link}`,
@@ -14357,7 +14364,7 @@ it("sends staged chat cards in thread replies without share tags", async () => {
   const h = mount();
   h.retarget({ threadRootId: "root" });
   act(() => h.input().insertText(link));
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
   expect(h.messages.reply).toHaveBeenCalledWith(
     "channel",
     "root",
@@ -14373,7 +14380,7 @@ it.each(["A ||hidden|| caption", "Use `a || b` here"])(
     const link = "[Session: Work](buzz://channel/session-id)";
     writeView("scope", "draft:channel", `${link}\n\n${caption}`);
     const h = mount();
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(h.messages.send).toHaveBeenCalledWith(
       "channel",
       `${link}\n\n${caption}`,
@@ -14428,7 +14435,7 @@ it.each(["saved", "recovered", "typed before the default"])(
         h.input().toggleFormat("bold");
       });
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toHaveAttribute("aria-disabled", "true");
       h.retarget({ defaultMention: first });
     }
@@ -14437,7 +14444,7 @@ it.each(["saved", "recovered", "typed before the default"])(
       "Keep this brief",
     );
     expect(h.commands().recipients).toEqual([first]);
-    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await h.user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
     expect(submit).toHaveBeenCalledOnce();
     expect(submit.mock.calls[0]?.[0]).toMatchObject({
       text: "@Honey Keep this brief",
@@ -15324,7 +15331,7 @@ it("a pill-only agent that is compacting holds the send", () => {
   act(() => agents.setSessionState("compacting"));
   h.fill("hello");
   expect(screen.getByText("Compacting session…")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Send message" })).toHaveAttribute(
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toHaveAttribute(
     "aria-disabled",
     "true",
   );
@@ -16664,12 +16671,12 @@ it("keeps an owned agent's chip on the pill while the agent read refreshes", () 
     h.commands().insertText("hi");
   });
   expect(sendingTo("Bea")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   // A refresh drops the agents until it completes; the chip is still an
   // agent, not a reference, and the send keeps its recipient.
   h.setLibrary([first, second], "loading");
   expect(sendingTo("Bea")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   h.setLibrary([first, second]);
   expect(sendingTo("Bea")).toBeInTheDocument();
 });
@@ -16687,7 +16694,7 @@ it("keeps an owned agent's chip on the pill when its composer remounts during a 
   h.remount();
   expect(h.input()).toHaveTextContent("@Bea hi");
   expect(sendingTo("Bea")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   h.setLibrary([first, second]);
   expect(sendingTo("Bea")).toBeInTheDocument();
 });
@@ -18063,7 +18070,7 @@ it("a send while a chip is pending waits through its extension, then asks about 
   await waitFor(() => expect(h.people).toHaveBeenCalled());
   h.submit();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled(),
   );
   expect(h.messages.send).not.toHaveBeenCalled();
   await h.release({ people: [mira], hasMore: false });
@@ -18091,7 +18098,7 @@ it("a send while a chip is pending says its name could not be confirmed when the
   await waitFor(() => expect(h.people).toHaveBeenCalled());
   h.submit();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled(),
   );
   await h.release({
     people: [
@@ -18125,7 +18132,7 @@ it("returns a chip to prose at the resolver's bound when the longer name it exte
   expect(h.input()).toHaveValue("@mira Example hi");
   h.submit();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled(),
   );
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -18151,7 +18158,7 @@ it("returns a chip to prose at the resolver's bound when the longer name it exte
       "@mira Example could not be confirmed as one person or agent. Send again to send it as text.",
     );
     expect(h.input()).toHaveValue("@mira Example hi");
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   } finally {
     vi.useRealTimers();
   }
@@ -18185,7 +18192,7 @@ it("returns a chip to prose at the bound when a provider's first resolution neve
     });
     expect(h.chip("mira")).toHaveAttribute("aria-busy", "true");
     await act(async () => h.submit());
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled();
     await act(async () =>
       vi.advanceTimersByTime(MENTION_RESOLVE_TIMEOUT_MS - 1),
     );
@@ -18320,7 +18327,7 @@ async function sendWhilePending(
   prepare?.(h);
   h.submit();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled(),
   );
   expect(h.messages.send).not.toHaveBeenCalled();
   return { ...h, outcome };
@@ -18377,7 +18384,7 @@ it.each([
       h.submit();
       await waitFor(() =>
         expect(
-          screen.getByRole("button", { name: "Send message" }),
+          screen.getByRole("button", { name: /^Send (message|reply)$/ }),
         ).toBeDisabled(),
       );
       expect(submit).not.toHaveBeenCalled();
@@ -18482,7 +18489,7 @@ it.each([
     h.submit();
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeDisabled(),
     );
   } finally {
@@ -18534,7 +18541,7 @@ it("sending while a mention is pending keeps the draft when it returns to prose,
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input()).toHaveValue("@honey ");
   expect(h.chip("honey")).toBeNull();
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   h.submit();
   await waitFor(() =>
     expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
@@ -18590,7 +18597,7 @@ it.each([
     expect(h.messages.send).not.toHaveBeenCalled();
     expect(h.input().value).toMatch(/^@honey /);
     expect(h.chip("honey")).toBeNull();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeEnabled();
   },
 );
 
@@ -18613,7 +18620,7 @@ it("sending while two mentions are pending says why each was not tagged", async 
   expect(h.chip("eve")).not.toBeNull();
   h.submit();
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toBeDisabled(),
   );
   await act(async () => {
     unmatched.resolve(null);
@@ -18635,7 +18642,7 @@ it("sending while a mention is pending asks for a recipient when it returns to p
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input()).toHaveValue("@honey ");
   // Untagged: Send stays focusable so its tooltip can say why.
-  expect(screen.getByRole("button", { name: "Send message" })).toHaveAttribute(
+  expect(screen.getByRole("button", { name: /^Send (message|reply)$/ })).toHaveAttribute(
     "aria-disabled",
     "true",
   );
@@ -18757,7 +18764,7 @@ it("waits for a settle held through a composition before sending, then sends and
     h.submit();
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeDisabled(),
     );
     expect(h.messages.send).not.toHaveBeenCalled();
@@ -18788,7 +18795,7 @@ it("settles a resolution landing after the composition ended under a send, and s
     h.submit();
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Send message" }),
+        screen.getByRole("button", { name: /^Send (message|reply)$/ }),
       ).toBeDisabled(),
     );
     // The IME commits while the send has the editor read-only: ProseMirror

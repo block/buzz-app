@@ -249,7 +249,7 @@ async function fixture(
   };
 }
 const send = () =>
-  userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  userEvent.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
 const confirm = async () =>
   userEvent.click(await screen.findByRole("button", { name: "Share" }));
 

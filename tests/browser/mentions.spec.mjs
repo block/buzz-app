@@ -377,7 +377,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   await page.screenshot({
     path: test.info().outputPath("mention-recipients.png"),
   });
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: /^Send (message|reply)$/ }).click();
   await expect
     .poll(() =>
       page.evaluate(
@@ -421,7 +421,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     1,
   );
   await expect(recipients.getByRole("button")).toHaveCount(1);
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: /^Send (message|reply)$/ }).click();
   await expect
     .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
     .toBe(2);
@@ -440,7 +440,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   await page
     .getByRole("button", { name: "Remove first Honey", exact: true })
     .click();
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: /^Send (message|reply)$/ }).click();
   // An untyped channel is an ordinary channel: the removed member is now
   // outside it, so the sender chooses. Closing keeps the draft unsent.
   const outside = page.getByRole("dialog", {
@@ -502,7 +502,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     "@Honey @Honey ",
   );
   await expect(recipients.getByRole("button")).toHaveCount(1);
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: /^Send (message|reply)$/ }).click();
   await expect
     .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
     .toBe(3);
@@ -528,7 +528,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
       ]),
     keys.second,
   );
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: /^Send (message|reply)$/ }).click();
   await expect
     .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
     .toBe(4);
@@ -615,7 +615,7 @@ test("owner send proof stays in the invocation when the composer targets an inne
   let sent = 0;
   const send = async () => {
     await page
-      .getByRole("button", { name: "Send message", exact: true })
+      .getByRole("button", { name: /^Send (message|reply)$/ })
       .click();
     const index = sent++;
     await expect
@@ -736,7 +736,7 @@ test("selected mentions inside code remain visible through draft restore and cha
     });
     expect(copied).toBe(source);
     await page
-      .getByRole("button", { name: "Send message", exact: true })
+      .getByRole("button", { name: /^Send (message|reply)$/ })
       .click();
     await expect
       .poll(() =>
@@ -871,7 +871,7 @@ test("namesake recipient qualifiers remain visible on touch after live name chan
     await page.evaluate(() => window.mentionFixture.collide(false));
     await expect(chips).toHaveText(["@Honey", "@Other Honey"]);
     await expect(input).toHaveJSProperty("value", "@Honey @Honey  ");
-    await page.getByRole("button", { name: "Send message", exact: true }).tap();
+    await page.getByRole("button", { name: /^Send (message|reply)$/ }).tap();
     await expect
       .poll(() =>
         page.evaluate(() => window.mentionFixture.publications.length),

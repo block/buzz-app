@@ -508,7 +508,7 @@ async function typeAndSend(
     await screen.findByRole("textbox", { name: "Reply to thread" }),
     text,
   );
-  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await user.click(screen.getByRole("button", { name: /^Send (message|reply)$/ }));
 }
 
 it("publishes checked video review comments as time-prefixed kind 9 replies to the root", async () => {

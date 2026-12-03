@@ -335,7 +335,7 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
       name: "Close Thread root 1 tab",
       exact: true,
     });
-    const send = detail.getByRole("button", { name: "Send message" });
+    const send = detail.getByRole("button", { name: "Send reply", exact: true });
     const available = await inbox.boundingBox();
     for (const control of [detail, thread, editor, close, send]) {
       await expect(control).toBeVisible();

@@ -87,7 +87,7 @@ test("thread stays beside the channel whenever both panes fit", async ({
       `Thread right edge at ${layout}`,
     ).toBeLessThanOrEqual(width);
     await thread
-      .getByRole("button", { name: "Send message", exact: true })
+      .getByRole("button", { name: "Send reply", exact: true })
       .click({ trial: true });
     await expect(input).toHaveText(draft.trimEnd());
     await channel
@@ -285,7 +285,7 @@ test("thread splitter tracks the conversation reserve as interface size changes"
     expect.soft(narrow.max).toBe(Math.round(narrow.pane.width));
     expect.soft(narrow.pane.right).toBeLessThanOrEqual(viewport);
     await thread
-      .getByRole("button", { name: "Send message", exact: true })
+      .getByRole("button", { name: "Send reply", exact: true })
       .click({ trial: true });
     await expect(resize).toBeVisible();
   }

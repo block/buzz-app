@@ -44,20 +44,17 @@ export function usePluginNavigation({
     () => orderPages(pages.filter(listsInSidebar)),
     [pages],
   );
-  const pins = useMemo(() => {
-    const builtIn = catalog
-      ? new Set(
-          catalog
-            .filter((plugin) => plugin.source === "bundled")
-            .map((plugin) => plugin.manifest.id),
-        )
-      : undefined;
-    return resolvePluginPins(
-      saved,
-      sidebarPages,
-      builtIn && ((id) => builtIn.has(id)),
-    );
-  }, [catalog, saved, sidebarPages]);
+  const pins = useMemo(
+    () =>
+      resolvePluginPins(
+        saved,
+        catalog
+          ?.filter((plugin) => plugin.source === "bundled" && plugin.enabled)
+          .map((plugin) => plugin.manifest.id),
+        sidebarPages,
+      ),
+    [catalog, saved, sidebarPages],
+  );
 
   // Turning a plugin on pins it, wherever it was turned on. Waits for the
   // pages, so pins shown by default are known before any are saved.

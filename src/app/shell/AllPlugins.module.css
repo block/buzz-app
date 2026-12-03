@@ -50,6 +50,12 @@
   padding: 0;
   list-style: none;
 }
+/* Search results read as one column the width of the others, so the popover
+   keeps its size and search stays where it was. */
+.list[data-searching] {
+  max-width: var(--size-navigator);
+  columns: 1;
+}
 .list > li {
   break-inside: avoid;
 }

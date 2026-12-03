@@ -242,20 +242,27 @@ describe("plugin pins", () => {
   const reminders = page("buzz.reminders/reminders", "Reminders");
   const notes = page("fixture.notes/notes", "Notes");
   const pages = [projects, notes, reminders, inbox];
-  const builtIn = (id: string) => id.startsWith("buzz.");
+  const builtInOn = ["buzz.reminders", "buzz.inbox"];
 
   test("before any choice, built-in plugins are pinned in navigation order", () => {
-    expect(resolvePluginPins(undefined, pages, builtIn)).toEqual([
+    expect(resolvePluginPins(undefined, builtInOn, pages)).toEqual([
       "buzz.inbox",
       "buzz.reminders",
     ]);
   });
 
+  test("a built-in plugin that's on is a default pin before its page arrives", () => {
+    // Saving the defaults while it is still starting keeps it pinned.
+    expect(
+      resolvePluginPins(undefined, [...builtInOn, "buzz.agents"], pages),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "buzz.agents"]);
+  });
+
   test("a saved choice wins, even an empty one", () => {
-    expect(resolvePluginPins(["fixture.notes"], pages, builtIn)).toEqual([
+    expect(resolvePluginPins(["fixture.notes"], builtInOn, pages)).toEqual([
       "fixture.notes",
     ]);
-    expect(resolvePluginPins([], pages, builtIn)).toEqual([]);
+    expect(resolvePluginPins([], builtInOn, pages)).toEqual([]);
   });
 
   test("new pins land A–Z among the pins, without moving dragged ones", () => {
@@ -291,7 +298,7 @@ describe("plugin pins", () => {
   });
 
   test("unknown built-ins leave pins unresolved", () => {
-    expect(resolvePluginPins(undefined, pages, undefined)).toBeUndefined();
+    expect(resolvePluginPins(undefined, undefined, pages)).toBeUndefined();
   });
 
   test("the card lists pinned pages in pin order and skips missing plugins", () => {

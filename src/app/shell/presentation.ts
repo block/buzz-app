@@ -53,25 +53,17 @@ const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.docs/docs", NoteIcon],
 ]);
 /** The plugins pinned to the sidebar's Plugins card, in the person's order.
- * Before they ever choose, the built-in plugins are the pins, A–Z; undefined
- * while it isn't known which plugins are built in. */
+ * Before they ever choose, every built-in plugin that's on is a pin, A–Z,
+ * whether or not its page has arrived yet; undefined while it isn't known
+ * which plugins are built in. */
 export function resolvePluginPins(
   saved: readonly string[] | undefined,
+  builtInOn: readonly string[] | undefined,
   pages: readonly RegisteredPage[],
-  builtIn: ((pluginId: string) => boolean) | undefined,
 ): readonly string[] | undefined {
   if (saved) return saved;
-  if (!builtIn) return undefined;
-  return sortPinsByLabel(
-    [
-      ...new Set(
-        pages
-          .filter((page) => builtIn(page.pluginId))
-          .map((page) => page.pluginId),
-      ),
-    ],
-    pages,
-  );
+  if (!builtInOn) return undefined;
+  return sortPinsByLabel([...new Set(builtInOn)], pages);
 }
 
 function pinLabels(pages: readonly RegisteredPage[]) {

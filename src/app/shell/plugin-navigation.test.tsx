@@ -22,14 +22,14 @@ const page = (pluginId: string, title: string): RegisteredPage => ({
   primary: true,
 });
 
-function manager(statuses: Record<string, string>) {
+function manager(statuses: Record<string, string>, source = "managed") {
   const snapshot = {
     configuration: {
       status: "ready",
       catalog: {
         plugins: Object.keys(statuses).map((id) => ({
           enabled: true,
-          source: "managed",
+          source,
           manifest: { id },
         })),
       },
@@ -65,4 +65,19 @@ test("only a running plugin with a page is pinned when turned on", () => {
     }),
   );
   expect(savedPluginPins()).toEqual(["fixture.clock", "fixture.notes"]);
+});
+
+test("built-in plugins still starting are default pins, so a first save keeps them", () => {
+  const { result } = renderHook(() =>
+    usePluginNavigation({
+      plugins: manager(
+        { "buzz.inbox": "active", "buzz.reminders": "starting" },
+        "bundled",
+      ),
+      pages: [page("buzz.inbox", "Inbox")],
+      selected: "",
+      onSelect: () => {},
+    }),
+  );
+  expect(result.current.pins).toEqual(["buzz.inbox", "buzz.reminders"]);
 });

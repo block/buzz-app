@@ -49,11 +49,11 @@ export const ALL_PLUGINS_SEARCH_THRESHOLD = 20;
 
 /** The long list spreads into columns as it grows: two from the point search
  * appears, then one more at each multiple of that, up to four for a very long
- * list. A filtered list is short, so it stays in one. Columns drop on their
+ * list. The popover keeps that width while searching, so search stays put;
+ * the filtered list is short and reads in one column. Columns drop on their
  * own when the window can't fit them. */
 const MAX_PLUGIN_COLUMNS = 4;
-export function pluginColumns(count: number, searching: boolean) {
-  if (searching) return 1;
+export function pluginColumns(count: number) {
   return Math.min(
     MAX_PLUGIN_COLUMNS,
     Math.floor(count / ALL_PLUGINS_SEARCH_THRESHOLD) + 1,
@@ -141,6 +141,13 @@ const inside = (point: Point, rect: DOMRect) =>
   point.y >= rect.top &&
   point.y < rect.bottom;
 
+/** The controls in a row that focus can rest on. */
+const FOCUS_CONTROLS = [
+  "data-plugin-grip",
+  "data-plugin-row",
+  "data-plugin-pin",
+];
+
 /** Up and Down move between plugins, as in other navigation popovers. */
 function moveFocus(event: KeyboardEvent<HTMLElement>) {
   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -186,7 +193,8 @@ export function AllPlugins({
   const frame = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLElement>(null);
-  const pendingPinFocus = useRef<{ key: string; pinned: boolean } | undefined>(
+  // The focused control of a row a pin change is about to rebuild.
+  const pendingFocus = useRef<{ key: string; control: string } | undefined>(
     undefined,
   );
   const searchable = plugins.length >= ALL_PLUGINS_SEARCH_THRESHOLD;
@@ -205,31 +213,44 @@ export function AllPlugins({
     ],
     [plugins],
   );
+  // A pin change can rebuild the row that has focus (pinning moves it between
+  // the pinned plugins and the rest), so after any pin, unpin or reorder,
+  // focus goes back to the control it was on.
   useLayoutEffect(() => {
-    const pending = pendingPinFocus.current;
-    if (
-      !pending ||
-      !plugins.some(
-        ({ key, pinned }) => key === pending.key && pinned === pending.pinned,
-      )
-    )
-      return;
-    pendingPinFocus.current = undefined;
+    const pending = pendingFocus.current;
+    if (!pending || !plugins.some(({ key }) => key === pending.key)) return;
+    pendingFocus.current = undefined;
     const row = Array.from(
       frame.current?.querySelectorAll<HTMLElement>("[data-plugin-key]") ?? [],
     ).find((row) => row.dataset.pluginKey === pending.key);
-    row?.querySelector<HTMLElement>("[data-plugin-pin]")?.focus();
+    const control =
+      row?.querySelector<HTMLElement>(`[${pending.control}]`) ??
+      row?.querySelector<HTMLElement>("[data-plugin-row]");
+    if (control && control !== document.activeElement) control.focus();
   }, [plugins]);
+  const keepFocus = () => {
+    const active = document.activeElement;
+    const row = active?.closest<HTMLElement>("[data-plugin-key]");
+    const key = row?.dataset.pluginKey;
+    if (!active || !key || !frame.current?.contains(row)) return;
+    const control = FOCUS_CONTROLS.find((name) => active.hasAttribute(name));
+    if (control) pendingFocus.current = { key, control };
+  };
+  const pinnedChange = (pluginId: string, pinned: boolean) => {
+    keepFocus();
+    onPinnedChange(pluginId, pinned);
+  };
+  const pinnedOrderChange = (pluginIds: readonly string[]) => {
+    keepFocus();
+    onPinnedOrderChange(pluginIds);
+  };
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
   );
-  const reorder = useCallback(
-    (from: string, to: string) => {
-      const next = moveKey(pinnedOrder, from, to);
-      if (next !== pinnedOrder) onPinnedOrderChange(next);
-    },
-    [pinnedOrder, onPinnedOrderChange],
-  );
+  const reorder = (from: string, to: string) => {
+    const next = moveKey(pinnedOrder, from, to);
+    if (next !== pinnedOrder) pinnedOrderChange(next);
+  };
   const detectDrop = useCallback<CollisionDetection>((args) => {
     const point = args.pointerCoordinates;
     pointer.current = point;
@@ -289,14 +310,7 @@ export function AllPlugins({
               : undefined
           }
           onOpen={openPlugin}
-          onTogglePin={(button) => {
-            if (button === document.activeElement)
-              pendingPinFocus.current = {
-                key: plugin.key,
-                pinned: !plugin.pinned,
-              };
-            onPinnedChange(plugin.pluginId, !plugin.pinned);
-          }}
+          onTogglePin={() => pinnedChange(plugin.pluginId, !plugin.pinned)}
         />
       </li>
     );
@@ -311,7 +325,7 @@ export function AllPlugins({
         if (!next && dragging) return;
         if (next) {
           hovered.current = details.reason === "trigger-hover";
-          pendingPinFocus.current = undefined;
+          pendingFocus.current = undefined;
           opened.current = false;
           setQuery("");
         }
@@ -357,7 +371,7 @@ export function AllPlugins({
           className={styles.frame}
           style={
             {
-              "--plugin-columns": pluginColumns(plugins.length, searching),
+              "--plugin-columns": pluginColumns(plugins.length),
             } as CSSProperties
           }
         >
@@ -398,15 +412,19 @@ export function AllPlugins({
                 const result = dropFor(event);
                 endDrag();
                 if (!result) return;
-                if ("unpin" in result) onPinnedChange(result.unpin, false);
-                else onPinnedOrderChange(result.pins);
+                if ("unpin" in result) pinnedChange(result.unpin, false);
+                else pinnedOrderChange(result.pins);
               }}
             >
               {(pinned.length > 0 || rest.length > 0) && (
                 // One list that fills down each column: the pins lead the
                 // first column under a label, a divider sits under them in
                 // that column only, and the rest flow on A–Z.
-                <ul className={styles.list} aria-label="Your plugins">
+                <ul
+                  className={styles.list}
+                  data-searching={searching || undefined}
+                  aria-label="Your plugins"
+                >
                   {pinned.length > 0 && rest.length > 0 && (
                     <li className={styles.pinnedLabel} aria-hidden="true">
                       Pinned
@@ -475,7 +493,7 @@ function PluginRow({
       }
     | undefined;
   onOpen: (key: string) => void;
-  onTogglePin: (button: HTMLButtonElement) => void;
+  onTogglePin: () => void;
 }) {
   const drag = useDraggable({ id: plugin.key, disabled: !draggable });
   const drop = useDroppable({ id: plugin.key, disabled: !draggable });
@@ -503,6 +521,7 @@ function PluginRow({
           {move ? (
             <IconButton
               ref={drag.setActivatorNodeRef}
+              data-plugin-grip=""
               aria-label={`Reorder ${plugin.label}`}
               title="Drag, or use the arrow keys, to reorder"
               size="sm"
@@ -549,7 +568,7 @@ function PluginRow({
                 <PinIcon size={16} aria-hidden="true" />
               )
             }
-            onClick={(event) => onTogglePin(event.currentTarget)}
+            onClick={onTogglePin}
           />
         </span>
       </NavigationCard>

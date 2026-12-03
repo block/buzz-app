@@ -911,6 +911,29 @@ test.describe("reply hold", () => {
     await expect(alpha).toHaveJSProperty("value", "Unconfirmed");
     await expect(sendButton(page)).toBeDisabled();
   });
+
+  test("a release keeps a pinned transcript at its end and an earlier reader in place", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const region = history(page);
+    await select(page, { channelId: "alpha", hold: true });
+    await expect(region.locator("[data-message-id]").first()).toBeVisible();
+    await expectBottom(page, region);
+    // The release remounts the composer, which can clamp the history short.
+    await hold(page, false);
+    await expectBottom(page, region);
+
+    await hold(page, true);
+    await readEarlier(page, region);
+    await settle(page, region);
+    const reading = await anchor(page);
+    await hold(page, false);
+    await settle(page, region);
+    await expectAnchor(page, reading);
+    expect(await gap(region)).toBeGreaterThan(200);
+  });
   test("held text reaches a moved thread whose composer mounts after the release", async ({
     page,
     app,

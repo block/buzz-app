@@ -87,6 +87,7 @@ import {
 } from "./history-prefetch";
 import { useMessageSelection } from "./use-message-selection";
 import { useMessageVisit } from "./MessageManagement";
+import { useReplyHold } from "./reply-hold";
 
 // Native upward scrolling can start on a focused message link or button.
 // Inner scrollports own the key while they can move. At their top boundary,
@@ -1191,6 +1192,31 @@ function Timeline({
   const roomGap = useRef<number | undefined>(undefined);
   // A held pointer can drag the scrollbar without directional input events.
   const pointerHeld = useRef(false);
+  // A reply-hold release remounts the composer below the history, and the
+  // browser can clamp a history at its end while it lays out the new one,
+  // with no size change for an observer to see. Keep a reader who followed
+  // the end there; a reader who scrolled up keeps their place.
+  const replyHeld = useReplyHold().held;
+  const wasHeld = useRef(replyHeld);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !replyHeld;
+    wasHeld.current = replyHeld;
+    const element = scroller.current;
+    if (!released || !element || !follow.current || !settled.current) return;
+    layoutCorrection.current = true;
+    const pin = () => {
+      if (!follow.current || !settled.current || !layoutCorrection.current)
+        return;
+      const end =
+        latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
+      if (Math.abs(element.scrollTop - end) > 1) element.scrollTop = end;
+    };
+    // The composer remounts in the commit that follows this one, before
+    // paint; the next frame catches a remount that lands later.
+    queueMicrotask(pin);
+    const frame = requestAnimationFrame(pin);
+    return () => cancelAnimationFrame(frame);
+  }, [replyHeld]);
   // The intent under which reader input last ended: a press in history was
   // released, or scrolling finished with no press held.
   const inputEnded = useRef<number | undefined>(undefined);

@@ -92,7 +92,15 @@ const backgrounds = [
 type BuiltInSelection =
   | { kind: "gloopie"; picture: string }
   | { kind: "emoji"; emoji: string; color: string; crop?: AvatarCrop }
-  | { kind: "image"; picture: string; crop?: AvatarCrop };
+  | {
+      kind: "image";
+      picture: string;
+      crop?: AvatarCrop;
+      /** The community this picker uploaded `picture` to. A Save in another
+       * community asks for the image again rather than reuse that URL. An
+       * image the agent already had carries none. */
+      community?: string;
+    };
 export type AvatarSelection =
   | BuiltInSelection
   // A plugin's pick: the seed the user chose, tied to the exact registration
@@ -379,6 +387,9 @@ export function AgentAvatarPicker({
     onChange({
       kind: "image",
       picture,
+      ...(selection.kind === "image" && selection.community !== undefined
+        ? { community: selection.community }
+        : {}),
       crop: image?.naturalWidth
         ? avatarCropBox(image.naturalWidth / image.naturalHeight, value).crop
         : value,
@@ -623,6 +634,16 @@ export function AgentAvatarPicker({
           beforeUpload?.();
           return await uploadAvatar(file, destination, request.signal);
         }
+        // An image picked in one community is picked again for another,
+        // framed or not: nothing from the earlier pick follows the Save.
+        if (
+          selection.kind === "image" &&
+          selection.community !== undefined &&
+          selection.community !== destination
+        )
+          throw new Error(
+            "This image was uploaded in another community. Upload it again to use it here.",
+          );
         // Default framing keeps the original upload.
         if (cropping)
           await image?.decode().catch(() => {
@@ -688,7 +709,7 @@ export function AgentAvatarPicker({
       if (kept.current) URL.revokeObjectURL(kept.current.url);
       kept.current = null;
       setLocal({ url, fixed, picture: value });
-      onChange({ kind: "image", picture: value });
+      onChange({ kind: "image", picture: value, community });
     } catch (reason) {
       if (request.signal.aborted) return;
       restore();

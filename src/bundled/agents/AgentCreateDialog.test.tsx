@@ -2287,6 +2287,221 @@ it("shows an agent card's pack avatar as that Gloopie", () => {
   );
 });
 
+describe("an uploaded image and a community switch", () => {
+  const imageAgents = () =>
+    ({
+      ...noAvatarSources,
+      create: vi.fn(async () => made),
+    }) as unknown as Agents & { create: ReturnType<typeof vi.fn> };
+  const uploadIn = (community: string) => {
+    fireEvent.change(
+      within(
+        screen.getByRole("dialog", { name: "Create agent" }),
+      ).getByLabelText("Upload an image"),
+      {
+        target: {
+          files: [new File(["image"], "image.png", { type: "image/png" })],
+        },
+      },
+    );
+    return waitFor(() =>
+      expect(vi.mocked(uploadAvatar).mock.calls.at(-1)?.[1]).toBe(community),
+    );
+  };
+  const refusal =
+    "This image was uploaded in another community. Upload it again to use it here.";
+
+  it("asks for the image again when the community moves before Create", async () => {
+    const agents = imageAgents();
+    const dialog = (community: string) => (
+      <AgentCreateDialog
+        agents={agents}
+        types={[echo]}
+        community={community}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://a.example/media/face.png",
+    );
+    const view = render(dialog("https://a.example"));
+    const form = screen.getByRole("dialog", { name: "Create agent" });
+    const user = userEvent.setup();
+    await user.type(within(form).getByLabelText("Name"), "Nova");
+    await uploadIn("https://a.example");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    view.rerender(dialog("https://b.example"));
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    expect(agents.create).not.toHaveBeenCalled();
+    // Uploaded again here, the image is B's and the agent saves with it.
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://b.example/media/face.png",
+    );
+    await uploadIn("https://b.example");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(agents.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          picture: "https://b.example/media/face.png",
+          community: "https://b.example",
+        }),
+      ),
+    );
+  });
+
+  it("asks for a framed image again when the community moves before Create", async () => {
+    const agents = imageAgents();
+    const dialog = (community: string) => (
+      <AgentCreateDialog
+        agents={agents}
+        types={[echo]}
+        community={community}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://a.example/media/face.png",
+    );
+    const view = render(dialog("https://a.example"));
+    const form = screen.getByRole("dialog", { name: "Create agent" });
+    const user = userEvent.setup();
+    await user.type(within(form).getByLabelText("Name"), "Nova");
+    await uploadIn("https://a.example");
+    const frame = await within(form).findByRole("application", {
+      name: "Image position",
+    });
+    fireEvent.load(within(frame).getByAltText("Avatar preview"));
+    fireEvent.change(within(form).getByRole("slider", { name: "Zoom" }), {
+      target: { value: "2" },
+    });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    view.rerender(dialog("https://b.example"));
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    // Nothing is painted or uploaded for B; A's upload stays the only one.
+    expect(croppedAvatar).not.toHaveBeenCalled();
+    expect(uploadAvatar).toHaveBeenCalledOnce();
+    expect(agents.create).not.toHaveBeenCalled();
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://b.example/media/face.png",
+    );
+    await uploadIn("https://b.example");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(agents.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          picture: "https://b.example/media/face.png",
+          community: "https://b.example",
+        }),
+      ),
+    );
+  });
+
+  it("asks for the image again when Save again follows a switch during Save", async () => {
+    const agents = imageAgents();
+    let holdNext = false;
+    let release: ((reason: string | undefined) => void) | undefined;
+    const gated = {
+      ...echo,
+      admitsCreation: {
+        check: () => {
+          if (!holdNext) return Promise.resolve(undefined);
+          holdNext = false;
+          return new Promise<string | undefined>(
+            (resolve) => (release = resolve),
+          );
+        },
+        subscribe: () => () => {},
+      },
+    } as unknown as RegisteredAgentType;
+    const dialog = (community: string) => (
+      <AgentCreateDialog
+        agents={agents}
+        types={[gated]}
+        community={community}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://a.example/media/face.png",
+    );
+    const view = render(dialog("https://a.example"));
+    const form = screen.getByRole("dialog", { name: "Create agent" });
+    const user = userEvent.setup();
+    await user.type(within(form).getByLabelText("Name"), "Nova");
+    await uploadIn("https://a.example");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    // Save in A waits on the admission check; B is selected meanwhile.
+    holdNext = true;
+    await user.click(createButton());
+    await waitFor(() => expect(release).toBeDefined());
+    view.rerender(dialog("https://b.example"));
+    await act(async () => release?.(undefined));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The community changed while saving. Save again to create the agent here.",
+    );
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    // Save again in B refuses A's upload instead of writing it into B.
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(refusal),
+    );
+    expect(agents.create).not.toHaveBeenCalled();
+    vi.mocked(uploadAvatar).mockResolvedValueOnce(
+      "https://b.example/media/face.png",
+    );
+    await uploadIn("https://b.example");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(agents.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          picture: "https://b.example/media/face.png",
+          community: "https://b.example",
+        }),
+      ),
+    );
+  });
+
+  it("keeps an image the dialog opened with across a switch", async () => {
+    const agents = imageAgents();
+    const dialog = (community: string) => (
+      <AgentCreateDialog
+        agents={agents}
+        types={[echo]}
+        community={community}
+        draft={{
+          name: "Tinker",
+          picture: "https://cdn.example/tinker/avatar.png",
+          instructions: "",
+        }}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const view = render(dialog("https://a.example"));
+    const user = userEvent.setup();
+    view.rerender(dialog("https://b.example"));
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(agents.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          picture: "https://cdn.example/tinker/avatar.png",
+          community: "https://b.example",
+        }),
+      ),
+    );
+    expect(uploadAvatar).not.toHaveBeenCalled();
+  });
+});
+
 describe("Recommended setup", () => {
   // Synthetic candidates and harnesses; real values come only from a build.
   const candidates = [

@@ -796,6 +796,20 @@ it.each([
   },
 );
 
+it("keeps the original task checked when inserting a task above it", () => {
+  const h = mount({}, { initialValue: "- [x] Done" });
+  selectText(richInput(), 0, 0);
+  fireEvent.keyDown(richInput(), { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Task" })).not.toBeChecked();
+  const markdown: string = h.change.mock.lastCall?.[0];
+  expect(markdown).toBe("- [ ] &nbsp;\n- [x] Done");
+  cleanup();
+  mount({}, { initialValue: markdown });
+  expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Task" })).not.toBeChecked();
+});
+
 it("disables task checkboxes while the document editor is disabled", () => {
   const h = mount({}, { initialValue: "- [ ] Draft" });
   const checkbox = screen.getByRole("checkbox", { name: "Draft" });

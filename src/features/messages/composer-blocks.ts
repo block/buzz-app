@@ -573,8 +573,18 @@ export function composerBlockLineBreak(
       ) {
         // Splitting inherits attributes, including for a caret in the middle
         // of the label. Only the original task keeps its completion state.
+        const itemStart = caret.before(-1);
+        const splitAtStart =
+          $from.parent.content.size > 0 &&
+          $from.parentOffset === 0 &&
+          $from.index(-1) === 0;
+        const previous = splitAtStart
+          ? tr.doc.resolve(itemStart).nodeBefore
+          : null;
+        const newItemStart =
+          previous?.type === item ? itemStart - previous.nodeSize : itemStart;
         const marks = tr.storedMarks;
-        tr.setNodeAttribute(caret.before(-1), "checked", false).setStoredMarks(
+        tr.setNodeAttribute(newItemStart, "checked", false).setStoredMarks(
           marks,
         );
       }

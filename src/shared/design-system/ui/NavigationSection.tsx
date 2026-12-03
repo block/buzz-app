@@ -141,18 +141,20 @@ const headingByObserved = new WeakMap<Element, HeadingRecord>();
 const activeHeadings = new Set<HeadingRecord>();
 
 function measureHeadingsBatch(records: Iterable<HeadingRecord>) {
-  // Phase 1: enter measurement state for all visible headings at once so
-  // resizing a sidebar with N sections triggers 1 layout pass instead of 2N.
+  // Phase 1: filter visible headings in a read-only pass before mutating any
+  // attributes so resizing N sections pays 1 layout pass instead of N + 1.
   const active: HeadingRecord[] = [];
   for (const record of records) {
     if (!record.heading.isConnected) continue;
     // A hidden heading has no layout to ask; keep the last answer, so it
     // shows again at its old height instead of a reserved row for a frame.
     if (!record.heading.getClientRects().length) continue;
-    record.heading.setAttribute("data-actions-measure", "");
     active.push(record);
   }
   if (!active.length) return;
+  for (const record of active) {
+    record.heading.setAttribute("data-actions-measure", "");
+  }
   // Phase 2: read wrapped geometry for every active heading before mutating.
   const results = active.map(
     ({ actions, label }) =>

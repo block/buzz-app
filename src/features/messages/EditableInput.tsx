@@ -2323,34 +2323,38 @@ export function EditableInput({
           }
           const selfOverflowsY = scroller.scrollHeight > scroller.clientHeight;
           const selfOverflowsX = scroller.scrollWidth > scroller.clientWidth;
+          let box: DOMRect | undefined;
           if (selfOverflowsY || selfOverflowsX) {
             const rect = view.coordsAtPos(head, 1);
-            const box = scroller.getBoundingClientRect();
-            const margin = 5;
-            if (selfOverflowsY) {
-              const top = box.top + scroller.clientTop;
-              const bottom = top + scroller.clientHeight;
-              if (rect.top < top) {
-                scroller.scrollTop -= top - rect.top + margin;
-              } else if (rect.bottom > bottom) {
-                scroller.scrollTop +=
-                  rect.bottom - rect.top > bottom - top
-                    ? rect.top - top + margin
-                    : rect.bottom - bottom + margin;
+            const nonZero = rect.top < rect.bottom || rect.left < rect.right;
+            if (nonZero || rect.left !== 0) {
+              box = scroller.getBoundingClientRect();
+              const margin = 5;
+              if (selfOverflowsY) {
+                const top = box.top + scroller.clientTop;
+                const bottom = top + scroller.clientHeight;
+                if (rect.top < top) {
+                  scroller.scrollTop -= top - rect.top + margin;
+                } else if (rect.bottom > bottom) {
+                  scroller.scrollTop +=
+                    rect.bottom - rect.top > bottom - top
+                      ? rect.top - top + margin
+                      : rect.bottom - bottom + margin;
+                }
               }
-            }
-            if (selfOverflowsX) {
-              const left = box.left + scroller.clientLeft;
-              const right = left + scroller.clientWidth;
-              if (rect.left < left) {
-                scroller.scrollLeft -= left - rect.left + margin;
-              } else if (rect.right > right) {
-                scroller.scrollLeft += rect.right - right + margin;
+              if (selfOverflowsX) {
+                const left = box.left + scroller.clientLeft;
+                const right = left + scroller.clientWidth;
+                if (rect.left < left) {
+                  scroller.scrollLeft -= left - rect.left + margin;
+                } else if (rect.right > right) {
+                  scroller.scrollLeft += rect.right - right + margin;
+                }
               }
             }
           }
           if (!outerScroller) return true;
-          const box = scroller.getBoundingClientRect();
+          box ??= scroller.getBoundingClientRect();
           const outerBox = outerScroller.getBoundingClientRect();
           return (
             box.top >= outerBox.top &&

@@ -48,8 +48,11 @@ export function ResizeHandle({
   const nextWidth = useCallback((event: PointerEvent) => {
     const active = drag.current;
     if (!active) return;
-    if (!active.moved && event.clientX !== active.startX) {
-      active.moved = true;
+    active.moved ||= event.clientX !== active.startX;
+    if (
+      Math.abs(event.clientX - active.startX) >= 3 &&
+      document.documentElement.dataset.sidebarResizing !== "dragging"
+    ) {
       document.documentElement.dataset.sidebarResizing = "dragging";
     }
     const { min, max, direction } = resize.current;

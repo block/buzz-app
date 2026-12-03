@@ -406,10 +406,14 @@ export function SidebarCardResize({
         <EducationHint
           seen={seen}
           seenKey={gripTipKey}
+          // Double-click is offered only when it would show more or fewer
+          // rows; a card that already shows everything just resizes.
           content={
-            size === ALL
-              ? "Drag to resize · Double-click to collapse"
-              : "Drag to resize · Double-click to expand"
+            shown < count
+              ? "Drag to resize · Double-click to expand"
+              : size === ALL && trims > 0
+                ? "Drag to resize · Double-click to collapse"
+                : "Drag to resize"
           }
         >
           <hr

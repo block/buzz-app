@@ -7,10 +7,13 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useState } from "react";
+import userEvent from "@testing-library/user-event";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readView, writeView } from "../../shared/view-state";
+import type { SeenStore } from "../../shared/design-system/ui/EducationHint";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
+import { SeenContext, sidebarTourKey } from "./seen-context";
 
 const ROW = 32;
 afterEach(cleanup);
@@ -220,6 +223,60 @@ it("steps a row with the keyboard, and double-click opens full and resets to sev
   fireEvent.doubleClick(grip);
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
 });
+
+/** A Seen service where the tour is behind them but the grip's tip still
+ * shows. */
+function Unseen({ children }: { children: ReactNode }) {
+  const [seen] = useState<SeenStore>(() => {
+    const marks = new Set<string>([sidebarTourKey]);
+    const listeners = new Set<() => void>();
+    return {
+      has: (key) => marks.has(key),
+      mark: (key) => {
+        marks.add(key);
+        for (const listener of listeners) listener();
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+  });
+  return <SeenContext.Provider value={seen}>{children}</SeenContext.Provider>;
+}
+
+it.each([
+  [9, false, "Drag to resize · Double-click to expand"],
+  [9, true, "Drag to resize · Double-click to collapse"],
+  [3, false, "Drag to resize"],
+  [3, true, "Drag to resize"],
+])(
+  "offers double-click in the grip's tip only when it changes what %i rows show (full: %s)",
+  async (rows, full, tip) => {
+    const user = userEvent.setup();
+    if (full)
+      writeView("scope", "sidebar:card-sizes", {
+        "group:work": Number.MAX_SAFE_INTEGER,
+      });
+    render(
+      <Unseen>
+        <Card rows={rows} />
+      </Unseen>,
+    );
+    layOut();
+    const grip = screen.getByRole("separator", { name: "Resize Work" });
+    await user.hover(grip);
+    const hint = await screen.findByRole(
+      "tooltip",
+      { hidden: true },
+      { timeout: 3000 },
+    );
+    expect(hint).toHaveTextContent(new RegExp(`^${tip}$`));
+    // The grip keeps its own name, and the tip describes it while it shows.
+    expect(grip).toHaveAccessibleName("Resize Work");
+    expect(grip).toHaveAccessibleDescription(tip);
+  },
+);
 
 it("tells assistive technology how many rows show, and Enter toggles full", () => {
   render(<Card rows={9} />);

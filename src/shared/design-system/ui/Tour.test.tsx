@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { behindActiveOverlay } from "../overlayLayer";
 import { Tour, type TourPage } from "./Tour";
 
 afterEach(cleanup);
@@ -69,6 +70,14 @@ test("tour leaves focus alone, survives outside clicks and closes on demand", as
   dismiss.mockClear();
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(dismiss).toHaveBeenCalledWith("dismissed");
+});
+
+test("tour covers nothing, so work around it keeps its hover actions and tips", () => {
+  const { outside } = setup();
+  expect(
+    screen.getByRole("dialog", { name: "What’s new" }),
+  ).toBeInTheDocument();
+  expect(behindActiveOverlay(outside)).toBe(false);
 });
 
 test("arrow keys page while focus is inside the tour", async () => {

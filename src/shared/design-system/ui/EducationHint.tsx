@@ -1,4 +1,6 @@
 import {
+  cloneElement,
+  useId,
   useState,
   useSyncExternalStore,
   type ReactElement,
@@ -40,23 +42,30 @@ export function EducationHint({
   /** `<plugin-id>/<name>`; a new key shows an updated tip again. */
   seenKey: string;
   /** The one control the tip explains. */
-  children: ReactElement;
+  children: ReactElement<{ "aria-describedby"?: string | undefined }>;
   content: ReactNode;
   side?: "top" | "right" | "bottom" | "left";
 }) {
   const unseen = useUnseen(seen, seenKey);
   const [open, setOpen] = useState(false);
+  const id = useId();
+  // The control keeps its own name; while the tip shows, it also describes
+  // the control, so a keyboard user who reaches it hears the tip too.
+  const describedBy =
+    [children.props["aria-describedby"], unseen && open ? id : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   // The control keeps the same wrapper once the tip retires, so the use that
   // retires it (a keyboard press, say) keeps focus on the control.
   return (
     <PreviewCard
-      trigger={children}
+      trigger={cloneElement(children, { "aria-describedby": describedBy })}
       open={unseen && open}
       onOpenChange={setOpen}
       side={side}
       align="center"
       tone="inverse"
-      aria-label="Tip"
+      id={id}
     >
       {content}
     </PreviewCard>

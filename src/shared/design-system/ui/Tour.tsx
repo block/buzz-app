@@ -147,6 +147,9 @@ export function Tour({
         finalFocus={false}
         role="dialog"
         aria-labelledby={labelId}
+        // Work goes on around the tour, so it never hides message actions,
+        // previews or tips the way an interactive popup does.
+        data-overlay-ambient=""
         style={{ translate: `${offset.x}px ${offset.y}px` }}
         onPointerDown={grab}
         onPointerMove={move}
@@ -189,10 +192,12 @@ export function Tour({
             </div>
           </div>
           <span className="buzz-tour-close">
+            {/* Over the backdrop video, Close takes the glass used over media
+                so it reads on any frame. */}
             <IconButton
               aria-label="Close"
               icon={<XIcon />}
-              variant="ghost"
+              variant={backdrop ? "media" : "ghost"}
               size="xs"
               onClick={() => onDismiss("dismissed")}
             />

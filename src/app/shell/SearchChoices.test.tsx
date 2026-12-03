@@ -972,3 +972,44 @@ it("reports a move before choosing the highlighted row, so the order shown holds
     run.mock.invocationCallOrder.at(-1) ?? 0,
   );
 });
+
+it("holds a chosen plugin group by its title while its source answers again", () => {
+  const peekOf = (
+    query: string,
+    rows: number,
+    unsearched?: Record<string, string>,
+  ) => (
+    <SearchChoices
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef<HTMLElement>()}
+      groups={[
+        { label: "Channels", destinations: destinations.slice(0, 2) },
+        ...(rows
+          ? [
+              {
+                label: "example.tasks/search",
+                title: "Tasks",
+                destinations: destinations.slice(2, 2 + rows),
+              },
+            ]
+          : []),
+      ]}
+      peek={{ ranked: true, unsearched, preview: () => null }}
+    />
+  );
+  const { rerender } = render(peekOf("design", 3));
+  const shown = () =>
+    screen.getByRole("button", { pressed: true }).textContent ?? "";
+  fireEvent.click(screen.getByRole("button", { name: /^Tasks/ }));
+  // Edited: the host's groups settled, the plugin hasn't answered yet.
+  rerender(
+    peekOf("design c", 0, { "example.tasks/search": "Searching Tasks…" }),
+  );
+  expect(shown()).toMatch(/^Tasks/);
+  expect(screen.getByText("Searching Tasks…")).toBeVisible();
+  expect(screen.queryByRole("option", { name: "channel-0" })).toBeNull();
+  rerender(peekOf("design c", 2));
+  expect(shown()).toMatch(/^Tasks/);
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+});

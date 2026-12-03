@@ -255,3 +255,43 @@ it("watches and keeps answers only while search asks", async () => {
     "Released",
   ]);
 });
+
+it("keeps rows in place but stops them opening as soon as the data changes", async () => {
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = supplement(
+    () =>
+      ++calls === 1
+        ? { items: [{ id: "task", label: "Release", target: target() }] }
+        : new Promise((resolve) => (answer = resolve)),
+    (listener) => {
+      changed = listener;
+      return () => {};
+    },
+  );
+  const entries = [entry];
+  const { result } = renderHook(() =>
+    useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+  );
+  await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
+  const before = result.current[0];
+  expect(before?.current()).toBe(true);
+  // The task was archived: the notice alone retires the answer shown.
+  changed();
+  expect(before?.current()).toBe(false);
+  await waitFor(() => expect(calls).toBe(2));
+  const refreshing = result.current[0];
+  expect(refreshing?.rows.map(({ label }) => label)).toEqual(["Release"]);
+  expect(refreshing?.current()).toBe(false);
+  await act(async () => answer({ items: [] }));
+  expect(result.current[0]?.rows).toEqual([]);
+  await act(async () => {
+    changed();
+  });
+  await waitFor(() => expect(calls).toBe(3));
+  await act(async () =>
+    answer({ items: [{ id: "next", label: "Release", target: target() }] }),
+  );
+  expect(result.current[0]?.current()).toBe(true);
+});

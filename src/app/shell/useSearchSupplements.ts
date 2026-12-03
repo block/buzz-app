@@ -40,14 +40,16 @@ export type SupplementAnswer = Readonly<{
   rows: readonly SupplementRow[];
   status?: string;
   /** Whether this answer still belongs to the open query, scope and
-   * registration. A row from an answer that is no longer current must not
-   * open. */
+   * registration, and no change notice came after its request. A row from an
+   * answer that is no longer current must not open. */
   current: () => boolean;
 }>;
 
 type Answer = Readonly<{
   entry: RegisteredSearchSupplement;
   request: string;
+  /** The supplement's change count when this answer's run began. */
+  generation: number;
   state: SupplementAnswer["state"];
   rows: readonly SupplementRow[];
   status?: string;
@@ -181,6 +183,10 @@ export function useSearchSupplements({
   });
   const hasPageRef = useRef(hasPage);
   hasPageRef.current = hasPage;
+  // Each change notice counts here at once, before search asks again: rows
+  // from before it stay in place while the new answer loads, but cannot
+  // open, since the item they name may be gone.
+  const generations = useRef(new Map<string, number>());
 
   // A change notice asks again once, however often it fires before the
   // next render. Supplements are only watched while search can ask them.
@@ -192,6 +198,10 @@ export function useSearchSupplements({
       let queued = false;
       try {
         const stop = entry.subscribe(() => {
+          generations.current.set(
+            entry.key,
+            (generations.current.get(entry.key) ?? 0) + 1,
+          );
           if (queued) return;
           queued = true;
           queueMicrotask(() => {
@@ -266,10 +276,18 @@ export function useSearchSupplements({
         run,
         abort: () => controller.abort(),
       });
-      const settle = (answer: Omit<Answer, "entry" | "request">) => {
+      const generation = generations.current.get(entry.key) ?? 0;
+      const settle = (
+        answer: Omit<Answer, "entry" | "request" | "generation">,
+      ) => {
         if (controller.signal.aborted) return;
         setAnswers((before) =>
-          new Map(before).set(entry.key, { entry, request, ...answer }),
+          new Map(before).set(entry.key, {
+            entry,
+            request,
+            generation,
+            ...answer,
+          }),
         );
       };
       // An answer to an earlier request keeps showing while this one runs,
@@ -280,6 +298,7 @@ export function useSearchSupplements({
         return new Map(before).set(entry.key, {
           entry,
           request,
+          generation,
           state: "pending",
           rows: [],
         });
@@ -330,13 +349,14 @@ export function useSearchSupplements({
     const answer = answers.get(entry.key);
     if (!answer || answer.entry !== entry || answer.request !== request)
       return [];
-    const { request: asked, ...shown } = answer;
+    const { request: asked, generation, ...shown } = answer;
     return [
       {
         ...shown,
         current: () =>
           latest.current.request === asked &&
-          latest.current.entries.includes(entry),
+          latest.current.entries.includes(entry) &&
+          (generations.current.get(entry.key) ?? 0) === generation,
       },
     ];
   });

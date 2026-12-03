@@ -407,10 +407,15 @@ export function SearchChoices({
   // Peek turned off (a filter such as `in:` added) lets it go too.
   if (peekScope && (!peek?.ranked || (!chosen && !awaited)))
     setPeekScope(undefined);
+  // A held group keeps the name it was chosen by while its rows are away.
+  const titles = useRef(new Map<string, string>());
+  for (const { label, title } of merged)
+    if (title !== undefined) titles.current.set(label, title);
   const held =
     peek?.ranked && peekScope && !chosen && awaited
       ? (merged.find((group) => group.label === peekScope) ?? {
           label: peekScope,
+          title: titles.current.get(peekScope),
           destinations: [],
         })
       : undefined;

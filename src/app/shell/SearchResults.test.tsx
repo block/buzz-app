@@ -12503,3 +12503,95 @@ it("opens no plugin row kept from before search left a conversation's scope", as
     owner.dispose();
   }
 });
+
+it("opens no plugin row while its data refreshes, and says nothing matched once its page goes", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = {
+    id: "task",
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  };
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const open = vi.fn();
+  const results = (pages: boolean) => (
+    <SearchResults
+      session={owner.session}
+      query="zebra release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => (pages ? { icon: ChatCircleIcon } : undefined),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const enter = () =>
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+  try {
+    const { rerender } = render(results(true));
+    await screen.findByRole("group", { name: "Tasks" });
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    // The row stays put while the plugin answers again, but cannot open.
+    expect(screen.getByRole("group", { name: "Tasks" })).toBeVisible();
+    enter();
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => answer({ items: [row] }));
+    enter();
+    expect(open).toHaveBeenCalledOnce();
+    // Its page unregistered: the only match is gone, and search says so.
+    rerender(results(false));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

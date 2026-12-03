@@ -191,7 +191,8 @@ and repeated ids. If reading the answer throws, the group shows that it could
 not load. A row whose page you unregister leaves search. The page's route
 validator still decides whether its route applies when the row opens.
 `subscribe(listener)` tells search to ask again when your data changes; search
-subscribes only while it can ask. Your group keeps its place even when another
+subscribes only while it can ask. From the moment you call the listener until
+your next answer arrives, the rows already shown stay in place but do not open. Your group keeps its place even when another
 group has the same title.
 
 Search asks only for plain typed text in a connected community: not in a

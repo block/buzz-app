@@ -972,20 +972,21 @@ export function SearchResults({
     !!peopleNeedle &&
     !peopleText.startsWith("#");
   // Plugin groups answer plain typed text, as people do.
+  const supplementQuery =
+    open !== false &&
+    !offline &&
+    !scopedChannelId &&
+    !hasOperator &&
+    !asking &&
+    !showAuthorPicker &&
+    !showDateChoices &&
+    !showChannelPicker &&
+    !peopleText.startsWith("#")
+      ? peopleText
+      : "";
   const supplementAnswers = useSearchSupplements({
     entries: supplements?.entries ?? NO_SUPPLEMENTS,
-    query:
-      open !== false &&
-      !offline &&
-      !scopedChannelId &&
-      !hasOperator &&
-      !asking &&
-      !showAuthorPicker &&
-      !showDateChoices &&
-      !showChannelPicker &&
-      !peopleText.startsWith("#")
-        ? peopleText
-        : "",
+    query: supplementQuery,
     scope: supplements?.scope ?? NO_SCOPE,
     hasPage: (target) => !!supplements?.pagePresentation(target),
   });
@@ -2634,6 +2635,19 @@ export function SearchResults({
       ];
     });
   }
+  // Ranking and the empty state count the same rows: only those shown.
+  const pluginGroups = supplementGroups();
+  // A plugin still answering this text may yet bring its group back, so a
+  // chosen group of it is held, by its key, until it does.
+  const pluginsPending = Object.fromEntries(
+    (supplements?.entries ?? NO_SUPPLEMENTS).flatMap((entry) => {
+      if (!supplementQuery.trim()) return [];
+      const answer = supplementAnswers.find((shown) => shown.entry === entry);
+      return answer && answer.state !== "pending"
+        ? []
+        : [[entry.key, `Searching ${entry.title}…`]];
+    }),
+  );
   const namedGroups = [
     {
       label: "Agents",
@@ -2684,7 +2698,7 @@ export function SearchResults({
       ),
       best: Math.min(...pages.map((page) => rankOf(page.label, page.key))),
     },
-    ...supplementGroups(),
+    ...pluginGroups,
   ]
     .map(({ exactName, ...group }, index) => {
       const named = exactName ?? exact(group.best);
@@ -2801,7 +2815,7 @@ export function SearchResults({
             channelResults.length ||
             rankedPeople.length ||
             pages.length ||
-            supplementAnswers.some(({ rows }) => rows.length)
+            pluginGroups.some(({ destinations }) => destinations.length)
           ? undefined
           : messageEmpty,
   };
@@ -3150,11 +3164,14 @@ export function SearchResults({
             !!query.trim() &&
             (messagesPending || directoryPending),
           onMove: () => setMovedFor(searchKey),
-          unsearched:
-            !guideOpen &&
-            (search.tooShort || search.onlyExclusions || search.needsText)
-              ? { Messages: messageEmpty }
-              : undefined,
+          unsearched: guideOpen
+            ? undefined
+            : {
+                ...pluginsPending,
+                ...(search.tooShort || search.onlyExclusions || search.needsText
+                  ? { Messages: messageEmpty }
+                  : {}),
+              },
           preview: guideOpen
             ? guidePreview
             : previewed

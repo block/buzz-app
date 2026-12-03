@@ -112,6 +112,17 @@ session state, and apply `allows(target)` to each conversation before aggregatin
 The plugin owns and documents what its number means. Windows, Linux, and browsers
 accept the contribution but show no shell badge.
 
+Declare `notifications` in your plugin's `inject` list. In `apply`, check for
+`dockBadge` before registering your contribution. Older versions of Buzz can
+provide `notifications` without `dockBadge`, so the plugin should skip just the
+badge registration and continue its other setup.
+
+```ts
+if (typeof ctx.notifications?.dockBadge === "function") {
+  ctx.notifications.dockBadge({ id: "attention", count, subscribe });
+}
+```
+
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
 In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`

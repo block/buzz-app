@@ -791,7 +791,9 @@ export function AgentAvatarPicker({
     render: SourceRender,
     outcome: Readonly<{ picture: string; file: File }> | Error,
   ) => {
-    if (closed.current) return;
+    // A render from a source the registry has dropped lands nowhere, even
+    // before React shows the source gone.
+    if (closed.current || !live().includes(entry)) return;
     const settle = (pick: SourceSelection): SourceSelection => {
       if (outcome instanceof Error)
         return { ...pick, failed: { message: outcome.message } };

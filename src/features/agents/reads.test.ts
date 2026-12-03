@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { publishStable } from "../../shared/freeze-array";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { ownerReads, readyOwnerReads } from "./reads";
 
@@ -39,7 +40,7 @@ function community(first: RelaySnapshot) {
 
 /** A session listing `channels`, which the test relists. */
 function session(
-  channels: { id: string; channelType?: string }[] = [],
+  channels: readonly { id: string; channelType?: string }[] = [],
   status = "ready",
 ) {
   const listeners = new Set<() => void>();
@@ -269,13 +270,24 @@ describe("readyOwnerReads", () => {
   });
 });
 
-it("looks channels up in a frozen list and in each list that replaces it", () => {
+afterEach(() => vi.unstubAllEnvs());
+
+it("reads each channel id once per published list in a production build", () => {
+  vi.stubEnv("DEV", false);
+  let idReads = 0;
+  const channel = (id: string, name: string) => ({
+    get id() {
+      idReads++;
+      return id;
+    },
+    name,
+  });
   const source = session(
-    Object.freeze([
-      { id: "a", name: "first" },
-      { id: "b", name: "second" },
-      { id: "a", name: "repeated" },
-    ]) as unknown as { id: string }[],
+    publishStable([
+      channel("a", "first"),
+      channel("b", "second"),
+      channel("a", "repeated"),
+    ]),
   );
   const reads = ownerReads(
     { snapshot: () => ready(source) } as unknown as RelayData,
@@ -285,9 +297,12 @@ it("looks channels up in a frozen list and in each list that replaces it", () =>
   expect(reads?.ownerReadable("c")).toBe(false);
   // As a scan: the first of a repeated id.
   expect(reads?.channelLabel("a")).toEqual({ name: "first" });
+  expect(idReads).toBe(3);
   source.relist(
-    Object.freeze([{ id: "c", name: "third" }]) as unknown as { id: string }[],
+    publishStable([channel("a", "renamed"), channel("c", "third")]),
   );
   expect(reads?.ownerReadable("b")).toBe(false);
+  expect(reads?.channelLabel("a")).toEqual({ name: "renamed" });
   expect(reads?.channelLabel("c")).toEqual({ name: "third" });
+  expect(idReads).toBe(5);
 });

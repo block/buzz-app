@@ -121,6 +121,74 @@ function builtInBefore(
   return undefined;
 }
 
+function preserveCardOrderForBuiltInMove(
+  base: readonly string[],
+  order: readonly string[],
+  builtInKeys: ReadonlySet<string>,
+) {
+  const rank = new Map<string, number>();
+  for (let index = 0; index < base.length; index++) {
+    const key = base[index] ?? "";
+    if (!builtInKeys.has(key) && !rank.has(key)) rank.set(key, index);
+  }
+  const bySavedRank = (cards: readonly string[]) =>
+    cards
+      .map((key, index) => ({ key, index }))
+      .sort(
+        (a, b) =>
+          (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
+            (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER) || a.index - b.index,
+      )
+      .map(({ key }) => key);
+
+  const leading: string[] = [];
+  const buckets: { builtIn: string; cards: string[] }[] = [];
+  for (const key of order) {
+    if (builtInKeys.has(key)) buckets.push({ builtIn: key, cards: [] });
+    else if (buckets.length === 0) leading.push(key);
+    else buckets[buckets.length - 1]?.cards.push(key);
+  }
+  const lastBucket = buckets.pop();
+  if (!lastBucket) return order;
+  const sortedLeading = bySavedRank(leading);
+  const sortedLastCards = bySavedRank(lastBucket.cards);
+  const sortedBuckets = buckets.map((bucket) => ({
+    builtIn: bucket.builtIn,
+    cards: bySavedRank(bucket.cards),
+  }));
+  // Keep cards anchored to different non-last built-ins in their prior relative
+  // order even after another device reordered those built-ins.
+  const occupiedSlots: number[] = [];
+  for (let index = 0; index < sortedBuckets.length; index++)
+    if (sortedBuckets[index]?.cards.length) occupiedSlots.push(index);
+  const orderedOccupied = occupiedSlots
+    .flatMap((slot, index) => {
+      const bucket = sortedBuckets[slot];
+      if (!bucket) return [];
+      return [
+        {
+          bucket,
+          minRank: rank.get(bucket.cards[0] ?? "") ?? Number.MAX_SAFE_INTEGER,
+          index,
+        },
+      ];
+    })
+    .sort((a, b) => a.minRank - b.minRank || a.index - b.index)
+    .map(({ bucket }) => bucket);
+  for (let index = 0; index < occupiedSlots.length; index++) {
+    const slot = occupiedSlots[index];
+    const bucket = orderedOccupied[index];
+    if (slot !== undefined && bucket !== undefined)
+      sortedBuckets[slot] = bucket;
+  }
+  return [
+    ...sortedLeading,
+    ...sortedBuckets.flatMap(({ builtIn, cards }) => [builtIn, ...cards]),
+    lastBucket.builtIn,
+    ...sortedLastCards,
+  ];
+}
+
 /**
  * Save a new sidebar order into the local one. Keys this sidebar doesn't
  * show now (disabled plugins, Solo regions) keep their slots; an order saved
@@ -137,14 +205,18 @@ export function mergeSidebarOrder(
   const base = saved.some((key) => builtInKeys.has(key))
     ? saved
     : [...builtIns, ...saved];
-  const active = new Set(order);
+  const effectiveOrder =
+    moved !== undefined && builtInKeys.has(moved)
+      ? preserveCardOrderForBuiltInMove(base, order, builtInKeys)
+      : order;
+  const active = new Set(effectiveOrder);
   const seen = new Set<string>();
   const anchorHidden =
     moved !== undefined &&
     active.has(moved) &&
     (builtInKeys.has(moved) ||
       builtInBefore(base, moved, builtInKeys) !==
-        builtInBefore(order, moved, builtInKeys));
+        builtInBefore(effectiveOrder, moved, builtInKeys));
   if (anchorHidden) {
     const beforeMap = new Map<string, string[]>();
     const afterMap = new Map<string, string[]>();
@@ -179,7 +251,7 @@ export function mergeSidebarOrder(
       else tail.push(key);
     }
     const merged: string[] = [];
-    for (const key of order) {
+    for (const key of effectiveOrder) {
       if (seen.has(key)) continue;
       seen.add(key);
       const before = beforeMap.get(key);
@@ -200,9 +272,9 @@ export function mergeSidebarOrder(
     }
     if (seen.has(key)) continue;
     seen.add(key);
-    merged.push(order[next++] ?? key);
+    merged.push(effectiveOrder[next++] ?? key);
   }
-  merged.push(...order.slice(next));
+  merged.push(...effectiveOrder.slice(next));
   return merged;
 }
 

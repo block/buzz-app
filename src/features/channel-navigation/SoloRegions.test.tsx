@@ -4308,8 +4308,8 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     "ready",
   );
   // Pre-seed synced order: Host after Favorites, Indep after Team; then sync moved Team above Favorites.
-  const hostKey = "solo-region:buzz.region:example:host";
-  const indepKey = "solo-region:buzz.region:example:indep";
+  const hostKey = "solo-region:example/host";
+  const indepKey = "solo-region:example/indep";
   writeView(h.scope, "channel-sidebar", {
     collapsed: [],
     contributionOrder: ["starred", hostKey, "channels", indepKey, "dms"],
@@ -4343,6 +4343,15 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   );
   const user = userEvent.setup();
   await screen.findByLabelText("Host", { selector: "summary" });
+  const topOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")]
+      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
+      .map((el) => el.getAttribute("data-sidebar-section"));
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf("starred"),
+  );
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
   // Move Direct messages up (only a built-in move): Host must stay workspace-hosting.
   const clickMenu = async (label: string, item: RegExp) => {
@@ -4355,6 +4364,16 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   };
   await clickMenu("More actions for Direct messages", /^Move up$/);
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Move Favorites up across Indep (built-in move saving local card placement):
+  // Favorites crosses Indep while Host remains the workspace-hosting card.
+  await clickMenu("More actions for Favorites", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf("starred")).toBeLessThan(
+    topOrder().indexOf(indepKey),
+  );
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
   // Put Team after the two embedded workspaces, move Host above Team, then
@@ -4375,20 +4394,20 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     prefSnap = { status: "ready", data: savedPrefs };
     for (const listener of prefListeners) listener();
   });
-  const topOrder = () =>
-    [...document.querySelectorAll("[data-sidebar-section]")]
-      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
-      .map((el) => el.getAttribute("data-sidebar-section"));
   for (
     let guard = 0;
     topOrder().indexOf(hostKey) > topOrder().indexOf("channels") && guard < 10;
     guard++
   )
     await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("channels");
   expect(topOrder().indexOf(hostKey)).toBeLessThan(
     topOrder().indexOf("channels"),
   );
   await clickMenu("Actions for Second WS", /^Move down$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("channels");
   expect(topOrder().indexOf(hostKey)).toBeLessThan(
     topOrder().indexOf("channels"),
   );
@@ -4401,5 +4420,7 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     guard++
   )
     await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("solo");
   expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("solo"));
 });

@@ -339,7 +339,8 @@ fn effective_capabilities(
 /// members. Event IDs, timestamps, names, and topics do not participate in
 /// equality. Compare the complete structure before reusing retained state.
 ///
-/// This represents current policy state. Unlike a temporal epoch, it does not distinguish two occurrences of the same policy separated by a
+/// This represents current policy state. Unlike a temporal epoch, it does
+/// not distinguish two occurrences of the same policy separated by a
 /// membership change. The broker must verify current access separately and
 /// preserve session restrictions when reusing retained state.
 /// Conversation identity and lifecycle generation are additional broker

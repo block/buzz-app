@@ -2313,7 +2313,8 @@ it("keeps Stop for a routed sibling when the first request's bubble is mounted",
     fireEvent.click(
       screen.getByRole("button", { name: "Reading sibling.txt" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+    const chooser = within(screen.getByLabelText("Agents working now"));
+    fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
     await settle();
     expect(stops[0]).not.toHaveBeenCalled();
     expect(stops[1]).toHaveBeenCalledOnce();

@@ -2171,6 +2171,24 @@ describe("Recommended", () => {
     ).toBeInTheDocument();
   });
 
+  it("marks a provider row that follows goose's default", async () => {
+    settings({ ...DEFAULT_CONFIG, provider: "", model: "own" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Provider" }),
+      ).toHaveTextContent("Databricks via Goose"),
+    );
+  });
+
+  it("names only the provider an agent picked", async () => {
+    settings({ ...DEFAULT_CONFIG, provider: "databricks", model: "own" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Provider" }),
+      ).toHaveTextContent(/^Databricks$/),
+    );
+  });
+
   it("never returns to Recommended when a manual choice is the default", async () => {
     // Marked here, but a model chosen elsewhere synced in: Custom.
     const { save, user } = settings({

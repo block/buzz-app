@@ -524,7 +524,7 @@ export function createTabs({
             variant={rows ? "preference" : "field"}
             value={value.provider}
             {...(rows && !value.provider && fallback
-              ? { valueLabel: named(fallback) }
+              ? { valueLabel: `${named(fallback)} via Goose` }
               : {})}
             disabled={disabled || !providers}
             {...(listing.status === "error"

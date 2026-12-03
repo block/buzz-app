@@ -3612,6 +3612,61 @@ it("restores focus to the row when its menu closes", async () => {
   await waitFor(() => expect(gamma).toHaveFocus());
 });
 
+it("tells row renderers and sort modes which row is open", async () => {
+  const seen = new Map<string, boolean>();
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    render: (row, Default) => {
+      seen.set(row.id, row.selected);
+      return Default;
+    },
+    sortModes: [
+      {
+        id: "open-first",
+        label: "Open first",
+        compare: (a, b) =>
+          Number(b.selected) - Number(a.selected) ||
+          a.label.localeCompare(b.label),
+      },
+    ],
+  });
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+      sort: { channels: "plugin:fixture0/order/open-first" },
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const order = () =>
+    [...document.querySelectorAll("[data-channel-id]")].map((row) =>
+      row.getAttribute("data-channel-id"),
+    );
+  const mounted = render(h.view("gamma"));
+  await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+  expect(Object.fromEntries(seen)).toEqual({
+    alpha: false,
+    beta: false,
+    gamma: true,
+  });
+  mounted.rerender(h.view("beta"));
+  await waitFor(() => expect(order()).toEqual(["beta", "alpha", "gamma"]));
+  expect(seen.get("beta")).toBe(true);
+  expect(seen.get("gamma")).toBe(false);
+  preferences.dispose();
+});
+
 it("decorates live host rows and closes menus only when their row is hidden", async () => {
   const registry = rowRegistry({
     version: 1,

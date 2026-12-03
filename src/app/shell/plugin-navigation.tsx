@@ -71,10 +71,10 @@ export function usePluginNavigation({
         .sort(),
       pins,
       (pins, ids) => addPinsByLabel(pins, ids, sidebarPages),
-      (id) => {
-        const status = activation[id]?.status;
-        return status === "active" || status === "failed";
-      },
+      // Only a running plugin with a page here can show as a pin.
+      (id) =>
+        activation[id]?.status === "active" &&
+        sidebarPages.some((page) => page.pluginId === id),
     );
   }, [catalog, activation, pins, ready, sidebarPages]);
 

@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -108,9 +114,12 @@ it("opens on the first destination and moves between plugins with the arrow keys
   screen.getByRole("button", { name: "All plugins" }).focus();
   await user.keyboard("{Enter}");
   const popup = await screen.findByRole("dialog");
-  expect(
-    within(popup).getByRole("button", { name: "Reminders" }),
-  ).toHaveFocus();
+  // The popup moves focus in after it mounts.
+  await waitFor(() =>
+    expect(
+      within(popup).getByRole("button", { name: "Reminders" }),
+    ).toHaveFocus(),
+  );
   await user.keyboard("{ArrowDown}");
   expect(within(popup).getByRole("button", { name: "Agents" })).toHaveFocus();
   expect(props.onPinnedOrderChange).not.toHaveBeenCalled();

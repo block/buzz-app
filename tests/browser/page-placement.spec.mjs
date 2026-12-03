@@ -69,6 +69,44 @@ test("dropping outside All plugins leaves pins alone", async ({
   ).toBeVisible();
 });
 
+test("a hover-opened All plugins closes after a drop outside it", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'buzz-view.v1:["shell","plugin-pins"]',
+      '["buzz.reminders","buzz.inbox"]',
+    );
+    localStorage.setItem(
+      "buzzodz.plugins.v1",
+      JSON.stringify({ version: 3, enabled: { "buzz.reminders": true } }),
+    );
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  await page.getByRole("button", { name: "All plugins", exact: true }).hover();
+  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const row = popup.getByRole("button", { name: "Reminders", exact: true });
+  const box = await row.boundingBox();
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 4, y, { steps: 6 });
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y + 40, { steps: 6 });
+  const bounds = await popup.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width + 200, y + 40, { steps: 8 });
+  await page.mouse.up();
+  await expect(popup).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        localStorage.getItem('buzz-view.v1:["shell","plugin-pins"]'),
+      ),
+    )
+    .toBe('["buzz.reminders","buzz.inbox"]');
+});
+
 test("shared navigation preserves drafts and history across Solo and header pages", async ({
   page,
   app,

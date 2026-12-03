@@ -134,6 +134,13 @@ export function resolvePluginDrop(
   return line && { unpin: dragged.pluginId, line };
 }
 
+type Point = { x: number; y: number };
+const inside = (point: Point, rect: DOMRect) =>
+  point.x >= rect.left &&
+  point.x < rect.right &&
+  point.y >= rect.top &&
+  point.y < rect.bottom;
+
 /** Up and Down move between plugins, as in other navigation popovers. */
 function moveFocus(event: KeyboardEvent<HTMLElement>) {
   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -173,6 +180,9 @@ export function AllPlugins({
   // A drag released over the row it started on still clicks that row.
   const dragged = useRef(false);
   const opened = useRef(false);
+  // Resting on the row opened it, and where a drag's pointer last was.
+  const hovered = useRef(false);
+  const pointer = useRef<Point | null>(null);
   const frame = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLElement>(null);
@@ -222,17 +232,10 @@ export function AllPlugins({
   );
   const detectDrop = useCallback<CollisionDetection>((args) => {
     const point = args.pointerCoordinates;
+    pointer.current = point;
     const bounds = body.current?.getBoundingClientRect();
     // Rows can extend behind the clipped edges of the scrolling list.
-    if (
-      !point ||
-      !bounds ||
-      point.x < bounds.left ||
-      point.x >= bounds.right ||
-      point.y < bounds.top ||
-      point.y >= bounds.bottom
-    )
-      return [];
+    if (!point || !bounds || !inside(point, bounds)) return [];
     const [hit] = pointerWithin(args);
     const rect = hit && args.droppableRects.get(hit.id);
     if (!hit || !rect) return [];
@@ -249,6 +252,13 @@ export function AllPlugins({
   const endDrag = () => {
     setDragging(undefined);
     setDrop(undefined);
+    // A drag held a hover-opened popover open; released outside, it closes
+    // as leaving it would have.
+    const point = pointer.current;
+    const bounds = frame.current?.getBoundingClientRect();
+    pointer.current = null;
+    if (hovered.current && point && bounds && !inside(point, bounds))
+      setOpen(false);
     dragged.current = true;
     setTimeout(() => {
       dragged.current = false;
@@ -295,11 +305,12 @@ export function AllPlugins({
   return (
     <PopoverRoot
       open={open}
-      onOpenChange={(next) => {
+      onOpenChange={(next, details) => {
         // The drag preview follows the pointer outside the popup, which reads
         // as leaving a hover-opened popover; a reorder in progress keeps it.
         if (!next && dragging) return;
         if (next) {
+          hovered.current = details.reason === "trigger-hover";
           pendingPinFocus.current = undefined;
           opened.current = false;
           setQuery("");

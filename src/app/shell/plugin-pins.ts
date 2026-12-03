@@ -16,6 +16,8 @@ function parse(value: unknown): readonly string[] | undefined {
   const ids = value.filter(
     (id): id is string => typeof id === "string" && id.length > 0,
   );
+  // A list with nothing usable left is damaged, not a choice to unpin all.
+  if (value.length > 0 && ids.length === 0) return undefined;
   return [...new Set(ids)];
 }
 

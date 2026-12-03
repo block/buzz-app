@@ -26,6 +26,9 @@ test("malformed records read as no choice or drop bad entries", () => {
   expect(savedPluginPins()).toBeUndefined();
   writeView("shell", "plugin-pins", ["buzz.inbox", 7, ""]);
   expect(savedPluginPins()).toEqual(["buzz.inbox"]);
+  // Nothing usable left is damage, not a choice to unpin everything.
+  writeView("shell", "plugin-pins", [123, "", null]);
+  expect(savedPluginPins()).toBeUndefined();
 });
 
 test("turning a plugin on pins it after the pins shown, once", () => {

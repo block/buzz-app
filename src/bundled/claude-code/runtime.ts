@@ -1616,10 +1616,6 @@ export class ClaudeRuntime {
                   ...(route ? { sourceRoot: route.root } : {}),
                 }),
         };
-        const toolContext = { context, ...(route ? { handle: agent } : {}) };
-        const releaseHandle = () => {
-          delete toolContext.handle;
-        };
         submitted = true;
         delivered = entry.sessions.deliver(key, text, event.created_at, {
           current: () => !interrupted && (!current || current()),
@@ -1660,7 +1656,12 @@ export class ClaudeRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, toolContext);
+            // A background continuation can use the tools after the prompt
+            // settles. Keep its routed handle with the live conversation.
+            entry.contexts.set(key, {
+              context,
+              ...(route ? { handle: agent } : {}),
+            });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1677,11 +1678,13 @@ export class ClaudeRuntime {
             wake ? gatewayFallback?.notice : undefined,
           ),
         });
-        void delivered.then((result) => {
-          releaseHandle();
-          if (result.undelivered)
-            agent.restoreNotes?.(channel, notes, noteRoot);
-        }, releaseHandle);
+        void delivered.then(
+          (result) => {
+            if (result.undelivered)
+              agent.restoreNotes?.(channel, notes, noteRoot);
+          },
+          () => {},
+        );
       },
     );
     const handed = handoff.done;
@@ -2452,6 +2455,9 @@ export class ClaudeRuntime {
           });
       },
       onChange: () => this.notify(),
+      onClose: (key) => {
+        if (entry.contexts.get(key)?.handle) entry.contexts.delete(key);
+      },
       fingerprint: (key) =>
         JSON.stringify([
           key ? (entry.directories.get(key) ?? []) : [],

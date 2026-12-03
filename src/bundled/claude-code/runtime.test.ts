@@ -2778,6 +2778,37 @@ it("publishes through the accepted handle for each overlapping task", async () =
         ],
       },
     ]);
+    if (!firstWorker) throw new Error("Expected the first task's process");
+    firstWorker.emit({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [{ id: "background" }],
+    });
+    firstWorker.finish();
+    await f.workingUntil.mock.calls[0]?.[0];
+    firstWorker.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "background",
+    });
+    firstWorker.emit({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "working",
+    });
+    await mcp(firstWorker, 3, "tools/call", {
+      name: "send",
+      arguments: { text: "First task background result", audience: "everyone" },
+    });
+    expect(firstPublish.mock.calls.at(-1)?.[0]).toMatchObject({
+      content: "First task background result",
+      tags: [
+        ["h", channel],
+        ["e", root, "", "root"],
+        ["e", first, "", "reply"],
+      ],
+    });
+    expect(siblingPublish).toHaveBeenCalledOnce();
   } finally {
     f.runtime.dispose();
   }

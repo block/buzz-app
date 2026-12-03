@@ -90,21 +90,64 @@ const SYNCED = ".synced";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-async function synced(files: HomeFiles, home: string) {
+/** A sign-in's size and time, as `.synced` records them. */
+type Seen = readonly [size: number, mtimeMs: number] | null;
+const seen = (stat: HomeStat): Seen => stat && [stat.size, stat.mtimeMs];
+const same = (stat: HomeStat, mark: unknown) =>
+  stat === null
+    ? mark === null
+    : Array.isArray(mark) && mark[0] === stat.size && mark[1] === stat.mtimeMs;
+
+/** Both sign-ins and whether each changed since the last sync. */
+async function signIns(files: HomeFiles, home: string, shared: string) {
+  const ours = await files.stat(join(home, "auth.json"));
+  const theirs = await files.stat(join(shared, "auth.json"));
+  let mark: { ours?: unknown; theirs?: unknown } = {};
   const path = join(home, SYNCED);
-  if (!(await files.stat(path))) return undefined;
-  const value = Number(decoder.decode(await files.readFile(path)).trim());
-  return Number.isFinite(value) ? value : undefined;
+  if (await files.stat(path))
+    try {
+      mark = Object(JSON.parse(decoder.decode(await files.readFile(path))));
+    } catch {}
+  return {
+    ours,
+    theirs,
+    oursChanged: !same(ours, mark.ours),
+    theirsChanged: !same(theirs, mark.theirs),
+  };
+}
+
+/** Whether either sign-in changed since the last sync; takes no lock. */
+export async function signInChanged(
+  files: HomeFiles,
+  home: string,
+  shared: string,
+): Promise<boolean> {
+  const { oursChanged, theirsChanged } = await signIns(files, home, shared);
+  return oursChanged || theirsChanged;
+}
+
+/** When a sign-in was last refreshed, as Codex records it. */
+async function refreshed(files: HomeFiles, path: string) {
+  try {
+    const { last_refresh } = JSON.parse(
+      decoder.decode(await files.readFile(path)),
+    );
+    const time = Date.parse(last_refresh);
+    return Number.isFinite(time) ? time : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * Windows only, under `codex-home.lock`: makes Buzz's `auth.json` and the
- * shared one agree, as Unix's link and handback do. `.synced` holds the time
- * of the home copy Buzz last made agree, so a different time means Codex
- * wrote it.
- * 1. Hand back a sign-in Codex wrote here unless the shared one is newer,
- *    so a refreshed, single-use token is never lost.
- * 2. Copy the shared sign-in in, or remove the home one after a sign-out.
+ * shared one agree, as Unix's link does, so a refreshed, single-use token is
+ * never lost. `.synced` holds the size and time of each as the last sync left
+ * them, so a change on either side shows whatever the clocks say.
+ * - One side changed: it is copied to the other, unless the other changed
+ *   meanwhile; then the next sync decides. A sign-out removes Buzz's copy.
+ * - Both changed: the later `last_refresh` wins, else the later file time,
+ *   else the one that exists.
  * An empty file is one still being written, and never copied.
  */
 export async function syncSignIn(
@@ -112,37 +155,44 @@ export async function syncSignIn(
   home: string,
   shared: string,
 ): Promise<void> {
-  const ours = join(home, "auth.json");
-  const theirs = join(shared, "auth.json");
-  const mark = join(home, SYNCED);
-  const record = (mtimeMs: number) =>
-    files.writeFile(mark, encoder.encode(`${mtimeMs}\n`));
-
-  let local = await files.stat(ours);
-  let remote = await files.stat(theirs);
-  let last = await synced(files, home);
-  if (
-    local &&
-    local.size > 0 &&
-    local.mtimeMs !== last &&
-    !(remote && remote.mtimeMs > local.mtimeMs)
-  ) {
-    await files.copyFile(ours, theirs, { keepMtime: true, replaceLink: true });
-    await record(local.mtimeMs);
-    last = local.mtimeMs;
-    remote = await files.stat(theirs);
+  const oursPath = join(home, "auth.json");
+  const theirsPath = join(shared, "auth.json");
+  const { ours, theirs, oursChanged, theirsChanged } = await signIns(
+    files,
+    home,
+    shared,
+  );
+  if (!oursChanged && !theirsChanged) return;
+  if (ours?.size === 0 || theirs?.size === 0) return;
+  let handBack = oursChanged && !!ours;
+  if (ours && theirs && oursChanged && theirsChanged) {
+    const [mine, other] = [
+      await refreshed(files, oursPath),
+      await refreshed(files, theirsPath),
+    ];
+    handBack =
+      mine !== undefined && other !== undefined
+        ? mine > other
+        : ours.mtimeMs > theirs.mtimeMs;
   }
-
-  if (!remote) {
-    await files.remove(ours);
-    await files.remove(mark);
-    return;
-  }
-  if (remote.size === 0) return;
-  local = await files.stat(ours);
-  if (local?.mtimeMs === remote.mtimeMs && last === remote.mtimeMs) return;
-  await files.copyFile(theirs, ours, { keepMtime: true, followFrom: true });
-  await record(remote.mtimeMs);
+  const [from, to, before] = handBack
+    ? [oursPath, theirsPath, theirs]
+    : [theirsPath, oursPath, ours];
+  // A refresh written since the check above is never overwritten.
+  if (!same(await files.stat(to), seen(before))) return;
+  if (handBack)
+    await files.copyFile(from, to, { keepMtime: true, replaceLink: true });
+  else if (theirs)
+    await files.copyFile(from, to, { keepMtime: true, followFrom: true });
+  else await files.remove(to);
+  const mark = {
+    ours: seen(await files.stat(oursPath)),
+    theirs: seen(await files.stat(theirsPath)),
+  };
+  await files.writeFile(
+    join(home, SYNCED),
+    encoder.encode(JSON.stringify(mark)),
+  );
 }
 
 /** Windows only: copies `config.toml` and `AGENTS.md` in when the shared copy

@@ -57,8 +57,9 @@ lock them:
 [`launcher.ts`](launcher.ts) links `config.toml`, `auth.json`, `AGENTS.md`, `rules` and
 `skills` from the shared home (`CODEX_HOME`, default `~/.codex`). Windows links
 only folders, so there `config.toml` and `AGENTS.md` are copied in when the shared
-ones are newer, and `auth.json` is copied both ways: a sign-in Codex refreshed in
-Buzz's home goes back to the shared one unless that one is newer. It also keeps
+ones are newer, and `auth.json` is copied both ways at startup and every few
+seconds while Codex runs: whichever side changed since the last copy wins, and a
+copy never overwrites a refresh written meanwhile. It also keeps
 SQLite storage in Buzz's home. Files conflicting with those links stop setup.
 Older conversations continue from a copy of the original rollout, leaving the
 original untouched; a missing rollout starts a new thread.

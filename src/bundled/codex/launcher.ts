@@ -7,7 +7,8 @@
 // writer lock on each recent thread it reopens, can't block them. On macOS and
 // Linux it links in only the settings, sign-in and instructions, and never
 // replaces a file in the way. Windows can link only folders, so there Buzz
-// copies the files in and hands a sign-in back (`syncSignIn`).
+// copies the files in and keeps the sign-in in step while Codex runs
+// (`syncSignIn`).
 import type {
   HostCopyOptions,
   HostManaged,
@@ -20,6 +21,7 @@ import {
   join,
   signIn,
   syncSettings,
+  signInChanged,
   syncSignIn,
   usesKeyring,
 } from "./home";
@@ -71,6 +73,9 @@ const SHARED_MARK = ".shared-home";
 const REVIEW_LINKS = ["auth.json", "installation_id", ".sandbox_migration"];
 const REVIEW_FOLDERS = ["tmp", ".tmp"];
 const HOME_LOCK = "codex-home.lock";
+/** Windows: how often a running Codex's sign-in is checked against the
+ * shared one. */
+const SIGN_IN_SYNC_MS = 3_000;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -147,8 +152,67 @@ function task(
 
 export class CodexLauncher {
   private readonly files: HomeFiles;
+  /** Windows: the homes the last `prepare` found, the Codex processes running
+   * in them, and the pending sign-in sync. */
+  private homes: { home: string; shared: string } | undefined;
+  private running = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
+
   constructor(private readonly host: LauncherHost) {
     this.files = homeFiles(host);
+  }
+
+  /** Windows: keeps a running Codex's sign-in and the shared one in step, so
+   * a refresh on either side reaches the other before its single-use token
+   * is spent again. Syncs once more when it exits. */
+  private watch(process: HostProcess) {
+    if (!this.host.windows) return process;
+    this.running++;
+    this.schedule();
+    void process.exited.finally(() => {
+      if (!--this.running) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+      void this.syncNow();
+    });
+    return process;
+  }
+
+  private schedule() {
+    if (this.timer || this.disposed) return;
+    this.timer = setTimeout(async () => {
+      await this.syncNow();
+      this.timer = undefined;
+      if (this.running) this.schedule();
+    }, SIGN_IN_SYNC_MS);
+  }
+
+  /** A best-effort sign-in sync, taking the lock only when one changed. */
+  private async syncNow() {
+    const homes = this.homes;
+    if (!homes) return;
+    try {
+      const { home, shared } = homes;
+      if (!(await signInChanged(this.files, home, shared))) return;
+      const unlock = await this.lock();
+      try {
+        await syncSignIn(this.files, home, shared);
+      } finally {
+        await unlock();
+      }
+    } catch {
+      // The next check, or the next start, tries again.
+    }
+  }
+
+  /** Stops the sign-in sync after one last one. */
+  async dispose() {
+    this.disposed = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.syncNow();
   }
 
   private async lock() {
@@ -194,8 +258,10 @@ export class CodexLauncher {
       await this.host
         .resolveDirectory(join(shared, name))
         .catch(() => undefined);
-    if (this.host.windows) await this.prepareCopies(home, shared);
-    else await this.prepareLinks(home, shared);
+    if (this.host.windows) {
+      await this.prepareCopies(home, shared);
+      this.homes = { home, shared };
+    } else await this.prepareLinks(home, shared);
     return { home, shared };
   }
 
@@ -313,10 +379,12 @@ export class CodexLauncher {
       case "app-server": {
         const { home } = await this.prepare();
         const sqlite = ["-c", `sqlite_home=${home}`];
-        return this.codex(
-          home,
-          id === "codex" ? sqlite : [...sqlite, "app-server"],
-          options,
+        return this.watch(
+          await this.codex(
+            home,
+            id === "codex" ? sqlite : [...sqlite, "app-server"],
+            options,
+          ),
         );
       }
       case "home":

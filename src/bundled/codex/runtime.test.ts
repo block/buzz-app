@@ -79,7 +79,10 @@ vi.mock("./launcher", () => ({
   // Buzz's file commands are the launcher's own tests'; these start steps
   // by name, as the launcher does.
   codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
-    host.spawn && { spawn: host.spawn.bind(host) },
+    host.spawn && {
+      spawn: host.spawn.bind(host),
+      dispose: async () => {},
+    },
 }));
 
 vi.mock("./voice", () => ({

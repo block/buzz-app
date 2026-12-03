@@ -35,7 +35,8 @@ const unavailable = <T>(read: Promise<T> | undefined) =>
 export const apply: PluginModule["apply"] = (ctx) => {
   // Only the desktop app can start `codex`; no unusable type elsewhere.
   if (!isTauri()) return;
-  const spawn = codexLauncher(ctx.host)?.spawn;
+  const launcher = codexLauncher(ctx.host);
+  const spawn = launcher?.spawn;
   const readFile = ctx.host.readFile?.bind(ctx.host);
   const releases =
     ctx.host.platform &&
@@ -185,6 +186,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     providerController.dispose();
     runtime.dispose();
     setup.dispose();
+    void launcher?.dispose();
   });
   const {
     Create,

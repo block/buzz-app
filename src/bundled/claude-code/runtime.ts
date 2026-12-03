@@ -234,10 +234,10 @@ type Entry = {
   /** Its `core` memory as its latest turn read it; a change restarts idle
    * sessions, which resume with their history. */
   memory?: string | null | undefined;
-  /** The latest admitted delivery's handle, used by its running tools. */
+  /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
-  /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, Context>;
+  /** Where tools default to, with the active invocation's work handle. */
+  contexts: Map<string, { context: Context; handle?: AgentHandle }>;
   /** Records confirmed final publication by the admitted community wake. */
   wakePublished?: () => void;
   /** The folders each conversation's process may use: its Solo chat's
@@ -1616,6 +1616,10 @@ export class ClaudeRuntime {
                   ...(route ? { sourceRoot: route.root } : {}),
                 }),
         };
+        const toolContext = { context, ...(route ? { handle: agent } : {}) };
+        const releaseHandle = () => {
+          delete toolContext.handle;
+        };
         submitted = true;
         delivered = entry.sessions.deliver(key, text, event.created_at, {
           current: () => !interrupted && (!current || current()),
@@ -1656,7 +1660,7 @@ export class ClaudeRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, context);
+            entry.contexts.set(key, toolContext);
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1673,13 +1677,11 @@ export class ClaudeRuntime {
             wake ? gatewayFallback?.notice : undefined,
           ),
         });
-        void delivered.then(
-          (result) => {
-            if (result.undelivered)
-              agent.restoreNotes?.(channel, notes, noteRoot);
-          },
-          () => undefined,
-        );
+        void delivered.then((result) => {
+          releaseHandle();
+          if (result.undelivered)
+            agent.restoreNotes?.(channel, notes, noteRoot);
+        }, releaseHandle);
       },
     );
     const handed = handoff.done;
@@ -1878,7 +1880,7 @@ export class ClaudeRuntime {
               entry.handle = agent;
               entry.team = team ?? "";
               entry.directories.delete(COMMUNITY_SESSION);
-              entry.contexts.set(COMMUNITY_SESSION, {});
+              entry.contexts.set(COMMUNITY_SESSION, { context: {} });
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 stopping = entry.sessions
@@ -2313,7 +2315,10 @@ export class ClaudeRuntime {
     const tools =
       (cwd: string): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
-        const handle = entry.handle;
+        const toolContext = conversation
+          ? entry.contexts.get(conversation)
+          : undefined;
+        const handle = toolContext?.handle ?? entry.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2355,8 +2360,7 @@ export class ClaudeRuntime {
             signal,
             callSignal: signal,
           });
-        const context =
-          (conversation && entry.contexts.get(conversation)) || {};
+        const context = toolContext?.context ?? {};
         const published =
           conversation === COMMUNITY_SESSION ? entry.wakePublished : undefined;
         const reply = await respond(

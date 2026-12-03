@@ -2717,6 +2717,72 @@ it("restores direct and nested task corrections for a rooted wake", async () => 
   expect(prompt).not.toContain("UNRELATED_DISCUSSION");
 });
 
+it("publishes through the accepted handle for each overlapping task", async () => {
+  const f = setup([], { hold: true });
+  const root = "1".repeat(64);
+  const first = "2".repeat(64);
+  const sibling = "3".repeat(64);
+  const publisher = () =>
+    vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+      f.agent.publish(event),
+    );
+  const firstPublish = publisher();
+  const siblingPublish = publisher();
+  const deliver = (parent: string, publish: typeof firstPublish) =>
+    f.deliver(pluginWake(parent), {
+      agent: { ...f.agent, publish } as unknown as AgentHandle,
+      routeConversation: async () => ({ root, parent }),
+    });
+  try {
+    await deliver(first, firstPublish);
+    await vi.waitFor(() =>
+      expect(f.claudes().some((worker) => worker.prompts.length)).toBe(true),
+    );
+    const firstWorker = f.claudes().find((worker) => worker.prompts.length);
+    await deliver(sibling, siblingPublish);
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(2),
+    );
+    const siblingWorker = f
+      .claudes()
+      .find((worker) => worker !== firstWorker && worker.prompts.length);
+    await mcp(firstWorker, 1, "tools/call", {
+      name: "send",
+      arguments: { text: "First task is done", audience: "everyone" },
+    });
+    await mcp(siblingWorker, 2, "tools/call", {
+      name: "send",
+      arguments: { text: "Sibling task is done", audience: "everyone" },
+    });
+    expect(firstPublish.mock.calls.map(([event]) => event)).toEqual([
+      {
+        kind: 9,
+        content: "First task is done",
+        tags: [
+          ["h", channel],
+          ["e", root, "", "root"],
+          ["e", first, "", "reply"],
+        ],
+      },
+    ]);
+    expect(siblingPublish.mock.calls.map(([event]) => event)).toEqual([
+      {
+        kind: 9,
+        content: "Sibling task is done",
+        tags: [
+          ["h", channel],
+          ["e", root, "", "root"],
+          ["e", sibling, "", "reply"],
+        ],
+      },
+    ]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("stops a routed community wake before Claude receives its prompt", async () => {
   const f = setup();
   const root = "1".repeat(64);

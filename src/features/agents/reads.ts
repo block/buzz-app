@@ -88,6 +88,31 @@ export type AgentReads = Readonly<{
   ): Promise<boolean>;
 }>;
 
+/** Each listed channel by id, kept per frozen list: the session replaces its
+ * list rather than change it, so one map serves every read until the next. */
+const listedById = new WeakMap<
+  readonly { id: string }[],
+  ReadonlyMap<string, { id: string }>
+>();
+function listed<T extends { id: string }>(channels: readonly T[]) {
+  // A list that can still change is searched as it is now.
+  if (!Object.isFrozen(channels))
+    return {
+      get: (id: string) => channels.find((channel) => channel.id === id),
+      has: (id: string) => channels.some((channel) => channel.id === id),
+    };
+  let byId = listedById.get(channels);
+  if (!byId) {
+    const first = new Map<string, T>();
+    // As `find`: the first of any repeated id.
+    for (const channel of channels)
+      if (!first.has(channel.id)) first.set(channel.id, channel);
+    byId = first;
+    listedById.set(channels, byId);
+  }
+  return byId as ReadonlyMap<string, T>;
+}
+
 /** The reads of the owner's connection to the agent's community, while it is
  * ready; undefined otherwise. Memory is encrypted to the owner, so the owner's
  * session reads it without the agent's key. */
@@ -103,7 +128,7 @@ export function ownerReads(
     scope: snapshot.scope ?? "",
     channel: async (id: string) => {
       const summary =
-        session.channels.list().channels.find((item) => item.id === id) ??
+        listed(session.channels.list().channels).get(id) ??
         session.channels.get?.(id);
       return summary
         ? {
@@ -128,9 +153,7 @@ export function ownerReads(
       profileNames(session.profiles.snapshot().get(person), person),
     profile: (person: string) => session.profiles.event?.(person),
     channelLabel: (id: string) => {
-      const summary = session.channels
-        .list()
-        .channels.find((item) => item.id === id);
+      const summary = listed(session.channels.list().channels).get(id);
       return (
         summary && {
           name: summary.name,
@@ -140,7 +163,7 @@ export function ownerReads(
       );
     },
     ownerReadable: (id: string) =>
-      session.channels.list().channels.some((item) => item.id === id) ||
+      listed(session.channels.list().channels).has(id) ||
       !!session.channels.get?.(id),
     subscribeChannels: (listener: () => void) =>
       session.channels.subscribeList(listener),

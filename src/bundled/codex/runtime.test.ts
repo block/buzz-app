@@ -14939,3 +14939,57 @@ it("keeps the first observation of an item batched with the native start reply",
     await f.runtime.dispose();
   }
 });
+
+it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
+  const conversation = JSON.stringify(["channel", root]);
+  const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
+  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const thread = (threadId: string) =>
+    JSON.stringify({
+      [conversation]: { threadId, workspace: "/guest/project" },
+    });
+  const store = fileStore(
+    new Map([
+      [pointer, JSON.stringify({ key: "durable-session", intent: "existing" })],
+      [savedKey, thread("kept")],
+    ]),
+    async () => {},
+  );
+  let scans = 0;
+  const counted = Object.freeze({
+    ...store,
+    keys: () => {
+      scans++;
+      return store.keys();
+    },
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    counted,
+  );
+  const threads = () =>
+    f.runtime.conversations(pubkey).map(({ threadId }) => threadId);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(scans).toBe(1);
+  await counted.set(savedKey, thread("changed"));
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(2);
+  await counted.set(pointer, null);
+  expect(threads()).toEqual([]);
+  await counted.add(
+    pointer,
+    JSON.stringify({ key: "durable-session", intent: "existing" }),
+  );
+  expect(threads()).toEqual(["changed"]);
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(4);
+});

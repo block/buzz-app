@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RelayData, RelaySnapshot } from "../relay/service";
-import { readyOwnerReads } from "./reads";
+import { ownerReads, readyOwnerReads } from "./reads";
 
 const owner = "a".repeat(64);
 const agent = { relay: "wss://relay.example", owner, pubkey: "b".repeat(64) };
@@ -267,4 +267,27 @@ describe("readyOwnerReads", () => {
     expect((await reads).connection).toBe(live);
     expect(get).toHaveBeenCalledWith("dm");
   });
+});
+
+it("looks channels up in a frozen list and in each list that replaces it", () => {
+  const source = session(
+    Object.freeze([
+      { id: "a", name: "first" },
+      { id: "b", name: "second" },
+      { id: "a", name: "repeated" },
+    ]) as unknown as { id: string }[],
+  );
+  const reads = ownerReads(
+    { snapshot: () => ready(source) } as unknown as RelayData,
+    agent.pubkey,
+  );
+  expect(reads?.ownerReadable("b")).toBe(true);
+  expect(reads?.ownerReadable("c")).toBe(false);
+  // As a scan: the first of a repeated id.
+  expect(reads?.channelLabel("a")).toEqual({ name: "first" });
+  source.relist(
+    Object.freeze([{ id: "c", name: "third" }]) as unknown as { id: string }[],
+  );
+  expect(reads?.ownerReadable("b")).toBe(false);
+  expect(reads?.channelLabel("c")).toEqual({ name: "third" });
 });

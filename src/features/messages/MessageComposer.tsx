@@ -110,6 +110,7 @@ import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
+import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
   unsupportedTypes,
@@ -4694,6 +4695,24 @@ function Composer({
                         if (item?.status === "error" && item.error === error)
                           setError(undefined);
                       }
+                }
+              />
+            )}
+            {!editing.target && (
+              <ComposerLinkPreviews
+                text={draft}
+                current={() => valueRef.current.text}
+                registry={extensions?.linkPreviews}
+                settings={extensions?.settings}
+                onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                replace={({ start, end, text }) =>
+                  !!input.current?.insertText(
+                    text,
+                    undefined,
+                    { start, end },
+                    undefined,
+                    false,
+                  )
                 }
               />
             )}

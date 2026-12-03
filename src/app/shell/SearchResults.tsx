@@ -2754,11 +2754,18 @@ export function SearchResults({
     })
     .map((group, _index, all) => {
       // A plugin's exact row names one destination it vouches for, so it
-      // takes Enter ahead of a chat with the same exact name. Both rows
-      // stay, and the host groups keep their order among themselves.
-      const exactChats = all.find(
-        ({ tone, named }) => named && tone === "chat",
+      // takes Enter ahead of a chat with the same exact name. This holds
+      // only when Chats is the sole exact built-in group: any other exact
+      // built-in group keeps the normal exact-group order. Both rows stay,
+      // and the host groups keep their order among themselves.
+      const exactBuiltIns = all.filter(
+        ({ tone, named }) => named && tone !== "plugin",
       );
+      const [onlyExact, ...otherExact] = exactBuiltIns;
+      const exactChats =
+        onlyExact?.tone === "chat" && !otherExact.length
+          ? onlyExact
+          : undefined;
       return {
         ...group,
         tieOrder:

@@ -17191,7 +17191,7 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
     await vi.waitFor(() =>
       expect(work(first)).toMatchObject({
         state: "working",
-        threadRootId: root,
+        threadRootId: first.id,
         sourceRootId: first.id,
         evidence: { lifecycle: { phase: "wake" } },
       }),

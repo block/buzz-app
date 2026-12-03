@@ -477,16 +477,25 @@ export function createLocalAgentActivity() {
         get invocationRoute() {
           return invocationRoute;
         },
-        /** Bind lifecycle evidence before acceptance. The relay thread still
-         * hosts the request's activity indicator. */
+        /** Bind the turn and its evidence to the confirmed invocation. */
         routed: (route: InvocationSubthread) => {
           const current = entries.get(id);
           if (!current || accepted || settled(current.state)) return;
           invocationRoute = route;
-          if (current.sourceRootId === route.parent) return;
+          if (
+            current.thread &&
+            current.threadRootId === route.parent &&
+            current.sourceRootId === route.parent
+          )
+            return;
           entries.set(
             id,
-            Object.freeze({ ...current, sourceRootId: route.parent }),
+            Object.freeze({
+              ...current,
+              thread: true,
+              threadRootId: route.parent,
+              sourceRootId: route.parent,
+            }),
           );
           publish();
         },

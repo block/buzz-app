@@ -412,18 +412,22 @@ it("sends people_only as a rerank signal and re-evaluates when it toggles", asyn
   const decisions = decisionsOf(decide);
   const hits = ["a", "b"].map(message);
   const { result, rerender } = renderHook(
-    ({ peopleOnly }) =>
+    ({ authorKind }: { authorKind?: "people" | "agents" | undefined }) =>
       useMessageRerank({
         decisions,
         community: undefined,
         query: "deploy",
-        peopleOnly,
+        authorKind,
         messages: hits,
         enabled: true,
         facts,
         held: false,
       }),
-    { initialProps: { peopleOnly: false } },
+    {
+      initialProps: {
+        authorKind: undefined as "people" | "agents" | undefined,
+      },
+    },
   );
   await act(async () => {
     vi.advanceTimersByTime(500);
@@ -431,7 +435,7 @@ it("sends people_only as a rerank signal and re-evaluates when it toggles", asyn
   expect(seen).toHaveLength(1);
   expect(JSON.parse(seen[0]?.state ?? "{}")).not.toHaveProperty("people_only");
 
-  rerender({ peopleOnly: true });
+  rerender({ authorKind: "people" });
   await act(async () => {
     vi.advanceTimersByTime(500);
   });

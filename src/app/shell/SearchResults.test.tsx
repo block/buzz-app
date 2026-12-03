@@ -7235,10 +7235,44 @@ it("offers People only first in the filter guide when the relay advertises buzz-
     expect(
       screen.getByRole("button", { name: "Remove agents-only filter" }),
     ).toHaveTextContent("from:agents");
+
+    // Restoring singular `from:agent deploy` keeps the full visible search text.
+    cleanup();
+    render(<Harness initial="from:agent deploy" />);
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
+    expect(screen.getByRole("combobox", { name: "Search Buzz" })).toHaveValue(
+      "deploy",
+    );
   } finally {
     vi.useRealTimers();
     cleanup();
     owner.dispose();
+  }
+
+  // Without `buzz-search-from`, `from:people` does not restore as a people-only chip.
+  const legacyOwner = createRelaySession(
+    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+  );
+  try {
+    render(
+      <SearchResults
+        session={legacyOwner.session}
+        query="from:people deploy"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Remove people-only filter" }),
+    ).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    legacyOwner.dispose();
   }
 });
 

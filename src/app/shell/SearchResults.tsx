@@ -369,7 +369,7 @@ export function SearchResults({
         const authorKind = parseAuthorKindFilter(value);
         const canonical = `from:${authorKind}`;
         restored.push({
-          operand: canonical,
+          operand,
           text: canonical,
           edit: canonical,
           label:

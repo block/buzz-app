@@ -170,7 +170,7 @@ export interface BuzzClient {
   readonly searchFrom?: boolean | undefined;
   /** Without `searchFrom`: learns whether the relay advertises
    * `buzz-search-from` from NIP-11 when a people-only search first needs it. */
-  readonly searchFromLookup?: () => Promise<boolean>;
+  readonly searchFromLookup?: (signal?: AbortSignal) => Promise<boolean>;
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;

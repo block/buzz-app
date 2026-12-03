@@ -1123,7 +1123,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         client.searchFrom !== undefined
           ? client.searchFrom
           : client.searchFromLookup
-            ? await client.searchFromLookup()
+            ? await client.searchFromLookup(client.signal)
             : false;
       if (!supported)
         throw new Error("This community does not support people_only search.");

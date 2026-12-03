@@ -79,34 +79,136 @@ export function relayAuthorityLookup(relay: string) {
   };
 }
 
+const NIP11_MAX_BYTES = 64 * 1024;
+const SEARCH_FROM_FALSE_TTL_MS = 60_000;
+const SEARCH_FROM_FAILURE_BACKOFF_MS = 15_000;
+
+async function readBoundedText(response: Response, limit: number) {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit)
+    throw new Error("The relay capability document is too large.");
+  const body = response.body;
+  if (!body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > limit)
+      throw new Error("The relay capability document is too large.");
+    return text;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw new Error("The relay capability document is too large.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Whether the relay's NIP-11 document advertises `buzz-search-from`. */
-export async function relaySearchFrom(relay: string) {
+export async function relaySearchFrom(relay: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
   const response = await fetch(httpBase(relay), {
     headers: { Accept: "application/nostr+json" },
     redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok)
     throw new Error(
       `The relay answered ${response.status} for its capabilities.`,
     );
-  const nip11 = (await response.json()) as {
-    supported_extensions?: unknown;
-  } | null;
+  const text = await readBoundedText(response, NIP11_MAX_BYTES);
+  let nip11: { supported_extensions?: unknown } | null;
+  try {
+    nip11 = JSON.parse(text) as { supported_extensions?: unknown } | null;
+  } catch {
+    throw new Error("The relay returned an unreadable capability document.");
+  }
   return (
     Array.isArray(nip11?.supported_extensions) &&
     nip11.supported_extensions.includes("buzz-search-from")
   );
 }
 
-/** `relaySearchFrom` that caches the answer once the relay responds. */
-export function relaySearchFromLookup(relay: string) {
+/**
+ * `relaySearchFrom` with single-flight coalescing, bounded failure backoff,
+ * and TTL re-check for `false` (so a long-running server picks up a relay
+ * upgrade without restarting). A settled `true` is kept for the process.
+ */
+export function relaySearchFromLookup(
+  relay: string,
+  options?: Readonly<{
+    now?: () => number;
+    falseTtlMs?: number;
+    failureBackoffMs?: number;
+  }>,
+) {
+  const clock = options?.now ?? Date.now;
+  const falseTtlMs = options?.falseTtlMs ?? SEARCH_FROM_FALSE_TTL_MS;
+  const failureBackoffMs =
+    options?.failureBackoffMs ?? SEARCH_FROM_FAILURE_BACKOFF_MS;
   let known: boolean | undefined;
-  return async () => {
-    if (known !== undefined) return known;
-    const found = await relaySearchFrom(relay);
-    known ??= found;
-    return known;
+  let falseUntil = 0;
+  let failed: { error: unknown; until: number } | undefined;
+  let inflight: Promise<boolean> | undefined;
+
+  return (signal?: AbortSignal) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (known === true) return Promise.resolve(true);
+    const ts = clock();
+    if (known === false && ts < falseUntil) return Promise.resolve(false);
+    if (failed && ts < failed.until) return Promise.reject(failed.error);
+
+    if (!inflight) {
+      inflight = relaySearchFrom(relay)
+        .then((found) => {
+          failed = undefined;
+          if (found) {
+            known = true;
+          } else {
+            known = false;
+            falseUntil = clock() + falseTtlMs;
+          }
+          return found;
+        })
+        .catch((error: unknown) => {
+          if (known === true) return true;
+          failed = { error, until: clock() + failureBackoffMs };
+          throw error;
+        })
+        .finally(() => {
+          inflight = undefined;
+        });
+    }
+    return awaitWithSignal(inflight, signal);
   };
 }
 

@@ -345,22 +345,75 @@ describe("relayAuthority", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("reads and caches buzz-search-from from NIP-11", async () => {
-    const fetch = relay(async () =>
-      Response.json({ supported_extensions: ["buzz-search-from"] }),
-    );
-    const lookup = relaySearchFromLookup("wss://relay.test");
-    expect(await lookup()).toBe(true);
-    expect(await lookup()).toBe(true);
-    expect(fetch).toHaveBeenCalledTimes(1);
+  it("reads, coalesces, and caches buzz-search-from from NIP-11 with TTL and failure backoff", async () => {
+    let now = 1_000;
+    const clock = () => now;
 
-    const unsupported = relay(async () =>
+    // Concurrent calls share a single in-flight GET.
+    let release = (_: Response) => {};
+    const coalescedFetch = relay(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const lookup = relaySearchFromLookup("wss://relay.test", { now: clock });
+    const [a, b] = [lookup(), lookup()];
+    release(Response.json({ supported_extensions: ["buzz-search-from"] }));
+    expect(await a).toBe(true);
+    expect(await b).toBe(true);
+    expect(await lookup()).toBe(true);
+    expect(coalescedFetch).toHaveBeenCalledTimes(1);
+
+    // `false` is cached for its TTL, then re-checked so relay upgrades are picked up.
+    const upgradeFetch = relay(async () =>
       Response.json({ supported_extensions: ["buzz-search-sort"] }),
     );
-    const lookupFalse = relaySearchFromLookup("wss://relay.test");
+    const lookupFalse = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+      falseTtlMs: 60_000,
+    });
     expect(await lookupFalse()).toBe(false);
     expect(await lookupFalse()).toBe(false);
-    expect(unsupported).toHaveBeenCalledTimes(1);
+    expect(upgradeFetch).toHaveBeenCalledTimes(1);
+    now += 60_001;
+    upgradeFetch.mockImplementation(async () =>
+      Response.json({ supported_extensions: ["buzz-search-from"] }),
+    );
+    expect(await lookupFalse()).toBe(true);
+    expect(upgradeFetch).toHaveBeenCalledTimes(2);
+
+    // Failures back off instead of hammering a degraded relay.
+    const failFetch = relay(async () => new Response("err", { status: 500 }));
+    const lookupFail = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+      failureBackoffMs: 15_000,
+    });
+    await expect(lookupFail()).rejects.toThrow("500");
+    await expect(lookupFail()).rejects.toThrow("500");
+    expect(failFetch).toHaveBeenCalledTimes(1);
+    now += 15_001;
+    failFetch.mockImplementation(async () =>
+      Response.json({ supported_extensions: ["buzz-search-from"] }),
+    );
+    expect(await lookupFail()).toBe(true);
+    expect(failFetch).toHaveBeenCalledTimes(2);
+
+    // Oversized NIP-11 bodies are rejected before parsing.
+    relay(
+      async () =>
+        new Response("x".repeat(65 * 1024), {
+          headers: { "content-type": "application/nostr+json" },
+        }),
+    );
+    await expect(
+      relaySearchFromLookup("wss://relay.test", { now: clock })(),
+    ).rejects.toThrow(/too large/i);
+
+    // Caller AbortSignal rejects without cancelling other callers.
+    const abortController = new AbortController();
+    abortController.abort(new Error("cancelled"));
+    await expect(lookup(abortController.signal)).rejects.toThrow("cancelled");
   });
 });
 

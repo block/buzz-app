@@ -155,7 +155,6 @@ export function useMessageRerank({
   decisions,
   community,
   query,
-  peopleOnly = false,
   authorKind,
   messages,
   enabled,
@@ -165,8 +164,6 @@ export function useMessageRerank({
   decisions: Decisions | undefined;
   community: string | undefined;
   query: string;
-  /** The searcher filtered to messages written by people (`from:people`). */
-  peopleOnly?: boolean;
   /** The searcher filtered by author kind (`from:people` or `from:agents`). */
   authorKind?: "people" | "agents" | undefined;
   messages: readonly SearchMessage[];
@@ -174,7 +171,6 @@ export function useMessageRerank({
   facts: (message: SearchMessage) => RerankFacts;
   held: boolean;
 }) {
-  const effectiveKind = authorKind ?? (peopleOnly ? "people" : undefined);
   const hold = useRef(held);
   hold.current = held;
   const status = useStatus(decisions);
@@ -184,7 +180,7 @@ export function useMessageRerank({
   const latestFacts = useRef(facts);
   latestFacts.current = facts;
   const ids = messages.slice(0, RERANK_LIMIT).map(({ id }) => id);
-  const key = enabled ? JSON.stringify([query, effectiveKind ?? "", ids]) : "";
+  const key = enabled ? JSON.stringify([query, authorKind ?? "", ids]) : "";
   const [result, setResult] = useState<{
     query: string;
     authorKind: "people" | "agents" | undefined;
@@ -206,7 +202,7 @@ export function useMessageRerank({
         messages,
         latestFacts.current,
         community,
-        effectiveKind,
+        authorKind,
       );
       void Promise.all(requests.map((request) => decisions.decide(request)))
         .then((replies) => {
@@ -223,7 +219,7 @@ export function useMessageRerank({
           }
           setResult({
             query,
-            authorKind: effectiveKind,
+            authorKind,
             ids,
             order: rerankOrder(messages, probabilities),
           });
@@ -245,7 +241,7 @@ export function useMessageRerank({
   const order =
     key &&
     result?.query === query &&
-    result?.authorKind === effectiveKind &&
+    result?.authorKind === authorKind &&
     kept.length > 0 &&
     kept.every((id, index) => ids[index] === id)
       ? result.order

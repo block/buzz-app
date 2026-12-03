@@ -224,9 +224,19 @@ export class NotificationsService extends Service implements Notifications {
         let active = true;
         const update = () => {
           if (!active || selectBadge() !== badge) return;
+          const viewer = this.state.viewer;
+          if (viewer === undefined) {
+            this.indicator.setBadgeCount(undefined);
+            return;
+          }
           try {
             const count = badge.count((target) => this.gated(target));
-            if (!active || selectBadge() !== badge) return;
+            if (
+              !active ||
+              selectBadge() !== badge ||
+              this.state.viewer !== viewer
+            )
+              return;
             this.indicator.setBadgeCount(
               Number.isSafeInteger(count) && count >= 0 ? count : undefined,
             );

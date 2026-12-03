@@ -828,17 +828,21 @@ it("lets one plugin own a bounded Dock count and restores the host dot on disabl
   await flush();
   expect(setBadgeCount).toHaveBeenLastCalledWith(undefined);
 });
-it("recomputes the Dock count when the viewer changes without a plugin callback", async () => {
+it("recomputes the Dock count on viewer changes and clears it on sign-out", async () => {
   const t = setup();
   const setBadgeCount = vi.spyOn(t.service.indicator, "setBadgeCount");
   let count = 5;
+  let changed = () => {};
   t.install({
     inject: ["notifications"],
     apply(ctx) {
       ctx.notifications.dockBadge({
         id: "viewer-unread",
         count: () => count,
-        subscribe: () => () => {},
+        subscribe(listener) {
+          changed = listener;
+          return () => {};
+        },
       });
     },
   });
@@ -846,6 +850,13 @@ it("recomputes the Dock count when the viewer changes without a plugin callback"
   count = 0;
   t.service.selectViewer("b".repeat(64));
   expect(setBadgeCount).toHaveBeenLastCalledWith(0);
+  count = 5;
+  t.service.selectViewer(undefined);
+  expect(setBadgeCount).toHaveBeenLastCalledWith(undefined);
+  changed();
+  expect(setBadgeCount).toHaveBeenLastCalledWith(undefined);
+  t.service.selectViewer(viewer);
+  expect(setBadgeCount).toHaveBeenLastCalledWith(5);
 });
 it("recomputes the selected session's Dock count without a plugin callback", async () => {
   const t = setup();

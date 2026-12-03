@@ -85,8 +85,10 @@ const SEARCH_FROM_FAILURE_BACKOFF_MS = 15_000;
 
 async function readBoundedText(response: Response, limit: number) {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit)
+  if (Number.isFinite(declared) && declared > limit) {
+    void response.body?.cancel().catch(() => {});
     throw new Error("The relay capability document is too large.");
+  }
   const body = response.body;
   if (!body) {
     const text = await response.text();
@@ -103,7 +105,7 @@ async function readBoundedText(response: Response, limit: number) {
       if (done) break;
       total += value.byteLength;
       if (total > limit) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         throw new Error("The relay capability document is too large.");
       }
       chunks.push(value);
@@ -134,17 +136,18 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal) {
 }
 
 /** Whether the relay's NIP-11 document advertises `buzz-search-from`. */
-export async function relaySearchFrom(relay: string, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(10_000);
+export async function relaySearchFrom(relay: string) {
   const response = await fetch(httpBase(relay), {
     headers: { Accept: "application/nostr+json" },
     redirect: "error",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok)
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     throw new Error(
       `The relay answered ${response.status} for its capabilities.`,
     );
+  }
   const text = await readBoundedText(response, NIP11_MAX_BYTES);
   let nip11: { supported_extensions?: unknown } | null;
   try {
@@ -185,7 +188,10 @@ export function relaySearchFromLookup(
     if (known === true) return Promise.resolve(true);
     const ts = clock();
     if (known === false && ts < falseUntil) return Promise.resolve(false);
-    if (failed && ts < failed.until) return Promise.reject(failed.error);
+    if (failed && ts < failed.until) {
+      if (known !== undefined) return Promise.resolve(known);
+      return Promise.reject(failed.error);
+    }
 
     if (!inflight) {
       inflight = relaySearchFrom(relay)
@@ -200,8 +206,8 @@ export function relaySearchFromLookup(
           return found;
         })
         .catch((error: unknown) => {
-          if (known === true) return true;
           failed = { error, until: clock() + failureBackoffMs };
+          if (known !== undefined) return known;
           throw error;
         })
         .finally(() => {

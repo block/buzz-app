@@ -365,23 +365,32 @@ describe("relayAuthority", () => {
     expect(await lookup()).toBe(true);
     expect(coalescedFetch).toHaveBeenCalledTimes(1);
 
-    // `false` is cached for its TTL, then re-checked so relay upgrades are picked up.
+    // `false` is cached for its TTL; a failed refresh falls back to the known `false`
+    // while honoring backoff, then a later refresh picks up a relay upgrade.
     const upgradeFetch = relay(async () =>
       Response.json({ supported_extensions: ["buzz-search-sort"] }),
     );
     const lookupFalse = relaySearchFromLookup("wss://relay.test", {
       now: clock,
       falseTtlMs: 60_000,
+      failureBackoffMs: 15_000,
     });
     expect(await lookupFalse()).toBe(false);
     expect(await lookupFalse()).toBe(false);
     expect(upgradeFetch).toHaveBeenCalledTimes(1);
     now += 60_001;
+    upgradeFetch.mockImplementation(
+      async () => new Response("err", { status: 500 }),
+    );
+    expect(await lookupFalse()).toBe(false);
+    expect(await lookupFalse()).toBe(false);
+    expect(upgradeFetch).toHaveBeenCalledTimes(2);
+    now += 15_001;
     upgradeFetch.mockImplementation(async () =>
       Response.json({ supported_extensions: ["buzz-search-from"] }),
     );
     expect(await lookupFalse()).toBe(true);
-    expect(upgradeFetch).toHaveBeenCalledTimes(2);
+    expect(upgradeFetch).toHaveBeenCalledTimes(3);
 
     // Failures back off instead of hammering a degraded relay.
     const failFetch = relay(async () => new Response("err", { status: 500 }));
@@ -410,10 +419,32 @@ describe("relayAuthority", () => {
       relaySearchFromLookup("wss://relay.test", { now: clock })(),
     ).rejects.toThrow(/too large/i);
 
-    // Caller AbortSignal rejects without cancelling other callers.
-    const abortController = new AbortController();
-    abortController.abort(new Error("cancelled"));
-    await expect(lookup(abortController.signal)).rejects.toThrow("cancelled");
+    // Aborting one waiter mid-flight rejects only that waiter while the shared fetch resolves.
+    let releaseAbort = (_: Response) => {};
+    const abortFetch = relay(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseAbort = resolve;
+        }),
+    );
+    const lookupAbort = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+    });
+    const waiterController = new AbortController();
+    const abortedWaiter = lookupAbort(waiterController.signal);
+    const survivorWaiter = lookupAbort();
+    waiterController.abort(new Error("cancelled"));
+    await expect(abortedWaiter).rejects.toThrow("cancelled");
+    releaseAbort(Response.json({ supported_extensions: ["buzz-search-from"] }));
+    expect(await survivorWaiter).toBe(true);
+    expect(abortFetch).toHaveBeenCalledTimes(1);
+
+    // Pre-aborted signal rejects immediately.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already cancelled"));
+    await expect(lookup(preAborted.signal)).rejects.toThrow(
+      "already cancelled",
+    );
   });
 });
 

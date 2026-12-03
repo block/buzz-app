@@ -1753,12 +1753,18 @@ it("rejects people_only search when the relay does not advertise buzz-search-fro
   expect(unsupportedLookup).toHaveBeenCalledOnce();
   expect(client.query).not.toHaveBeenCalled();
 
+  const controller = new AbortController();
   const supportedLookup = vi.fn(async () => true);
   const out = await search(
-    { ...client, searchFromLookup: supportedLookup },
+    {
+      ...client,
+      signal: controller.signal,
+      searchFromLookup: supportedLookup,
+    },
     { q: "deploy", people_only: true },
   );
   expect(supportedLookup).toHaveBeenCalledOnce();
+  expect(supportedLookup).toHaveBeenCalledWith(controller.signal);
   expect(client.query).toHaveBeenCalledWith([
     { kinds: SEARCH_KINDS, limit: 30, search: "deploy", search_from: "people" },
   ]);

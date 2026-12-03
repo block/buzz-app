@@ -55,8 +55,11 @@ function mount(
   });
   const saves: Config[] = [];
   let failures = failing;
+  // Saves made elsewhere, such as in another open panel.
+  let outside: (next: Config) => void = () => undefined;
   function Host() {
     const [config, setConfig] = useState(initial);
+    outside = setConfig;
     return (
       <SettingsTab
         agent={{ config } as Agent<Config>}
@@ -70,7 +73,7 @@ function mount(
     );
   }
   render(<Host />);
-  return { saves, check };
+  return { saves, check, outside: (next: Config) => act(() => outside(next)) };
 }
 
 it("confirms the exact launch without showing env values other than PATH", async () => {
@@ -458,4 +461,56 @@ describe("History focus", () => {
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("status")).toBeNull();
   });
+});
+
+it("splits its controls between Identity and Settings, each in one", () => {
+  const { SettingsTab } = createTabs({
+    check: vi.fn(async () => READY),
+    cache: modelCache(localStorage),
+    runtime: fakeRuntime(),
+  });
+  const controls = [
+    ["combobox", "Harness"],
+    ["textbox", "Command"],
+    ["textbox", "Arguments"],
+    ["group", "Environment"],
+    ["textbox", "Workspace"],
+    ["combobox", "Sessions"],
+    ["button", "Confirm command"],
+    ["button", "Check"],
+    ["textbox", "Instructions"],
+    ["combobox", "Model"],
+    ["button", "Type"],
+  ] as const;
+  const shown = (section: "identity" | "runtime") => {
+    const view = render(
+      <SettingsTab
+        agent={{ config: start } as Agent<Config>}
+        save={async () => undefined}
+        settingsSection={section}
+        settingsHost={{
+          typeControl: () => <button type="button">Type</button>,
+        }}
+        settingsContent={<p>History</p>}
+      />,
+    );
+    const names: string[] = controls
+      .filter(([role, name]) => screen.queryByRole(role, { name }))
+      .map(([, name]) => name);
+    if (screen.queryByText("History")) names.push("History");
+    view.unmount();
+    return names;
+  };
+  expect(shown("identity")).toEqual(["Instructions", "Model", "Type"]);
+  expect(shown("runtime")).toEqual([
+    "Harness",
+    "Command",
+    "Arguments",
+    "Environment",
+    "Workspace",
+    "Sessions",
+    "Confirm command",
+    "Check",
+    "History",
+  ]);
 });

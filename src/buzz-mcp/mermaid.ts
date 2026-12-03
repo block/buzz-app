@@ -1,6 +1,6 @@
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { PeleError, type RenderOptions, renderAsync } from "pele/lazy";
+import { type RenderOptions, renderAsync } from "pele/lazy";
 
 // Matches MermaidDiagram.tsx so any diagram the UI would reject is caught
 // before it is published.
@@ -51,11 +51,9 @@ export async function checkMermaid(markdown: string): Promise<void> {
       failures.push({
         index: i + 1,
         message:
-          error instanceof PeleError
+          error instanceof Error
             ? error.message
-            : error instanceof Error
-              ? error.message
-              : "This diagram couldn't be drawn.",
+            : "This diagram couldn't be drawn.",
       });
     }
   }

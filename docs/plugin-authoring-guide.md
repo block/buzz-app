@@ -82,7 +82,7 @@ Each line is the main call. Read the types for every field.
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
-| `sidebarSections` (optional) | A Team sidebar section | `register({ version: 1, id, title, icon, rows, select })` |
+| `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
 | `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink`, `registerLinkPreview` (a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
@@ -270,6 +270,11 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
 - Use the `ui` controls for buttons, fields, switches, dialogs and action menus. Use `className="ui-card"` for a card, `var(--space-panel-inset)` and `var(--space-2)` for spacing, and inline styles for layout. Plain `h1`–`h3`, `p` and `button` get host styling.
 - Use host color tokens (`var(--...)`) so light and dark themes both work. Rely only on the `core` roles in `src/shared/design-system/tokens/registry.ts`; other custom properties, classes and `data-*` attributes are internal.
 - Avoid fixed widths; pages can be narrow.
+- A page's `badge` can opt its sidebar label into the unread-channel weight by
+  rendering `data-navigation-unread="true"` on an element. Remove the marker,
+  set it to `"false"`, or render nothing when read to restore the normal weight.
+  A count alone does not imply unread state. This changes only the sidebar
+  label's weight, not selected-row colors or badges on other surfaces.
 - The legacy `buzz.relay-notes/notes` page uses the host's Notes icon even when installed as an external plugin.
 - A canonical plugin page link can open beside a conversation if the named
   plugin registers a matching panel with `addressable: true`. Links fall back
@@ -281,6 +286,30 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
   its tab title. Optional `{ label, run }` actions appear in its context menu
   while the panel is mounted. Keep the actions array stable across renders.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
+
+## Sidebar cards
+
+A card appears in a community's sidebar. Buzz draws its frame: title, icon,
+header `actions`, collapse, dragging it into place, and a Retry when the body
+throws. Your `component` draws only the body. Check that `registerCard` exists
+first; older hosts have only `register`.
+
+The body gets `target`, what the sidebar has open; `open(destination)`, which
+opens it and reports a failure in the card's header; `active()`; and `Row`,
+Buzz's own sidebar row (`label`, `icon?`, `trailing?`, `destination`). Use
+`Row` for anything that opens somewhere, so it looks, selects and accepts
+dragged files like every other row. Draw anything else your own way with host
+tokens. A card is as tall as its body up to a limit, and a taller body
+scrolls inside the card.
+
+`header: false` draws no title row, so the body is the whole card. Such a
+card can't be collapsed and takes no `actions`; its `title` still names it to
+assistive technology and in the drag preview, and it is dragged by its body;
+a press in a text field, select or editable text edits it instead.
+It has no menu, so the keyboard can move its neighbours past it but not the
+card itself. An older host ignores `header` and draws the title row.
+
+`register` is a shorthand for a card whose body lists `rows` with `Row`.
 
 ## Solo draft titles
 

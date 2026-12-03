@@ -414,6 +414,7 @@ it.each([
 ] as const)(
   "a thread linked at a reply returns focus where its link named once its root resolves, %s",
   (_, merging) => {
+    setThreadPlacementPreference("side");
     const page = fixture();
     // The media that opened a review, which the followed link left.
     const media = document.createElement("button");
@@ -453,6 +454,7 @@ it.each([
 ] as const)(
   "merging a resolved reply tab into its thread's tab keeps the latest link's return target: %s",
   (_, replyFirst) => {
+    setThreadPlacementPreference("side");
     const page = fixture();
     const target = () => {
       const media = document.createElement("button");
@@ -501,6 +503,7 @@ it.each([
 );
 
 it("an ordinary reply link that merges into its thread's tab replaces the earlier link's return target", () => {
+  setThreadPlacementPreference("side");
   const page = fixture();
   const media = document.createElement("button");
   document.body.append(media);
@@ -549,6 +552,7 @@ it.each([
 ] as const)(
   "closing the only side thread of a floating pane %s",
   (_, selected) => {
+    setThreadPlacementPreference("side");
     floatSidePane();
     const page = fixture();
     // The media that opened a review, in a thread moved to the main pane.

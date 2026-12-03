@@ -94,6 +94,8 @@ export type ClaudeLaunch = Readonly<{
   hook?: ClaudeHook;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Its conversation's variables (`conversationEnv`), for its commands. */
+  context?: Readonly<Record<string, string>>;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -199,6 +201,11 @@ export class ClaudeProcess {
   private protectedHistory: unknown = [];
   private readonly protectedEvents: Message[] = [];
   private resuming = false;
+  /** Started with, or given, its conversation's variables. */
+  private shellContext = false;
+  /** The conversation's variables Buzz put in the flag layer, which every
+   * later flag env write must carry, as Claude replaces that env whole. */
+  private flagContext: Readonly<Record<string, string>> = {};
   private reviewText = "";
   private reviewOutput: unknown;
   get result() {
@@ -405,6 +412,7 @@ export class ClaudeProcess {
       agentCredential: !launch.discovery,
       env: {
         ...ENV,
+        ...launch.context,
         ...(launch.discovery
           ? {
               CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
@@ -491,6 +499,7 @@ export class ClaudeProcess {
     // Checked once, only when Buzz first attributes this process.
     let inherited: Promise<boolean | undefined> | undefined;
     claude.inherited = () => (inherited ??= setsInheritedHeaders(spawn));
+    claude.shellContext = !!launch.context;
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
@@ -503,7 +512,7 @@ export class ClaudeProcess {
   async initialize(
     launch: Pick<
       ClaudeLaunch,
-      "systemPrompt" | "tools" | "protection" | "hook" | "agent"
+      "systemPrompt" | "tools" | "protection" | "hook" | "agent" | "context"
     >,
   ) {
     if (launch.agent)
@@ -514,6 +523,21 @@ export class ClaudeProcess {
         throw error;
       });
     try {
+      // A spare starts before its conversation is known. Claude adds these
+      // to the environment its commands run in; it cannot remove one, but a
+      // spare was started with none.
+      if (launch.context && !this.shellContext) {
+        const applied = await this.call({
+          subtype: "apply_flag_settings",
+          settings: { env: launch.context },
+        });
+        if (applied.subtype !== "success")
+          throw new Error(
+            `Claude did not take its conversation: ${String(applied.error)}`,
+          );
+        this.flagContext = launch.context;
+        this.shellContext = true;
+      }
       if (launch.tools) this.tools = launch.tools;
       this.hook = launch.protection ? undefined : launch.hook;
       const { written, answer } = this.request({
@@ -687,7 +711,9 @@ export class ClaudeProcess {
     if (!attribution && this.attributed === undefined) return;
     // Read fresh each time: Claude reloads its settings files while it runs.
     const [read, inherited] = await Promise.all([
-      this.attributionCall({ subtype: "get_settings" }).then(readSettings),
+      this.attributionCall({ subtype: "get_settings" }).then((answer) =>
+        readSettings(answer, Object.keys(this.flagContext)),
+      ),
       this.inherited(),
     ]);
     if (!read) return this.attributed === undefined ? UNREADABLE : STALE;
@@ -739,7 +765,10 @@ export class ClaudeProcess {
    * undo a newer write. */
   private async applyEnv(env: Record<string, string>) {
     const answer = await this.attributionCall(
-      { subtype: "apply_flag_settings", settings: { env } },
+      {
+        subtype: "apply_flag_settings",
+        settings: { env: { ...this.flagContext, ...env } },
+      },
       () => {
         this.attributed = null;
       },

@@ -524,3 +524,31 @@ it("splits its controls between Identity and Settings, each in one", () => {
     "History",
   ]);
 });
+
+it("saves Identity while the launch it hides is incomplete", async () => {
+  const { SettingsTab } = createTabs({
+    check: vi.fn(async () => READY),
+    cache: modelCache(localStorage),
+    runtime: fakeRuntime(),
+  });
+  const save = vi.fn(async (_: Config) => undefined);
+  // A retype to ACP waits on this save, with the default blank command.
+  const blank = { ...DEFAULT_CONFIG, command: "" };
+  render(
+    <SettingsTab
+      agent={{ config: blank } as Agent<Config>}
+      save={save}
+      settingsSection="identity"
+      settingsHost={{ pendingSave: async () => undefined }}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Instructions" }),
+    "Be brief.",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1]?.[0]).toMatchObject({ instructions: "Be brief." });
+});

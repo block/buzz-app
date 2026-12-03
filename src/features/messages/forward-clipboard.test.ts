@@ -4,6 +4,7 @@ import {
   forwardClipboard,
   pastedForward,
   forwardReference,
+  messageLinkReference,
 } from "./forward-clipboard";
 import { mentionDraft, hasDraftContent } from "./mention-draft";
 import { writeClipboardRichText } from "../../shared/clipboard";
@@ -72,4 +73,28 @@ it("carries an editable note separately from the source locator", () => {
   expect(forwardReference({ ...reference, note: "not source data" })).toEqual(
     reference,
   );
+});
+
+it("offers a copy only for a lone message link in the receiving community", () => {
+  const scope = `${reference.origin}:${"b".repeat(64)}`;
+  const url = `buzz://message?channel=${reference.channelId}&id=${reference.id}`;
+  expect(messageLinkReference(` ${url}\n`, scope)).toEqual(reference);
+  expect(
+    messageLinkReference(
+      `buzz://channel/${reference.channelId}/${reference.id}`,
+      scope,
+    ),
+  ).toEqual(reference);
+  for (const text of [
+    `<${url}>`,
+    `\`${url}\``,
+    `[message](${url})`,
+    `Look at ${url}`,
+    `${url}\n${url}`,
+    "buzz://channel/general",
+    "buzz://message?channel=general&id=invalid",
+    "https://example.com/",
+  ])
+    expect(messageLinkReference(text, scope)).toBeUndefined();
+  expect(messageLinkReference(url, "no-community")).toBeUndefined();
 });

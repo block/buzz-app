@@ -1,8 +1,9 @@
 //! Files a bundled plugin granted `host.fileWrites` changes, with the user's
 //! own access.
-//! Nothing here follows a link: a symlink or Windows reparse point at the
+//! No write follows a link: a symlink or Windows reparse point at the
 //! path, or at any folder above it, is refused, so a link someone planted
-//! can't send a write elsewhere. Every write goes to a new temp file beside
+//! can't send a write elsewhere. Only a copy's source with `follow_from` is
+//! read through links, as `readFile` reads. Every write goes to a new temp file beside
 //! its target, which then replaces or joins it whole.
 use super::{locate, timed};
 use crate::managed::is_link;
@@ -207,7 +208,9 @@ pub(crate) struct CopyOptions {
     /// `mv -f -h` does; a link above it is still refused.
     #[serde(default)]
     replace_link: bool,
-    /// `from` may be a link, read as the file it names, as `readFile` reads.
+    /// `from`, and any folder above it, may be a link: it is read as the file
+    /// it resolves to, as `readFile` reads. That file itself is still opened
+    /// without following a link.
     #[serde(default)]
     follow_from: bool,
 }

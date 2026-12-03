@@ -2,8 +2,9 @@
  * `codex.sh`'s home steps that only move files: adopting a thread, and on
  * Windows, where Buzz's home can't link to the shared files, keeping its
  * copies of them in step. Written against the host's planned write commands
- * (`HomeFiles`). Nothing here reads a link; the host's writes refuse one at
- * a path or any folder above it.
+ * (`HomeFiles`). Nothing here writes through a link; the host's writes refuse
+ * one at a path or any folder above it. Copies in from the shared home read
+ * through links there with `followFrom`, as `readFile` does.
  */
 
 /** A file's size and modification time, through a link, or `null` when it is

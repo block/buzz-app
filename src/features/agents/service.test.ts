@@ -17161,10 +17161,9 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
     f.run.mockImplementation(async (delivery) => {
       const { trigger, agent, acknowledged, routeConversation } = delivery;
       if (trigger.type !== "mention" && trigger.type !== "plugin") return;
-      const source = {
-        channelId: channel,
-        root: trigger.type === "mention" ? root : trigger.root,
-      };
+      const sourceRoot = trigger.type === "mention" ? root : trigger.root;
+      if (!sourceRoot) throw new Error("Expected a rooted wake");
+      const source = { channelId: channel, root: sourceRoot };
       const route = await routeConversation?.({ source, conversation: source });
       if (!delivery.current()) return;
       delivery.accepted?.();

@@ -514,10 +514,10 @@ a community and the Buzz window is in front. It asks this way only once on a
 Mac. Alerts that arrive while the prompt is up appear if you allow within a
 minute. If that prompt is declined, or left unanswered for a minute, those
 alerts are dropped, macOS reports notifications as off and Buzz cannot ask
-again: turn them on in macOS **System Settings → Notifications → Buzz**. In
-Buzz, **Settings → Notifications → Allow notifications** works only while
-macOS has never been asked. Windows and Linux have no permission prompt, and a
-browser asks only from Settings.
+again. In Buzz, go to **Settings → Notifications → Open System Settings**,
+then enable notifications for Buzz. **Allow notifications** works only while
+macOS has never been asked. Windows and Linux have no permission prompt, and
+a browser asks only from Settings.
 
 ### Huddle voice isn't working
 

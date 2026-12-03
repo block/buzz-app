@@ -17,6 +17,9 @@ export interface NotificationPlatform {
   readonly requestsAutomatically?: boolean;
   permission(): Promise<NotificationPermissionState>;
   requestPermission(): Promise<NotificationPermissionState>;
+  /** Opens this app's page in the system's notification settings, where a
+   * denial is lifted. Only a host that can reach that page has it. */
+  openSettings?(): Promise<void>;
   show(
     item: NotificationPresentation,
     activate: () => void,
@@ -55,6 +58,9 @@ export function createNotifications(): NotificationPlatform {
       macOS
         ? invoke<NotificationPermission>("request_notification_access")
         : Promise.resolve("unknown"),
+    ...(macOS && {
+      openSettings: () => invoke<void>("open_notification_settings"),
+    }),
     async show(item, activate, failed) {
       if (disposed) throw new Error("Desktop notifications have stopped");
       // Native admission explicitly returns the ID it withdrew. Match that ID,

@@ -480,6 +480,43 @@ pub(crate) async fn request_notification_access<R: tauri::Runtime>(
         .map_err(|error| error.to_string())?
 }
 
+/// Opens macOS notification settings. On macOS 13 and later, the bundle
+/// identifier takes the user directly to the running app's page.
+#[tauri::command]
+pub(crate) async fn open_notification_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt as _;
+    if window.label() != "main" {
+        return Err("Notifications belong to the main window".into());
+    }
+    let bundle = objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .ok_or("macOS notifications are unavailable when Buzz is not running from an app bundle")?
+        .to_string();
+    // macOS has no API for this page, only this URL into System Settings.
+    let url = if objc2_foundation::NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(
+        objc2_foundation::NSOperatingSystemVersion {
+            majorVersion: 13,
+            minorVersion: 0,
+            patchVersion: 0,
+        },
+    ) {
+        format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={bundle}")
+    } else {
+        "x-apple.systempreferences:com.apple.preference.notifications".into()
+    };
+    // The opener waits for the system's launcher to return.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|error| format!("failed to open macOS System Settings: {error}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod permission_tests {
     use super::*;

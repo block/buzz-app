@@ -93,18 +93,27 @@ import {
   plainChatLength,
 } from "./composer-markdown";
 import {
+  applyDocumentImageInput,
   documentEditorDraft,
   documentEditorMarkdown,
+  limitDocumentImageAtoms,
 } from "./document-editor-markdown";
+import { documentTaskControls } from "./document-task-item";
 import {
   DOCUMENT_PROFILE,
   fitsDocumentRenderBudget,
 } from "../markdown/document-profile";
 import {
   MarkdownDocument,
+  MarkdownImage,
   MarkdownTable,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
+import {
+  MARKDOWN_IMAGE_LIMIT,
+  type MarkdownImageOptions,
+} from "../markdown/image-options";
+import { parseGfm } from "../markdown/parse-cache";
 import {
   annotationAt,
   annotationPlugin,
@@ -436,14 +445,20 @@ const tableComponents: typeof sharedComponents = {
 };
 const DocumentTable = memo(function DocumentTable({
   source,
+  images,
+  imageLimit,
 }: {
   source: string;
+  images: MarkdownImageOptions | undefined;
+  imageLimit: number;
 }) {
   return (
     <MarkdownDocument
       content={source}
       profile={DOCUMENT_PROFILE}
       components={tableComponents}
+      capabilities={{ images }}
+      imageLimit={imageLimit}
       scale="inherit"
     />
   );
@@ -460,6 +475,7 @@ export function EditableInput({
   placeholder,
   maxLength,
   markdownMode = "chat",
+  images,
   preservePlainTextLineBreaks = false,
   onDraftChange,
   onFormatsChange,
@@ -473,6 +489,7 @@ export function EditableInput({
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
+  images?: MarkdownImageOptions | undefined;
   decorationsFor(draft: MentionDraft): readonly EditorDecoration[];
 }) {
   const serializeDraft =
@@ -486,6 +503,7 @@ export function EditableInput({
     decorationsFor,
     maxLength,
     markdownMode,
+    images,
     preservePlainTextLineBreaks,
     serializeDraft,
     onDraftChange,
@@ -507,6 +525,7 @@ export function EditableInput({
     decorationsFor,
     maxLength,
     markdownMode,
+    images,
     preservePlainTextLineBreaks,
     serializeDraft,
     onDraftChange,
@@ -542,6 +561,9 @@ export function EditableInput({
   const [, refresh] = useState(0);
   const tableHosts = useRef(
     new Map<HTMLElement, { key: number; source: string }>(),
+  );
+  const imageHosts = useRef(
+    new Map<HTMLElement, { key: number; node: EditorNode }>(),
   );
   const scrollAfterTokens = useRef(false);
   const composing = useRef(false);
@@ -998,7 +1020,14 @@ export function EditableInput({
       return EditorState.create({
         doc,
         ...(selection ? { selection } : {}),
-        plugins: [history(), normalize, annotations],
+        plugins: [
+          history(),
+          normalize,
+          annotations,
+          ...(current.current.markdownMode === "document"
+            ? [documentTaskControls]
+            : []),
+        ],
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
@@ -1826,8 +1855,16 @@ export function EditableInput({
       }
       if (!sourceLink)
         text = source.draft.text.slice(source.source(from), source.source(to));
+      // Image links are authored in source mode. Treating a preview as a
+      // text label would escape the syntax and replace the image.
+      let containsImage = false;
+      doc.nodesBetween(from, to, (node) => {
+        if (node.type === composerSchema.nodes.markdown_image)
+          containsImage = true;
+      });
       // Inline code is literal, not a nested hyperlink. Block syntax stays source.
       if (
+        containsImage ||
         source.blocks.some(
           (block) => block.code && from < block.to && to > block.from,
         ) ||
@@ -1945,6 +1982,8 @@ export function EditableInput({
       if (!accept) return;
       const { tokens, draft } = projection();
       const tr = editor.state.tr;
+      let from = -1;
+      let last = -1;
       let count = draft.recipients.length;
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
@@ -1977,9 +2016,21 @@ export function EditableInput({
             token.node.marks,
           ),
         );
+        from = token.from;
+        if (last < 0) last = token.to;
         count++;
       }
-      if (tr.docChanged) editor.dispatch(tr);
+      if (from < 0) return;
+      // Redo puts the caret at the end of the event's last step, so promote
+      // in one step that reaches the caret, as a plain paste's step does.
+      const to = Math.max(last, editor.state.selection.to);
+      editor.dispatch(
+        editor.state.tr.replace(
+          from,
+          to,
+          tr.doc.slice(from, tr.mapping.map(to)),
+        ),
+      );
     };
     const historyCommand = (forward: boolean) => {
       if (!editable() || composing.current || editor.composing) return;
@@ -2238,6 +2289,18 @@ export function EditableInput({
       );
       return arrow;
     };
+    let outerScroller: HTMLElement | null | undefined;
+    const findOuterScroller = (dom: HTMLElement): HTMLElement | null => {
+      for (let node = dom.parentElement; node; node = node.parentElement) {
+        const overflow = getComputedStyle(node);
+        if (
+          /auto|scroll|overlay/.test(overflow.overflowY) ||
+          /auto|scroll|overlay/.test(overflow.overflowX)
+        )
+          return node;
+      }
+      return null;
+    };
     editor = new EditorView(
       { mount: mount.current },
       {
@@ -2250,7 +2313,63 @@ export function EditableInput({
             // ProseMirror scrolls directly and does not use CSS scroll padding.
             onScrollCaret(view.coordsAtPos(head).bottom);
           }
-          return false;
+          if (onScrollCaret || view.state.selection instanceof NodeSelection) {
+            return false;
+          }
+          // ProseMirror's default scrollRectIntoView walks every ancestor up to
+          // document.body calling getBoundingClientRect + getComputedStyle on
+          // every keystroke. The docked composer scrolls inside view.dom itself;
+          // resolve any outer scrollable ancestor once and handle self-scrolling
+          // directly so ordinary typing avoids ~28 ancestor style/layout walks.
+          const scroller = view.dom;
+          if (!scroller.isConnected) return false;
+          if (
+            outerScroller === undefined ||
+            (outerScroller !== null && !outerScroller.isConnected)
+          ) {
+            outerScroller = findOuterScroller(scroller);
+          }
+          const selfOverflowsY = scroller.scrollHeight > scroller.clientHeight;
+          const selfOverflowsX = scroller.scrollWidth > scroller.clientWidth;
+          let box: DOMRect | undefined;
+          if (selfOverflowsY || selfOverflowsX) {
+            const rect = view.coordsAtPos(head, 1);
+            const nonZero = rect.top < rect.bottom || rect.left < rect.right;
+            if (nonZero || rect.left !== 0) {
+              box = scroller.getBoundingClientRect();
+              const margin = 5;
+              if (selfOverflowsY) {
+                const top = box.top + scroller.clientTop;
+                const bottom = top + scroller.clientHeight;
+                if (rect.top < top) {
+                  scroller.scrollTop -= top - rect.top + margin;
+                } else if (rect.bottom > bottom) {
+                  scroller.scrollTop +=
+                    rect.bottom - rect.top > bottom - top
+                      ? rect.top - top + margin
+                      : rect.bottom - bottom + margin;
+                }
+              }
+              if (selfOverflowsX) {
+                const left = box.left + scroller.clientLeft;
+                const right = left + scroller.clientWidth;
+                if (rect.left < left) {
+                  scroller.scrollLeft -= left - rect.left + margin;
+                } else if (rect.right > right) {
+                  scroller.scrollLeft += rect.right - right + margin;
+                }
+              }
+            }
+          }
+          if (!outerScroller) return true;
+          box ??= scroller.getBoundingClientRect();
+          const outerBox = outerScroller.getBoundingClientRect();
+          return (
+            box.top >= outerBox.top &&
+            box.bottom <= outerBox.bottom &&
+            box.top >= 0 &&
+            box.bottom <= window.innerHeight
+          );
         },
         attributes: () => ({
           role: "textbox",
@@ -2266,8 +2385,10 @@ export function EditableInput({
           writingsuggestions: "false",
         }),
         dispatchTransaction(tr: Transaction) {
-          if (tr.docChanged && current.current.markdownMode === "document")
+          if (tr.docChanged && current.current.markdownMode === "document") {
+            if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
+          }
           if (tr.docChanged && separateHistory) {
             closeHistory(tr);
             separateHistory = false;
@@ -2329,6 +2450,10 @@ export function EditableInput({
               dom,
               ignoreMutation: (mutation) => mutation.type !== "selection",
               stopEvent(event) {
+                // ProseMirror's own pointer selection would select the whole
+                // table. Leave presses to the browser, so a drag selects cell
+                // text for copy and cut, and a click still selects the table.
+                if (event.type === "mousedown") return true;
                 if (
                   !(event instanceof KeyboardEvent) ||
                   event.type !== "keydown" ||
@@ -2340,6 +2465,21 @@ export function EditableInput({
               },
               destroy() {
                 tableHosts.current.delete(dom);
+                tokenViews();
+              },
+            };
+          },
+          markdown_image(node, view) {
+            const dom = view.dom.ownerDocument.createElement("span");
+            dom.contentEditable = "false";
+            dom.dataset.source = node.attrs.source;
+            imageHosts.current.set(dom, { key: ++tokenHosts, node });
+            tokenViews();
+            return {
+              dom,
+              ignoreMutation: (mutation) => mutation.type !== "selection",
+              destroy() {
+                imageHosts.current.delete(dom);
                 tokenViews();
               },
             };
@@ -2432,7 +2572,8 @@ export function EditableInput({
             !markdownAsTyped() &&
             (composerFenceDelimiters.has(text) ||
               composerPrefixDelimiters.has(text) ||
-              composerInlineDelimiters.has(text)) &&
+              composerInlineDelimiters.has(text) ||
+              (text === ")" && current.current.images)) &&
             !composing.current &&
             !editor.composing &&
             editor.state !== previous
@@ -2445,7 +2586,12 @@ export function EditableInput({
                 current.current.markdownMode,
               );
             const conversion = block ?? editor.state.tr;
-            if (block || applyComposerInlineInput(conversion, text)) {
+            if (
+              block ||
+              (text === ")"
+                ? applyDocumentImageInput(conversion)
+                : applyComposerInlineInput(conversion, text))
+            ) {
               const unconverted = editor.state;
               editor.dispatch(closeHistory(conversion).scrollIntoView());
               // Generated delimiters or escapes in the serialized form can
@@ -2771,13 +2917,18 @@ export function EditableInput({
               !!plain || event.clipboardData?.types?.includes("text/plain");
             const copy = code
               ? undefined
-              : buzzCopyDocument(html, current.current.markdownMode);
+              : buzzCopyDocument(
+                  html,
+                  current.current.markdownMode,
+                  !!current.current.images,
+                );
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
             const paragraph = copy?.childCount === 1 ? copy.firstChild : null;
             const prose =
               paragraph?.type === composerSchema.nodes.paragraph &&
               paragraph.childCount <= 1 &&
+              (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
                 : undefined;
@@ -2871,7 +3022,10 @@ export function EditableInput({
                 current.current.markdownMode === "document" &&
                 value.trim()
               ) {
-                const draft = documentEditorDraft(value);
+                const draft = documentEditorDraft(
+                  value,
+                  !!current.current.images,
+                );
                 if (draft.document) {
                   const parsed = readComposerDocument(draft, [], "document");
                   const paragraph =
@@ -2881,6 +3035,7 @@ export function EditableInput({
                   if (
                     paragraph?.type === composerSchema.nodes.paragraph &&
                     paragraph.childCount <= 1 &&
+                    (paragraph.firstChild?.isText ?? true) &&
                     !paragraph.firstChild?.marks.length
                   )
                     return !!insertPastedText(
@@ -3350,6 +3505,17 @@ export function EditableInput({
     editor.focus();
     return true;
   };
+  let tableImagesRemaining = MARKDOWN_IMAGE_LIMIT - imageHosts.current.size;
+  const tables = [...tableHosts.current].map(([element, { key, source }]) => {
+    const imageLimit = tableImagesRemaining;
+    if (images && imageLimit > 0 && source.includes("!["))
+      tableImagesRemaining -= Math.min(imageLimit, parseGfm(source).imageCount);
+    return createPortal(
+      <DocumentTable source={source} images={images} imageLimit={imageLimit} />,
+      element,
+      `table-${key}`,
+    );
+  });
   return (
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: ProseMirror owns this native editing surface. */}
@@ -3461,11 +3627,21 @@ export function EditableInput({
           events.onCompositionEnd?.(event as never);
         }}
       />
-      {[...tableHosts.current].map(([element, { key, source }]) =>
+      {tables}
+      {[...imageHosts.current].map(([element, { key, node }]) =>
         createPortal(
-          <DocumentTable source={source} />,
+          images && !composerSchema.marks.code.isInSet(node.marks) ? (
+            <MarkdownImage
+              src={node.attrs.url}
+              alt={node.attrs.alt}
+              title={node.attrs.title ?? undefined}
+              images={images}
+            />
+          ) : (
+            node.attrs.source
+          ),
           element,
-          `table-${key}`,
+          `image-${key}`,
         ),
       )}
       {[...hosts.current].map(([element, host]) => {

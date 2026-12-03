@@ -158,6 +158,11 @@ export function composerClipboard(
           {
             ...serializer.nodes,
             heading: (node) => [`h${node.attrs.level}`, 0],
+            markdown_image: (node) => [
+              "span",
+              { "data-source": node.attrs.source },
+              node.attrs.source,
+            ],
             markdown_table: (node) => ["p", node.attrs.source],
             bullet_list: (node) => ["ul", spread(node), 0],
             ordered_list: (node) => [
@@ -165,12 +170,31 @@ export function composerClipboard(
               { start: node.attrs.order, ...spread(node) },
               0,
             ],
-            list_item: (node) => ["li", spread(node), 0],
+            list_item: (node) => [
+              "li",
+              {
+                ...spread(node),
+                // A slice that selects only nested items can omit this label.
+                "data-buzz-checked":
+                  node.firstChild?.type === composerSchema.nodes.paragraph
+                    ? node.attrs.checked
+                    : null,
+              },
+              0,
+            ],
           },
           serializer.marks,
         )
       : serializer;
   const fragment = writer.serializeFragment(doc.content, { document });
+  for (const item of fragment.querySelectorAll("li[data-buzz-checked]")) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.disabled = true;
+    checkbox.defaultChecked = item.getAttribute("data-buzz-checked") === "true";
+    item.removeAttribute("data-buzz-checked");
+    item.firstElementChild?.prepend(checkbox, " ");
+  }
   // Spoilers have no HTML of their own: their delimiters stay visible inside
   // the mark's span, marked so this app's paste reads the mark alone.
   for (const spoiler of fragment.querySelectorAll("[data-spoiler]"))
@@ -219,22 +243,44 @@ export function composerClipboard(
 export function buzzCopyDocument(
   html: string,
   mode: ComposerMarkdownMode = "chat",
+  renderImages = false,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
     .parseFromString(html, "text/html")
     .querySelector("[data-buzz-copy]");
   return (
-    (copy && sourced(copyDocument(copy, undefined, mode), mode)) ?? undefined
+    (copy &&
+      sourced(copyDocument(copy, undefined, mode), mode, renderImages)) ??
+    undefined
   );
 }
 
 function sourced(
   node: EditorNode,
   mode: ComposerMarkdownMode,
+  renderImages: boolean,
 ): EditorNode | null {
   if (node.isText || (mode === "document" && node.type.name === "hard_break"))
     return node;
+  if (
+    mode === "document" &&
+    renderImages &&
+    node.type === composerSchema.nodes.token &&
+    node.textContent.includes("![")
+  ) {
+    const parsed = readComposerSnapshot(
+      documentEditorDraft(node.textContent, true).document,
+      mode,
+    );
+    const paragraph = parsed?.childCount === 1 ? parsed.firstChild : null;
+    const image = paragraph?.childCount === 1 ? paragraph.firstChild : null;
+    if (
+      image?.type === composerSchema.nodes.markdown_image &&
+      image.attrs.source === node.textContent
+    )
+      return image.mark(node.marks);
+  }
   const first = node.firstChild;
   if (
     mode === "document" &&
@@ -260,7 +306,9 @@ function sourced(
       : null;
   return node.copy(
     Fragment.fromArray(
-      node.content.content.flatMap((child) => sourced(child, mode) ?? []),
+      node.content.content.flatMap(
+        (child) => sourced(child, mode, renderImages) ?? [],
+      ),
     ),
   );
 }
@@ -486,15 +534,20 @@ function alignTokens(
   return out;
 }
 
-function markdownRanges(plain: string): {
-  blocked: TextRange[];
-  inlineCodes: TextRange[];
-  bareHosts: TextRange[];
-} {
+/** `undefined` past the parse limits, where the scan has no tree to find code
+ * and links in. */
+function markdownRanges(plain: string):
+  | {
+      blocked: TextRange[];
+      inlineCodes: TextRange[];
+      bareHosts: TextRange[];
+    }
+  | undefined {
   const blocked: TextRange[] = [];
   const inlineCodes: TextRange[] = [];
   const bareHosts: TextRange[] = [];
-  const { tree } = scanMarkdown(plain);
+  const { tree, tooDeep } = scanMarkdown(plain);
+  if (tooDeep) return;
   const pending = [tree];
   while (pending.length) {
     const node = pending.pop();
@@ -861,7 +914,9 @@ export function externalLinkMarkdown(
     matchedNonLinkWords === 0
   )
     return;
-  const { blocked, inlineCodes, bareHosts } = markdownRanges(plain);
+  const ranges = markdownRanges(plain);
+  if (!ranges) return;
+  const { blocked, inlineCodes, bareHosts } = ranges;
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   let tokenCursor = 0;
   for (const link of links) {

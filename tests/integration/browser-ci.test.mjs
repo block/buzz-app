@@ -306,29 +306,27 @@ test("required gate executes its real shell and rejects every lane that ran unse
     /^ {4}needs: \[changes, javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection\]$/m,
   );
   assert.doesNotMatch(required, /continue-on-error/);
-  const lanes = {
-    JAVASCRIPT_CHECKS: "APP",
-    JAVASCRIPT: "APP",
-    NATIVE: "NATIVE",
-    MEASUREMENTS: "APP",
-    PERF_SMOKE: "APP",
-    FIXTURE: "APP",
-    BROWSER: "APP",
-    MEDIA_RECORDER: "APP",
-    AGENT_PROTECTION: "NATIVE",
-  };
-  for (const lane of Object.keys(lanes))
+  const lanes = [
+    "JAVASCRIPT_CHECKS",
+    "JAVASCRIPT",
+    "NATIVE",
+    "MEASUREMENTS",
+    "PERF_SMOKE",
+    "FIXTURE",
+    "BROWSER",
+    "MEDIA_RECORDER",
+    "AGENT_PROTECTION",
+  ];
+  for (const lane of lanes)
     assert.ok(
       required.includes(
         `${lane}: \${{ needs.${lane === "FIXTURE" ? "browser_fixture" : lane.toLowerCase()}.result }}`,
       ),
     );
-  for (const lane of ["app", "native"])
-    assert.ok(
-      required.includes(
-        `${lane.toUpperCase()}_SELECTED: \${{ needs.changes.outputs.${lane} }}`,
-      ),
-    );
+  assert.match(
+    required,
+    /SELECTED: \$\{\{ needs\.changes\.outputs\.runtime \}\}/,
+  );
   const script = required.match(/^ {8}run: \|\n((?: {10}.*\n?)+)/m)?.[1];
   assert.ok(script, "required shell must exist");
   const execute = (results) =>
@@ -337,25 +335,17 @@ test("required gate executes its real shell and rejects every lane that ran unse
       encoding: "utf8",
       timeout: 5000,
     });
-  const run = (app, native) => ({
+  const run = (selected) => ({
     CHANGES: "success",
-    APP_SELECTED: String(app),
-    NATIVE_SELECTED: String(native),
+    SELECTED: String(selected),
     ...Object.fromEntries(
-      Object.entries(lanes).map(([lane, group]) => [
-        lane,
-        (group === "APP" ? app : native) ? "success" : "skipped",
-      ]),
+      lanes.map((lane) => [lane, selected ? "success" : "skipped"]),
     ),
   });
-  for (const [app, native] of [
-    [true, true],
-    [true, false],
-    [false, false],
-  ]) {
-    const expected = run(app, native);
-    assert.equal(execute(expected).status, 0, `app=${app} native=${native}`);
-    for (const lane of Object.keys(lanes))
+  for (const selected of [true, false]) {
+    const expected = run(selected);
+    assert.equal(execute(expected).status, 0, `selected=${selected}`);
+    for (const lane of lanes)
       for (const result of [
         "success",
         "failure",
@@ -370,9 +360,9 @@ test("required gate executes its real shell and rejects every lane that ran unse
         assert.equal(execute(results).status, 1, `${lane}=${result} must fail`);
       }
   }
-  for (const key of ["CHANGES", "APP_SELECTED", "NATIVE_SELECTED"])
+  for (const key of ["CHANGES", "SELECTED"])
     for (const result of ["failure", "skipped", "", undefined]) {
-      const results = { ...run(true, true), [key]: result };
+      const results = { ...run(true), [key]: result };
       if (result === undefined) delete results[key];
       assert.equal(execute(results).status, 1, `${key}=${result} must fail`);
     }

@@ -30,9 +30,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Which lanes a pull request can affect; every other event selects all of
-  # them. CI required rejects a lane that ran when it wasn't selected or
-  # skipped when it was, so a broken selection can't turn the gate green.
+  # Whether a pull request changes anything but documentation; every other
+  # event runs every lane. CI required rejects a lane that ran when it wasn't
+  # selected or skipped when it was, so a broken selection can't pass it.
   changes:
     if: github.event_name != 'workflow_dispatch'
     name: Detect changed paths
@@ -42,14 +42,14 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      app: ${{ steps.selection.outputs.app }}
-      native: ${{ steps.selection.outputs.native }}
+      runtime: ${{ steps.selection.outputs.runtime }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name == 'pull_request'
+        # scripts/ci-runtime-selection.mjs runs everything from its listLimit on.
+        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 1000
         id: filter
         with:
           # PR files come from GitHub's PR diff, not the merge commit, which can
@@ -66,7 +66,7 @@ jobs:
 
   javascript_checks:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: JavaScript checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -83,7 +83,7 @@ jobs:
 
   javascript:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: JavaScript (${{ matrix.shard }}/8)
     runs-on: ubuntu-24.04
     # Vitest shards by path hash and equal file count, not duration, so slow
@@ -115,7 +115,7 @@ jobs:
 
   agent_protection:
     needs: [changes]
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Protected agents (macOS)
     runs-on: macos-15
     # Native pinned runtime builds add cold compilation to the kernel fixtures.
@@ -160,7 +160,7 @@ jobs:
 
   native:
     needs: [changes]
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Rust and tool integration
     # Select one runner class, shared by native and browser jobs below.
     # Use the PR author so rerunning a bot PR keeps standard runners.
@@ -309,7 +309,7 @@ jobs:
 
   measurements:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Browser measurements
     runs-on: ubuntu-24.04
     # Match package.json's Playwright version and pin immutable browser/OS layers.
@@ -371,7 +371,7 @@ jobs:
 
   perf_smoke:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Perf suite smoke check
     runs-on: ubuntu-24.04
     # Keep the perf harness isolated from browser measurements and other work.
@@ -407,7 +407,7 @@ jobs:
 
   browser_fixture:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Native browser fixture
     strategy:
       matrix:
@@ -453,7 +453,7 @@ jobs:
 
   browser:
     needs: [changes, browser_fixture]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: Browser journeys (${{ matrix.engine }}, ${{ matrix.shard }}/${{ matrix.shards }})
     # Measurements stay isolated on their own runner, not on our critical path.
     # CI required still requires their success independently of these jobs.
@@ -548,7 +548,7 @@ jobs:
 
   media_recorder:
     needs: [changes]
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.runtime == 'true'
     name: WebKit recording (macOS)
     # Playwright disables ENABLE_MEDIA_RECORDER in its GTK/WPE builds.
     # Keep the real recorder and every assertion on the supported WebKit host.
@@ -708,8 +708,7 @@ jobs:
       - name: Require every selected lane and shard, and no other
         env:
           CHANGES: ${{ needs.changes.result }}
-          APP_SELECTED: ${{ needs.changes.outputs.app }}
-          NATIVE_SELECTED: ${{ needs.changes.outputs.native }}
+          SELECTED: ${{ needs.changes.outputs.runtime }}
           JAVASCRIPT_CHECKS: ${{ needs.javascript_checks.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           NATIVE: ${{ needs.native.result }}
@@ -721,16 +720,11 @@ jobs:
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
           test "$CHANGES" = success
-          expect() {
-            case "$1" in
-              true) want=success ;;
-              false) want=skipped ;;
-              *) exit 1 ;;
-            esac
-            shift
-            for result in "$@"; do
-              test "$result" = "$want" || exit 1
-            done
-          }
-          expect "$APP_SELECTED" "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER"
-          expect "$NATIVE_SELECTED" "$NATIVE" "$AGENT_PROTECTION"
+          case "$SELECTED" in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) exit 1 ;;
+          esac
+          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
+            test "$result" = "$want" || exit 1
+          done

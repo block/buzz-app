@@ -54,6 +54,7 @@ import {
 } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
+import { byteSize } from "../features/relay/budget";
 import {
   RELAY_SCAN_PAGE as PAGE,
   scanRelayEvents,
@@ -368,7 +369,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete field means the relay scan was partial.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. When complete is false, some results may be missing.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {
@@ -1339,12 +1340,25 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   workspace_conversations: async ({ client }, args) => {
     if (!client.workspaces)
       throw new Error("Workspaces are unavailable on this host");
-    return JSON.stringify(
+    const { workspace, complete, conversations } =
       await client.workspaces.conversations(
         required(args, "workspace"),
         args.include_archived === true,
-      ),
-    );
+      );
+    const rows: (typeof conversations)[number][] = [];
+    const result = { workspace, complete: false, conversations: rows };
+    // Reserve the larger false value and count JSON commas between rows.
+    let bytes = byteSize(result);
+    for (const row of conversations.slice(0, PAGE)) {
+      const size = byteSize(row) + Number(rows.length > 0);
+      if (bytes + size > CHANNEL_BYTES) break;
+      rows.push(row);
+      bytes += size;
+    }
+    return JSON.stringify({
+      ...result,
+      complete: complete && rows.length === conversations.length,
+    });
   },
   conversation_workspace: async (tools, args) => {
     const { workspaces } = tools.client;

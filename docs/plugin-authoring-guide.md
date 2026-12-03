@@ -371,6 +371,15 @@ card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
 
+When `sidebarSections.soloRegionCards === true`, a plugin that registered a
+non-composing Solo region with `soloNavigation.registerSource` can pass its
+returned handle as `registerCard({ id, title, icon?, soloRegion })`. Buzz
+renders that source's native Solo region body, header actions, workspace and
+conversation controls, reveal, and recovery inside the movable card frame
+instead of a separate Solo region section. The handle must belong to the same
+plugin, its card `title` must match the source's title so reveal and recovery
+name the same section, and `component`, `actions`, and `header` are omitted.
+
 ## Solo draft titles
 
 `SoloRegionSource.draftHeader(binding, input)` can label a native Solo draft.

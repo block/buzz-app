@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { SoloRegions } from "../../bundled/channels/SoloRegions";
+import { SidebarSectionsService } from "./sidebar-sections-service";
 import { PrimarySidebar } from "../../app/shell/sidebar-section-testing";
 import { TeamRowChannelGroup } from "./RegionChannelGroup";
 import { SoloInventory } from "../../bundled/channels/SoloInventory";
@@ -1488,7 +1489,16 @@ it.each(["heading", "destination"])(
     const h = fixture();
     const source = await h.register({ component: Body });
     await h.register({ id: "other", title: "Other" });
-    mount(h);
+    mount(h, undefined, (children) => (
+      <>
+        <div data-sidebar-section="solo">
+          <details open>
+            <summary>Solo</summary>
+          </details>
+        </div>
+        {children}
+      </>
+    ));
     (focused === "heading"
       ? screen.getByLabelText("Work")
       : screen.getByRole("button", { name: "Owned" })
@@ -4113,109 +4123,136 @@ it("derives ordered workspace groups once per preference snapshot across many in
   ).toBeVisible();
 });
 
-it("moves independent region slots among native cards with the keyboard menu without remounting their bodies", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const h = fixture();
-  function Body() {
-    const [clicks, setClicks] = useState(0);
-    return (
-      <button type="button" onClick={() => setClicks(clicks + 1)}>
-        Clicks {clicks}
-      </button>
-    );
-  }
-  await h.register({ component: Body });
-  await h.register({
-    id: "other",
-    title: "Other",
-    component: () => <p>Other region</p>,
-  });
-  h.roster(
-    [
-      {
-        id: "chat",
-        name: "Ordinary chat",
-        channelType: "solo",
-        creator: h.session.viewer,
-        labels: ["buzz.solo"],
-        cached: true,
+it.each([false, true])(
+  "moves independent region slots among native cards without remounting (hosted: %s)",
+  async (hosted) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
       },
-    ],
-    "ready",
-  );
-  const view = () => (
-    <ToastProvider>
-      <ChannelNavigationProvider relay={h.relay}>
-        <PrimarySidebar
-          relay={h.relay}
-          navigator={h.navigator}
-          target={{ version: 1, kind: "home" }}
-        >
-          {null}
-        </PrimarySidebar>
-      </ChannelNavigationProvider>
-    </ToastProvider>
-  );
-  const mounted = render(view());
-  const user = userEvent.setup();
-  await screen.findByLabelText("Favorites", { selector: "summary" });
-  const heading = await screen.findByLabelText("Work", { selector: "summary" });
-  const key = heading
-    .closest("[data-sidebar-section]")
-    ?.getAttribute("data-sidebar-section");
-  assert(key);
-  const order = () =>
-    [...document.querySelectorAll("[data-sidebar-section]")].map((node) =>
-      node.getAttribute("data-sidebar-section"),
     );
-  await user.click(screen.getByRole("button", { name: "Clicks 0" }));
-  const body = screen.getByRole("button", { name: "Clicks 1" });
-  const move = async (direction: "up" | "down") => {
-    const menu = screen.getByRole("button", { name: "More actions for Work" });
-    menu.focus();
-    await user.keyboard("{Enter}");
-    const item = await screen.findByRole("menuitem", {
-      name: direction === "up" ? /^Move up$/ : /^Move down$/,
+    const h = fixture();
+    function Body() {
+      const [clicks, setClicks] = useState(0);
+      return (
+        <button type="button" onClick={() => setClicks(clicks + 1)}>
+          Clicks {clicks}
+        </button>
+      );
+    }
+    const sections = new SidebarSectionsService(h.root);
+    const work = await h.register({ component: Body });
+    if (hosted) {
+      const card = h.root
+        .extend({ pluginOwner: { id: "example", revision: "one" } })
+        .plugin((ctx) => {
+          ctx.sidebarSections?.registerCard?.({
+            id: "work-card",
+            title: "Work",
+            soloRegion: work.handle,
+          });
+        });
+      await card.await();
+    }
+    await h.register({
+      id: "other",
+      title: "Other",
+      component: () => <p>Other region</p>,
     });
-    item.focus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  };
-  const initial = order();
-  expect(initial.indexOf(key)).toBeGreaterThan(initial.indexOf("solo"));
-  // The preference writer is unavailable in this fixture; region placement is local.
-  for (
-    let count = 0;
-    order().indexOf(key) > 0 && count < initial.length;
-    count++
-  )
+    h.roster(
+      [
+        {
+          id: "chat",
+          name: "Ordinary chat",
+          channelType: "solo",
+          creator: h.session.viewer,
+          labels: ["buzz.solo"],
+          cached: true,
+        },
+      ],
+      "ready",
+    );
+    const view = () => (
+      <ToastProvider>
+        <ChannelNavigationProvider relay={h.relay}>
+          <PrimarySidebar
+            sidebarSections={{
+              version: 1,
+              register: () => {},
+              snapshot: sections.snapshot,
+              subscribe: sections.subscribe,
+            }}
+            relay={h.relay}
+            navigator={h.navigator}
+            target={{ version: 1, kind: "home" }}
+          >
+            {null}
+          </PrimarySidebar>
+        </ChannelNavigationProvider>
+      </ToastProvider>
+    );
+    const mounted = render(view());
+    const user = userEvent.setup();
+    await screen.findByLabelText("Favorites", { selector: "summary" });
+    const heading = await screen.findByLabelText("Work", {
+      selector: "summary",
+    });
+    const key = heading
+      .closest("[data-sidebar-section]")
+      ?.getAttribute("data-sidebar-section");
+    assert(key);
+    if (hosted) expect(key).toBe("plugin:example/work-card");
+    const order = () =>
+      [...document.querySelectorAll("[data-sidebar-section]")].map((node) =>
+        node.getAttribute("data-sidebar-section"),
+      );
+    await user.click(screen.getByRole("button", { name: "Clicks 0" }));
+    const body = screen.getByRole("button", { name: "Clicks 1" });
+    const move = async (direction: "up" | "down") => {
+      const menu = screen.getByRole("button", {
+        name: "More actions for Work",
+      });
+      menu.focus();
+      await user.keyboard("{Enter}");
+      const item = await screen.findByRole("menuitem", {
+        name: direction === "up" ? /^Move up$/ : /^Move down$/,
+      });
+      item.focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    };
+    const initial = order();
+    expect(initial.indexOf(key)).toBeGreaterThan(initial.indexOf("solo"));
+    // The preference writer is unavailable in this fixture; region placement is local.
+    for (
+      let count = 0;
+      order().indexOf(key) > 0 && count < initial.length;
+      count++
+    )
+      await move("up");
+    expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
+    await move("down");
+    expect(order().slice(0, 2)).toEqual([initial[0], key]);
     await move("up");
-  expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
-  await move("down");
-  expect(order().slice(0, 2)).toEqual([initial[0], key]);
-  await move("up");
-  expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
-  expect(screen.getByRole("button", { name: "Clicks 1" })).toBe(body);
-  expect(screen.getByText("Other region")).toBeVisible();
-  expect(
-    screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
-  ).toHaveLength(1);
-  const placed = order();
-  mounted.unmount();
-  render(view());
-  await screen.findByLabelText("Work", { selector: "summary" });
-  expect(order()).toEqual(placed);
-  expect(
-    screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
-  ).toHaveLength(1);
-});
+    expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
+    expect(screen.getByRole("button", { name: "Clicks 1" })).toBe(body);
+    expect(screen.getByText("Other region")).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
+    ).toHaveLength(1);
+    const placed = order();
+    mounted.unmount();
+    render(view());
+    await screen.findByLabelText("Work", { selector: "summary" });
+    expect(order()).toEqual(placed);
+    expect(
+      screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
+    ).toHaveLength(1);
+  },
+);
 
 it("keeps the workspace-hosting Solo card active when moving built-ins after sync and keeps it above Team when an embedded workspace moves", async () => {
   vi.stubGlobal(

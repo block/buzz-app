@@ -5,7 +5,7 @@ import {
 } from "../../features/channel-navigation/new-message-route";
 import { WorkspaceNewMenu } from "./WorkspaceNewMenu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { visibleSoloRegions } from "./SoloRegions";
+import { SoloRegionCard, visibleSoloRegions } from "./SoloRegions";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import { SoloChatMenuItems } from "./SoloChatMenu";
@@ -67,9 +67,10 @@ import { useChannelRoster } from "../../features/relay/react";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
-import type {
-  RegisteredSidebarCard,
-  SidebarSections,
+import {
+  soloRegionCardToken,
+  type RegisteredSidebarCard,
+  type SidebarSections,
 } from "../../features/channel-navigation/sidebar-sections-service";
 import {
   pluginRowSectionKey,
@@ -335,7 +336,13 @@ export function ChannelInventory({
     contributedSections?.snapshot ?? noSidebarSections,
     contributedSections?.snapshot ?? noSidebarSections,
   );
-  const contributions = chatsOnly ? noSidebarSections() : registeredSections;
+  const regionContributions = useMemo(
+    () =>
+      chatsOnly
+        ? registeredSections.filter((entry) => !!soloRegionCardToken(entry))
+        : registeredSections,
+    [chatsOnly, registeredSections],
+  );
   const chatIcon = useSyncExternalStore(
     chatIcons?.subscribe ?? noSubscription,
     () => chatIcons?.snapshot()[0]?.component,
@@ -503,6 +510,18 @@ export function ChannelInventory({
     newMessage(target.route?.params) !== undefined;
   const preparingDm = composingMessage ? handoff?.preparingDm : undefined;
   const regions = useSoloNavigation(queries);
+  const contributions = useMemo(
+    () =>
+      regionContributions.filter((entry) => {
+        const token = soloRegionCardToken(entry);
+        if (!token) return true;
+        const region = regions.regions.find(
+          (item) => item.source?.identity === token.identity,
+        );
+        return !!region && !region.hidden && region.reason !== "disabled";
+      }),
+    [regionContributions, regions.regions],
+  );
   const channelSectionKey = useCallback(
     (channelId: string) => {
       const data = queries.sidebarPreferences.snapshot().data;
@@ -725,6 +744,11 @@ export function ChannelInventory({
   const composesChats = !!visibleSoloRegions(
     regions.regions,
     sidebar.soloRegionOrder ?? sidebar.contributionOrder,
+    (identity) =>
+      identity !== undefined &&
+      registeredSections.some(
+        (entry) => soloRegionCardToken(entry)?.identity === identity,
+      ),
   ).find((region) => region.source)?.source?.composeWorkspaces;
   // A region can compose ordinary chats. Mixed workspaces and Starred retain
   // their unified sidebar placement.
@@ -1253,23 +1277,51 @@ export function ChannelInventory({
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
   const topLevelGroupIds = groupIds.filter((key) => !workspaceFrames.has(key));
-  // Saved order uses the same section keys as collapse and drag.
+  // Saved order uses the same section keys as collapse and drag. A Solo-region
+  // card without its own saved position inherits its legacy Solo region slot.
+  const effectiveContributionOrder = useMemo(() => {
+    const order = sidebar.contributionOrder;
+    const aliases = new Map<string, string>();
+    for (const entry of contributions) {
+      const token = soloRegionCardToken(entry);
+      if (!token) continue;
+      const cardKey = contributedSidebarSectionKey(entry.key);
+      const legacyKey = `solo-region:${token.key}`;
+      if (!order.includes(cardKey) && order.includes(legacyKey))
+        aliases.set(legacyKey, cardKey);
+    }
+    return aliases.size ? order.map((key) => aliases.get(key) ?? key) : order;
+  }, [sidebar.contributionOrder, contributions]);
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({
       key: contributedSidebarSectionKey(entry.key),
       entry,
     })),
-    sidebar.contributionOrder,
+    effectiveContributionOrder,
   ).map(({ entry }) => entry);
   const soloCards = visibleSoloRegions(
     regions.regions,
     sidebar.contributionOrder,
+    (identity) =>
+      identity !== undefined &&
+      registeredSections.some(
+        (entry) => soloRegionCardToken(entry)?.identity === identity,
+      ),
   );
   // Keep hidden Solo regions in the reorderable order so moving a built-in
   // card past a sibling Solo card preserves which Solo plugin comes first.
   const allSoloCardKeys = orderContributedSidebarSections(
     regions.regions
-      .filter((region) => region.reason !== "disabled")
+      .filter(
+        (region) =>
+          region.reason !== "disabled" &&
+          (!region.source ||
+            !registeredSections.some(
+              (entry) =>
+                soloRegionCardToken(entry)?.identity ===
+                region.source?.identity,
+            )),
+      )
       .map((region) => ({ key: `solo-region:${region.key}` })),
     sidebar.contributionOrder,
   ).map(({ key }) => key);
@@ -1284,14 +1336,14 @@ export function ChannelInventory({
       })),
       ...allSoloCardKeys.map((key) => ({ key })),
     ],
-    sidebar.contributionOrder,
+    effectiveContributionOrder,
   ).map(({ key }) => key);
   // Plugin cards and Solo regions share the existing local placement owner,
   // anchoring only to top-level built-in cards (not embedded workspaces).
   const cardIndex = placeContributedSidebarCards(
     topLevelGroupIds,
     orderedCardKeys,
-    sidebar.contributionOrder,
+    effectiveContributionOrder,
   );
   const indexOf = (key: string) =>
     cardIndex.get(key) ?? topLevelGroupIds.indexOf(key);
@@ -1340,7 +1392,7 @@ export function ChannelInventory({
         const placed = placeContributedSidebarCards(
           nextTopLevel,
           orderedCardKeys,
-          previous,
+          effectiveContributionOrder,
         );
         const at = (key: string) =>
           placed.get(key) ?? nextTopLevel.indexOf(key);
@@ -1351,7 +1403,12 @@ export function ChannelInventory({
       })();
     const next =
       cardIndex.size && !sameBuiltInPlacement
-        ? mergeSidebarOrder(previous, order, topLevelGroupIds, sectionKey)
+        ? mergeSidebarOrder(
+            effectiveContributionOrder,
+            order,
+            topLevelGroupIds,
+            sectionKey,
+          )
         : undefined;
     const previousSoloOrder = sidebar.soloRegionOrder;
     if (next) {
@@ -2226,16 +2283,28 @@ export function ChannelInventory({
             const title =
               section?.title ?? contribution?.title ?? region?.title;
             if (!title) return null;
+            const contributionIcon =
+              contribution?.icon ??
+              (() => {
+                const token = contribution
+                  ? soloRegionCardToken(contribution)
+                  : undefined;
+                return token
+                  ? regions.regions.find(
+                      (item) => item.source?.identity === token.identity,
+                    )?.source?.icon
+                  : undefined;
+              })();
             return (
               <>
                 {section?.icon ? (
                   <SidebarGroupIcon icon={section.icon} session={queries} />
-                ) : contribution?.icon ? (
+                ) : contribution && contributionIcon ? (
                   <ContributionBoundary
                     key={contributionKey(contribution)}
                     fallback={null}
                   >
-                    {contribution.icon}
+                    {contributionIcon}
                   </ContributionBoundary>
                 ) : region?.source?.icon ? (
                   <ContributionBoundary fallback={null}>
@@ -2666,11 +2735,26 @@ export function ChannelInventory({
             ...orderedContributions.map((entry) => {
               const sectionKey = contributedSidebarSectionKey(entry.key);
               const reorderable = shownOrder.length > 1;
+              const isSoloRegion = !!soloRegionCardToken(entry);
               return {
                 id: sectionKey,
                 title: entry.title,
                 defaultPosition: shownOrder.indexOf(sectionKey),
-                element: (
+                element: isSoloRegion ? (
+                  <SoloRegionCard
+                    key={entry.key}
+                    entry={entry}
+                    session={queries}
+                    scope={scope}
+                    navigator={navigator}
+                    target={target}
+                    sidebar={sidebar}
+                    pendingClick={pendingChatClick}
+                    groupIndex={indexOf(sectionKey)}
+                    reorderable={reorderable}
+                    move={reorderable ? sectionMove(sectionKey) : undefined}
+                  />
+                ) : (
                   <SidebarCard
                     key={entry.key}
                     entry={entry}

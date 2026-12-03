@@ -149,7 +149,7 @@ to build plugins.
 
 Buzz's open-source code is split across these repositories:
 
-- [block/buzz](https://github.com/block/buzz): the relay, NIP specifications, shared Rust crates, the `buzz` CLI and the agent harness
+- [block/buzz](https://github.com/block/buzz): the relay and the web pages it serves (invite links, repositories, admin), NIP specifications, shared Rust crates, the `buzz` CLI and the agent harness
 - [block/buzz-app](https://github.com/block/buzz-app): this desktop and web app
 - [block/buzz-mobile](https://github.com/block/buzz-mobile): the iOS and Android app
 - [block/buzz-plugins](https://github.com/block/buzz-plugins): a directory of publicly installable Buzz plugins

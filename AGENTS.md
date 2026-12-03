@@ -108,7 +108,7 @@ This repository (`block/buzz-app`) holds the Buzz desktop and web app. Buzz's op
 
 | Repo | Holds |
 |------|-------|
-| [block/buzz](https://github.com/block/buzz) | Relay, NIP specifications, shared Rust crates, the `buzz` CLI and the agent harness |
+| [block/buzz](https://github.com/block/buzz) | Relay and the web pages it serves (invite links, repositories, admin), NIP specifications, shared Rust crates, the `buzz` CLI and the agent harness |
 | [block/buzz-app](https://github.com/block/buzz-app) | Desktop and web app |
 | [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
 | [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |

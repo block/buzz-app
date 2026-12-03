@@ -136,19 +136,9 @@ test("a plugin panel names its tab with panels.useTabTitle, and renders without 
   render(<Build id="3" />);
   expect(screen.getByText("Build 3")).toBeInTheDocument();
 });
-test("a tab renamed after opening is scrolled back into view unless scrolled out of the strip", () => {
+test("a tab renamed after opening is scrolled back into view unless the strip was scrolled since", () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
-  // The strip spans 0–400; the tab sits in it, then is scrolled past its end.
-  let tabLeft = 300;
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      const [left, right] = this.matches(".buzz-tabs-list")
-        ? [0, 400]
-        : [tabLeft, tabLeft + 150];
-      return { left, right } as DOMRect;
-    },
-  );
   const workspace = (label: string) => (
     <PanelWorkspace
       value="thread"
@@ -162,7 +152,7 @@ test("a tab renamed after opening is scrolled back into view unless scrolled out
   expect(scroll.mock.contexts).toEqual([
     tab("A much longer thread title").parentElement,
   ]);
-  tabLeft = 400;
+  tabs().scrollLeft = 40;
   rerender(workspace("Renamed again"));
   // @ts-expect-error jsdom has no scrollIntoView to restore.
   delete Element.prototype.scrollIntoView;

@@ -323,6 +323,8 @@ export function PanelWorkspace({
     };
   });
   const previous = useRef<string>(focusOnMount ? undefined : selected);
+  // The strip's offset after its selected tab was last scrolled into view.
+  const revealedAt = useRef<number>(undefined);
   const instance = items.find((item) => item.id === selected)?.instance;
   const previousInstance = useRef<object>(focusOnMount ? undefined : instance);
   const adopted = useRef(adoptSelection);
@@ -369,6 +371,7 @@ export function PanelWorkspace({
         block: "nearest",
         inline: "nearest",
       });
+      revealedAt.current = tab?.parentElement?.parentElement?.scrollLeft;
       if (main && previous.current && previous.current !== selected)
         setMotion(
           items.find((item) => item.id === selected)?.close && !suppressPush()
@@ -384,7 +387,7 @@ export function PanelWorkspace({
   });
   // A tab can be named after it is scrolled into view (a thread once its first
   // message loads); a longer name would push its close button past the edge.
-  // A tab the person has scrolled out of the strip stays where they left it.
+  // A strip the person has scrolled since stays where they left it.
   const shownLabel = useRef(active?.label);
   useLayoutEffect(() => {
     if (shownLabel.current === active?.label) return;
@@ -392,11 +395,10 @@ export function PanelWorkspace({
     const item = root.current?.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     )?.parentElement;
-    const strip = item?.parentElement?.getBoundingClientRect();
-    const tab = item?.getBoundingClientRect();
-    if (!strip || !tab || tab.left >= strip.right || tab.right <= strip.left)
-      return;
+    const strip = item?.parentElement;
+    if (!strip || revealedAt.current !== strip.scrollLeft) return;
     item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    revealedAt.current = strip.scrollLeft;
   });
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (

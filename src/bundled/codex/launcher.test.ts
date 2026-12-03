@@ -607,15 +607,18 @@ describe("on Windows", () => {
       const stat = fake.host.stat;
       let gated = true;
       (fake.host as { stat: typeof stat }).stat = async (path: string) => {
-        if (gated && path.endsWith(".synced")) await gate;
+        if (gated && path.endsWith(".synced")) {
+          // Only the check in flight waits; the restart below doesn't.
+          gated = false;
+          await gate;
+        }
         return stat(path);
       };
       await vi.advanceTimersByTimeAsync(3_000);
+      expect(gated).toBe(false);
       exit(0);
-      const restarted = launcher.spawn("app-server");
-      gated = false;
+      await launcher.spawn("app-server");
       release();
-      await restarted;
       await vi.advanceTimersByTimeAsync(0);
       expect(vi.getTimerCount()).toBe(1);
       await launcher.dispose();

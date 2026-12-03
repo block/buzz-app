@@ -531,6 +531,14 @@ it("review: channel revoke/regrant plus history restoration must not revive a pe
 
 it("live message wiring supplies the signed author and body, resolving names at delivery without extra reads", async () => {
   const h = await setup();
+  // With Messages from agents off, an unknown sender's profile is read to
+  // tell agents from people (covered below); this checks name resolution.
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "agent-messages": true,
+    },
+  });
   let release!: (permission: "granted") => void;
   h.permission.mockImplementationOnce(
     () =>
@@ -1191,7 +1199,7 @@ it("cancels a pending thread notification when metadata marks its room as a Hudd
   expect(h.show).not.toHaveBeenCalled();
 });
 
-it("silences agent senders when Messages from agents is off", async () => {
+it("silences agent senders while Messages from agents is off, its default", async () => {
   const h = await setup();
   const person = keypair();
   h.emit([
@@ -1199,6 +1207,15 @@ it("silences agent senders when Messages from agents is off", async () => {
     profile(person, { name: "Pat" }),
   ]);
   await flush();
+  h.emit([h.make("@you agent, default")], "live");
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "agent-messages": true,
+    },
+  });
   h.emit([h.make("@you agent, setting on")], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
   h.notifications.updatePreferences({

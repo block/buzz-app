@@ -13,8 +13,9 @@ export const NOTIFICATION_CATEGORIES = [
   "agent",
 ] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
-/** A sender choice kept with the category choices: off silences message alerts
- * (mentions, direct messages, thread replies) whose author is an agent. */
+/** A sender choice kept with the category choices: off (the default) silences
+ * message alerts (mentions, direct messages, thread replies) whose author is
+ * an agent. */
 export const AGENT_MESSAGES = "agent-messages";
 export type NotificationPreferences = Readonly<{
   enabled: boolean;
@@ -34,8 +35,21 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences =
       direct: true,
       thread: true,
       agent: true,
+      [AGENT_MESSAGES]: false,
     }),
   });
+/** Whether a category's alerts are on. Saved choices predate some keys, so an
+ * unsaved key takes its default, and a key with none (a plugin's) is on. */
+export function categoryEnabled(
+  preferences: Pick<NotificationPreferences, "categories">,
+  key: string,
+) {
+  return (
+    preferences.categories[key] ??
+    DEFAULT_NOTIFICATION_PREFERENCES.categories[key] ??
+    true
+  );
+}
 const KEY = "buzz-notification-preferences.v1";
 const ASKED_KEY = "buzz-notification-permission-asked.v1";
 // Values saved before per-category sounds existed omit `sounds`; they get the

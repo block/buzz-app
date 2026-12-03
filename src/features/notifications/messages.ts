@@ -10,7 +10,7 @@ import type { IncomingListener } from "../relay/incoming";
 import { relayPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import type { NotificationEligibility, NotificationsService } from "./service";
-import { AGENT_MESSAGES } from "./preferences";
+import { AGENT_MESSAGES, categoryEnabled } from "./preferences";
 import { messageNotificationText } from "./content";
 
 const labels = {
@@ -222,12 +222,12 @@ export function bindMessageNotifications(
               if (current === "reply") return false;
               if (current === "pending") return "wait";
             }
-            const sender =
-              notifications.snapshot().preferences.categories[
-                AGENT_MESSAGES
-              ] === false
-                ? fromPerson()
-                : true;
+            const sender = categoryEnabled(
+              notifications.snapshot().preferences,
+              AGENT_MESSAGES,
+            )
+              ? true
+              : fromPerson();
             if (sender !== true) return sender;
             const attention = owned.unread.attention(
               message.channelId,
@@ -309,8 +309,7 @@ export function bindMessageNotifications(
     // A sender's profile arriving releases or drops the alerts waiting on it.
     const stopProfiles = owned.profiles.subscribe(() => {
       if (
-        notifications.snapshot().preferences.categories[AGENT_MESSAGES] ===
-        false
+        !categoryEnabled(notifications.snapshot().preferences, AGENT_MESSAGES)
       )
         notifications.revalidate();
     });

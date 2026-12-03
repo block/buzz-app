@@ -1948,12 +1948,22 @@ it("calls the native webhook gateway with the plugin's identity and no URL", asy
   vi.mocked(invoke)
     .mockResolvedValueOnce("https://hooks.example.com")
     .mockResolvedValueOnce({
+      id: "assigned",
+      delivery_url: "https://hooks.example.com/webhooks/assigned",
+    })
+    .mockResolvedValueOnce({
       delivery_url: "https://hooks.example.com/webhooks/x",
     });
   expect(await gateway.discover("https://relay.example.com")).toBe(
     "https://hooks.example.com",
   );
   const body = { provider: "pagerduty", revision: 1 };
+  expect(
+    await gateway.createIntegration("https://relay.example.com", body),
+  ).toEqual({
+    id: "assigned",
+    delivery_url: "https://hooks.example.com/webhooks/assigned",
+  });
   expect(
     await gateway.putIntegration("https://relay.example.com", "an-id", body),
   ).toEqual({ delivery_url: "https://hooks.example.com/webhooks/x" });
@@ -1962,7 +1972,16 @@ it("calls the native webhook gateway with the plugin's identity and no URL", asy
     ...grant,
     relay: "https://relay.example.com",
   });
-  expect(invoke).toHaveBeenNthCalledWith(2, "webhook_gateway_put_integration", {
+  expect(invoke).toHaveBeenNthCalledWith(
+    2,
+    "webhook_gateway_create_integration",
+    {
+      ...grant,
+      relay: "https://relay.example.com",
+      body,
+    },
+  );
+  expect(invoke).toHaveBeenNthCalledWith(3, "webhook_gateway_put_integration", {
     ...grant,
     relay: "https://relay.example.com",
     integrationId: "an-id",

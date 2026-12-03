@@ -145,47 +145,70 @@ fn tag(event: &nostr::event::Event, name: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn put_signs_the_exact_url_method_and_serialized_body() {
-    let fixture = fixture(vec![json_reply(
-        "200 OK",
-        r#"{"delivery_url":"https://gateway.test/webhooks/x","revision":2}"#,
-    )])
+async fn management_signs_the_exact_url_method_and_body() {
+    let body = json!({ "provider": "pagerduty", "revision": 1, "secret": "s3cret & more" });
+    let requests = [
+        (
+            "POST",
+            "/v1/integrations".into(),
+            Request::create_integration(&body).unwrap(),
+        ),
+        (
+            "PUT",
+            format!("/v1/integrations/{ID}"),
+            Request::put_integration(ID, &body).unwrap(),
+        ),
+        (
+            "GET",
+            format!("/v1/integrations?after={ID}"),
+            Request::list_integrations(Some(ID)).unwrap(),
+        ),
+        (
+            "POST",
+            format!("/v1/integrations/{ID}/delete"),
+            Request::delete_integration(ID).unwrap(),
+        ),
+    ];
+    let fixture = fixture(vec![
+        json_reply(
+            "200 OK",
+            r#"{"id":"a-gateway-generated-id","delivery_url":"https://gateway.test/webhooks/x"}"#,
+        );
+        requests.len()
+    ])
     .await;
     let host = IdentityHost::fixture();
-    let body = json!({ "provider": "pagerduty", "revision": 2, "secret": "s3cret & more" });
-    let request = Request::put_integration(ID, &body).unwrap();
-    let value = execute(
-        &net(&fixture, "127.0.0.1"),
-        &host,
-        &origin(&fixture),
-        &request,
-    )
-    .await
-    .unwrap();
-    assert_eq!(value["delivery_url"], "https://gateway.test/webhooks/x");
     let viewer = host.viewer().await.unwrap();
-    let seen = fixture.seen.lock().unwrap();
-    let seen = &seen[0];
-    assert_eq!(
-        seen.request_line(),
-        ["PUT", format!("/v1/integrations/{ID}").as_str()]
-    );
-    assert_eq!(seen.header("content-type").unwrap(), "application/json");
-    assert_eq!(serde_json::from_slice::<Value>(&seen.body).unwrap(), body);
-    let event = token_event(seen);
-    event.verify().unwrap();
-    assert_eq!(event.kind.as_u16(), 27235);
-    assert_eq!(event.pubkey.to_hex(), viewer);
-    assert_eq!(
-        tag(&event, "u").unwrap(),
-        format!("{}v1/integrations/{ID}", origin(&fixture))
-    );
-    assert_eq!(tag(&event, "method").unwrap(), "PUT");
-    assert_eq!(
-        tag(&event, "payload").unwrap(),
-        format!("{:x}", Sha256::digest(&seen.body))
-    );
-    assert!(tag(&event, "nonce").is_some());
+    let origin = origin(&fixture);
+    let net = net(&fixture, "127.0.0.1");
+
+    for (index, (method, path, request)) in requests.iter().enumerate() {
+        let value = execute(&net, &host, &origin, request).await.unwrap();
+        assert_eq!(value["id"], "a-gateway-generated-id");
+        let seen = fixture.seen.lock().unwrap();
+        let seen = &seen[index];
+        assert_eq!(seen.request_line(), [*method, path.as_str()]);
+        assert_eq!(seen.header("content-type").unwrap(), "application/json");
+        if index < 2 {
+            assert_eq!(serde_json::from_slice::<Value>(&seen.body).unwrap(), body);
+        } else {
+            assert!(seen.body.is_empty());
+        }
+        let event = token_event(seen);
+        event.verify().unwrap();
+        assert_eq!(event.kind.as_u16(), 27235);
+        assert_eq!(event.pubkey.to_hex(), viewer);
+        assert_eq!(
+            tag(&event, "u").unwrap(),
+            origin.join(path).unwrap().as_str()
+        );
+        assert_eq!(tag(&event, "method").unwrap(), *method);
+        assert_eq!(
+            tag(&event, "payload").unwrap(),
+            format!("{:x}", Sha256::digest(&seen.body))
+        );
+        assert!(tag(&event, "nonce").is_some());
+    }
 }
 
 #[tokio::test]

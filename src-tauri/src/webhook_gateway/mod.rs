@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 use url::Url;
 
-const PUT_RESPONSE_CAP: usize = 64 * 1024;
+const SUCCESS_CAP: usize = 64 * 1024;
 const BODY_MAX: usize = 64 * 1024;
 const TEXT_MAX: usize = 128;
 
@@ -50,7 +50,8 @@ fn gateway(info: &Value) -> Option<Url> {
 }
 
 struct Request {
-    id: String,
+    method: reqwest::Method,
+    path: String,
     body: Vec<u8>,
 }
 
@@ -61,8 +62,19 @@ struct Built {
 }
 
 impl Request {
+    fn create_integration(body: &Value) -> Result<Self, String> {
+        Self::json(reqwest::Method::POST, "/v1/integrations".into(), body)
+    }
+
     fn put_integration(id: &str, body: &Value) -> Result<Self, String> {
-        let id = uuid(id)?;
+        Self::json(
+            reqwest::Method::PUT,
+            format!("/v1/integrations/{}", uuid(id)?),
+            body,
+        )
+    }
+
+    fn json(method: reqwest::Method, path: String, body: &Value) -> Result<Self, String> {
         if !body.is_object() {
             return Err("Expected a JSON object".into());
         }
@@ -70,12 +82,32 @@ impl Request {
         if body.len() > BODY_MAX {
             return Err("The request is too large".into());
         }
-        Ok(Self { id, body })
+        Ok(Self { method, path, body })
+    }
+
+    fn list_integrations(after: Option<&str>) -> Result<Self, String> {
+        let path = match after {
+            Some(after) => format!("/v1/integrations?after={}", uuid(after)?),
+            None => "/v1/integrations".into(),
+        };
+        Ok(Self {
+            method: reqwest::Method::GET,
+            path,
+            body: Vec::new(),
+        })
+    }
+
+    fn delete_integration(id: &str) -> Result<Self, String> {
+        Ok(Self {
+            method: reqwest::Method::POST,
+            path: format!("/v1/integrations/{}/delete", uuid(id)?),
+            body: Vec::new(),
+        })
     }
 
     fn build(&self, origin: &Url) -> Result<Built, String> {
         let url = origin
-            .join(&format!("/v1/integrations/{}", self.id))
+            .join(&self.path)
             .map_err(|_| "Invalid gateway path")?;
         Ok(Built {
             url,
@@ -121,6 +153,20 @@ pub(crate) async fn webhook_gateway_discover(
 }
 
 #[tauri::command]
+pub(crate) async fn webhook_gateway_create_integration(
+    manager: tauri::State<'_, PluginManager>,
+    host: tauri::State<'_, IdentityHost>,
+    id: String,
+    revision: String,
+    relay: String,
+    body: Value,
+) -> Result<Value, Failure> {
+    granted(manager, id, revision).await?;
+    let request = Request::create_integration(&body).map_err(Failure::local)?;
+    call(host.inner(), &relay, &request).await
+}
+
+#[tauri::command]
 pub(crate) async fn webhook_gateway_put_integration(
     manager: tauri::State<'_, PluginManager>,
     host: tauri::State<'_, IdentityHost>,
@@ -132,6 +178,34 @@ pub(crate) async fn webhook_gateway_put_integration(
 ) -> Result<Value, Failure> {
     granted(manager, id, revision).await?;
     let request = Request::put_integration(&integration_id, &body).map_err(Failure::local)?;
+    call(host.inner(), &relay, &request).await
+}
+
+#[tauri::command]
+pub(crate) async fn webhook_gateway_list_integrations(
+    manager: tauri::State<'_, PluginManager>,
+    host: tauri::State<'_, IdentityHost>,
+    id: String,
+    revision: String,
+    relay: String,
+    after: Option<String>,
+) -> Result<Value, Failure> {
+    granted(manager, id, revision).await?;
+    let request = Request::list_integrations(after.as_deref()).map_err(Failure::local)?;
+    call(host.inner(), &relay, &request).await
+}
+
+#[tauri::command]
+pub(crate) async fn webhook_gateway_delete_integration(
+    manager: tauri::State<'_, PluginManager>,
+    host: tauri::State<'_, IdentityHost>,
+    id: String,
+    revision: String,
+    relay: String,
+    integration_id: String,
+) -> Result<Value, Failure> {
+    granted(manager, id, revision).await?;
+    let request = Request::delete_integration(&integration_id).map_err(Failure::local)?;
     call(host.inner(), &relay, &request).await
 }
 
@@ -151,11 +225,17 @@ async fn execute(
     let built = request.build(origin).map_err(Failure::local)?;
     let client = net.client(origin).await.map_err(Failure::local)?;
     let signer = host.viewer().await.map_err(Failure::local)?;
-    let auth = sign_nip98(host, &signer, "PUT", &built.url, &built.body)
-        .await
-        .map_err(Failure::local)?;
+    let auth = sign_nip98(
+        host,
+        &signer,
+        request.method.as_str(),
+        &built.url,
+        &built.body,
+    )
+    .await
+    .map_err(Failure::local)?;
     let response = client
-        .put(built.url)
+        .request(request.method.clone(), built.url)
         .header("Authorization", auth)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
@@ -180,7 +260,7 @@ async fn classify(mut response: reqwest::Response) -> Result<Value, Failure> {
         ));
     }
     let success = response.status().is_success();
-    let cap = if success { PUT_RESPONSE_CAP } else { ERROR_CAP };
+    let cap = if success { SUCCESS_CAP } else { ERROR_CAP };
     let body = match read_capped(&mut response, cap).await {
         Read::Complete(body) => body,
         Read::Interrupted => return Err(failure(None, "The webhook gateway response was cut off")),

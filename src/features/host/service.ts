@@ -210,13 +210,24 @@ export type WebhookGatewayError = Error &
 export interface WebhookGatewayHost {
   /** Gateway management origin from `relay`'s NIP-11 `webhook_gateway_api`, or null. */
   discover(relay: string): Promise<string | null>;
-  /** PUT {origin}/v1/integrations/{id}; body is the gateway's JSON. Resolves the
-   * gateway JSON (includes delivery_url). Rejects with a WebhookGatewayError on
-   * non-2xx. */
+  /** Create a webhook and return its gateway-assigned ID and delivery URL. */
+  createIntegration(
+    relay: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  /** Update the integration at the given ID. */
   putIntegration(
     relay: string,
     integrationId: string,
     body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  listIntegrations(
+    relay: string,
+    after?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteIntegration(
+    relay: string,
+    integrationId: string,
   ): Promise<Record<string, unknown>>;
 }
 export type HostRepositoryFolder = Readonly<{
@@ -423,11 +434,26 @@ export class HostService extends Service implements Host {
     return {
       discover: (relay) =>
         call<string | null>("webhook_gateway_discover", { relay }),
+      createIntegration: (relay, body) =>
+        call<Record<string, unknown>>("webhook_gateway_create_integration", {
+          relay,
+          body,
+        }),
       putIntegration: (relay, integrationId, body) =>
         call<Record<string, unknown>>("webhook_gateway_put_integration", {
           relay,
           integrationId,
           body,
+        }),
+      listIntegrations: (relay, after) =>
+        call<Record<string, unknown>>("webhook_gateway_list_integrations", {
+          relay,
+          after,
+        }),
+      deleteIntegration: (relay, integrationId) =>
+        call<Record<string, unknown>>("webhook_gateway_delete_integration", {
+          relay,
+          integrationId,
         }),
     };
   }

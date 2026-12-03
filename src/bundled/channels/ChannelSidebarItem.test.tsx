@@ -457,14 +457,14 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
   }
   // A person and an agent: the person's face, as the DM's name lists only them.
   const participants = ["alice", "bot"];
+  expect(
+    dmIdentity(participants, new Map([["bot", { isAgent: true as const }]])),
+  ).toEqual({ face: "alice" });
   view.rerender(
     <ChannelSidebarItem
       {...props}
       channel={{ ...props.channel, participants }}
-      identity={dmIdentity(
-        participants,
-        new Map([["bot", { isAgent: true as const }]]),
-      )}
+      dmFace="alice"
       profile={{ name: "Alice", picture: "https://example.com/alice.png" }}
     />,
   );

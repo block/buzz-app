@@ -491,19 +491,6 @@ export function ChannelInventory({
     queries.profiles,
     queries.names,
   );
-  // Kept per DM between renders, so rows skip re-rendering.
-  const dmIdentities = useMemo(
-    () =>
-      new Map(
-        channels
-          .filter((channel) => channel.channelType === "dm")
-          .map((channel) => [
-            channel.id,
-            dmIdentity(channel.participants ?? [], dmProfiles),
-          ]),
-      ),
-    [channels, dmProfiles],
-  );
   const unreadDmPreviews = useMemo(
     () => unreadPreviews(channels, dmProfiles, queries.media),
     [channels, dmProfiles, queries.media],
@@ -2670,10 +2657,26 @@ export function ChannelInventory({
                                 rowMenuMatches && !rowMenu.triggerId;
                               const rowActionsOpen =
                                 rowMenuMatches && !!rowMenu.triggerId;
-                              const identity = dmIdentities.get(channel.id);
+                              // Primitives, so memoized rows still compare equal.
+                              const identity =
+                                channel.channelType === "dm"
+                                  ? dmIdentity(
+                                      channel.participants ?? [],
+                                      dmProfiles,
+                                    )
+                                  : undefined;
                               return (
                                 <ChannelSidebarItem
-                                  identity={identity}
+                                  dmFace={
+                                    identity && "face" in identity
+                                      ? identity.face
+                                      : undefined
+                                  }
+                                  dmCount={
+                                    identity && "count" in identity
+                                      ? identity.count
+                                      : undefined
+                                  }
                                   profile={
                                     identity && "face" in identity
                                       ? dmProfiles.get(identity.face)

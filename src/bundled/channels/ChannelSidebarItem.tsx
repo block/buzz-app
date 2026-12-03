@@ -72,9 +72,10 @@ type ItemProps = {
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
-  /** A DM's avatar, by `dmIdentity`; `profile` is its face's. Without it,
-   * every member counts. */
-  identity?: ReturnType<typeof dmIdentity>;
+  /** A DM's avatar, by `dmIdentity`: the one member it shows, whose profile
+   * is `profile`, or how many it counts. Without either, every member counts. */
+  dmFace?: string | undefined;
+  dmCount?: number | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
@@ -188,7 +189,8 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
-  identity,
+  dmFace,
+  dmCount,
   profile,
   session,
   selected,
@@ -229,7 +231,11 @@ function ChannelSidebarItemCore({
   const present = useIsPresent();
   const dm =
     channel.channelType === "dm"
-      ? (identity ?? dmIdentity(channel.participants ?? [], everyonePerson))
+      ? dmFace
+        ? { face: dmFace }
+        : dmCount
+          ? { count: dmCount }
+          : dmIdentity(channel.participants ?? [], everyonePerson)
       : undefined;
   const peer = dm && "face" in dm ? dm.face : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);

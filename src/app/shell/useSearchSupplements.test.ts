@@ -296,54 +296,62 @@ it("keeps rows in place but stops them opening as soon as the data changes", asy
   expect(result.current[0]?.current()).toBe(true);
 });
 
-it("never shows an answer that a later change notice retired, even one already resolved", async () => {
-  let changed = () => {};
-  const answers: ((result: SearchSupplementResult) => void)[] = [];
-  const entry = supplement(
-    () =>
-      new Promise((resolve) => {
-        if (answers.length) answers.push(resolve);
-        else {
-          answers.push(() => {});
-          resolve({
-            items: [{ id: "task", label: "Release", target: target() }],
-          });
-        }
+it.each([
+  ["before", false],
+  ["after", true],
+])(
+  "never shows an answer a later change notice retired, the notice coming %s its callback",
+  async (_, callbackFirst) => {
+    let changed = () => {};
+    const answers: ((result: SearchSupplementResult) => void)[] = [];
+    const entry = supplement(
+      () =>
+        new Promise((resolve) => {
+          if (answers.length) answers.push(resolve);
+          else {
+            answers.push(() => {});
+            resolve({
+              items: [{ id: "task", label: "Release", target: target() }],
+            });
+          }
+        }),
+      (listener) => {
+        changed = listener;
+        return () => {};
+      },
+    );
+    const entries = [entry];
+    const { result } = renderHook(() =>
+      useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+    );
+    await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(result.current[0]?.state).toBe("pending");
+    // The refresh resolves empty, and a second notice arrives in the same
+    // turn: before its callback runs, or after it queued the answer but
+    // before React shows it.
+    await act(async () => {
+      answers[1]?.({ items: [] });
+      if (callbackFirst) await Promise.resolve();
+      changed();
+    });
+    await waitFor(() => expect(answers).toHaveLength(3));
+    expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+      "Release",
+    ]);
+    expect(result.current[0]?.state).toBe("pending");
+    await act(async () =>
+      answers[2]?.({
+        items: [{ id: "next", label: "Released", target: target() }],
       }),
-    (listener) => {
-      changed = listener;
-      return () => {};
-    },
-  );
-  const entries = [entry];
-  const { result } = renderHook(() =>
-    useSearchSupplements({ entries, query: "rel", scope, hasPage }),
-  );
-  await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
-  await act(async () => {
-    changed();
-  });
-  await waitFor(() => expect(answers).toHaveLength(2));
-  expect(result.current[0]?.state).toBe("pending");
-  // The refresh resolves empty, and its callback is queued before a second
-  // notice arrives in the same turn.
-  await act(async () => {
-    answers[1]?.({ items: [] });
-    changed();
-  });
-  await waitFor(() => expect(answers).toHaveLength(3));
-  expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
-    "Release",
-  ]);
-  expect(result.current[0]?.state).toBe("pending");
-  await act(async () =>
-    answers[2]?.({
-      items: [{ id: "next", label: "Released", target: target() }],
-    }),
-  );
-  expect(result.current[0]?.state).toBe("ready");
-  expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
-    "Released",
-  ]);
-  expect(result.current[0]?.current()).toBe(true);
-});
+    );
+    expect(result.current[0]?.state).toBe("ready");
+    expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+      "Released",
+    ]);
+    expect(result.current[0]?.current()).toBe(true);
+  },
+);

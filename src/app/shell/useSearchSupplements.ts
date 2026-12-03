@@ -348,24 +348,48 @@ export function useSearchSupplements({
     [],
   );
 
-  if (!request) return [];
-  return entries.flatMap((entry) => {
-    const answer = answers.get(entry.key);
-    if (!answer || answer.entry !== entry || answer.request !== request)
-      return [];
-    const { request: asked, generation, ...shown } = answer;
-    // An answer a change notice retired keeps its rows on screen, but its
-    // plugin is answering again.
-    const retired = (generations.current.get(entry.key) ?? 0) !== generation;
-    return [
-      {
-        ...shown,
-        ...(retired ? { state: "pending" as const } : {}),
-        current: () =>
-          latest.current.request === asked &&
-          latest.current.entries.includes(entry) &&
-          (generations.current.get(entry.key) ?? 0) === generation,
-      },
-    ];
+  // The rows each supplement last showed from a current answer. An answer
+  // retired before it was ever shown never replaces them: its plugin is
+  // already answering again.
+  const displayed = useRef(new Map<string, Answer>());
+  const shown = !request
+    ? []
+    : entries.flatMap((entry) => {
+        const answer = answers.get(entry.key);
+        if (!answer || answer.entry !== entry || answer.request !== request)
+          return [];
+        const retired =
+          (generations.current.get(entry.key) ?? 0) !== answer.generation;
+        const last = displayed.current.get(entry.key);
+        const kept =
+          retired &&
+          last &&
+          last !== answer &&
+          last.entry === entry &&
+          last.request === request
+            ? last
+            : retired && last !== answer
+              ? { ...answer, rows: [], status: undefined }
+              : answer;
+        return [{ answer, kept, retired }];
+      });
+  useLayoutEffect(() => {
+    for (const { answer, retired } of shown)
+      if (!retired) displayed.current.set(answer.entry.key, answer);
+  });
+  return shown.map(({ answer, kept, retired }) => {
+    const { entry, generation, request: asked } = answer;
+    return {
+      entry,
+      // An answer a change notice retired keeps the rows last shown, but
+      // its plugin is answering again.
+      state: retired ? ("pending" as const) : answer.state,
+      rows: kept.rows,
+      ...(kept.status !== undefined ? { status: kept.status } : {}),
+      current: () =>
+        latest.current.request === asked &&
+        latest.current.entries.includes(entry) &&
+        (generations.current.get(entry.key) ?? 0) === generation,
+    };
   });
 }

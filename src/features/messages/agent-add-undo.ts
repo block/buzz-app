@@ -41,18 +41,12 @@ export function stopAgentWork(
       if (running.has(control.key) || count >= ATTEMPTS) continue;
       tries.set(control.key, count + 1);
       running.add(control.key);
+      // Each attempt counts, whatever it returns: a hosted stop that found
+      // nothing running is tried again only when the activity changes, at
+      // most ATTEMPTS times, never against the same unchanged snapshot.
       new Promise<unknown>((resolve) => resolve(control.interrupt()))
-        .then(
-          // A hosted stop that found nothing running may meet the turn later.
-          (result) => {
-            if (result === false) tries.set(control.key, count);
-          },
-          () => {},
-        )
-        .finally(() => {
-          running.delete(control.key);
-          if (!disposed) check();
-        });
+        .catch(() => {})
+        .finally(() => running.delete(control.key));
     }
   };
   let disposed = false;

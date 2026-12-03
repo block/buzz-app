@@ -78,6 +78,23 @@ it("Undo removes the agent and stops the turn its mention starts after Undo", as
   expect(work.interrupt).toHaveBeenCalledOnce();
 });
 
+it("tries a stop that found nothing running again only on new activity, a bounded number of times", async () => {
+  const work = activity();
+  work.interrupt.mockResolvedValue(false as never);
+  work.start("message");
+  const dispose = stopAgentWork(work as never, undefined, agent, channelId);
+  await vi.waitFor(() => expect(work.interrupt).toHaveBeenCalledOnce());
+  // The same snapshot is never retried on its own.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(work.interrupt).toHaveBeenCalledOnce();
+  for (let index = 0; index < 5; index++) {
+    for (const listener of work.listeners) listener();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  expect(work.interrupt).toHaveBeenCalledTimes(3);
+  dispose();
+});
+
 it("stops watching for the agent's work once the Undo window ends", () => {
   vi.useFakeTimers();
   const work = activity();

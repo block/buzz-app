@@ -71,3 +71,13 @@ export function avatarMedia(
     ? source
     : source && media?.(source, "small");
 }
+
+/** The one source rule for an identity's picture, wherever it is drawn: its
+ * profile's, the picture every other surface shows, then one a record lists
+ * for it, such as an agent's library entry. Pass the result to avatarMedia. */
+export function identityPicture(
+  profile: { picture?: unknown } | undefined,
+  listed?: unknown,
+) {
+  return avatarSource(profile?.picture) ? profile?.picture : listed;
+}

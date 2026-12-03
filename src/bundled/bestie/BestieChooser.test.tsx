@@ -69,7 +69,9 @@ function fixture(
       },
     }) as const;
   let choices: AgentChoicesSnapshot = makeSnapshot();
+  const profiles = new Map();
   const session = {
+    profiles: { snapshot: () => profiles, subscribe: () => () => {} },
     mainAgent: { read: async () => undefined, write: vi.fn(write) },
     agentChoices: {
       snapshot: () => choices,

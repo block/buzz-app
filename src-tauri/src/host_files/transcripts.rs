@@ -27,7 +27,7 @@ pub(crate) struct Stat {
     file_id: String,
 }
 
-fn ms(time: std::io::Result<std::time::SystemTime>) -> f64 {
+pub(super) fn ms(time: std::io::Result<std::time::SystemTime>) -> f64 {
     time.ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0.0, |since| since.as_secs_f64() * 1000.0)

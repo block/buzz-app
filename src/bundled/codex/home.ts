@@ -175,7 +175,8 @@ export async function syncSignIn(
   const other = await readSignIn(files, theirsPath, theirs);
   // Only a sign-in that parses is copied; a missing shared one is a sign-out.
   const canHandBack = oursChanged && !!mine;
-  const canTake = (theirsChanged || !mine) && other !== undefined;
+  const canTake =
+    other !== undefined && (theirsChanged || (mine === null && other !== null));
   if (!canHandBack && !canTake) return;
   let handBack = canHandBack;
   if (canHandBack && canTake && mine && other && ours && theirs)

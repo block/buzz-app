@@ -282,6 +282,21 @@ describe("syncSignIn", () => {
     expect(both.text(theirs)).toBe(si("good"));
   });
 
+  it("leaves a sign-in that doesn't parse while the shared one is unchanged or missing", async () => {
+    const fs = fakeFiles();
+    fs.put(theirs, si("shared"), 10);
+    await syncSignIn(fs.files, HOME, SHARED);
+    fs.put(ours, '{"half', 20);
+    await syncSignIn(fs.files, HOME, SHARED);
+    expect(fs.text(ours)).toBe('{"half');
+
+    const alone = fakeFiles();
+    await syncSignIn(alone.files, HOME, SHARED);
+    alone.put(ours, '{"half', 20);
+    await syncSignIn(alone.files, HOME, SHARED);
+    expect(alone.text(ours)).toBe('{"half');
+  });
+
   it("never copies an empty file either way", async () => {
     const fs = fakeFiles();
     fs.put(theirs, si("shared"), 10);

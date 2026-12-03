@@ -89,6 +89,7 @@ fn copy_file_keeps_the_time_finishes_the_line_and_never_clobbers() {
         ensure_trailing_newline: true,
         replace_link: false,
         follow_from: false,
+        unchanged: None,
     };
     assert!(copy_file(&from, &to, &options).unwrap());
     assert_eq!(std::fs::read(&to).unwrap(), b"{\"a\":1}\n");
@@ -408,7 +409,7 @@ fn a_refused_publish_leaves_no_temp_file() {
     let temp = temp_beside(&to, &b"secret"[..], None).unwrap();
     // A link planted at the target after the temp file was made beside it.
     symlink(&outside, &to);
-    assert!(publish(temp, &to, false, false).is_err());
+    assert!(publish(temp, &to, false, false, None).is_err());
     only_temp_files_gone(&base.join("home"));
 }
 
@@ -457,4 +458,31 @@ fn copy_finishes_only_an_unfinished_last_line() {
             "{from:?}"
         );
     }
+}
+
+#[test]
+fn copy_replaces_only_an_unchanged_file() {
+    let (_temp, base) = dir();
+    let from = base.join("from");
+    let to = base.join("to");
+    std::fs::write(&from, "new").unwrap();
+    std::fs::write(&to, "old").unwrap();
+    let metadata = std::fs::metadata(&to).unwrap();
+    let mtime_ms = super::super::transcripts::ms(metadata.modified());
+    let options = |size: u64| -> CopyOptions {
+        serde_json::from_value(serde_json::json!({
+            "unchanged": { "size": size, "mtimeMs": mtime_ms }
+        }))
+        .unwrap()
+    };
+    let leftovers = || std::fs::read_dir(&base).unwrap().count();
+    assert!(!copy_file(&from, &to, &options(99)).unwrap());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+    assert_eq!(leftovers(), 2);
+    let missing = base.join("missing");
+    assert!(!copy_file(&from, &missing, &options(3)).unwrap());
+    assert!(!missing.exists());
+    assert_eq!(leftovers(), 2);
+    assert!(copy_file(&from, &to, &options(metadata.len())).unwrap());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
 }

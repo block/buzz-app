@@ -153,8 +153,16 @@ fn temp_beside(
 
 /// Replaces `path` with `temp`, or with `no_clobber` adds it only when
 /// nothing is at `path`, returning whether it did. With `replace_link`, a
-/// link at `path` itself is replaced, never followed.
-fn publish(temp: Temp, path: &Path, no_clobber: bool, replace_link: bool) -> Result<bool, String> {
+/// link at `path` itself is replaced, never followed. With `unchanged`, it
+/// replaces `path` only while it keeps that size and time, else returns
+/// `false`.
+fn publish(
+    temp: Temp,
+    path: &Path,
+    no_clobber: bool,
+    replace_link: bool,
+    unchanged: Option<&Unchanged>,
+) -> Result<bool, String> {
     // `refuse_links` checks the path's own parts too; a replaced link's parent
     // doesn't, so the path is checked here.
     plain(path)?;
@@ -170,6 +178,16 @@ fn publish(temp: Temp, path: &Path, no_clobber: bool, replace_link: bool) -> Res
             Err(error) => Err(error.to_string()),
         }
     } else {
+        // As late as a plain rename allows: a write landing after this still
+        // wins the race.
+        if let Some(Unchanged { size, mtime_ms }) = unchanged {
+            let now = std::fs::metadata(path).ok();
+            if !now.is_some_and(|now| {
+                now.len() == *size && super::transcripts::ms(now.modified()) == *mtime_ms
+            }) {
+                return Ok(false);
+            }
+        }
         std::fs::rename(&temp.0, path)
             .map(|()| true)
             .map_err(|error| error.to_string())
@@ -190,7 +208,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("{} is not a file", path.display()));
     }
     let temp = temp_beside(path, bytes, None)?;
-    publish(temp, path, false, false).map(drop)
+    publish(temp, path, false, false, None).map(drop)
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -258,17 +276,13 @@ fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, Stri
         last: None,
     };
     let temp = temp_beside(to, source, options.keep_mtime.then_some(modified))?;
-    // As late as a plain rename allows: a write landing after this still wins
-    // the race.
-    if let Some(Unchanged { size, mtime_ms }) = &options.unchanged {
-        let now = std::fs::metadata(to).ok();
-        if !now.is_some_and(|now| {
-            now.len() == *size && super::transcripts::ms(now.modified()) == *mtime_ms
-        }) {
-            return Ok(false);
-        }
-    }
-    publish(temp, to, options.no_clobber, options.replace_link)
+    publish(
+        temp,
+        to,
+        options.no_clobber,
+        options.replace_link,
+        options.unchanged.as_ref(),
+    )
 }
 
 /// `file`'s bytes, then with `finish` a newline when the last byte read

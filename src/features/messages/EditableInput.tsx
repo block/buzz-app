@@ -642,6 +642,7 @@ export function EditableInput({
     let editor: EditorView;
     // Retained by the pending token/history, including mixed inline marks.
     const pastedMentionFragments = new WeakMap<object, Fragment>();
+    const maxPendingPastedHandles = 128;
     let separateHistory = false;
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
@@ -1500,6 +1501,22 @@ export function EditableInput({
     const applySettle = (id: string, recipient: MentionRecipient | null) => {
       const token = pendingToken(id);
       if (!token) return false;
+      // Capacity can change between identity resolution and an IME replay.
+      if (projection().draft.recipients.length >= 32) recipient = null;
+      const literal = pastedMentionFragments.get(token.node.attrs.pending);
+      const originalMarks = literal?.firstChild?.marks ?? [];
+      const added = token.node.marks.filter(
+        (mark) => !mark.isInSet(originalMarks),
+      );
+      const removed = originalMarks.filter(
+        (mark) => !mark.isInSet(token.node.marks),
+      );
+      const text = literal?.content.map((node) => {
+        let marks = node.marks;
+        for (const mark of removed) marks = mark.type.removeFromSet(marks);
+        for (const mark of added) marks = mark.addToSet(marks);
+        return node.mark(marks);
+      });
       const convert = (person: MentionRecipient | null) =>
         editor.state.tr
           .replaceWith(
@@ -1511,11 +1528,12 @@ export function EditableInput({
                   null,
                   token.node.marks,
                 )
-              : (pastedMentionFragments.get(token.node.attrs.pending) ??
-                  composerSchema.text(
+              : text
+                ? Fragment.fromArray(text)
+                : composerSchema.text(
                     token.node.attrs.source,
                     token.node.marks,
-                  )),
+                  ),
           )
           .setMeta("composer-normalized", true)
           .setMeta("addToHistory", false);
@@ -2047,7 +2065,11 @@ export function EditableInput({
         count++;
       }
       const chips: PendingChip[] = [];
-      for (const handle of handles.reverse()) {
+      // Leave pathological pastes as prose without allocating a chip and timer
+      // per occurrence. Ordinary pastes still fill capacity after resolution.
+      const candidates =
+        handles.length <= maxPendingPastedHandles && count < 32 ? handles : [];
+      for (const handle of candidates.reverse()) {
         const from = tr.mapping.map(source.position(handle.start));
         const to = tr.mapping.map(source.position(handle.end, -1));
         const pending = { id: `pending-${++pendingChips}`, name: handle.name };

@@ -91,7 +91,7 @@ async function resolvePastedMentions(
   inviteAgents: boolean,
   names: ReadonlySet<string>,
   signal: AbortSignal,
-  roster?: readonly MentionRecipient[],
+  roster?: () => readonly MentionRecipient[] | undefined,
 ): Promise<ReadonlyMap<string, MentionRecipient | null>> {
   const channel = mentionChannel(session, channelId);
   const members = channel?.members;
@@ -118,7 +118,7 @@ async function resolvePastedMentions(
   const unnamed = session.profiles.unnamed?.();
   if (members.some((key) => !profiles.has(key) && !unnamed?.has(key)))
     return result;
-  const admits = mentionAdmission(session, channelId, inviteAgents, roster);
+  const admits = mentionAdmission(session, channelId, inviteAgents, roster?.());
   for (const pubkey of members) {
     const profile = profiles.get(pubkey);
     if (!profile || profile.nameIsFallback) continue;
@@ -148,13 +148,13 @@ async function verifiedAliasesReady(
   signal: AbortSignal,
 ): Promise<boolean> {
   const profiles = session.profiles;
-  if (!profiles.verifiedAuthority) return false;
-  if (!profiles.verifiedAuthority()) return true;
-  if (!profiles.verifiedChecked || signal.aborted) return false;
+  if (!profiles.verifiedEvidence || signal.aborted) return false;
   const ready = () => {
-    if (!profiles.verifiedAuthority?.()) return true;
-    const checked = profiles.verifiedChecked?.();
-    return members.every((key) => checked?.has(key));
+    const evidence = profiles.verifiedEvidence?.();
+    return (
+      !!evidence &&
+      (!evidence.authority || members.every((key) => evidence.checked.has(key)))
+    );
   };
   if (ready()) return true;
   return new Promise((resolve) => {
@@ -181,7 +181,7 @@ export function pastedMentionResolver(
   channelId: string,
   inviteAgents: boolean,
   handles: readonly string[],
-  roster?: readonly MentionRecipient[],
+  roster?: () => readonly MentionRecipient[] | undefined,
 ) {
   const names = new Set(handles.map(normalizeName));
   let batch:
@@ -233,7 +233,7 @@ export function pastedMentionResolver(
 export function hasProtectedClipboardMentions(html: string) {
   if (!html) return false;
   const body = new DOMParser().parseFromString(html, "text/html").body;
-  return [...body.querySelectorAll("pre, code, blockquote, a")].some((node) =>
-    node.textContent?.includes("@"),
+  return [...body.querySelectorAll("pre, code, blockquote, q, a")].some(
+    (node) => /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_]/u.test(node.textContent ?? ""),
   );
 }

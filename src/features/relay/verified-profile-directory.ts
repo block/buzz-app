@@ -357,6 +357,8 @@ export function createVerifiedProfileDirectory(
     /** The current authority, or undefined while discovery disables marks. */
     authority: (): VerifiedProfileAuthority | undefined =>
       enabled ? authority : undefined,
+    discoveryReady: () =>
+      online && (discoveryFresh || (!readDiscovery && !authority)),
     /** Completed current reads, including identities with no verified head. */
     checked: (): ReadonlySet<string> =>
       enabled && discoveryFresh ? new Set(checked) : new Set(),

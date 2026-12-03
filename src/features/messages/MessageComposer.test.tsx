@@ -411,6 +411,10 @@ function mount(
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
       verifiedAuthority: () => undefined,
+      verifiedEvidence: () => ({
+        authority: undefined,
+        checked: new Set<string>(),
+      }),
       snapshot: () => profiles,
       subscribe(listener: () => void) {
         profileListeners.add(listener);
@@ -11732,6 +11736,10 @@ it.each(["namesake", "no verified alias"])(
       multipleIssuers: false,
     });
     h.session.profiles.verifiedChecked = () => checked;
+    h.session.profiles.verifiedEvidence = () => ({
+      authority: h.session.profiles.verifiedAuthority?.(),
+      checked,
+    });
     const profiles = new Map<string, Profile>([
       [first.pubkey, { name: "Honey" }],
       [second.pubkey, { name: "Robin" }],
@@ -11781,6 +11789,7 @@ it.each(["authority", "completion"])(
       multipleIssuers: false,
     });
     if (missing === "authority") delete h.session.profiles.verifiedAuthority;
+    delete h.session.profiles.verifiedEvidence;
     h.setProfiles(
       new Map([
         [first.pubkey, { name: "Honey" }],

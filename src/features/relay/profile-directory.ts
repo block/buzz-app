@@ -76,6 +76,13 @@ export interface ProfileQueries {
    * absent head. Published with the profile snapshot; cached heads alone do
    * not establish that aliases are complete. */
   verifiedChecked?(): ReadonlySet<string>;
+  /** Published alias evidence for a current discovery. Undefined means pending. */
+  verifiedEvidence?():
+    | {
+        authority: VerifiedProfileAuthority | undefined;
+        checked: ReadonlySet<string>;
+      }
+    | undefined;
   /** Whether the published shared snapshot holds a head for `pubkey`. Its
    * profile's `verified`, present or not, then outranks a search's answer:
    * a newer inactive or malformed head revokes an older name. */
@@ -264,6 +271,7 @@ export function createProfileDirectory(
   let preference: NamePreference | undefined;
   let publishedAuthority: VerifiedProfileAuthority | undefined;
   let publishedRevision = 0;
+  let publishedDiscoveryReady = !verified;
   /** Notifies on display changes, on winning-event changes for `event()`
    * readers, and on verified-authority and head changes for
    * `verifiedAuthority()`, `verifiedHeld()` and `verifiedRevision()`. */
@@ -278,6 +286,7 @@ export function createProfileDirectory(
   function fold(headChanged = false): boolean {
     folded = false;
     const authority = verified?.authority();
+    const discoveryReady = verified?.discoveryReady() ?? true;
     const checked = verified?.checked() ?? new Set<string>();
     const checkedChanged =
       checked.size !== publishedVerifiedChecked.size ||
@@ -412,13 +421,15 @@ export function createProfileDirectory(
       !headChanged &&
       !headsChanged &&
       !checkedChanged &&
-      publishedAuthority === verified?.authority() &&
+      publishedDiscoveryReady === discoveryReady &&
+      publishedAuthority === authority &&
       publishedRevision === verifiedRevision
     )
       return collision;
     publishedVerifiedHeads = held;
     if (checkedChanged) publishedVerifiedChecked = checked;
-    publishedAuthority = verified?.authority();
+    publishedAuthority = authority;
+    publishedDiscoveryReady = discoveryReady;
     publishedRevision = verifiedRevision;
     for (const listener of listeners) notify(listener);
     return collision;
@@ -783,6 +794,25 @@ export function createProfileDirectory(
     evictions: () => events.evictions + cancelled,
     verifiedAuthority: () => verified?.authority(),
     verifiedChecked: () => publishedVerifiedChecked,
+    verifiedEvidence() {
+      if (
+        !publishedDiscoveryReady ||
+        (verified &&
+          (!verified.discoveryReady() ||
+            verified.authority() !== publishedAuthority))
+      )
+        return undefined;
+      const current = verified?.checked();
+      if (
+        current &&
+        [...publishedVerifiedChecked].some((key) => !current.has(key))
+      )
+        return undefined;
+      return {
+        authority: publishedAuthority,
+        checked: publishedVerifiedChecked,
+      };
+    },
     // Held evidence and its projection become visible in the same publication.
     verifiedHeld: (pubkey: string) => publishedVerifiedHeads.has(pubkey),
     verifiedRevision: () => verifiedRevision,

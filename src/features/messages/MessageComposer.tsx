@@ -2659,7 +2659,12 @@ function Composer({
       return;
     }
     // Accepted but written as text: its current name overran the length limit.
-    return { name, reason: reason ?? "length" };
+    return {
+      name,
+      reason:
+        reason ??
+        (valueRef.current.recipients.length >= 32 ? "limit" : "length"),
+    };
   }
   function resolvePendingMention(id: string) {
     const entry = pendingMentions.current.get(id);
@@ -4833,7 +4838,7 @@ function Composer({
                           channelId,
                           agentChoices,
                           chips.map((chip) => chip.name),
-                          mentionRoster,
+                          () => currentRoster.current,
                         );
                         for (const { id, name } of chips)
                           pendingMentions.current.set(id, {

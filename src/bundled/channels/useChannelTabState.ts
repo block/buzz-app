@@ -60,6 +60,14 @@ type VisitSelection = {
   mainSelected?: string | undefined;
   paneOpen: boolean;
 };
+/** An addressed thread visit. `rootId` is the link's hint until `verified`:
+ * a reader confirmed it as `messageId`'s root. */
+type RoutedVisit = {
+  channelId: string;
+  messageId: string;
+  rootId: string;
+  verified?: boolean | undefined;
+};
 type State = {
   entries: PanelOpening[];
   /** Panel tabs moved to the main pane, by tab id; the rest are in the side. */
@@ -69,9 +77,7 @@ type State = {
   /** Selected main-pane tab; undefined is the channel conversation. */
   mainSelected?: string | undefined;
   /** Addressed thread visits, separate from the bounded layout snapshots. */
-  routedVisits?:
-    | Record<string, { channelId: string; messageId: string; rootId: string }>
-    | undefined;
+  routedVisits?: Record<string, RoutedVisit> | undefined;
   /** The last history visit applied, so remounting never reapplies it. */
   visit?: string | undefined;
   /** Selection each recent visit had when it was left. */
@@ -717,19 +723,29 @@ export function useChannelTabState(
       keep = false,
       detail?: { channelId: string; target: string },
       host?: { channelId: string; messageId: string; rootId: string },
+      /** The addressed thread is read inline, not in a workspace tab. */
+      inlineThread = false,
     ) =>
       update((state) => {
         if (state.visit === visit) return state;
-        const retained =
-          state.routedVisits?.[visit.slice(0, -":thread".length)];
+        const entryId = visit.includes(":")
+          ? visit.slice(0, visit.lastIndexOf(":"))
+          : visit;
+        const retained = state.routedVisits?.[entryId];
         // Reconstruct the same address without downgrading its verified root
         // to the route hint while the successor reader is still resolving.
-        const thread =
+        const record =
           routed &&
-          retained?.channelId === routed.channelId &&
+          (retained?.channelId === routed.channelId &&
           retained.messageId === routed.messageId
-            ? { ...routed, rootId: retained.rootId }
-            : routed;
+            ? retained
+            : {
+                channelId: routed.channelId,
+                messageId: routed.messageId,
+                rootId: routed.rootId,
+              });
+        const thread =
+          routed && record ? { ...routed, rootId: record.rootId } : routed;
         const visits = state.left ? state.visits : remember(state);
         const next: State = {
           ...state,
@@ -743,35 +759,32 @@ export function useChannelTabState(
               }
             : state.detailVisits,
           routedVisits:
-            thread && visit.endsWith(":thread")
+            record && (visit.endsWith(":thread") || inlineThread)
               ? {
                   ...state.routedVisits,
-                  [visit.slice(0, -":thread".length)]: {
-                    channelId: thread.channelId,
-                    messageId: thread.messageId,
-                    rootId: thread.rootId,
-                  },
+                  [entryId]: record,
                 }
               : state.routedVisits,
         };
         const saved = visits?.[visit];
-        const entered = thread
-          ? withThread(
-              next,
-              thread.channelId,
-              thread.messageId,
-              thread.rootId,
-              "select",
-              thread.pane ?? threadTabPane(),
-              false,
-              !!detail && thread.pane === "main",
-            )
-          : saved
-            ? { ...next, ...saved }
-            : keep || host
-              ? next
-              : { ...next, mainSelected: undefined };
-        return host
+        const entered =
+          thread && !inlineThread
+            ? withThread(
+                next,
+                thread.channelId,
+                thread.messageId,
+                thread.rootId,
+                "select",
+                thread.pane ?? threadTabPane(),
+                false,
+                !!detail && thread.pane === "main",
+              )
+            : saved
+              ? { ...next, ...saved }
+              : !inlineThread && (keep || host)
+                ? next
+                : { ...next, mainSelected: undefined };
+        return host && !inlineThread
           ? withThread(
               entered,
               host.channelId,
@@ -849,32 +862,54 @@ export function useChannelTabState(
       }),
     [update],
   );
+  // Inline readers have no tab. Verify only the entry and message they read,
+  // so late evidence cannot retarget another visit or a replacement address.
+  const verifyThreadVisit = useCallback(
+    (entryId: string, channelId: string, rootId: string, messageId: string) =>
+      update((state) => {
+        const visit = state.routedVisits?.[entryId];
+        if (
+          !visit ||
+          visit.channelId !== channelId ||
+          visit.messageId !== messageId ||
+          (visit.rootId === rootId && visit.verified)
+        )
+          return state;
+        return {
+          ...state,
+          routedVisits: {
+            ...state.routedVisits,
+            [entryId]: { ...visit, rootId, verified: true },
+          },
+        };
+      }),
+    [update],
+  );
   // Once a reader verifies its root, a tab opened from a wrong hint merges
   // into the tab already holding that thread instead of duplicating it.
+  // `messageId` is the message the reader confirmed under `rootId`, not the
+  // tab's, which a link into an open thread changes before its reader agrees.
   const resolveThreadRoot = useCallback(
-    (id: string, rootId: string) =>
+    (id: string, rootId: string, messageId: string) =>
       update((previous) => {
         let state = previous;
         const tab = state.tabs.find((item) => item.id === id);
         if (tab?.kind !== "thread") return state;
-        // A link's root is a hint. Retire visits under the verified thread,
-        // without also retiring visits to a different thread named by that hint.
-        if (
-          Object.values(state.routedVisits ?? {}).some(
-            (visit) =>
-              visit.channelId === tab.channelId &&
-              visit.messageId === tab.messageId &&
-              visit.rootId !== rootId,
-          )
-        ) {
+        // A link's root is a hint. Record the verified root for visits to the
+        // confirmed message, retiring them under the verified thread without
+        // also retiring visits to a different thread named by that hint.
+        const unverified = (visit: RoutedVisit) =>
+          visit.channelId === tab.channelId &&
+          visit.messageId === messageId &&
+          (visit.rootId !== rootId || !visit.verified);
+        if (Object.values(state.routedVisits ?? {}).some(unverified)) {
           state = {
             ...state,
             routedVisits: Object.fromEntries(
               Object.entries(state.routedVisits ?? {}).map(([id, visit]) => [
                 id,
-                visit.channelId === tab.channelId &&
-                visit.messageId === tab.messageId
-                  ? { ...visit, rootId }
+                unverified(visit)
+                  ? { ...visit, rootId, verified: true }
                   : visit,
               ]),
             ),
@@ -1099,6 +1134,7 @@ export function useChannelTabState(
       moveTab,
       moveEntry,
       resolveThreadRoot,
+      verifyThreadVisit,
       divertThread,
       enterVisit,
       leaveVisit,
@@ -1125,6 +1161,7 @@ export function useChannelTabState(
       moveTab,
       moveEntry,
       resolveThreadRoot,
+      verifyThreadVisit,
       divertThread,
       enterVisit,
       leaveVisit,

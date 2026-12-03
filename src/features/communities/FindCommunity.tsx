@@ -6,6 +6,7 @@ import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type FindFailure,
@@ -20,12 +21,12 @@ import { communityName } from "./community-name";
 type State =
   | { status: "finding" }
   | { status: "found"; found: FoundCommunity; consentGiven: boolean }
-  | { status: "failed"; failure: FindFailure };
+  | { status: "failed"; failure: FindFailure; detail: string };
 
 /** What the user ticked on Join Community; an invite claim attests `adult`. */
 export type JoinConsent = Readonly<{ adult: boolean; agreed: boolean }>;
 
-/** Classified copy; raw transport errors are never shown. */
+/** Classified copy; the detail line under it comes from `failureDetail`. */
 const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
   unreachable: {
     message: "Could not reach the relay. Check your connection and try again.",
@@ -132,15 +133,19 @@ export function FindCommunity({
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
+        const detail = failureDetail(error);
+        // Nothing else records why; the page shows only the classified copy.
+        console.warn("[find-community] lookup failed", { host, detail }, error);
         setState({
           status: "failed",
           failure:
             error instanceof FindCommunityError ? error.failure : "unreachable",
+          detail,
         });
       },
     );
     return () => controller.abort();
-  }, [url, request, state.status]);
+  }, [url, host, request, state.status]);
   const cancel = () => {
     // Nothing from this lookup may land after leaving, even if we stay mounted.
     inFlight.current?.abort();
@@ -184,6 +189,10 @@ export function FindCommunity({
         {heading("Couldn’t find community")}
         <p role="alert" className="text-body text-danger">
           {message}
+        </p>
+        {/* A reference to quote to support; the copy above stays classified. */}
+        <p className="m-0 break-words font-mono text-caption text-subtle">
+          {state.detail}
         </p>
         <div
           className="flex gap-3"

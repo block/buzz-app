@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type RelayFetch,
@@ -171,6 +172,59 @@ it.each([
     expect(result).toBe(expected);
   },
 );
+
+it.each([
+  [
+    "a native rejection",
+    { "/": new TypeError("fetch failed") },
+    "GET / did not complete: TypeError: fetch failed",
+  ],
+  ["a 5xx on /", { "/": html(503) }, "GET / returned HTTP 503"],
+  ["HTML on /", { "/": html() }, "GET / returned non-JSON"],
+  [
+    "a 5xx on the policy",
+    { "/api/join-policy": html(502) },
+    "GET /api/join-policy returned HTTP 502",
+  ],
+  [
+    "HTML on the policy",
+    { "/api/join-policy": html() },
+    "GET /api/join-policy returned non-JSON",
+  ],
+  [
+    "a malformed policy",
+    { "/api/join-policy": Response.json({ policy: { version: 1 } }) },
+    "GET /api/join-policy returned an unexpected shape",
+  ],
+] as const)(
+  "says which read failed for %s",
+  async (_label, answers, detail) => {
+    const error = await find({
+      "/": Response.json(buzz),
+      "/api/join-policy": html(404),
+      ...answers,
+    }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(FindCommunityError);
+    expect(failureDetail(error)).toBe(detail);
+  },
+);
+
+it("keeps what the native command rejected with, in a bounded detail", async () => {
+  // Tauri commands reject with a plain string, not an Error.
+  const native = `error sending request ${"x".repeat(500)}`;
+  const request: RelayFetch = (_origin, path) =>
+    path === "/" ? Promise.reject(native) : Promise.resolve(html(404));
+  const error = await findCommunity(
+    url,
+    request,
+    new AbortController().signal,
+  ).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({ failure: "unreachable", cause: native });
+  expect(failureDetail(error)).toMatch(
+    /^GET \/ did not complete: error sending request x+…$/,
+  );
+  expect(failureDetail(error).length).toBeLessThan(250);
+});
 
 it("reads both documents at once and lets the NIP-11 verdict win", async () => {
   const paths: string[] = [];

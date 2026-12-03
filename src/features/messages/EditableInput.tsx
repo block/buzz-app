@@ -2005,17 +2005,25 @@ export function EditableInput({
     const promoteRecipients = (
       start: number,
       end: number,
-      handlesSafe = true,
+      externalClipboard?: { html: string; plain: string },
     ) => {
       const accept = current.current.acceptRecipient;
       const pasted = current.current.onPastedMentions;
       if (!accept && !pasted) return;
       const source = projection();
       const { tokens, draft } = source;
+      const standaloneHandles = pasted
+        ? pastedMentionRanges(editor.state.doc, start, end)
+        : [];
       const handles =
-        pasted && handlesSafe
-          ? pastedMentionRanges(editor.state.doc, start, end)
-          : [];
+        externalClipboard &&
+        hasProtectedClipboardMentions(
+          externalClipboard.html,
+          externalClipboard.plain,
+          standaloneHandles.map(({ name }) => name),
+        )
+          ? []
+          : standaloneHandles;
       const tr = editor.state.tr;
       let from = -1;
       let last = -1;
@@ -3130,7 +3138,9 @@ export function EditableInput({
               promoteRecipients(
                 start,
                 inserted,
-                !!copy || !hasProtectedClipboardMentions(html),
+                !copy && html
+                  ? { html, plain: hasPlain ? plain : value }
+                  : undefined,
               );
               return true;
             };

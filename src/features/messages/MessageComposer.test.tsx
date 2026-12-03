@@ -11853,6 +11853,8 @@ it.each([
   "paragraphs",
   "line break",
   "definition list",
+  "figure",
+  "unaligned flavors",
 ])("keeps external clipboard %s handles literal", async (tag) => {
   const h = mount();
   h.setProfiles(
@@ -11871,6 +11873,11 @@ it.each([
       "Label\n@Honey",
       "<blockquote><dl><dt>Label</dt><dd>@Honey</dd></dl></blockquote>",
     ],
+    figure: [
+      "Label\n@Honey",
+      "<blockquote>Label<figure>@Honey</figure></blockquote>",
+    ],
+    "unaligned flavors": ["Label\n@Honey", "<blockquote>Label</blockquote>"],
     encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
   };
   const [plain, html] = examples[tag] ?? [
@@ -11883,6 +11890,25 @@ it.each([
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(h.messages.send.mock.calls[0]?.[1]).toBe(plain);
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+});
+
+it("resolves a pasted prose handle beside an aligned quote with an email", async () => {
+  const h = mount();
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]),
+  );
+  const plain = "support@example.com\n\nAsk @Honey";
+  pasteText(
+    h.input(),
+    plain,
+    "<blockquote>support@example.com</blockquote><p>Ask @Honey</p>",
+  );
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
 });
 
 it.each(["@Robin @unknown", "@unknown @Robin @Honey"])(

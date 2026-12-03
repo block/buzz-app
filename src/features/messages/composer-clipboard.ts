@@ -6,6 +6,7 @@ import {
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
+import { foldName } from "../search/person-match";
 import {
   composerSchema,
   projectComposerDocument,
@@ -339,24 +340,32 @@ const hiddenStylePattern =
 const blockElementTag =
   /^(DIV|P|LI|OL|UL|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|BR|DT|DD|DL|FIGCAPTION)$/;
 
-/** The plain-text flavor may lose code, quotes, and links. Screen protected
- * content using the same block boundaries as the external link importer. */
-export function hasProtectedClipboardMentions(html: string) {
-  if (!html) return false;
+/** Clipboard flavors can disagree on line and word boundaries. Compare the
+ * candidate handles without relying on either flavor's spacing. */
+export function hasProtectedClipboardMentions(
+  html: string,
+  plain: string,
+  names: readonly string[],
+) {
+  if (!html || !names.length) return false;
   const body = new DOMParser().parseFromString(html, "text/html").body;
   const protectedNodes = body.querySelectorAll("pre, code, blockquote, q, a");
   if (!protectedNodes.length) return false;
-  const handle = /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_]/u;
-  for (const element of body.querySelectorAll("*")) {
-    if (!blockElementTag.test(element.tagName.toUpperCase())) continue;
-    element.before("\n");
-    element.after("\n");
+  const compact = (text: string) => foldName(text).replace(/\s+/gu, "");
+  const copied = compact(plain);
+  if (
+    copied !== compact(body.textContent ?? "") &&
+    copied !== compact(serializeNode(body, "text"))
+  )
+    return true;
+  const handles = new Set(names.map((name) => `@${compact(name)}`));
+  for (const node of protectedNodes) {
+    const text = compact(node.textContent ?? "");
+    const projected = compact(serializeNode(node, "text"));
+    for (const handle of handles)
+      if (text.includes(handle) || projected.includes(handle)) return true;
   }
-  return [...protectedNodes].some(
-    (node) =>
-      handle.test(node.textContent ?? "") ||
-      handle.test(serializeNode(node, "text")),
-  );
+  return false;
 }
 
 const tokenPattern =

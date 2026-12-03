@@ -1030,7 +1030,122 @@ test("removal records alone can disable startup roster saves", async ({
   expect(result).toEqual({ disabled: true, bytes: 0, count: 0, rows: 0 });
 });
 
-test("peer roster saves respect signed removals and complete-scan omissions", async ({
+test("a peer cannot rebuild a roster after another scope evicts its removal records", async ({
+  page,
+  context,
+  sourceOrigin,
+}) => {
+  const url = `${sourceOrigin}/relay-roster-persistence-test`;
+  await context.route(url, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+  );
+  await page.goto(url);
+  const result = await page.evaluate(async () => {
+    const { createHeadPersistence } = await import(
+      "/src/features/relay/persistence.ts"
+    );
+    const { keypair, signed } = await import("/src/features/relay/testing.ts");
+    const key = keypair();
+    const viewer = "1".repeat(64);
+    const open = () => createHeadPersistence(viewer, "https://example.org");
+    const first = open();
+    const peer = open();
+    const reopened = open();
+    const other = createHeadPersistence(viewer, "https://other.example.org");
+    const empty = createHeadPersistence(viewer, "https://empty.example.org");
+    const start = Date.now();
+    const source = (offset) => ({
+      relayAuthor: key.pubkey,
+      savedAt: start + offset,
+    });
+    const roster = (id, created_at, joined = true) =>
+      signed(key, {
+        kind: 39002,
+        created_at,
+        content: "",
+        tags: [["d", id], ...(joined ? [["p", viewer]] : [])],
+      });
+    const row = (id, offset, size = 0) => ({
+      observedAt: start + offset,
+      events: [
+        roster(id, 1),
+        ...(size
+          ? [
+              signed(key, {
+                kind: 39000,
+                created_at: 1,
+                content: "x".repeat(size),
+                tags: [["d", id]],
+              }),
+            ]
+          : []),
+      ],
+    });
+    const removed = row("removed", 0);
+    try {
+      await empty.roster.write(source(0), new Map());
+      await first.roster.write(
+        source(0),
+        new Map([
+          ["removed", removed],
+          ["large", row("large", 0, 5_000_000)],
+        ]),
+      );
+      await peer.roster.read(key.pubkey, start);
+      await first.roster.write(
+        source(1),
+        new Map(),
+        new Map([
+          [
+            "removed",
+            { version: roster("removed", 2, false), observedAt: start + 1 },
+          ],
+        ]),
+      );
+      await other.roster.write(
+        source(2),
+        new Map([["other", row("other", 2, 4_000_000)]]),
+      );
+      await empty.roster.write(source(3), new Map([["new", row("new", 3)]]));
+      const stale = new Map([
+        ["removed", { ...removed, observedAt: start + 3 }],
+      ]);
+      await peer.roster
+        .write(source(3), stale, undefined, undefined, () => stale)
+        .catch(() => {});
+      await peer.roster.write(
+        source(4),
+        stale,
+        undefined,
+        undefined,
+        () => stale,
+      );
+      const afterEviction = await reopened.roster.read(key.pubkey, start + 4);
+      const otherRestored = await other.roster.read(key.pubkey, start + 4);
+      const emptyRestored = await empty.roster.read(key.pubkey, start + 4);
+      await first.clear();
+      await peer.roster.write(source(5), new Map([["fresh", row("fresh", 5)]]));
+      const afterClear = await reopened.roster.read(key.pubkey, start + 5);
+      return {
+        evicted: afterEviction === undefined,
+        other: otherRestored?.find(({ kind }) => kind === 39002)?.tags[0][1],
+        newlyPopulated: emptyRestored?.find(({ kind }) => kind === 39002)
+          ?.tags[0][1],
+        recovered: afterClear?.find(({ kind }) => kind === 39002)?.tags[0][1],
+      };
+    } finally {
+      for (const cache of [first, peer, reopened, other, empty]) cache.close();
+    }
+  });
+  expect(result).toEqual({
+    evicted: true,
+    other: "other",
+    newlyPopulated: "new",
+    recovered: "fresh",
+  });
+});
+
+test("peer roster saves respect signed removals and complete-scan confirmations", async ({
   page,
   context,
   sourceOrigin,
@@ -1131,6 +1246,7 @@ test("peer roster saves respect signed removals and complete-scan omissions", as
       await first.roster.write(
         source(start + 10),
         new Map([save(omitted, start + 6, "stale rename")]),
+        new Map([["kept", { observedAt: start + 6 }]]),
       );
       const afterCompleteScan = await restored(start + 10);
       await first.roster.write(

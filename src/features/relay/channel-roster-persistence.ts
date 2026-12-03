@@ -249,7 +249,7 @@ export function createChannelRosterPersistence(
     return database
       .transact<{
         manifest: Manifest;
-        newlyDisabled?: boolean;
+        newlyDisabled?: number;
       }>("readwrite", [MANIFEST, CHANNELS], (tx, done, then) => {
         const manifests = tx.objectStore(MANIFEST);
         const channels = tx.objectStore(CHANNELS);
@@ -329,18 +329,25 @@ export function createChannelRosterPersistence(
             const next: Manifest =
               bytes > MAX_BYTES ? disable(manifest) : manifest;
             manifests.put(next);
-            if (next.bytes > (current?.bytes ?? 0))
+            if (next.bytes > (current?.bytes ?? 0)) {
               then(manifests.getAll(), (rows: Manifest[]) => {
                 let total = rows.reduce((sum, row) => sum + row.bytes, 0);
+                let newlyDisabled = 0;
                 for (const row of rows.sort((a, b) => a.savedAt - b.savedAt)) {
                   if (total <= MAX_BYTES) break;
-                  if (row.scope === scope || row.disabled) continue;
-                  manifests.delete(row.scope);
-                  channels.delete(range(row.scope));
+                  if (row.scope === scope || row.disabled || row.bytes === 0)
+                    continue;
+                  // The startup marker can still match a peer window's epoch.
+                  // Keep a disabled manifest so it cannot rebuild past lost fences.
+                  manifests.put(disable(row));
                   total -= row.bytes;
+                  newlyDisabled++;
                 }
+                done({ manifest: next, newlyDisabled });
               });
-            done({ manifest: next, newlyDisabled: next.disabled === true });
+              return;
+            }
+            done({ manifest: next, newlyDisabled: next.disabled ? 1 : 0 });
           };
           const tombstone = (
             channelId: string,
@@ -438,11 +445,15 @@ export function createChannelRosterPersistence(
               removed = { ...removed, signed };
               removedAt = Math.max(removedAt, signed.observedAt);
             }
-            const through = Math.max(
+            const denialAt =
               removal?.through ??
-                (removal && !removal.version ? removal.observedAt : 0),
-              complete && !complete.ids.has(channelId) ? complete.startedAt : 0,
-            );
+              (removal && !removal.version ? removal.observedAt : 0);
+            // A complete scan can refresh a retained row without rewriting it.
+            // A scan's own omissions still apply against the row's observation.
+            const denialThrough = denialAt < (confirmedAt ?? 0) ? 0 : denialAt;
+            const omittedAt =
+              complete && !complete.ids.has(channelId) ? complete.startedAt : 0;
+            const through = Math.max(denialThrough, omittedAt);
             if (
               through > (removed?.through ?? 0) &&
               (!old || old.observedAt < through)
@@ -451,7 +462,8 @@ export function createChannelRosterPersistence(
                 ? newer(removed?.version, old.version)
                 : removed?.version;
               const acceptSame =
-                !removal &&
+                !removal?.version &&
+                !denialThrough &&
                 ((old && version === old.version) || removed?.acceptSame);
               removed = {
                 through,
@@ -636,7 +648,8 @@ export function createChannelRosterPersistence(
       })
       .then(
         (result) => {
-          if (result.newlyDisabled) runtimePerformance.rosterCache("disabled");
+          for (let i = 0; i < (result.newlyDisabled ?? 0); i++)
+            runtimePerformance.rosterCache("disabled");
           return result;
         },
         (error) => {

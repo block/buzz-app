@@ -374,7 +374,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. When complete is false, some results may be missing.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {

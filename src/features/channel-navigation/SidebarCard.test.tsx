@@ -620,7 +620,8 @@ it("draws a card registered without a header as its body alone", () => {
   expect(screen.queryByText("Agenda")).not.toBeInTheDocument();
 });
 
-it("moves a card without a header by its body, but not from its fields", () => {
+it("moves a card without a header by its body, but not from its fields", async () => {
+  const checked = vi.fn();
   const entry: RegisteredSidebarCard = {
     id: "agenda",
     title: "Agenda",
@@ -629,6 +630,7 @@ it("moves a card without a header by its body, but not from its fields", () => {
       <>
         <p>Standup at 10:30</p>
         <input aria-label="Note" />
+        <input type="checkbox" aria-label="Done" onClick={checked} />
       </>
     ),
     key: "fixture/agenda",
@@ -676,4 +678,14 @@ it("moves a card without a header by its body, but not from its fields", () => {
   pull(screen.getByText("Standup at 10:30"));
   expect(dragging()).toBe(true);
   fireEvent.pointerUp(document);
+  // dnd-kit itself swallows clicks for 50 ms after a drag ends.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+
+  // A field's next press starts no move, yet its click still lands.
+  const done = screen.getByRole("checkbox", { name: "Done" });
+  fireEvent.pointerDown(done, { isPrimary: true, button: 0 });
+  fireEvent.pointerUp(done);
+  fireEvent.click(done, { detail: 1 });
+  expect(checked).toHaveBeenCalledOnce();
+  expect(done).toBeChecked();
 });

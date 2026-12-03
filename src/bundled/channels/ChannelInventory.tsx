@@ -2145,7 +2145,6 @@ export function ChannelInventory({
                         key={section.key}
                         groupIndex={groupIds.indexOf(section.key)}
                         // A section drop target that accepts no rows.
-                        disabled={false}
                         accepts={[]}
                         reorderable={orderWritable}
                         move={sectionMove(section.key)}
@@ -2163,7 +2162,6 @@ export function ChannelInventory({
                         groupIndex={groupIds.indexOf(section.key)}
                         // Cards still land beside it when rows can't move:
                         // a card's place is local.
-                        disabled={false}
                         accepts={
                           placementWritable
                             ? sidebarDropRowKinds(section.key)

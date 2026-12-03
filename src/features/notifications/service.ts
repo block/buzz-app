@@ -229,20 +229,23 @@ export class NotificationsService extends Service implements Notifications {
             this.indicator.setBadgeCount(undefined);
             return;
           }
+          let count: number | undefined;
           try {
-            const count = badge.count((target) => this.gated(target));
-            if (
-              !active ||
-              selectBadge() !== badge ||
-              this.state.viewer !== viewer
-            )
-              return;
-            this.indicator.setBadgeCount(
-              Number.isSafeInteger(count) && count >= 0 ? count : undefined,
-            );
+            count = badge.count((target) => this.gated(target));
           } catch {
-            this.indicator.setBadgeCount(undefined);
+            count = undefined;
           }
+          if (
+            !active ||
+            selectBadge() !== badge ||
+            this.state.viewer !== viewer
+          )
+            return;
+          this.indicator.setBadgeCount(
+            count !== undefined && Number.isSafeInteger(count) && count >= 0
+              ? count
+              : undefined,
+          );
         };
         let stopContribution: () => void;
         try {

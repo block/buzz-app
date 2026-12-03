@@ -26,13 +26,11 @@ fn badge_label(unread: bool, label: Option<String>) -> Result<Option<String>, St
         None => Ok(Some("•".into())),
         Some(label)
             if label == "99+"
-                || label
-                    .parse::<u8>()
-                    .is_ok_and(|count| (1..=99).contains(&count)) =>
+                || matches!(label.as_bytes(), [b'1'..=b'9'] | [b'1'..=b'9', b'0'..=b'9']) =>
         {
             Ok(Some(label))
         }
-        Some(_) => Err("Dock badge labels must be a count from 1 to 99+".into()),
+        Some(_) => Err("Dock badge labels must be 1 through 99 or 99+".into()),
     }
 }
 
@@ -93,6 +91,8 @@ mod tests {
         assert_eq!(badge_label(false, Some("anything".into())).unwrap(), None);
         assert!(badge_label(true, Some("0".into())).is_err());
         assert!(badge_label(true, Some("100".into())).is_err());
+        assert!(badge_label(true, Some("+1".into())).is_err());
+        assert!(badge_label(true, Some("01".into())).is_err());
         assert!(badge_label(true, Some("hello".into())).is_err());
     }
 }

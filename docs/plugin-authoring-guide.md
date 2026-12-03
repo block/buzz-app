@@ -97,13 +97,14 @@ Each line is the main call. Read the types for every field.
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
-bounded attention count. A host-shipped owner takes precedence; otherwise exactly
-one external owner must be present. Competing external owners leave the host dot
-in place. Within the eligible owner, the lowest finite `order` wins, with the
-contribution key breaking ties. `1` through `99` are shown directly and larger
-counts show `99+`; zero, invalid output, callback failure, disable, or removal
-falls back to the ordinary unread dot. The host owns permission, validation,
-ordered native writes, notification gates, and teardown. The host calls
+bounded attention count. Host-shipped plugins take precedence. If none contribute,
+exactly one external plugin must contribute for its badges to be eligible.
+The lowest finite `order` wins across eligible badges, including badges from
+different host-shipped plugins. The contribution key breaks ties.
+Buzz displays `1` through `99` directly and shows `99+` for larger counts.
+When there is no positive plugin count, Buzz shows the ordinary dot for unread
+activity. The host owns permission, validation, ordered native writes,
+notification gates, and teardown. The host calls
 `count(allows)` after subscribing, when the plugin signals a change, and when
 notification gates change. Counts are scoped to the current viewer and selected
 community session, so Buzz also re-asks on viewer, community-session, relay

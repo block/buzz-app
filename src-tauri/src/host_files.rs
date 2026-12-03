@@ -232,7 +232,7 @@ pub(crate) struct FileReadLease(());
 impl FileReadLease {
     pub(crate) fn new() -> Result<Self, String> {
         FILE_READS
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |reads| (reads < READ_EXCLUSIVE - 1).then(|| reads + 1),

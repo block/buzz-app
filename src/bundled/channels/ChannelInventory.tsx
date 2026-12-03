@@ -817,6 +817,9 @@ export function ChannelInventory({
   const removedRowFocus = useRef<
     { channelId: string; target: HTMLElement } | undefined
   >(undefined);
+  // Focus a mute-recovery notice asked for while a row menu was open. The menu
+  // returns focus to its own row on close, so it must return here instead.
+  const recoveryFocus = useRef<string | undefined>(undefined);
   const pendingCreate = useRef<ChannelSummary | undefined>(undefined);
   const [creatingSection, setCreatingSection] = useState(false);
   const createSectionTrigger = useRef<HTMLButtonElement>(null);
@@ -1633,6 +1636,7 @@ export function ChannelInventory({
     ) => {
       readAction.reset();
       removedRowFocus.current = undefined;
+      recoveryFocus.current = undefined;
       setActingOn(channel.id);
       openMenu(channel, sectionKey, anchor, triggerId);
     },
@@ -1706,7 +1710,13 @@ export function ChannelInventory({
   const muteRecovery = handoff?.muteRecovery;
   useLayoutEffect(() => {
     if (!muteRecovery) return;
-    const callbacks = { focus: setRowFocus, closeMenu: closeRowMenu };
+    const callbacks = {
+      focus: (channelId: string) => {
+        if (currentRowMenu.current) recoveryFocus.current = channelId;
+        setRowFocus(channelId);
+      },
+      closeMenu: closeRowMenu,
+    };
     muteRecovery.current = callbacks;
     return () => {
       if (muteRecovery.current === callbacks) muteRecovery.current = undefined;
@@ -1737,9 +1747,11 @@ export function ChannelInventory({
     (channelId: string) =>
       pendingCreate.current
         ? false
-        : removedRowFocus.current?.channelId === channelId
-          ? removedRowFocus.current.target
-          : (rowFocusTarget(channelId) ?? false),
+        : recoveryFocus.current
+          ? (rowFocusTarget(recoveryFocus.current) ?? false)
+          : removedRowFocus.current?.channelId === channelId
+            ? removedRowFocus.current.target
+            : (rowFocusTarget(channelId) ?? false),
     [rowFocusTarget],
   );
   const sidebarFocusFallback = useCallback(
@@ -2819,6 +2831,7 @@ export function ChannelInventory({
             if (!open) {
               const closedId = lastActionsMenu.current?.channelId;
               lastActionsMenu.current = undefined;
+              recoveryFocus.current = undefined;
               if (closedId) rowMenuClosed(closedId);
             }
           }}

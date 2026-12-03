@@ -12120,3 +12120,89 @@ it("shows a message hit's resolved mention as a chip and keeps its highlight", a
     owner.dispose();
   }
 });
+
+it("ranks a plugin's search group by its best name, exact names first, and opens its rows", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (taskId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId: "example.tasks",
+    pageId: "task",
+    scope,
+    route: { version: 1, params: { taskId } },
+  });
+  const search = vi.fn(() => ({
+    items: [
+      { id: "a", label: "Ship release", target: target("a") },
+      { id: "b", label: "Release", detail: "In #one", target: target("b") },
+      { id: "c", label: "Release", detail: "In #two", target: target("c") },
+    ],
+  }));
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search,
+  };
+  const open = vi.fn();
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[
+        { key: "Releases", label: "Releases", icon: ChatCircleIcon, run() {} },
+      ]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results("release"));
+    const tasks = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(tasks)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Release.*#one/),
+      expect.stringMatching(/^Release.*#two/),
+      expect.stringMatching(/^Ship release/),
+    ]);
+    const groups = within(screen.getByRole("listbox"))
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-label"));
+    expect(groups.indexOf("Tasks")).toBeLessThan(groups.indexOf("Pages"));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(entry, target("b"));
+    // A question for an agent asks no plugin.
+    rerender(results("ask: release"));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    expect(search).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

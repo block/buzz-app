@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type {
+  RegisteredSearchSupplement,
+  SearchSupplementRequest,
+  SearchSupplementResult,
+} from "../../features/pages/service";
+import {
+  SUPPLEMENT_LIMIT,
+  type PageTarget,
+  useSearchSupplements,
+} from "./useSearchSupplements";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const scope = { viewer: "a".repeat(64), communityOrigin: "wss://relay.test" };
+const target = (overrides: object = {}) => ({
+  version: 1,
+  kind: "page",
+  pluginId: "example.tasks",
+  pageId: "task",
+  scope,
+  ...overrides,
+});
+const supplement = (
+  search: RegisteredSearchSupplement["search"],
+  subscribe?: RegisteredSearchSupplement["subscribe"],
+): RegisteredSearchSupplement => ({
+  key: "example.tasks/tasks",
+  pluginId: "example.tasks",
+  revision: "one",
+  id: "tasks",
+  title: "Tasks",
+  search,
+  ...(subscribe ? { subscribe } : {}),
+});
+const hasPage = (page: PageTarget) => page.pageId === "task";
+
+it("keeps only rows that open the plugin's own page in this scope", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const entry = supplement(() => ({
+    status: "Keep typing to narrow it.",
+    items: [
+      { id: "one", label: "Release", detail: "First", target: target() },
+      { id: "two", label: "Release", detail: "Second", target: target() },
+      { id: "other", label: "Other", target: target({ pluginId: "other" }) },
+      {
+        id: "elsewhere",
+        label: "Elsewhere",
+        target: target({
+          scope: { ...scope, communityOrigin: "wss://other.test" },
+        }),
+      },
+      {
+        id: "joined",
+        label: "Joined",
+        target: target({
+          join: { viewer: scope.viewer, visit: "visit" },
+        }),
+      },
+      { id: "nopage", label: "No page", target: target({ pageId: "gone" }) },
+      { id: "lines", label: "Two\nlines", target: target() },
+      { id: "one", label: "Repeated id", target: target() },
+      ...Array.from({ length: SUPPLEMENT_LIMIT }, (_, index) => ({
+        id: `extra-${index}`,
+        label: `Extra ${index}`,
+        target: target(),
+      })),
+    ],
+  }));
+  const { result } = renderHook(() =>
+    useSearchSupplements({
+      entries: [entry],
+      query: " release ",
+      scope,
+      hasPage,
+    }),
+  );
+  await waitFor(() => expect(result.current[0]?.state).toBe("ready"));
+  const [answer] = result.current;
+  expect(answer?.rows.map(({ label, detail }) => [label, detail])).toEqual([
+    ["Release", "First"],
+    ["Release", "Second"],
+    ...Array.from({ length: SUPPLEMENT_LIMIT - 2 }, (_, index) => [
+      `Extra ${index}`,
+      undefined,
+    ]),
+  ]);
+  expect(answer?.rows[0]?.key).toBe("example.tasks/tasks/one");
+  expect(answer?.status).toBe("Keep typing to narrow it.");
+  expect(warn).toHaveBeenCalledOnce();
+});
+
+it("drops answers to superseded queries and reports rows as stale", async () => {
+  const requests: SearchSupplementRequest[] = [];
+  const answers: ((result: SearchSupplementResult) => void)[] = [];
+  const entry = supplement(
+    (request) =>
+      new Promise((resolve) => {
+        requests.push(request);
+        answers.push(resolve);
+      }),
+  );
+  const { result, rerender } = renderHook(
+    ({ query, entries }) =>
+      useSearchSupplements({ entries, query, scope, hasPage }),
+    { initialProps: { query: "rel", entries: [entry] } },
+  );
+  await waitFor(() => expect(requests).toHaveLength(1));
+  rerender({ query: "release", entries: [entry] });
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[0]?.signal.aborted).toBe(true);
+  await act(async () =>
+    answers[0]?.({
+      items: [{ id: "old", label: "Old", target: target() }],
+    }),
+  );
+  expect(result.current[0]?.rows ?? []).toEqual([]);
+  await act(async () =>
+    answers[1]?.({
+      items: [{ id: "new", label: "Release", target: target() }],
+    }),
+  );
+  const answer = result.current[0];
+  expect(answer?.rows.map(({ label }) => label)).toEqual(["Release"]);
+  expect(answer?.current()).toBe(true);
+  rerender({ query: "released", entries: [entry] });
+  expect(answer?.current()).toBe(false);
+  rerender({ query: "release", entries: [] });
+  expect(result.current).toEqual([]);
+  expect(answer?.current()).toBe(false);
+  expect(requests.at(-1)?.signal.aborted).toBe(true);
+});
+
+it("asks again once when the supplement reports a change, and shows a failure", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let changed = () => {};
+  const stop = vi.fn();
+  let fail = false;
+  const search = vi.fn(() => {
+    if (fail) throw new Error("index unavailable");
+    return { items: [] };
+  });
+  const entry = supplement(search, (listener) => {
+    changed = listener;
+    return stop;
+  });
+  const { result, unmount } = renderHook(() =>
+    useSearchSupplements({ entries: [entry], query: "rel", scope, hasPage }),
+  );
+  await waitFor(() => expect(result.current[0]?.state).toBe("ready"));
+  expect(search).toHaveBeenCalledOnce();
+  fail = true;
+  await act(async () => {
+    changed();
+    changed();
+  });
+  await waitFor(() => expect(result.current[0]?.state).toBe("failed"));
+  expect(search).toHaveBeenCalledTimes(2);
+  unmount();
+  expect(stop).toHaveBeenCalledOnce();
+});

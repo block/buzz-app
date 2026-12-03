@@ -79,6 +79,7 @@ Each line is the main call. Read the types for every field.
 | --- | --- | --- |
 | `pages` | A page, optionally in navigation | `ctx.pages.register({ id, title, component, primary? })` |
 | `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. |
+| `pages` | A group of your rows in Buzz search | `ctx.pages.registerSearchSupplement?.({ id, title, search(request), subscribe? })`, below. Older hosts lack it. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
@@ -173,6 +174,27 @@ confirm the target.
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
+
+### Search supplements
+
+A search supplement adds one group, named by its `title`, to Buzz search.
+Search asks `search({ query, scope, limit, signal })` each time the typed text
+changes, so answer from data the plugin already holds: never make a relay or
+network request per call. Return `{ items, status? }`. Each item has an `id`,
+a one-line `label`, an optional one-line `detail` that tells equal labels
+apart, and a `target`. `status` is one quiet line below the group.
+
+A `target` must be a version 1 `page` target for one of your own registered
+pages, with the request's `scope` and no `join`. Search drops other items,
+items past `limit`, and repeated ids. The page's route validator still decides
+whether its route applies when the row opens. `subscribe(listener)` tells
+search to ask again when your data changes.
+
+Search asks only for plain typed text in a connected community: not in a
+conversation's search, with filters, or with `ask:`. The group ranks with the
+other groups by its best label, and an exact label leads it. Otherwise your
+order stands. A newer query, a change of community, viewer or connection, or
+your plugin stopping aborts the `signal` and stops older rows from opening.
 
 ### Installed plugin artifact hash
 

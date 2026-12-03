@@ -1,0 +1,316 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  parseOpenTarget,
+  type NavigationScope,
+  type OpenTarget,
+} from "../../features/navigation/targets";
+import type { RegisteredSearchSupplement } from "../../features/pages/service";
+import type { SearchDestination } from "./SearchChoices";
+import { relayOrigin } from "../../features/communities/destination";
+
+/** The most rows one supplement shows. */
+export const SUPPLEMENT_LIMIT = 8;
+const TEXT_LIMIT = 200;
+
+export type PageTarget = Extract<OpenTarget, { kind: "page" }>;
+
+/** What search needs to show and open plugin search supplements. */
+export type SupplementSource = Readonly<{
+  entries: readonly RegisteredSearchSupplement[];
+  scope: NavigationScope;
+  /** A registered page's icon, or undefined when the target names none. */
+  pagePresentation: (
+    target: PageTarget,
+  ) => Pick<SearchDestination, "icon" | "image"> | undefined;
+  /** Opens a row's target if the search, its scope and the supplement are
+   * all still current. */
+  open: (entry: RegisteredSearchSupplement, target: PageTarget) => void;
+}>;
+
+export type SupplementRow = Readonly<{
+  key: string;
+  label: string;
+  detail?: string;
+  target: PageTarget;
+}>;
+
+export type SupplementAnswer = Readonly<{
+  entry: RegisteredSearchSupplement;
+  state: "pending" | "ready" | "failed";
+  rows: readonly SupplementRow[];
+  status?: string;
+  /** Whether this answer still belongs to the open query, scope and
+   * registration. A row from an answer that is no longer current must not
+   * open. */
+  current: () => boolean;
+}>;
+
+type Answer = Readonly<{
+  entry: RegisteredSearchSupplement;
+  request: string;
+  state: SupplementAnswer["state"];
+  rows: readonly SupplementRow[];
+  status?: string;
+}>;
+
+const oneLine = (value: unknown): value is string =>
+  typeof value === "string" &&
+  !!value.trim() &&
+  value.length <= TEXT_LIMIT &&
+  !/[\r\n]/.test(value);
+
+function sameScope(a: NavigationScope, b: NavigationScope) {
+  try {
+    return (
+      a.viewer.toLowerCase() === b.viewer.toLowerCase() &&
+      relayOrigin(a.communityOrigin) === relayOrigin(b.communityOrigin)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Keeps the items that open one of the plugin's own registered pages in
+ * this exact scope, up to the limit. */
+function acceptRows(
+  entry: RegisteredSearchSupplement,
+  result: unknown,
+  scope: NavigationScope,
+  hasPage: (target: PageTarget) => boolean,
+) {
+  const raw =
+    result && typeof result === "object"
+      ? (result as { items?: unknown; status?: unknown })
+      : {};
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  const rows: SupplementRow[] = [];
+  const ids = new Set<string>();
+  let dropped = 0;
+  for (const item of items) {
+    if (rows.length >= SUPPLEMENT_LIMIT) break;
+    const row = acceptRow(entry, item, scope, hasPage);
+    if (!row || ids.has(row.key)) {
+      dropped++;
+      continue;
+    }
+    ids.add(row.key);
+    rows.push(row);
+  }
+  if (dropped)
+    console.warn(
+      `Search supplement ${entry.key} returned ${dropped} invalid item${dropped === 1 ? "" : "s"}`,
+    );
+  return {
+    rows,
+    ...(oneLine(raw.status) ? { status: raw.status.trim() } : {}),
+  };
+}
+
+function acceptRow(
+  entry: RegisteredSearchSupplement,
+  item: unknown,
+  scope: NavigationScope,
+  hasPage: (target: PageTarget) => boolean,
+): SupplementRow | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const { id, label, detail, target } = item as Record<string, unknown>;
+  if (
+    typeof id !== "string" ||
+    !id ||
+    id.length > TEXT_LIMIT ||
+    !oneLine(label) ||
+    (detail !== undefined && !oneLine(detail))
+  )
+    return undefined;
+  let parsed: OpenTarget;
+  try {
+    parsed = parseOpenTarget(target);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.kind !== "page" ||
+    parsed.join !== undefined ||
+    parsed.pluginId !== entry.pluginId ||
+    !parsed.scope ||
+    !sameScope(parsed.scope, scope) ||
+    !hasPage(parsed)
+  )
+    return undefined;
+  return {
+    key: `${entry.key}/${id}`,
+    label: label.trim(),
+    ...(detail !== undefined ? { detail: detail.trim() } : {}),
+    target: parsed,
+  };
+}
+
+/**
+ * Asks each plugin search supplement for the typed text. Each change of
+ * text, scope or registration aborts the previous request, and an answer to
+ * anything but the latest request is dropped.
+ */
+export function useSearchSupplements({
+  entries,
+  query,
+  scope,
+  hasPage,
+}: {
+  entries: readonly RegisteredSearchSupplement[];
+  /** The typed text, or empty when search should not ask. */
+  query: string;
+  scope: NavigationScope;
+  /** Whether a target names a page its plugin registered. */
+  hasPage: (target: PageTarget) => boolean;
+}): readonly SupplementAnswer[] {
+  const text = query.trim();
+  const request = text
+    ? JSON.stringify([text, scope.viewer, scope.communityOrigin])
+    : "";
+  const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(
+    () => new Map(),
+  );
+  const [versions, setVersions] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const latest = useRef({ request, entries });
+  useLayoutEffect(() => {
+    latest.current = { request, entries };
+  });
+  const hasPageRef = useRef(hasPage);
+  hasPageRef.current = hasPage;
+
+  // A change notice asks again once, however often it fires before the
+  // next render.
+  useEffect(() => {
+    const stops = entries.map((entry) => {
+      if (!entry.subscribe) return () => {};
+      let queued = false;
+      try {
+        const stop = entry.subscribe(() => {
+          if (queued) return;
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            setVersions((previous) =>
+              new Map(previous).set(
+                entry.key,
+                (previous.get(entry.key) ?? 0) + 1,
+              ),
+            );
+          });
+        });
+        return typeof stop === "function" ? stop : () => {};
+      } catch (error) {
+        console.warn(
+          `Search supplement ${entry.key} could not subscribe`,
+          error,
+        );
+        return () => {};
+      }
+    });
+    return () => {
+      for (const stop of stops) {
+        try {
+          stop();
+        } catch {}
+      }
+    };
+  }, [entries]);
+
+  const runs = useRef(
+    new Map<
+      string,
+      { entry: RegisteredSearchSupplement; run: string; abort: () => void }
+    >(),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `request` holds the text and scope; each answer is checked against it.
+  useEffect(() => {
+    const live = new Set(entries.map((entry) => entry.key));
+    for (const [key, run] of runs.current)
+      if (!live.has(key) || !request) {
+        run.abort();
+        runs.current.delete(key);
+      }
+    if (!request) return;
+    for (const entry of entries) {
+      const run = `${request}\u0000${versions.get(entry.key) ?? 0}`;
+      const previous = runs.current.get(entry.key);
+      if (previous?.entry === entry && previous.run === run) continue;
+      previous?.abort();
+      const controller = new AbortController();
+      runs.current.set(entry.key, {
+        entry,
+        run,
+        abort: () => controller.abort(),
+      });
+      const settle = (answer: Omit<Answer, "entry" | "request">) => {
+        if (controller.signal.aborted) return;
+        setAnswers((before) =>
+          new Map(before).set(entry.key, { entry, request, ...answer }),
+        );
+      };
+      // An answer to an earlier request keeps showing while this one runs,
+      // but only for the same text.
+      setAnswers((before) => {
+        const shown = before.get(entry.key);
+        if (shown?.entry === entry && shown.request === request) return before;
+        return new Map(before).set(entry.key, {
+          entry,
+          request,
+          state: "pending",
+          rows: [],
+        });
+      });
+      const fail = (error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.warn(`Search supplement ${entry.key} failed`, error);
+        settle({ state: "failed", rows: [] });
+      };
+      try {
+        Promise.resolve(
+          entry.search(
+            Object.freeze({
+              query: text,
+              scope,
+              limit: SUPPLEMENT_LIMIT,
+              signal: controller.signal,
+            }),
+          ),
+        ).then(
+          (result) =>
+            settle({
+              state: "ready",
+              ...acceptRows(entry, result, scope, hasPageRef.current),
+            }),
+          fail,
+        );
+      } catch (error) {
+        fail(error);
+      }
+    }
+  }, [request, entries, versions]);
+  useEffect(
+    () => () => {
+      for (const run of runs.current.values()) run.abort();
+      runs.current.clear();
+    },
+    [],
+  );
+
+  if (!request) return [];
+  return entries.flatMap((entry) => {
+    const answer = answers.get(entry.key);
+    if (!answer || answer.entry !== entry || answer.request !== request)
+      return [];
+    const { request: asked, ...shown } = answer;
+    return [
+      {
+        ...shown,
+        current: () =>
+          latest.current.request === asked &&
+          latest.current.entries.includes(entry),
+      },
+    ];
+  });
+}

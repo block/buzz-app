@@ -93,6 +93,10 @@ import {
   syntaxOf,
 } from "./SearchFilterGuide";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
+import {
+  type SupplementSource,
+  useSearchSupplements,
+} from "./useSearchSupplements";
 import { useUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import {
@@ -207,6 +211,21 @@ const confirmedMutes = (
 
 /** The most rows the People and Agents groups each show. */
 const PERSON_ROWS = 6;
+const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
+const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
+/** Host group names a plugin's group may not take: groups are told apart
+ * by their names. */
+const HOST_GROUPS = new Set([
+  "Agents",
+  "Chats",
+  "Channels",
+  "People",
+  "Pages",
+  "Messages",
+  "Settings",
+  "Plugins",
+  "Top results",
+]);
 const noMembers: readonly string[] = [];
 
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
@@ -285,8 +304,11 @@ export function SearchResults({
   decisions,
   community,
   deviceIndex,
+  supplements,
 }: {
   session: RelaySession;
+  /** Plugin search supplements, each shown as its own ranked group. */
+  supplements?: SupplementSource | undefined;
   /** Messages this device already received, matched on every key above
    * the relay's hits. */
   deviceIndex?: DeviceIndex | undefined;
@@ -962,6 +984,24 @@ export function SearchResults({
     !showChannelPicker &&
     !!peopleNeedle &&
     !peopleText.startsWith("#");
+  // Plugin groups answer plain typed text, as people do.
+  const supplementAnswers = useSearchSupplements({
+    entries: supplements?.entries ?? NO_SUPPLEMENTS,
+    query:
+      open !== false &&
+      !offline &&
+      !scopedChannelId &&
+      !hasOperator &&
+      !asking &&
+      !showAuthorPicker &&
+      !showDateChoices &&
+      !showChannelPicker &&
+      !peopleText.startsWith("#")
+        ? peopleText
+        : "",
+    scope: supplements?.scope ?? NO_SCOPE,
+    hasPage: (target) => !!supplements?.pagePresentation(target),
+  });
   const personDirectory = usePersonDirectory(
     session,
     peopleNeedle,
@@ -1466,6 +1506,7 @@ export function SearchResults({
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
       ...pages.map(({ key }) => key),
+      ...supplementAnswers.flatMap(({ rows }) => rows.map(({ key }) => key)),
       ...people.map(({ pubkey }) => personKey(pubkey)),
     ]),
   );
@@ -2526,6 +2567,77 @@ export function SearchResults({
   // follow. Messages then take their place among the rest by how strongly
   // they answer the text: a topic of three or more words, or many hits
   // against only weak name matches, puts them ahead.
+  function supplementGroups() {
+    const taken = new Set([
+      ...HOST_GROUPS,
+      ...(inlineSettings ?? []).map(({ label }) => label),
+    ]);
+    return supplementAnswers.flatMap((answer) => {
+      const label = answer.entry.title;
+      if (taken.has(label)) return [];
+      taken.add(label);
+      const group = {
+        label,
+        tone: "plugin" as const,
+        icon: GearIcon,
+        ...(answer.status
+          ? {
+              notice: (
+                <p className="text-body-sm text-subtle">{answer.status}</p>
+              ),
+            }
+          : {}),
+      };
+      if (answer.state === "failed")
+        return [
+          {
+            ...group,
+            destinations: [],
+            best: Infinity,
+            empty: `Could not load ${label}.`,
+          },
+        ];
+      if (!answer.rows.length) return [];
+      const ranked = answer.rows.map((row) => ({
+        row,
+        rank: rankOf(row.label, row.key),
+      }));
+      // An exact name leads its group; otherwise the plugin's order stands.
+      const ordered = [
+        ...ranked.filter(({ rank }) => exact(rank)),
+        ...ranked.filter(({ rank }) => !exact(rank)),
+      ];
+      return [
+        {
+          ...group,
+          destinations: ordered.map(({ row }): SearchDestination => {
+            const presentation = supplements?.pagePresentation(row.target);
+            const matches = needle
+              ? matchName(row.label, needle)?.positions
+              : undefined;
+            return {
+              key: row.key,
+              label: row.label,
+              ...(row.detail ? { detail: row.detail } : {}),
+              ...(matches ? { matches } : {}),
+              icon: presentation?.icon ?? GearIcon,
+              ...(presentation?.image ? { image: presentation.image } : {}),
+              action: `Open ${row.label}`,
+              run: () => {
+                // A row from an earlier query, scope or registration opens
+                // nothing.
+                if (!answer.current()) return;
+                choose(row.key, () =>
+                  supplements?.open(answer.entry, row.target),
+                )();
+              },
+            };
+          }),
+          best: Math.min(...ranked.map(({ rank }) => rank)),
+        },
+      ];
+    });
+  }
   const namedGroups = [
     {
       label: "Agents",
@@ -2576,6 +2688,7 @@ export function SearchResults({
       ),
       best: Math.min(...pages.map((page) => rankOf(page.label, page.key))),
     },
+    ...supplementGroups(),
   ]
     .map(({ exactName, ...group }) => {
       const named = exactName ?? exact(group.best);
@@ -2673,7 +2786,8 @@ export function SearchResults({
             chatResults.length ||
             channelResults.length ||
             rankedPeople.length ||
-            pages.length
+            pages.length ||
+            supplementAnswers.some(({ rows }) => rows.length)
           ? undefined
           : messageEmpty,
   };

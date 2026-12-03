@@ -473,6 +473,30 @@ it("shows saved arguments changed elsewhere after its own save", async () => {
   expect(args).toHaveValue("acp\n--other");
 });
 
+it("follows saved arguments reverted elsewhere, without a save of its own", async () => {
+  const { outside } = mount();
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  outside({ ...start, args: ["acp", "--x"] });
+  await userEvent.clear(args);
+  await userEvent.type(args, "acp\n--x");
+  outside({ ...start, args: ["acp"] });
+  expect(args).toHaveValue("acp");
+});
+
+it("keeps arguments typed while a save is in flight", async () => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const { saves } = mount(undefined, start, 0, gate);
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  await userEvent.type(args, "\n--force");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await userEvent.type(args, "\n--more");
+  release();
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]?.args).toEqual(["acp", "--force"]);
+  expect(args).toHaveValue("acp\n--force\n--more");
+});
+
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
     check: vi.fn(async () => READY),

@@ -417,12 +417,14 @@ export function createTabs({
       // A Check still running would report on a launch no longer saved.
       // Identity hides the launch, so its problems can't block saving there.
       if ((launch && found.length > 0) || checking) return;
+      // Arguments typed while it saves stay a draft.
+      const submittedArgs = args;
       return run(async () => {
         await save(
           (await approved(edited)) ? edited : { ...edited, approval: "" },
         );
         setChecked(undefined);
-        setArgs(undefined);
+        setArgs((current) => (current === submittedArgs ? undefined : current));
         setReset(false);
         setSubmitted(false);
         setLeft(new Set());

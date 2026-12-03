@@ -121,6 +121,30 @@ it("keeps a hidden Solo card ahead of its sibling when a built-in card moves pas
   ]);
 });
 
+it("keeps a disabled sibling after Favorites when an independent card moves above Favorites", () => {
+  const builtIns = ["starred", "channels", "dms"];
+  const saved = [
+    "starred",
+    "solo-region:host",
+    "solo-region:indep",
+    "channels",
+    "dms",
+  ];
+  const next = mergeSidebarOrder(
+    saved,
+    ["solo-region:indep", "starred", "channels", "dms"],
+    builtIns,
+    "solo-region:indep",
+  );
+  expect(next).toEqual([
+    "solo-region:indep",
+    "starred",
+    "solo-region:host",
+    "channels",
+    "dms",
+  ]);
+});
+
 const row = (
   id: string,
   extra: Partial<ChannelSummary> = {},

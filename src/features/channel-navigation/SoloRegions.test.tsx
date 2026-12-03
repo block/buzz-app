@@ -4208,3 +4208,188 @@ it("moves independent region slots among native cards with the keyboard menu wit
     screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
   ).toHaveLength(1);
 });
+
+it("keeps the workspace-hosting Solo card active when moving built-ins after sync and keeps it above Team when an embedded workspace moves", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const h = fixture();
+  let savedPrefs = {
+    sections: [
+      { id: "ws1", name: "First WS", order: 0 },
+      { id: "ws2", name: "Second WS", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "channels",
+      "dms",
+    ],
+  };
+  let prefSnap = { status: "ready" as const, data: savedPrefs };
+  const prefListeners = new Set<() => void>();
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    writable: true,
+    starWritable: true,
+    sectionOrderWritable: true,
+    snapshot: () => prefSnap,
+    subscribe: (listener) => {
+      prefListeners.add(listener);
+      return () => prefListeners.delete(listener);
+    },
+    reorderSections: vi.fn(
+      async (_sectionId: string, sectionIds: readonly string[]) => {
+        savedPrefs = { ...savedPrefs, sectionOrder: [...sectionIds] };
+        prefSnap = { status: "ready", data: savedPrefs };
+        for (const listener of prefListeners) listener();
+        return savedPrefs;
+      },
+    ),
+  };
+  await h.register({
+    id: "host",
+    title: "Host",
+    order: 0,
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      const Chats = ui.Chats;
+      assert(Workspace && Chats);
+      return (
+        <div data-host-composing="">
+          <Workspace id="ws1" />
+          <Workspace id="ws2" />
+          <Chats />
+        </div>
+      );
+    },
+  });
+  await h.register({
+    id: "indep",
+    title: "Indep",
+    order: 1,
+    component: () => <p>Indep region</p>,
+  });
+  h.roster(
+    [
+      {
+        id: "chat",
+        name: "Ordinary chat",
+        channelType: "solo",
+        creator: h.session.viewer,
+        labels: ["buzz.solo"],
+        cached: true,
+      },
+      {
+        id: "general",
+        name: "general",
+        channelType: "stream",
+        cached: true,
+      },
+      {
+        id: "dm-1",
+        name: "Alice",
+        channelType: "dm",
+        cached: true,
+      },
+    ],
+    "ready",
+  );
+  // Pre-seed synced order: Host after Favorites, Indep after Team; then sync moved Team above Favorites.
+  const hostKey = "solo-region:buzz.region:example:host";
+  const indepKey = "solo-region:buzz.region:example:indep";
+  writeView(h.scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: ["starred", hostKey, "channels", indepKey, "dms"],
+    scrollTop: 0,
+  });
+  savedPrefs = {
+    ...savedPrefs,
+    sectionOrder: [
+      "pages",
+      "channels",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "dms",
+    ],
+  };
+  prefSnap = { status: "ready", data: savedPrefs };
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={{ version: 1, kind: "home" }}
+        >
+          {null}
+        </PrimarySidebar>
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await screen.findByLabelText("Host", { selector: "summary" });
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+  // Move Direct messages up (only a built-in move): Host must stay workspace-hosting.
+  const clickMenu = async (label: string, item: RegExp) => {
+    const btn = screen.getByRole("button", { name: label });
+    btn.focus();
+    await user.keyboard("{Enter}");
+    const menuitem = await screen.findByRole("menuitem", { name: item });
+    menuitem.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  };
+  await clickMenu("More actions for Direct messages", /^Move up$/);
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Put Team after the two embedded workspaces, move Host above Team, then
+  // Move down on Second WS: Host must stay above Team.
+  act(() => {
+    savedPrefs = {
+      ...savedPrefs,
+      sectionOrder: [
+        "pages",
+        "starred",
+        "solo",
+        "group:ws1",
+        "group:ws2",
+        "channels",
+        "dms",
+      ],
+    };
+    prefSnap = { status: "ready", data: savedPrefs };
+    for (const listener of prefListeners) listener();
+  });
+  const topOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")]
+      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
+      .map((el) => el.getAttribute("data-sidebar-section"));
+  for (
+    let guard = 0;
+    topOrder().indexOf(hostKey) > topOrder().indexOf("channels") && guard < 10;
+    guard++
+  )
+    await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(
+    topOrder().indexOf("channels"),
+  );
+  await clickMenu("Actions for Second WS", /^Move down$/);
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(
+    topOrder().indexOf("channels"),
+  );
+});

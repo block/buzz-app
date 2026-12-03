@@ -1239,6 +1239,9 @@ export function ChannelInventory({
   // Group drags land on the placement drop targets, so they need both writers.
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
+  const topLevelGroupIds = groupIds.filter(
+    (key) => !composedChatSections.has(key),
+  );
   // Saved order uses the same section keys as collapse and drag.
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({
@@ -1263,24 +1266,27 @@ export function ChannelInventory({
     ...orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
     ...soloCards.map(({ key }) => `solo-region:${key}`),
   ]);
-  // Plugin cards and Solo regions share the existing local placement owner.
+  const orderedCardKeys = orderContributedSidebarSections(
+    [
+      ...orderedContributions.map(({ key }) => ({
+        key: contributedSidebarSectionKey(key),
+      })),
+      ...allSoloCardKeys.map((key) => ({ key })),
+    ],
+    sidebar.contributionOrder,
+  ).map(({ key }) => key);
+  // Plugin cards and Solo regions share the existing local placement owner,
+  // anchoring only to top-level built-in cards (not embedded workspaces).
   const cardIndex = placeContributedSidebarCards(
-    groupIds,
-    orderContributedSidebarSections(
-      [
-        ...orderedContributions.map(({ key }) => ({
-          key: contributedSidebarSectionKey(key),
-        })),
-        ...allSoloCardKeys.map((key) => ({ key })),
-      ],
-      sidebar.contributionOrder,
-    ).map(({ key }) => key),
+    topLevelGroupIds,
+    orderedCardKeys,
     sidebar.contributionOrder,
   );
-  const indexOf = (key: string) => cardIndex.get(key) ?? groupIds.indexOf(key);
+  const indexOf = (key: string) =>
+    cardIndex.get(key) ?? topLevelGroupIds.indexOf(key);
   const byIndex = (a: string, b: string) => indexOf(a) - indexOf(b);
-  // Every reorderable key, shown or not, in sidebar order.
-  const sidebarOrder = [...groupIds, ...cardIndex.keys()].sort(byIndex);
+  // Every top-level reorderable key, shown or not, in sidebar order.
+  const sidebarOrder = [...topLevelGroupIds, ...cardIndex.keys()].sort(byIndex);
   // The cards as shown: each built-in section keeps its place, and each plugin
   // card goes in ahead of the first built-in section it sorts before.
   const pendingCards = [...cardIndex.keys()]
@@ -1288,7 +1294,7 @@ export function ChannelInventory({
     .sort(byIndex);
   const shownOrder: string[] = [];
   for (const { key } of shownSections) {
-    const at = groupIds.indexOf(key);
+    const at = topLevelGroupIds.indexOf(key);
     while (at >= 0 && pendingCards[0] && indexOf(pendingCards[0]) < at)
       shownOrder.push(pendingCards.shift() ?? "");
     shownOrder.push(key);
@@ -1313,12 +1319,36 @@ export function ChannelInventory({
     order.splice(from, 1);
     order.splice(to, 0, sectionKey);
     const previous = sidebar.contributionOrder;
-    const next = cardIndex.size
-      ? mergeSidebarOrder(previous, order, groupIds, sectionKey)
-      : undefined;
+    const nextTopLevel = order.filter((key) => !cardIndex.has(key));
+    // A built-in move whose new order already places every card identically
+    // under the saved anchors needs no local card-order rewrite.
+    const sameBuiltInPlacement =
+      !card &&
+      cardIndex.size > 0 &&
+      (() => {
+        const placed = placeContributedSidebarCards(
+          nextTopLevel,
+          orderedCardKeys,
+          previous,
+        );
+        const at = (key: string) =>
+          placed.get(key) ?? nextTopLevel.indexOf(key);
+        return sameOrder(
+          [...nextTopLevel, ...placed.keys()].sort((a, b) => at(a) - at(b)),
+          order,
+        );
+      })();
+    const next =
+      cardIndex.size && !sameBuiltInPlacement
+        ? mergeSidebarOrder(previous, order, topLevelGroupIds, sectionKey)
+        : undefined;
     if (next) sidebar.setContributionOrder(next);
     if (card) return;
-    const ids = order.filter((key) => !cardIndex.has(key));
+    const topLevelSet = new Set(topLevelGroupIds);
+    let topIndex = 0;
+    const ids = groupIds.map((key) =>
+      topLevelSet.has(key) ? (nextTopLevel[topIndex++] ?? key) : key,
+    );
     if (ids.every((key, index) => key === groupIds[index])) return;
     void preferences.reorderSections(sectionKey, ids).catch(() => {
       // The sections fall back to their saved order; put the cards back
@@ -2182,7 +2212,7 @@ export function ChannelInventory({
                     section.key === SIDEBAR_PAGES_SECTION ? (
                       <DroppableSidebarSection
                         key={section.key}
-                        groupIndex={groupIds.indexOf(section.key)}
+                        groupIndex={topLevelGroupIds.indexOf(section.key)}
                         // A section drop target that accepts no rows.
                         accepts={[]}
                         reorderable={orderWritable}
@@ -2198,7 +2228,7 @@ export function ChannelInventory({
                     ) : (
                       <DroppableSidebarSection
                         key={section.key}
-                        groupIndex={groupIds.indexOf(section.key)}
+                        groupIndex={topLevelGroupIds.indexOf(section.key)}
                         // Cards still land beside it when rows can't move:
                         // a card's place is local.
                         accepts={

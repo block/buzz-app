@@ -108,6 +108,19 @@ export function placeContributedSidebarCards(
   return placed;
 }
 
+function builtInBefore(
+  list: readonly string[],
+  key: string,
+  builtInKeys: ReadonlySet<string>,
+) {
+  let anchor: string | undefined;
+  for (const item of list) {
+    if (item === key) return anchor;
+    if (builtInKeys.has(item)) anchor = item;
+  }
+  return undefined;
+}
+
 /**
  * Save a new sidebar order into the local one. Keys this sidebar doesn't
  * show now (disabled plugins, Solo regions) keep their slots; an order saved
@@ -126,7 +139,13 @@ export function mergeSidebarOrder(
     : [...builtIns, ...saved];
   const active = new Set(order);
   const seen = new Set<string>();
-  if (moved !== undefined && builtInKeys.has(moved) && active.has(moved)) {
+  const anchorHidden =
+    moved !== undefined &&
+    active.has(moved) &&
+    (builtInKeys.has(moved) ||
+      builtInBefore(base, moved, builtInKeys) !==
+        builtInBefore(order, moved, builtInKeys));
+  if (anchorHidden) {
     const beforeMap = new Map<string, string[]>();
     const afterMap = new Map<string, string[]>();
     const tail: string[] = [];

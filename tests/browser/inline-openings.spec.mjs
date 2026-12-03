@@ -409,10 +409,23 @@ test.describe("Inline", () => {
     await expect(pin).toHaveCount(0);
   });
 
-  test("a pinned reply opens its thread as a tab from the Pinned panel", async ({
+  test("a pinned reply opens from the Pinned panel without pin writes", async ({
     page,
     app,
   }) => {
+    await page.route("**/api/relay/primary/session", async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      await route.fulfill({
+        response,
+        json: {
+          ...session,
+          writeKinds: session.writeKinds.filter(
+            (kind) => kind !== 40010 && kind !== 40011,
+          ),
+        },
+      });
+    });
     const own = app.append(
       "primary",
       "alpha",
@@ -448,6 +461,12 @@ test.describe("Inline", () => {
     const ownRow = page.locator(`[data-message-id="${own.id}"]`);
     await ownRow.getByText("Pinned launch checklist").hover();
     await ownRow.getByRole("button", { name: "View pinned messages" }).click();
+    await expect(
+      side(page).getByRole("list", { name: "Pinned messages" }),
+    ).toBeVisible();
+    await expect(
+      side(page).getByRole("button", { name: /^Unpin message/ }),
+    ).toHaveCount(0);
     // The panel sits in the side pane, so the thread opens there.
     await page
       .getByRole("list", { name: "Pinned messages" })

@@ -351,7 +351,8 @@ export function registerPins(ctx: Context) {
         !channel.cached &&
         (!channel.readOnly || channel.viewerRole === "guest") &&
         viewerMember(channel, session.viewer) &&
-        !!session.outbox?.supports(PIN_KIND),
+        (!!session.outbox?.supports(PIN_KIND) ||
+          pinLists(session).snapshot(channel.id).ids.length > 0),
     },
     component: Panel,
   });

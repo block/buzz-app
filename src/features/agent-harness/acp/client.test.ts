@@ -2777,13 +2777,13 @@ describe("a turn a final send ends", () => {
       build: async () => ({ text: "hi", through }),
     });
     await vi.waitFor(() => expect(process.turns).toHaveLength(1));
-    if (o.stop) session.interrupt();
     await process.mcp(session.id, "tools/call", {
       name: "send",
       arguments: { content: "done", final: true },
       _meta: { "agent-tool-call-request-id": "t1" },
     });
     await settled;
+    if (o.stop) session.interrupt();
     // Buzz cancels the turn once goose has the send's result.
     process.update(session.id, {
       sessionUpdate: "tool_call_update",
@@ -2806,7 +2806,7 @@ describe("a turn a final send ends", () => {
     expect(lost).not.toHaveBeenCalled();
   });
 
-  it("commits nothing when the owner stopped it", async () => {
+  it("commits nothing when the owner stops it after the send", async () => {
     const { commit } = await ended({ stop: true });
     expect(commit).not.toHaveBeenCalled();
   });

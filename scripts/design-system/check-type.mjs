@@ -43,6 +43,7 @@ const SIZE_ROLES = [
   "label-sm",
   "card-title",
   "caption",
+  "disclosure",
   "display",
   "title",
   "heading",

@@ -102,18 +102,24 @@ it("discloses an automatic failure reply while keeping its original text availab
   };
   try {
     const view = renderDom(<MessageRow {...props} />);
-    const details = screen.getByRole("button", {
+    let details = screen.getByRole("button", {
       name: "Show activity history: Spongebob: Couldn’t finish",
     });
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(content)).not.toBeInTheDocument();
     fireEvent.click(details);
+    details = screen.getByRole("button", {
+      name: "Collapse activity history: Spongebob: Couldn’t finish",
+    });
     expect(screen.getByText(content)).toBeVisible();
     expect(details).toHaveAttribute("aria-expanded", "true");
     expect(details).toHaveAccessibleName(
       "Collapse activity history: Spongebob: Couldn’t finish",
     );
     fireEvent.click(details);
+    details = screen.getByRole("button", {
+      name: "Show activity history: Spongebob: Couldn’t finish",
+    });
     expect(details).toHaveAttribute("aria-expanded", "false");
     view.rerender(
       <MessageRow
@@ -4124,7 +4130,7 @@ it("marks remote activity steps and animates only while active", () => {
   };
   const view = renderDom(<MessageRow {...props} />);
   try {
-    const trigger = screen.getByRole("button", { name: "Agent: Root" });
+    let trigger = screen.getByRole("button", { name: "Agent: Root" });
     const cloud = () => trigger.querySelector(".tabler-icon-cloud");
     expect(cloud()).toHaveAttribute("data-active", "true");
     expect(cloud()).toHaveAttribute("aria-hidden", "true");
@@ -4138,8 +4144,12 @@ it("marks remote activity steps and animates only while active", () => {
     expect(cloud()).not.toBeNull();
     expect(cloud()).not.toHaveAttribute("data-active");
     fireEvent.click(trigger);
+    trigger = screen.getByRole("button", {
+      name: "Collapse activity history: Agent: Root",
+    });
     expect(cloud()).toBeNull();
     fireEvent.click(trigger);
+    trigger = screen.getByRole("button", { name: "Agent: Root" });
     expect(cloud()).not.toBeNull();
     view.rerender(<MessageRow {...props} viewer="someone-else" />);
     expect(cloud()).toBeNull();
@@ -6464,7 +6474,7 @@ it("shows an expanded agents line's send time, under Message timestamps", () => 
     profiles: { snapshot: () => profiles, subscribe },
   } as unknown as RelaySession;
   const shown = (
-    container: "history" | "standalone",
+    container: "history" | "standalone" | "bubble",
     inGroup: false | "time" | "repeat" = false,
   ) => (
     <ExpandedActivityGroupContext.Provider value={inGroup}>
@@ -6501,12 +6511,18 @@ it("shows an expanded agents line's send time, under Message timestamps", () => 
     expect(view.container.querySelector("time [aria-hidden]")).toBeNull();
     setClockPreference({ messageTimestamps: "show" });
     cleanup();
-    // A closed thread root, or a standalone line, shows its time once opened.
-    for (const container of ["history", "standalone"] as const) {
+    // Thread roots, standalone lines and activity bubbles show their time
+    // once opened, and keep it accessible when Message timestamps is off.
+    for (const container of ["history", "standalone", "bubble"] as const) {
       const closed = renderDom(shown(container));
       expect(closed.container.querySelector("time")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Agent: Root" }));
       expect(closed.container.querySelector("time")).toHaveTextContent(clock);
+      setClockPreference({ messageTimestamps: "hide" });
+      closed.rerender(shown(container));
+      expect(closed.container.querySelector("time")).toBeInTheDocument();
+      expect(closed.container.querySelector("time [aria-hidden]")).toBeNull();
+      setClockPreference({ messageTimestamps: "show" });
       cleanup();
     }
   } finally {

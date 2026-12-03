@@ -634,7 +634,7 @@ export function SearchResults({
   );
   // A group DM's name lists one name per person, often a handle, so it is
   // also found by its people's other names: each typed word starts a word of
-  // some member's name, handle or verified full name ("ann bo" finds
+  // some member's name, handle or verified names ("ann bo" finds
   // "amoss, bkay" when they are Ann Moss and Bo Kay).
   const memberNames = useMemo(
     () =>
@@ -645,14 +645,20 @@ export function SearchResults({
             ? [
                 [
                   channel.id,
-                  (channel.participants ?? []).flatMap((pubkey) => {
-                    const profile = profiles.get(pubkey);
-                    return [
-                      profile?.name,
-                      profile?.username,
-                      profile?.verified?.fullName,
-                    ].flatMap((name) => (name ? [name.toLowerCase()] : []));
-                  }),
+                  [
+                    ...new Set(
+                      (channel.participants ?? []).flatMap((pubkey) => {
+                        const profile = profiles.get(pubkey);
+                        return [
+                          profile?.name,
+                          profile?.username,
+                          profile?.verified?.displayName,
+                          profile?.verified?.username,
+                          profile?.verified?.fullName,
+                        ].filter((name): name is string => !!name);
+                      }),
+                    ),
+                  ],
                 ],
               ]
             : [],
@@ -1398,14 +1404,21 @@ export function SearchResults({
     if (!ranks.has(label)) ranks.set(label, matchRank(label, needle));
     return ranks.get(label);
   };
-  const typedWords = needle.split(/\s+/).filter(Boolean);
+  // Typed words split as `matchName` splits them, so "bkay, rjord" (as a DM's
+  // name is written) and "@bkay" match a member's name too.
+  const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const conversationRanks = new Map<string, MatchRank | undefined>();
   /** How a conversation's name matches, or for a group DM, its members'
-   * names: a looser match (`MatchRank.words`) than any match on its name. */
+   * names: a looser match (`MatchRank.words`) than any match on its name.
+   * Ranked once per conversation per render. */
   const conversationRank = (channel: ChannelSummary) => {
-    const rank = rankName(names.get(channel.id) ?? channel.name);
-    if (rank !== undefined) return rank;
+    if (conversationRanks.has(channel.id))
+      return conversationRanks.get(channel.id);
+    let rank = rankName(names.get(channel.id) ?? channel.name);
     const aliases = memberNames.get(channel.id);
-    return aliases &&
+    if (
+      rank === undefined &&
+      aliases &&
       typedWords.length &&
       typedWords.every((word) =>
         aliases.some((alias) => {
@@ -1413,8 +1426,10 @@ export function SearchResults({
           return found !== undefined && found <= MatchRank.wordStart;
         }),
       )
-      ? MatchRank.words
-      : undefined;
+    )
+      rank = MatchRank.words;
+    conversationRanks.set(channel.id, rank);
+    return rank;
   };
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row.

@@ -8987,8 +8987,8 @@ it("lists people and your DMs with them as one People list, closest and most rec
       ),
     ).toBeInTheDocument();
     // A group DM is also found by its members' other names, such as their
-    // handles, one typed word per member.
-    mounted.rerender(<SearchResults {...props} query="bkay rjord" />);
+    // handles, one typed word per member, typed as a DM's name is written.
+    mounted.rerender(<SearchResults {...props} query="@bkay, rjord" />);
     await waitFor(() =>
       expect(rows()).toEqual([
         expect.stringMatching(/Busam Kay, Robin Jordan/),

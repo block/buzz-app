@@ -37,13 +37,17 @@ export function ComposerLinkPreviews({
   /** Applies one edit to the draft in place; false when it could not. */
   replace(edit: Edit): boolean;
 }) {
-  const [settled, setSettled] = useState(text);
+  const linked = /https:\/\//i.test(text);
+  const [settled, setSettled] = useState(linked ? text : "");
+  // A draft without links has nothing to wait for, and a link typed later
+  // must not briefly show the cards of one deleted earlier.
+  if (!linked && settled) setSettled("");
   useEffect(() => {
-    if (text === settled) return;
+    if (!linked || text === settled) return;
     const timer = setTimeout(() => setSettled(text), SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [text, settled]);
-  if (!registry || !settled) return null;
+  }, [linked, text, settled]);
+  if (!registry || !linked || !settled) return null;
   const dismiss = async (link: LinkDismissal) => {
     const target =
       "at" in link

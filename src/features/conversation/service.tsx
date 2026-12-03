@@ -52,6 +52,7 @@ import type {
   IdentityMark,
   DetailsPolicy,
   ComposerDefault,
+  ChannelView,
   MessageAction,
   ContributionReader,
   PageTabsProps,
@@ -115,6 +116,8 @@ export type Conversation = {
   gutterMarks?: ContributionReader<GutterMark>;
   /** Optional on older hosts: plugins feature-detect before registering. */
   registerGutterMark?(mark: GutterMark): void;
+  channelViews: ContributionReader<ChannelView>;
+  registerChannelView(view: ChannelView): void;
   accessories: ContributionReader<ComposerAccessory>;
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;
@@ -249,7 +252,8 @@ function validate(
     | CodeBlockRenderer
     | MessageRenderer
     | MessageAction
-    | IdentityMark,
+    | IdentityMark
+    | ChannelView,
 ) {
   if (
     !value ||
@@ -276,6 +280,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly messageEntries;
   readonly gutterMarks;
   private readonly gutterMarkEntries;
+  readonly channelViews;
+  private readonly channelViewEntries;
   readonly tools;
   readonly accessories;
   private readonly accessoryEntries;
@@ -355,6 +361,12 @@ export class ConversationService extends Service implements Conversation {
     this.gutterMarks = {
       snapshot: gutterMarks.snapshot,
       subscribe: gutterMarks.subscribe,
+    };
+    const channelViews = createContributions<ChannelView>(ctx);
+    this.channelViewEntries = channelViews;
+    this.channelViews = {
+      snapshot: channelViews.snapshot,
+      subscribe: channelViews.subscribe,
     };
     const accessories = createContributions<ComposerAccessory>(ctx);
     this.accessoryEntries = accessories;
@@ -632,6 +644,12 @@ export class ConversationService extends Service implements Conversation {
         "A gutter mark needs an id, title, matcher and badge, with an optional open handler",
       );
     this.gutterMarkEntries.register(this.ctx, value);
+  }
+  registerChannelView(value: ChannelView) {
+    validate(value);
+    if (typeof value.label !== "string" || !value.label.trim())
+      throw new Error("A channel view needs a channel label");
+    this.channelViewEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {
     validate(value);

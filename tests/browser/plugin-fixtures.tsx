@@ -418,6 +418,28 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   },
   {
     manifest: {
+      id: "fixture.channel-view",
+      name: "Channel view fixture",
+      apiVersion: 1,
+    },
+    module: {
+      apply(ctx) {
+        ctx.conversation.registerChannelView({
+          id: "board",
+          title: "Board",
+          label: "fixture.board",
+          component: ({ channel }) => (
+            <div style={{ padding: "var(--space-4)" }}>
+              <h2>Board for {channel.name}</h2>
+              <p>Drawn by a plugin in place of the timeline.</p>
+            </div>
+          ),
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.sidebar-sections",
       name: "Sidebar section fixture",
       apiVersion: 1,

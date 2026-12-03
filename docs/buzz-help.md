@@ -629,6 +629,10 @@ select other eligible updates individually after reviewing the change. Choose
 **Update N plugins** once. Unchecked updates stay pending, and each plugin can
 still be updated on its own.
 
+A plugin can show some channels its own way, such as a list as a table. The
+channel keeps its row, sections and settings, and links to a message still open
+the conversation. Turn the plugin off to see the channel's messages again.
+
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
 [plugin trust file](plugin-trust.md) restricts external plugins to trusted

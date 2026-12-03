@@ -1,5 +1,6 @@
 import { viewerMember } from "../../features/relay/membership";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
+import { ChannelContentView, useChannelView } from "./ChannelView";
 import type { Conversation } from "../../features/conversation/service";
 import { StartLinkedChat, canStartLinkedChat } from "./StartLinkedChat";
 import {
@@ -905,6 +906,15 @@ function ChannelWorkspace({
     !requestedThread
       ? requestedMessage
       : undefined;
+  // Exact destinations need the timeline, even in a channel a plugin draws.
+  const exactDestination =
+    !!(requestedMessage || requestedThread) ||
+    (navigation?.target.kind === "conversation" &&
+      !!(navigation.target.forward || navigation.target.context));
+  const channelView = useChannelView(
+    extensions?.channelViews,
+    composingMessage || draft || exactDestination ? undefined : current,
+  );
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
@@ -3819,6 +3829,19 @@ function ChannelWorkspace({
         : undefined,
     [drawerContext, openPinnedMessages, pinsPanel],
   );
+  const content =
+    channelView && current ? (
+      <ChannelContentView
+        key={current.id}
+        entry={channelView}
+        channel={current}
+        session={queries}
+        navigation={navigation}
+        fallback={body}
+      />
+    ) : (
+      body
+    );
   const workspace = (
     <div
       data-channel-workspace={currentId ?? ""}
@@ -4014,7 +4037,7 @@ function ChannelWorkspace({
                 </SoloHeading>
               ) : null}
               {solo ? (
-                body
+                content
               ) : (
                 <div className={styles.mainWorkspace}>
                   <PanelWorkspace
@@ -4087,7 +4110,7 @@ function ChannelWorkspace({
                             ref={channelConversation}
                             className={styles.conversation}
                           >
-                            {body}
+                            {content}
                           </div>
                         ),
                       },

@@ -452,6 +452,36 @@ it("registers identity marks and withdraws them with their plugin", async () => 
   );
 });
 
+it("registers channel views for a label and withdraws them with their plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerChannelView({
+          id: "board",
+          title: "Board",
+          label: " ",
+          component: Component,
+        }),
+      ).toThrow("channel label");
+      ctx.conversation.registerChannelView({
+        id: "board",
+        title: "Board",
+        label: "example.board",
+        component: Component,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.channelViews.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.channelViews.snapshot()).toHaveLength(0),
+  );
+});
+
 it("registers a send gate with only an id and hold, and withdraws it with its plugin", async () => {
   const h = harness({
     inject: ["conversation"],

@@ -21,6 +21,9 @@ const animationGeneration = {};
 const fadeSeconds = 0.1;
 // Generous beside the fade, so only a lost completion ever reaches it.
 const fadeDeadlineMs = 500;
+// Generous beside the 140ms slide, so a lost WAAPI completion never leaves a
+// row parked over its neighbor with `data-moving` and a non-zero translateY.
+const slideDeadlineMs = 500;
 
 type RowPositions = Map<
   HTMLElement,
@@ -268,9 +271,16 @@ const ChannelRow = memo(
     const [appear] = useState(() => mounted.current);
     const ref = useRef<HTMLDivElement>(null);
     const playback = useRef<ReturnType<typeof animate> | null>(null);
+    const slideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+      undefined,
+    );
     const tilePlayback = useRef<Animation | null>(null);
     const present = useIsPresent();
     const stopSlide = useCallback(() => {
+      if (slideTimer.current !== undefined) {
+        clearTimeout(slideTimer.current);
+        slideTimer.current = undefined;
+      }
       playback.current?.stop();
       playback.current = null;
       tilePlayback.current?.cancel();
@@ -341,6 +351,10 @@ const ChannelRow = memo(
           0 &&
         Math.min(rect.top - matrix.m42, rect.top + previous.top - top) <
           window.innerHeight;
+      if (slideTimer.current !== undefined) {
+        clearTimeout(slideTimer.current);
+        slideTimer.current = undefined;
+      }
       playback.current?.stop();
       if (!visible || Math.abs(previous.index - index) > 2 || delta === 0) {
         activeSlides.delete(stopSlide);
@@ -359,13 +373,22 @@ const ChannelRow = memo(
       );
       playback.current = animation;
       activeSlides.add(stopSlide);
-      void animation.then(() => {
+      const finish = () => {
         if (playback.current !== animation) return;
+        if (slideTimer.current !== undefined) {
+          clearTimeout(slideTimer.current);
+          slideTimer.current = undefined;
+        }
         playback.current = null;
         activeSlides.delete(stopSlide);
-        delete node.dataset.moving;
-        node.style.zIndex = "";
-      });
+        clearSlide(node);
+      };
+      slideTimer.current = setTimeout(() => {
+        if (playback.current !== animation) return;
+        animation.stop();
+        finish();
+      }, slideDeadlineMs);
+      void animation.then(finish, finish);
     }, [index, present, positions, motionFlags, activeSlides, stopSlide]);
     const animated = motionFlags.current.animated;
     return (

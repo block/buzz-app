@@ -739,9 +739,22 @@ fn is_reserved(id: &str) -> bool {
     BUILT_IN.contains(&id) || is_bundled(id)
 }
 
+fn manifest_without_min_buzz_version<S: serde::Serializer>(
+    manifest: &Manifest,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    Manifest {
+        min_buzz_version: None,
+        ..manifest.clone()
+    }
+    .serialize(serializer)
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
+    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
+    /// whole registry over an unknown key, and the gate reads it from the artifact.
+    #[serde(serialize_with = "manifest_without_min_buzz_version")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -3442,7 +3455,9 @@ mod tests {
         }
         let current = installed(&manager).unwrap();
         assert_eq!(current.revision, first);
-        assert_eq!(current.manifest.min_buzz_version.as_deref(), Some("1.4.0"));
+        // The registry never saves the field, so a Buzz from before it can still read it.
+        let registry = fs::read_to_string(manager.storage_root().join("registry.json")).unwrap();
+        assert!(!registry.contains("minBuzzVersion"), "{registry}");
 
         // After an update to Buzz it installs, and a later downgrade still lists it:
         // an installed manifest is not rechecked against the running Buzz.

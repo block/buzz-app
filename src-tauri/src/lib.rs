@@ -1344,10 +1344,10 @@ pub fn run() {
         // builds keep theirs apart from the installed app.
         .manage(PluginManager(
             Manager::from_env(dirs::data_dir().map(|dir| dir.join(&identifier)))
-                // A dev build reports tauri.conf.json's version, not the release
-                // it becomes, so it checks no plugin's minBuzzVersion.
+                // Dev and debug builds report tauri.conf.json's version, not the
+                // release they become, so they check no plugin's minBuzzVersion.
                 .map(|manager| {
-                    if tauri::is_dev() {
+                    if tauri::is_dev() || cfg!(debug_assertions) {
                         manager
                     } else {
                         manager.with_buzz_version(&buzz_version)

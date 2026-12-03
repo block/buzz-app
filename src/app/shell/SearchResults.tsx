@@ -632,6 +632,34 @@ export function SearchResults({
       ),
     [channels, profiles, resolveName],
   );
+  // A group DM's name lists one name per person, often a handle, so it is
+  // also found by its people's other names: each typed word starts a word of
+  // some member's name, handle or verified full name ("ann bo" finds
+  // "amoss, bkay" when they are Ann Moss and Bo Kay).
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        channels.flatMap((channel) =>
+          channel.channelType === "dm" &&
+          (channel.participants?.length ?? 0) > 1
+            ? [
+                [
+                  channel.id,
+                  (channel.participants ?? []).flatMap((pubkey) => {
+                    const profile = profiles.get(pubkey);
+                    return [
+                      profile?.name,
+                      profile?.username,
+                      profile?.verified?.fullName,
+                    ].flatMap((name) => (name ? [name.toLowerCase()] : []));
+                  }),
+                ],
+              ]
+            : [],
+        ),
+      ),
+    [channels, profiles],
+  );
   const operatorChannel = parsed.in ? normalizeInChannel(parsed.in) : "";
   // `in:@person` names your direct message with them, by key, `me` or name.
   const operatorPerson = operatorChannel.startsWith("@")
@@ -1370,6 +1398,24 @@ export function SearchResults({
     if (!ranks.has(label)) ranks.set(label, matchRank(label, needle));
     return ranks.get(label);
   };
+  const typedWords = needle.split(/\s+/).filter(Boolean);
+  /** How a conversation's name matches, or for a group DM, its members'
+   * names: a looser match (`MatchRank.words`) than any match on its name. */
+  const conversationRank = (channel: ChannelSummary) => {
+    const rank = rankName(names.get(channel.id) ?? channel.name);
+    if (rank !== undefined) return rank;
+    const aliases = memberNames.get(channel.id);
+    return aliases &&
+      typedWords.length &&
+      typedWords.every((word) =>
+        aliases.some((alias) => {
+          const found = matchRank(alias, word);
+          return found !== undefined && found <= MatchRank.wordStart;
+        }),
+      )
+      ? MatchRank.words
+      : undefined;
+  };
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row.
   const picked = usage.pick(
@@ -1377,8 +1423,7 @@ export function SearchResults({
     new Set([
       ...channels
         .filter(
-          ({ id }) =>
-            parsed.text && rankName(names.get(id) ?? "") !== undefined,
+          (channel) => parsed.text && conversationRank(channel) !== undefined,
         )
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
@@ -1390,10 +1435,15 @@ export function SearchResults({
   // The store matches public channels by the same rule (`matchRank`).
   // The shared search order, with archived channels half a step behind live
   // ones in the same place.
-  const rankOf = (label: string, key: string, archived?: boolean) => {
-    const rank = rankName(label) ?? MatchRank.words + 1;
-    return searchOrder(usage, picked, { key, rank }) + (archived ? 0.5 : 0);
-  };
+  const orderOf = (
+    rank: MatchRank | undefined,
+    key: string,
+    archived?: boolean,
+  ) =>
+    searchOrder(usage, picked, { key, rank: rank ?? MatchRank.words + 1 }) +
+    (archived ? 0.5 : 0);
+  const rankOf = (label: string, key: string, archived?: boolean) =>
+    orderOf(rankName(label), key, archived);
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */
   const exact = (rank: number) => rank < -1;
   const byMatch = <T,>(rows: readonly T[], rank: (row: T) => number) =>
@@ -1402,8 +1452,8 @@ export function SearchResults({
       .sort((a, b) => a.rank - b.rank)
       .map(({ row }) => row);
   const channelRank = (channel: ChannelSummary) =>
-    rankOf(
-      names.get(channel.id) ?? channel.name,
+    orderOf(
+      conversationRank(channel),
       `channel:${channel.id}`,
       channel.archived,
     );
@@ -1412,7 +1462,7 @@ export function SearchResults({
       (channel) =>
         parsed.text &&
         !sidebarHidden(channel) &&
-        rankName(names.get(channel.id) ?? "") !== undefined,
+        conversationRank(channel) !== undefined,
     ),
     channelRank,
   );
@@ -1892,7 +1942,7 @@ export function SearchResults({
   const recency = (channel: ChannelSummary | undefined) =>
     channel ? (channel.lastActivityAt ?? channel.updatedAt ?? 0) : 0;
   const dmOrder = (channel: ChannelSummary) => {
-    const rank = rankName(names.get(channel.id) ?? channel.name);
+    const rank = conversationRank(channel);
     const band =
       rank === MatchRank.exact || `channel:${channel.id}` === picked
         ? 0
@@ -1925,8 +1975,7 @@ export function SearchResults({
     ...dmResults.map((channel) => ({
       order: dmOrder(channel),
       recent: recency(channel),
-      tier:
-        rankName(names.get(channel.id) ?? channel.name) ?? MatchRank.substring,
+      tier: conversationRank(channel) ?? MatchRank.substring,
       row: () => ({
         ...conversationDestination(channel),
         score: dmRank(channel),

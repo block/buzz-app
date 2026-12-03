@@ -191,11 +191,6 @@ export function WorkingDocsCommunity({
   } = useDocsCollection(workspace);
   const [query, setQuery] = useState(destination?.query ?? "");
   const [trash, setTrash] = useState(destination?.trash ?? false);
-  const bodyMatches = useDocBodyMatches(
-    workspace,
-    collection.docs,
-    trash ? "" : query,
-  );
   const trashTitles = useTrashTitles(workspace, collection.docs, trash);
   const title = (doc: DocCard) =>
     docDisplayTitle(doc, trashTitles.get(doc.revision));
@@ -228,6 +223,12 @@ export function WorkingDocsCommunity({
   );
   const [selected, setSelected] = useState(
     initial ? docKey(initial) : "browse",
+  );
+  const bodyMatches = useDocBodyMatches(
+    workspace,
+    collection.docs,
+    query,
+    selected === "browse" && !trash,
   );
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -331,13 +332,14 @@ export function WorkingDocsCommunity({
         title,
         query,
         bodyMatches: bodyMatches.keys,
+        bodySearch: bodyMatches,
         trash,
         searchRef,
         loaded,
-        loading: loading || bodyMatches.loading,
+        loading,
         showRefresh,
         more: collection.more,
-        error: error || bodyMatches.error || "",
+        error,
         search: (value, commit) => {
           setQuery(value);
           if (commit)

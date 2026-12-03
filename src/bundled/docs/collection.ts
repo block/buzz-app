@@ -262,35 +262,61 @@ export function useDocsCollection(workspace: DocsWorkspace) {
   };
 }
 
-/** Search the bodies of loaded cards without downloading the matching bodies. */
+/** Search only new or changed compact cards for the current term. */
 export function useDocBodyMatches(
   workspace: DocsWorkspace,
   entries: readonly DocCard[],
   query: string,
+  browsing: boolean,
 ) {
   const match = workspace.matchBodies;
   const enabled =
+    browsing &&
     !!match &&
     !!query &&
     !query.includes("\0") &&
     new TextEncoder().encode(query).byteLength <= ARTIFACT_BODY_MATCH_MAX_BYTES;
-  const [result, setResult] = useState<{
-    entries: readonly DocCard[];
+  type Result = {
+    workspace: DocsWorkspace;
     query: string;
-    keys?: ReadonlySet<string>;
-    error?: string;
-  }>();
+    checked: ReadonlyMap<string, boolean>;
+    error?: { entries: readonly DocCard[]; message: string } | undefined;
+  };
+  const latest = useRef<Result>(undefined);
+  const [result, setResult] = useState<Result>();
+  const [attempt, setAttempt] = useState(0);
+  // Retry explicitly restarts an unchanged request.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt changes only on retry.
   useEffect(() => {
     if (!enabled || !match) return;
-    const candidates = entries.filter(
-      (doc) => !doc.deleted && doc.markdown === undefined,
-    );
+    const previous = latest.current;
+    const previousChecks =
+      previous?.workspace === workspace && previous.query === query
+        ? previous.checked
+        : undefined;
+    const checked = new Map<string, boolean>();
+    const candidates = entries.filter((doc) => {
+      if (doc.deleted || doc.markdown !== undefined) return false;
+      const known = previousChecks?.get(doc.revision);
+      if (known === undefined) return true;
+      checked.set(doc.revision, known);
+      return false;
+    });
     if (!candidates.length) return;
+    const publish = (error?: Result["error"]) => {
+      const next = {
+        workspace,
+        query,
+        checked: new Map(checked),
+        ...(error ? { error } : {}),
+      };
+      latest.current = next;
+      setResult(next);
+    };
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(async () => {
       try {
-        const keys = new Set<string>();
         for (let offset = 0; offset < candidates.length; offset += DOC_PAGE) {
           const batch = candidates.slice(offset, offset + DOC_PAGE);
           const matches = await retryRead(
@@ -298,16 +324,17 @@ export function useDocBodyMatches(
             signal,
             cancelledRead,
           );
-          for (const doc of matches) keys.add(docKey(doc));
+          signal.throwIfAborted();
+          const keys = new Set(matches.map(docKey));
+          for (const doc of batch)
+            checked.set(doc.revision, keys.has(docKey(doc)));
+          publish();
         }
-        signal.throwIfAborted();
-        setResult({ entries, query, keys });
       } catch (error) {
         if (!signal.aborted)
-          setResult({
+          publish({
             entries,
-            query,
-            error:
+            message:
               error instanceof Error
                 ? error.message
                 : "Docs could not be searched.",
@@ -318,15 +345,33 @@ export function useDocBodyMatches(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [enabled, entries, match, query]);
-  const applicable =
-    enabled &&
-    entries.some((doc) => !doc.deleted && doc.markdown === undefined);
+  }, [enabled, entries, match, query, workspace, attempt]);
   const current =
-    applicable && result?.entries === entries && result.query === query
+    enabled && result?.workspace === workspace && result.query === query
       ? result
       : undefined;
-  return { ...current, loading: applicable && !current };
+  const error =
+    current?.error?.entries === entries ? current.error.message : undefined;
+  const keys = new Set<string>();
+  let pending = false;
+  if (enabled)
+    for (const doc of entries) {
+      if (doc.deleted || doc.markdown !== undefined) continue;
+      const matched = current?.checked.get(doc.revision);
+      if (matched === undefined) pending = true;
+      else if (matched) keys.add(docKey(doc));
+    }
+  return {
+    keys,
+    error,
+    loading: pending && !error,
+    retry: () => {
+      setResult((previous) =>
+        previous?.error ? { ...previous, error: undefined } : previous,
+      );
+      setAttempt((value) => value + 1);
+    },
+  };
 }
 
 /** Resolve retained titles only when browsing Trash, in batches of exact revision IDs. */

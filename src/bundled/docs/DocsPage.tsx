@@ -51,6 +51,7 @@ export type DocsPageProps = {
   selected: string;
   query: string;
   bodyMatches?: ReadonlySet<string> | undefined;
+  bodySearch?: { loading: boolean; error: string | undefined; retry(): void };
   trash: boolean;
   searchRef: RefObject<HTMLElement | null>;
   loaded: boolean;
@@ -77,6 +78,7 @@ export function DocsPage({
   selected,
   query,
   bodyMatches,
+  bodySearch,
   trash,
   searchRef,
   loaded,
@@ -197,6 +199,21 @@ export function DocsPage({
                   </Button>
                 </div>
               )}
+              {bodySearch?.loading && (
+                <p className="sr-only" role="status">
+                  Searching doc contents…
+                </p>
+              )}
+              {bodySearch?.error && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <p role="alert" className="m-0">
+                    {bodySearch.error}
+                  </p>
+                  <Button size="sm" variant="subtle" onClick={bodySearch.retry}>
+                    Retry search
+                  </Button>
+                </div>
+              )}
               <LoadingRegion
                 pending={loading}
                 statusVisibility="screen-reader"
@@ -245,11 +262,16 @@ export function DocsPage({
                   )
                 }
               </LoadingRegion>
-              {!loading && !error && query && !visible.length && (
-                <p className={styles.noMatches} role="status">
-                  {trash ? "No matching docs in Trash." : "No matching docs."}
-                </p>
-              )}
+              {!loading &&
+                !error &&
+                !bodySearch?.loading &&
+                !bodySearch?.error &&
+                query &&
+                !visible.length && (
+                  <p className={styles.noMatches} role="status">
+                    {trash ? "No matching docs in Trash." : "No matching docs."}
+                  </p>
+                )}
               {more && (
                 <div>
                   <Button size="sm" loading={loading} onClick={loadMore}>

@@ -1278,8 +1278,8 @@ describe("Stop after a pinned session is retired", () => {
     const stop = sessions.interrupt("channel");
     opened();
     await stop;
-    expect(await b).toEqual({ ok: true, stopped: true });
-    expect(await c).toEqual({ ok: true, stopped: true });
+    expect(await b).toEqual({ ok: true, stopped: true, undelivered: true });
+    expect(await c).toEqual({ ok: true, stopped: true, undelivered: true });
     // Only the opening's own message reached the session.
     expect(harness.turns.map((turn) => turn.text)).toEqual(["a"]);
     for (const turn of harness.turns) turn.finish();
@@ -1479,6 +1479,24 @@ describe("a pinned session's queued default", () => {
     sessions.dispose();
   });
 
+  it("says a message stopped while its model is chosen was never delivered", async () => {
+    const harness = fakeHarness();
+    const { sessions } = pinnedSessions(harness);
+    await sessions.deliver("chat", "a", 1, { build: build(1) });
+    let choose = () => {};
+    const route = () =>
+      new Promise<{ model: string }>(
+        (resolve) => (choose = () => resolve({ model: "m" })),
+      );
+    const b = sessions.deliver("chat", "b", 2, { build: build(2), route });
+    await flush();
+    const stop = sessions.interrupt("chat");
+    choose();
+    await stop;
+    expect(await b).toEqual({ ok: true, stopped: true, undelivered: true });
+    sessions.dispose();
+  });
+
   it("is cleared by Stop while it waits", async () => {
     const harness = fakeHarness({ hold: true, configOptions: options() });
     const { sessions } = pinnedSessions(harness, { configOptions: true });
@@ -1491,7 +1509,11 @@ describe("a pinned session's queued default", () => {
     await flush();
     await sessions.interrupt("chat");
     harness.turns[0]?.finish();
-    await expect(b).resolves.toEqual({ ok: true, stopped: true });
+    await expect(b).resolves.toEqual({
+      ok: true,
+      stopped: true,
+      undelivered: true,
+    });
     await a;
     await flush();
     expect(harness.sent("session/new")).toHaveLength(1);

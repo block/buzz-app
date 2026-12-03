@@ -4,7 +4,7 @@ import type { HostMcpServer } from "../../host/service";
 import { ContextMeter } from "../context-meter";
 import { NO_OPTIONS, offers, optionState, values } from "./options";
 import { type AcpProcess, REQUEST_TIMEOUT_MS } from "./process";
-import { codeOf, errorMessage, stepLabel } from "./steps";
+import { AUTH_REQUIRED, codeOf, errorMessage, stepLabel } from "./steps";
 import {
   type ActivityReceipt,
   type BuildPrompt,
@@ -615,6 +615,8 @@ export class AcpSession {
         const from = this.covered;
         let through: Mark | undefined;
         let prompted = false;
+        // Signed out says nothing of whether a resumed session still loads.
+        let signedOut = false;
         try {
           if (this.beforeTurn) await this.beforeTurn();
           // A model route chooses as its turn starts.
@@ -706,6 +708,7 @@ export class AcpSession {
             continue;
           }
           const code = codeOf(error);
+          signedOut = code === AUTH_REQUIRED;
           this.lastFailure = {
             error: errorMessage(error),
             ...(code === undefined ? {} : { code }),
@@ -714,7 +717,8 @@ export class AcpSession {
           this.confirmPrompt = undefined;
           this.actionReceipt = undefined;
         }
-        if (prompted && this.resumed && !this.succeeded) this.parity?.lost();
+        if (prompted && this.resumed && !this.succeeded && !signedOut)
+          this.parity?.lost();
       }
     } finally {
       this.prompting = false;

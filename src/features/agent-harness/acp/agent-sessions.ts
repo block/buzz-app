@@ -630,7 +630,8 @@ export class AgentSessions<S = unknown> {
         if (current && !current()) return { ok: true, undelivered: true };
         if (this.disposed) return { ...this.stopped, undelivered: true };
         // Cancelled during a read, whatever admission does next.
-        if (read && place?.stop.aborted) return { ok: true, stopped: true };
+        if (read && place?.stop.aborted)
+          return { ok: true, stopped: true, undelivered: true };
         if (read && signal?.aborted) return this.late;
         if (!place && this.lines.has(key)) {
           place = this.join(key);
@@ -686,7 +687,8 @@ export class AgentSessions<S = unknown> {
         if (route && live.session.open && !live.session.busy) {
           place ??= this.join(key);
           const chosen = await route();
-          if (place.stop.aborted) return { ok: true, stopped: true };
+          if (place.stop.aborted)
+            return { ok: true, stopped: true, undelivered: true };
           if (!chosen) return { ok: true, undelivered: true };
           ({ model, effort } = chosen);
           route = undefined;
@@ -730,7 +732,8 @@ export class AgentSessions<S = unknown> {
                 )),
               };
             } catch (error) {
-              if (stop.aborted) return { ok: true, stopped: true };
+              if (stop.aborted)
+                return { ok: true, stopped: true, undelivered: true };
               if (signal?.aborted) return this.late;
               throw error;
             }
@@ -1470,7 +1473,9 @@ export class AgentSessions<S = unknown> {
     try {
       await abortable(abortable(work, signal), stop);
     } catch {
-      return stop?.aborted ? { ok: true, stopped: true } : this.late;
+      return stop?.aborted
+        ? { ok: true, stopped: true, undelivered: true }
+        : this.late;
     }
   }
 
@@ -1632,7 +1637,8 @@ export class AgentSessions<S = unknown> {
     let session: AcpSession | undefined;
     try {
       await room;
-      if (pinned) session = await this.resume(key, pinned, start, discard);
+      if (pinned)
+        session = await this.resume(key, pinned, start, discard, process);
       session ??= await start().catch(async (error: unknown) => {
         // Other plugins hold servers too: make room once, and try again.
         const room =
@@ -1724,6 +1730,7 @@ export class AgentSessions<S = unknown> {
     }: Readonly<{ claim: Claim<S>; fits(session: AcpSession): boolean }>,
     start: (resume: string) => Promise<AcpSession>,
     discard: () => void,
+    process: AcpProcess,
   ) {
     const { store } = this.options;
     // A retired opening must never read its successor's record.
@@ -1735,7 +1742,7 @@ export class AgentSessions<S = unknown> {
       return;
     }
     // Its late close would unload the session resumed now: open a new one.
-    if (this.closes(saved.id)) return;
+    if (this.closes(saved.id, process)) return;
     let session: AcpSession | undefined;
     try {
       session = await start(saved.id);
@@ -1743,6 +1750,11 @@ export class AgentSessions<S = unknown> {
       session.overridden = saved.overridden ?? { model: false, effort: false };
       if (fits(session)) return session;
     } catch (error) {
+      // Signed out, it keeps the session to resume once signed in again.
+      if (codeOf(error) === AUTH_REQUIRED) {
+        discard();
+        throw error;
+      }
       console.warn(`${this.options.label} could not resume a session`, error);
     }
     discard();
@@ -1936,11 +1948,15 @@ export class AgentSessions<S = unknown> {
         if (live.process === process) this.drop(key, live);
     });
   }
-  /** Whether session `id` is retired, or its close is in flight. */
-  private closes(id: string) {
+  /** Whether session `id` is retired in `process`, or its close is in
+   * flight there. */
+  private closes(id: string, process: AcpProcess) {
     const held = [...this.retired.values()].flatMap((set) => [...set]);
     return [...held, ...this.closing].some(
-      (item) => !(item instanceof Promise) && item.session.id === id,
+      (item) =>
+        !(item instanceof Promise) &&
+        item.session.id === id &&
+        item.process === process,
     );
   }
   /** Whether a session is in `process`, or closing in it. */

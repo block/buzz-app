@@ -1060,6 +1060,44 @@ describe("AcpRuntime", () => {
       expect(harness.turns[0]?.text).not.toContain(INSTRUCTIONS);
     });
 
+    it("keeps the session to resume when signing in fails its load or prompt", async () => {
+      const config = await confirmed();
+      const signedOut = { code: -32000, message: "Sign in first" };
+      for (const failing of [
+        { promptError: signedOut },
+        { errors: { "session/load": signedOut } },
+      ]) {
+        const one = setup({ capabilities: resumable });
+        one.sync(config);
+        const root = message("1", "@Opal hello");
+        await one.deliver(root, config).run;
+        await reported(one.runtime, one.workingUntil);
+        one.runtime.dispose();
+        const runs = [failing, {}].map((options, at) => {
+          const run = setup(
+            { capabilities: resumable, ...options },
+            { storage: one.storage },
+          );
+          run.sync(config);
+          const reply = message(String(at + 2), "@Opal again");
+          reply.tags.push(["e", root.id, "", "reply"]);
+          return { run, reply };
+        });
+        for (const { run, reply } of runs) {
+          await run.deliver(reply, config).run;
+          await reported(run.runtime, run.workingUntil);
+          run.runtime.dispose();
+        }
+        // Neither the signed-out run nor the next opens a new session.
+        for (const { run } of runs)
+          expect(run.fake.harnesses[0]?.sent("session/new")).toHaveLength(0);
+        const [harness] = runs[1]?.run.fake.harnesses ?? [];
+        expect(harness?.sent("session/load")[0]?.params).toMatchObject({
+          sessionId: "session-1",
+        });
+      }
+    });
+
     it("opens fresh, with instructions, when what the session opened with changed", async () => {
       const config = await confirmed({ instructions: INSTRUCTIONS });
       for (const changed of [

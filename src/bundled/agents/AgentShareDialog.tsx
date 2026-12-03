@@ -483,6 +483,8 @@ export function AgentShareDialog({
     // What it couldn't reach stays chosen, to try again.
     setTargets(failed);
     setSends((count) => count + 1);
+    // A search hides Chosen; clear it so who it couldn't reach shows.
+    if (failed.length) setQuery("");
     if (failed.length)
       setError(
         `Couldn’t send to ${names(failed)}. ${reasons.size === 1 ? [...reasons][0] : "Try again."}`,

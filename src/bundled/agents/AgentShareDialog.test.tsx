@@ -1090,6 +1090,30 @@ it("lists who it sends to first once the search changes, and moves no row on a p
   ).toBeInTheDocument();
 });
 
+it("clears a search after a send so who it couldn't reach is listed first", async () => {
+  const user = userEvent.setup();
+  const { session, directMessages } = community();
+  directMessages.delivered.mockImplementation(async (id) => {
+    if (id === "sent-dm-b") throw new Error("Not delivered");
+  });
+  share(session);
+  const field = screen.getByRole("searchbox", {
+    name: "Search people and channels",
+  });
+  await user.click(await choice("Bea"));
+  await user.type(field, "Cy");
+  await user.click(await choice("Cy"));
+  await user.click(screen.getByRole("button", { name: "Send to 2" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn’t send to Bea.",
+  );
+  expect(field).toHaveValue("");
+  const chosen = screen.getByRole("region", { name: "Chosen" });
+  expect(
+    within(chosen).getByRole("button", { name: "Bea", pressed: true }),
+  ).toBeInTheDocument();
+});
+
 it("sends to the rest when one upload fails, and reuses the next upload", async () => {
   const user = userEvent.setup();
   const { session, attachments, messages } = community();

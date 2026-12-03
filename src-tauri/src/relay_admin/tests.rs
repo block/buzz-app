@@ -233,6 +233,7 @@ async fn dns_failure_and_empty_answers_are_refused() {
 #[test]
 fn system_proxy_settings_cannot_redirect_the_connection() {
     const CHILD: &str = "BUZZ_ADMIN_PROXY_TEST_CHILD";
+    const CHECKED: &str = "ADMIN_PROXY_CHILD_CHECKED";
     if std::env::var_os(CHILD).is_some() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let fixture = fixture(vec![reply("200 OK", "application/json", PROBE)]).await;
@@ -251,6 +252,9 @@ fn system_proxy_settings_cannot_redirect_the_connection() {
             assert_eq!(response.status(), 200);
             assert_eq!(fixture.seen.lock().unwrap().len(), 1);
         });
+        // Proof for the parent that the request was checked: a filter that
+        // matches no test also exits successfully.
+        println!("{CHECKED}");
         return;
     }
 
@@ -263,6 +267,7 @@ fn system_proxy_settings_cannot_redirect_the_connection() {
     child.args([
         "--exact",
         "relay_admin::tests::system_proxy_settings_cannot_redirect_the_connection",
+        "--nocapture",
     ]);
     for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
         child.env_remove(name).env_remove(name.to_ascii_lowercase());
@@ -273,10 +278,10 @@ fn system_proxy_settings_cannot_redirect_the_connection() {
         child.env(name, &proxy_url);
     }
     let output = child.env(CHILD, "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "child failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success() && stdout.contains(CHECKED),
+        "child failed or did not run the test:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     // Child completion is the barrier: no accept task can lag this assertion.

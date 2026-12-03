@@ -59,7 +59,9 @@ lock them:
 only folders, so there `config.toml` and `AGENTS.md` are copied in when the shared
 ones are newer, and `auth.json` is copied both ways at startup and every few
 seconds while Codex runs: whichever side changed since the last copy wins, and a
-copy never overwrites a refresh written meanwhile. It also keeps
+copy never overwrites a refresh written meanwhile, short of one landing in
+the instant between the final check and the replace, which only Codex taking
+Buzz's lock could close. It also keeps
 SQLite storage in Buzz's home. Files conflicting with those links stop setup.
 Older conversations continue from a copy of the original rollout, leaving the
 original untouched; a missing rollout starts a new thread.

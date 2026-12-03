@@ -23,6 +23,7 @@ import {
   MenuIcon,
 } from "../../shared/design-system/ui/Menu";
 import {
+  ArrowUpRightIcon,
   BrowserIcon,
   CopyIcon,
   ThreadIcon,
@@ -34,6 +35,15 @@ import {
   fullSession,
   type ComposerSession,
 } from "../messages/composer-session";
+import {
+  isNativeMediaSource,
+  isProxySource,
+} from "../messages/attachment-source";
+import {
+  downloadNativeMedia,
+  openSavedDownload,
+  savedDownloadStatus,
+} from "../messages/native-download";
 import { parseBuzzLink, isBuzzLink } from "../navigation/buzz-links";
 import { safeLinkUrl } from "../relay/message-content";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
@@ -102,6 +112,7 @@ export function MessageLink({
   interactive = true,
   channelPrivate = false,
   channelSolo = false,
+  media,
 }: {
   url: string;
   children?: ReactNode;
@@ -119,6 +130,8 @@ export function MessageLink({
   channelPrivate?: boolean;
   /** The joined list holds the destination as a Solo chat, confirmed or not. */
   channelSolo?: boolean;
+  /** The host's signed source for relay `/media/` URLs, as attachments use. */
+  media?: ((url: string) => string | undefined) | undefined;
 }) {
   const active = useConversationPresentation();
   const renderers = useSyncExternalStore(
@@ -253,6 +266,12 @@ export function MessageLink({
   if (!active && menuOpen) setMenuOpen(false);
   if (!active && notice) setNotice(undefined);
   const external = /^https?:\/\//i.test(url);
+  // Relay media needs the reader's signed read, which a browser never sends:
+  // the web host's proxy signs it, and the desktop downloads and opens it.
+  const mediaSource = external ? media?.(url) : undefined;
+  const nativeMedia =
+    mediaSource && isNativeMediaSource(mediaSource) ? mediaSource : undefined;
+  const href = mediaSource && isProxySource(mediaSource) ? mediaSource : url;
   const openThreadTab = useContext(LinkThreadTabContext);
   const thread =
     openThreadTab && destination?.messageId
@@ -281,6 +300,23 @@ export function MessageLink({
       setCopying(false);
     }
   }
+  /** Opens the saved copy, downloading it first when there is none. */
+  async function openMedia(source: string) {
+    if (!active || busy.current) return;
+    busy.current = true;
+    setNotice(undefined);
+    try {
+      const saved = await savedDownloadStatus(source).catch(() => false);
+      if (!saved || (await openSavedDownload(source, "", false)) === "moved") {
+        await downloadNativeMedia(source);
+        await openSavedDownload(source, "", false);
+      }
+    } catch {
+      setNotice({ text: "Couldn’t open the file. Try again.", error: true });
+    } finally {
+      busy.current = false;
+    }
+  }
   const preview =
     host && destination?.messageId
       ? { channelId: destination.channelId, messageId: destination.messageId }
@@ -304,6 +340,11 @@ export function MessageLink({
       if (internal) {
         event.preventDefault();
         openInternal();
+        return;
+      }
+      if (nativeMedia) {
+        event.preventDefault();
+        void openMedia(nativeMedia);
         return;
       }
       // Tauri's automatic external-link opener skips Command-clicks.
@@ -347,7 +388,7 @@ export function MessageLink({
     const element = interactive ? (
       <a
         ref={trigger}
-        href={url}
+        href={href}
         aria-label={accessibleName ?? display}
         aria-description={
           // A withheld message link has no title; its preview says why.
@@ -456,7 +497,7 @@ export function MessageLink({
             : {
                 link: (
                   <a
-                    href={url}
+                    href={href}
                     {...navigation}
                     onFocus={() => {
                       cardFocused.current = true;
@@ -535,9 +576,16 @@ export function MessageLink({
               </MenuIcon>
               Open link
             </MenuItem>
+          ) : nativeMedia ? (
+            <MenuItem onClick={() => void openMedia(nativeMedia)}>
+              <MenuIcon>
+                <ArrowUpRightIcon size={16} />
+              </MenuIcon>
+              Open
+            </MenuItem>
           ) : (
             <MenuLinkItem
-              href={url}
+              href={href}
               target="_blank"
               rel="noopener noreferrer"
               closeOnClick

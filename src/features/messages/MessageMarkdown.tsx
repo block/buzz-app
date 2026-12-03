@@ -665,6 +665,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           interactive={interactive}
           channelPrivate={!!channel?.private}
           channelSolo={channel?.channelType === "solo"}
+          media={media}
         >
           {children}
         </MessageLink>

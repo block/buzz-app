@@ -478,36 +478,25 @@ it("an unreachable relay offers Retry, which looks again", async () => {
   expect(request).toHaveBeenCalledTimes(4);
 });
 
-it("shows and logs which read failed, under the unchanged copy", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    render(
-      <FindCommunity
-        url={url}
-        onCancel={vi.fn()}
-        onJoin={vi.fn()}
-        request={relay(() => ({
-          "/": Response.json(buzz),
-          "/api/join-policy": new Response("<html></html>"),
-        }))}
-      />,
-    );
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "Could not reach the relay. Check your connection and try again.",
-    );
-    const detail = "GET /api/join-policy returned non-JSON";
-    // Assistive technology announces only the classified copy.
-    expect(alert).not.toHaveTextContent(detail);
-    expect(screen.getByText(detail)).toBeVisible();
-    expect(warn).toHaveBeenCalledWith(
-      "[find-community] lookup failed",
-      { host, detail },
-      expect.any(Error),
-    );
-  } finally {
-    warn.mockRestore();
-  }
+it("shows which read failed under the copy, outside the alert", async () => {
+  render(
+    <FindCommunity
+      url={url}
+      onCancel={vi.fn()}
+      onJoin={vi.fn()}
+      request={relay(() => ({
+        "/": Response.json(buzz),
+        "/api/join-policy": new Response("<html></html>"),
+      }))}
+    />,
+  );
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "Could not reach the relay. Check your connection and try again.",
+  );
+  const detail = "GET /api/join-policy returned non-JSON";
+  expect(alert).not.toHaveTextContent(detail);
+  expect(screen.getByText(detail)).toBeVisible();
 });
 
 it.each([

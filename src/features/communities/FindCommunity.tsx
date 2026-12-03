@@ -134,7 +134,7 @@ export function FindCommunity({
       (error: unknown) => {
         if (controller.signal.aborted) return;
         const detail = failureDetail(error);
-        // Nothing else records why; the page shows only the classified copy.
+        // The page shows `detail` too; the log also keeps the original error.
         console.warn("[find-community] lookup failed", { host, detail }, error);
         setState({
           status: "failed",

@@ -133,15 +133,18 @@ async function relayInfo(response: Response) {
     (await response.text().catch(() => "")) === NO_COMMUNITY
   )
     throw new FindCommunityError("no-community", `${read} returned HTTP 404`);
-  const body: unknown = response.ok
-    ? await response.json().catch(() => undefined)
-    : undefined;
+  if (!response.ok)
+    throw new FindCommunityError(
+      "not-buzz",
+      `${read} returned HTTP ${response.status}`,
+    );
+  const body: unknown = await response.json().catch(() => undefined);
+  if (body === undefined)
+    throw new FindCommunityError("not-buzz", `${read} returned non-JSON`);
   if (!body || typeof body !== "object" || Array.isArray(body))
     throw new FindCommunityError(
       "not-buzz",
-      response.ok
-        ? `${read} returned non-JSON`
-        : `${read} returned HTTP ${response.status}`,
+      `${read} returned an unexpected shape`,
     );
   const info = body as Record<string, unknown>;
   // buzz-relay nip11.rs hard-codes both; either identifies the software.

@@ -201,13 +201,16 @@ export function useLatestMessageName(
     });
   }, [store, session, channelId, threadRootId, messageId]);
 }
-/** The latest message a mounted timeline names for this conversation. */
+/** The latest message a mounted timeline names for this conversation. Off,
+ * it reads nothing and never re-renders on the store. */
 export function useNamedLatestMessage(
   session: object,
   channelId: string,
   threadRootId: string | undefined,
+  enabled = true,
 ) {
-  const store = useContext(ActivityPresentation);
+  const context = useContext(ActivityPresentation);
+  const store = enabled ? context : undefined;
   const get = () => store?.latestMessage({ session, channelId, threadRootId });
   return useSyncExternalStore(store?.subscribe ?? noopSubscribe, get, get);
 }

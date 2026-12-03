@@ -198,16 +198,17 @@ export function useConversationAgents(
   includeThreads = true,
   latestMessageId?: string,
 ) {
-  // The composer's status has no rows of its own: it follows the latest
-  // message its conversation's timeline names, so it says what the cue shows.
-  const named = useNamedLatestMessage(session, channelId, threadRootId);
-  const latest = latestMessageId ?? named;
-  const replaced = useReplacedTypers(session, channelId, threadRootId, latest);
+  const replaced = useReplacedTypers(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const presented = usePresentedAgents(
     session,
     channelId,
     threadRootId,
-    latest,
+    latestMessageId,
   );
   const presentedRequests = usePresentedRequests(session, channelId);
   const entries = useSyncExternalStore(
@@ -324,8 +325,9 @@ export function TypingIndicator({
 }: {
   audience?: "all" | "humans" | "agents";
   previousAuthor?: string | undefined;
-  /** The conversation's latest message. A live bubble on an earlier message
-   * then leaves this cue in place: newer messages sit between the two. */
+  /** For a cue in flow, the conversation's latest message. A live bubble on an
+   * earlier message then leaves this cue in place: newer messages sit between
+   * the two. A cue outside the timeline ignores it. */
   latestMessageId?: string | undefined;
   inFlow?: boolean;
   session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
@@ -336,6 +338,12 @@ export function TypingIndicator({
     | ((target: string, origin?: MessageLinkOrigin) => boolean)
     | undefined;
 }) {
+  const named = useNamedLatestMessage(
+    session,
+    channelId,
+    threadRootId,
+    !inFlow,
+  );
   const {
     activity,
     details,
@@ -349,7 +357,11 @@ export function TypingIndicator({
     channelId,
     threadRootId,
     !inFlow && audience !== "humans",
-    latestMessageId,
+    // A cue in flow takes the latest message from its timeline's render, so it
+    // never lags a render behind its rows. A cue outside the timeline, such as
+    // the composer's status, has no rows of its own: it follows the latest
+    // message the timeline names, so it says what the timeline's cue shows.
+    inFlow ? latestMessageId : named,
   );
   const subscribeActivity = useChannelActivitySubscription(
     session.agentActivity,

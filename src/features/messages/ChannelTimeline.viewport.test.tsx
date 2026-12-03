@@ -363,13 +363,20 @@ it.each([1, 4])(
 );
 
 it.each([
-  ["no row showing the agent", false, undefined],
-  ["a recorded row showing its steps", true, undefined],
-  ["a live bubble on the request", true, "request"],
-  ["a live bubble on the reply", true, "reply"],
+  ["no row showing the agent", false, undefined, "Reading notes.txt"],
+  // A row that names no message keeps the cue's step to itself, even once the
+  // conversation names its latest message.
+  [
+    "a recorded row showing its steps",
+    true,
+    undefined,
+    "Activity: agent working",
+  ],
+  ["a live bubble on the request", true, "request", "Reading notes.txt"],
+  ["a live bubble on the reply", true, "reply", undefined],
 ])(
   "keeps ongoing typing in the reply group after completed history (%s)",
-  (_case, replaced, presented) => {
+  (_case, replaced, presented, cue) => {
     const { owner, updates, content } = activityFixture();
     try {
       const history = updates(2);
@@ -388,6 +395,7 @@ it.each([
             threadRootId: "request",
             state: "working" as const,
             startedAt: 1,
+            step: { tool: "Read", target: "notes.txt" },
           },
         ],
       };
@@ -425,12 +433,14 @@ it.each([
       const status = screen.getByRole("status", {
         name: "Conversation activity",
       });
-      if (presented === "reply") {
+      if (!cue) {
         // The latest message's live bubble shows the agent: no conversation
         // cue, and the reply does not join one. A bubble on an earlier
         // message leaves the cue at the end, like no bubble at all.
         expect(
-          screen.queryByRole("button", { name: /Activity: .*working/ }),
+          screen.queryByRole("button", {
+            name: /^(Activity: .*working|Reading notes\.txt)$/,
+          }),
         ).toBeNull();
         expect(status).toBeEmptyDOMElement();
         expect(
@@ -438,9 +448,7 @@ it.each([
         ).not.toHaveAttribute("data-stack-next", "true");
         return;
       }
-      expect(
-        screen.getByRole("button", { name: /Activity: .*working/ }),
-      ).toBeVisible();
+      expect(screen.getByRole("button", { name: cue })).toBeVisible();
       expect(status).toHaveTextContent(/^agent is working$/);
       expect(
         view.container.querySelector(

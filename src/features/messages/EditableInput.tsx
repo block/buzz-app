@@ -2374,6 +2374,10 @@ export function EditableInput({
               dom,
               ignoreMutation: (mutation) => mutation.type !== "selection",
               stopEvent(event) {
+                // ProseMirror's own pointer selection would select the whole
+                // table. Leave presses to the browser, so a drag selects cell
+                // text for copy and cut, and a click still selects the table.
+                if (event.type === "mousedown") return true;
                 if (
                   !(event instanceof KeyboardEvent) ||
                   event.type !== "keydown" ||

@@ -3188,6 +3188,13 @@ function ChannelWorkspace({
     },
     [drawerContext, open, panelTrigger, panels, pinsPanel, queries, relay],
   );
+  const pinnedMessages = useMemo(
+    () =>
+      pinsPanel && drawerContext
+        ? { channelId: drawerContext.channelId, open: openPinnedMessages }
+        : undefined,
+    [drawerContext, openPinnedMessages, pinsPanel],
+  );
   const workspace = (
     <div
       data-channel-workspace={currentId ?? ""}
@@ -3673,11 +3680,7 @@ function ChannelWorkspace({
             navigation={navigator}
             renderDialog
           >
-            <OpenPinnedMessagesContext
-              value={
-                pinsPanel && drawerContext ? openPinnedMessages : undefined
-              }
-            >
+            <OpenPinnedMessagesContext value={pinnedMessages}>
               {workspace}
             </OpenPinnedMessagesContext>
           </ForwardMessageProvider>

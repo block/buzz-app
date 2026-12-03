@@ -15,7 +15,11 @@ import {
 } from "../relay/pins";
 
 export const OpenPinnedMessagesContext = createContext<
-  ((channelId: string, trigger: HTMLElement) => void) | undefined
+  | Readonly<{
+      channelId: string;
+      open(channelId: string, trigger: HTMLElement): void;
+    }>
+  | undefined
 >(undefined);
 
 const noSubscribe = () => () => {};

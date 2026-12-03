@@ -2652,30 +2652,31 @@ function PinnedLineMark({
   const openPinned = useContext(OpenPinnedMessagesContext);
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
-  const mark = openPinned ? (
-    <span className={styles.pinnedMarker}>
-      <IconButton
-        size="xs"
-        variant="glyph"
-        data-message-pin=""
-        aria-label="View pinned messages"
-        title="View pinned messages"
-        icon={<PinIcon size={12} aria-hidden="true" />}
-        onClick={(event) => {
-          event.stopPropagation();
-          openPinned(row.channelId, event.currentTarget);
-        }}
-      />
-    </span>
-  ) : (
-    <span
-      className={styles.pinnedMarker}
-      role="img"
-      aria-label="Pinned"
-      title="Pinned"
-    >
-      <PinIcon size={12} aria-hidden="true" />
-    </span>
-  );
+  const mark =
+    openPinned?.channelId === row.channelId ? (
+      <span className={styles.pinnedMarker}>
+        <IconButton
+          size="xs"
+          variant="glyph"
+          data-message-pin=""
+          aria-label="View pinned messages"
+          title="View pinned messages"
+          icon={<PinIcon size={12} aria-hidden="true" />}
+          onClick={(event) => {
+            event.stopPropagation();
+            openPinned.open(row.channelId, event.currentTarget);
+          }}
+        />
+      </span>
+    ) : (
+      <span
+        className={styles.pinnedMarker}
+        role="img"
+        aria-label="Pinned"
+        title="Pinned"
+      >
+        <PinIcon size={12} aria-hidden="true" />
+      </span>
+    );
   return continuation ? <div className={styles.byline}>{mark}</div> : mark;
 }

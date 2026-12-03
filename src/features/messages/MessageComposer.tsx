@@ -4705,15 +4705,18 @@ function Composer({
                 registry={extensions?.linkPreviews}
                 settings={extensions?.settings}
                 onOpenLink={(url) => onOpenLink?.(url) ?? false}
-                replace={({ start, end, text }) =>
-                  !!input.current?.insertText(
+                replace={({ start, end, text }) => {
+                  const replaced = !!input.current?.insertText(
                     text,
                     undefined,
                     { start, end },
                     undefined,
                     false,
-                  )
-                }
+                  );
+                  // The removed card took focus with it.
+                  if (replaced) input.current?.focus();
+                  return replaced;
+                }}
               />
             )}
             <ComposerLinkMenu

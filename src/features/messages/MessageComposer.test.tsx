@@ -8130,6 +8130,7 @@ it("previews a draft's links for renderers that opt in and sends a removed one a
   expect(h.input()).toHaveValue(
     "see <https://example.com/a> and https://approve.example/1 now",
   );
+  expect(h.input()).toHaveFocus();
   expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(

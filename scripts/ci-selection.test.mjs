@@ -48,13 +48,16 @@ it("runs every lane for each doc that code reads", () => {
     .flatMap((file) =>
       [
         ...read(file).matchAll(
-          /["'`]((?:\.\.\/)*docs\/[\w./-]+\.md)(?:\?raw)?["'`]/g,
+          /["'`]((?:\.\.?\/)*(?:docs\/[\w./-]+\.md|\.github\/(?:CODEOWNERS|PULL_REQUEST_TEMPLATE\.md|ISSUE_TEMPLATE\/[\w.-]+)|[\w.-]+\.md))(?:\?raw)?["'`]/g,
         ),
-      ].map(([, path]) =>
-        path.startsWith(".")
-          ? relative(root, join(root, dirname(file), path))
-          : path,
-      ),
+      ]
+        // A bare name like "README.md" is prose; a read names a path.
+        .filter(([, path]) => path.includes("/"))
+        .map(([, path]) =>
+          path.startsWith(".")
+            ? relative(root, join(root, dirname(file), path))
+            : path,
+        ),
     )
     .filter((path) => existsSync(join(root, path)));
   expect(docs).toContain("docs/configuration.md");

@@ -323,6 +323,7 @@ test("required gate executes its real shell and rejects every lane that ran unse
         `${lane}: \${{ needs.${lane === "FIXTURE" ? "browser_fixture" : lane.toLowerCase()}.result }}`,
       ),
     );
+  assert.match(required, /CHANGES: \$\{\{ needs\.changes\.result \}\}/);
   assert.match(
     required,
     /SELECTED: \$\{\{ needs\.changes\.outputs\.runtime \}\}/,

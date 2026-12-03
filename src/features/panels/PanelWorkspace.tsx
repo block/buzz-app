@@ -323,8 +323,8 @@ export function PanelWorkspace({
     };
   });
   const previous = useRef<string>(focusOnMount ? undefined : selected);
-  // The strip's offset after its selected tab was last scrolled into view.
-  const revealedAt = useRef<number>(undefined);
+  // A strip the person scrolled since its selected tab was scrolled into view.
+  const scrolledStrip = useRef<Element | null>(null);
   const instance = items.find((item) => item.id === selected)?.instance;
   const previousInstance = useRef<object>(focusOnMount ? undefined : instance);
   const adopted = useRef(adoptSelection);
@@ -371,7 +371,7 @@ export function PanelWorkspace({
         block: "nearest",
         inline: "nearest",
       });
-      revealedAt.current = tab?.parentElement?.parentElement?.scrollLeft;
+      scrolledStrip.current = null;
       if (main && previous.current && previous.current !== selected)
         setMotion(
           items.find((item) => item.id === selected)?.close && !suppressPush()
@@ -395,17 +395,15 @@ export function PanelWorkspace({
     const item = root.current?.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     )?.parentElement;
-    const strip = item?.parentElement;
-    if (!strip) return;
-    // A shorter name clamps the strip's offset; that isn't the person scrolling.
-    const at = Math.abs(strip.scrollLeft);
-    const clamped =
-      at >= strip.scrollWidth - strip.clientWidth - 1 &&
-      Math.abs(revealedAt.current ?? 0) > at;
-    if (revealedAt.current !== strip.scrollLeft && !clamped) return;
+    if (item?.parentElement === scrolledStrip.current) return;
     item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    revealedAt.current = strip.scrollLeft;
   });
+  const markScrolled = (event: { target: EventTarget }) => {
+    const strip =
+      event.target instanceof Element &&
+      event.target.closest('[role="tablist"]');
+    if (strip) scrolledStrip.current = strip;
+  };
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (
     <div data-workspace-identity="" className={styles.workspaceIdentity}>
@@ -440,6 +438,8 @@ export function PanelWorkspace({
         drag?.attach(element);
       }}
       onClickCapture={drag?.click}
+      onWheel={markScrolled}
+      onTouchMove={markScrolled}
       onPointerDownCapture={(event) => {
         drag?.begin(event);
         awaitContent.current?.();

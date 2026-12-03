@@ -3917,6 +3917,20 @@ it("restores the formatted pasted fragment when a pending handle stays literal",
   expect(h.input.querySelector("em")).toHaveTextContent("nown");
 });
 
+it("keeps formatting added to a pasted handle when an adjacent edit returns it to text", async () => {
+  const h = mount("", { onPastedMentions: vi.fn() });
+  paste(h.input, "Ask @unknown");
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => {
+    h.input.setSelectionRange(4, h.input.value.length);
+    h.input.toggleFormat("spoiler");
+    h.input.setSelectionRange(h.input.value.length, h.input.value.length);
+  });
+  await h.user.keyboard("s");
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input.querySelector("[data-spoiler]")).toHaveTextContent("@unknown");
+});
+
 it("uses plain text when pasting rich content into an existing code block", async () => {
   const accept = vi.fn();
   const h = mount("", { links: true, acceptRecipient: accept });

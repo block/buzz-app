@@ -359,6 +359,9 @@ export function createVerifiedProfileDirectory(
       enabled ? authority : undefined,
     discoveryReady: () =>
       online && (discoveryFresh || (!readDiscovery && !authority)),
+    /** A replacement replay or queued publication still has newer evidence. */
+    hasUnpublishedHeads: () =>
+      accepted.size > 0 || [...batches].some((batch) => batch.pending()),
     /** Completed current reads, including identities with no verified head. */
     checked: (): ReadonlySet<string> =>
       enabled && discoveryFresh ? new Set(checked) : new Set(),

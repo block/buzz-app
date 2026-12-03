@@ -1239,9 +1239,15 @@ it("re-sends a batch a replaced socket ended and keeps its check quiet while con
     await Promise.resolve();
     const third = active()[0];
     assert(third);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     third.sink.event(projection(12));
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
     third.sink.eose();
     expect(h.changed).toHaveBeenCalledTimes(1);
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     expect(h.directory.snapshot().get(alice.pubkey)?.verifiedAt).toBe(12);
     expect(h.directory.snapshot().has(bob.pubkey)).toBe(false);
     // Any other end still fails the batch without a retry.

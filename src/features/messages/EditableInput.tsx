@@ -642,6 +642,23 @@ export function EditableInput({
     let editor: EditorView;
     // Retained by the pending token/history, including mixed inline marks.
     const pastedMentionFragments = new WeakMap<object, Fragment>();
+    const literalMention = (token: EditorNode): EditorNode | Fragment => {
+      const literal = pastedMentionFragments.get(token.attrs.pending);
+      if (!literal) return composerSchema.text(token.attrs.source, token.marks);
+      const originalMarks = literal.firstChild?.marks ?? [];
+      const added = token.marks.filter((mark) => !mark.isInSet(originalMarks));
+      const removed = originalMarks.filter(
+        (mark) => !mark.isInSet(token.marks),
+      );
+      return Fragment.fromArray(
+        literal.content.map((node) => {
+          let marks = node.marks;
+          for (const mark of removed) marks = mark.type.removeFromSet(marks);
+          for (const mark of added) marks = mark.addToSet(marks);
+          return node.mark(marks);
+        }),
+      );
+    };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
@@ -934,12 +951,7 @@ export function EditableInput({
             continue;
           const from = tr.mapping.map(token.from),
             to = tr.mapping.map(token.to);
-          tr.replaceWith(
-            from,
-            to,
-            pastedMentionFragments.get(token.node.attrs.pending) ??
-              composerSchema.text(token.node.attrs.source, token.node.marks),
-          );
+          tr.replaceWith(from, to, literalMention(token.node));
         }
         // Adjacent edits (a leading `!`, surrounding backticks) can change what
         // a resource sends. Demote it to that text, in the same history event.
@@ -1503,20 +1515,6 @@ export function EditableInput({
       if (!token) return false;
       // Capacity can change between identity resolution and an IME replay.
       if (projection().draft.recipients.length >= 32) recipient = null;
-      const literal = pastedMentionFragments.get(token.node.attrs.pending);
-      const originalMarks = literal?.firstChild?.marks ?? [];
-      const added = token.node.marks.filter(
-        (mark) => !mark.isInSet(originalMarks),
-      );
-      const removed = originalMarks.filter(
-        (mark) => !mark.isInSet(token.node.marks),
-      );
-      const text = literal?.content.map((node) => {
-        let marks = node.marks;
-        for (const mark of removed) marks = mark.type.removeFromSet(marks);
-        for (const mark of added) marks = mark.addToSet(marks);
-        return node.mark(marks);
-      });
       const convert = (person: MentionRecipient | null) =>
         editor.state.tr
           .replaceWith(
@@ -1528,12 +1526,7 @@ export function EditableInput({
                   null,
                   token.node.marks,
                 )
-              : text
-                ? Fragment.fromArray(text)
-                : composerSchema.text(
-                    token.node.attrs.source,
-                    token.node.marks,
-                  ),
+              : literalMention(token.node),
           )
           .setMeta("composer-normalized", true)
           .setMeta("addToHistory", false);

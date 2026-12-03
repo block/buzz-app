@@ -799,6 +799,7 @@ export function createProfileDirectory(
         !publishedDiscoveryReady ||
         (verified &&
           (!verified.discoveryReady() ||
+            verified.hasUnpublishedHeads() ||
             verified.authority() !== publishedAuthority))
       )
         return undefined;

@@ -11844,30 +11844,41 @@ it.each(["member joins", "alias changes"])(
   },
 );
 
-it.each(["code", "pre", "blockquote", "a", "encoded"])(
-  "keeps external clipboard %s handles literal",
-  async (tag) => {
-    const h = mount();
-    h.setProfiles(
-      new Map([
-        [first.pubkey, { name: "Honey" }],
-        [second.pubkey, { name: "Robin" }],
-      ]),
-    );
-    pasteText(
-      h.input(),
-      "Hi @Honey",
-      tag === "encoded"
-        ? "Hi <code>&#64;Honey</code>"
-        : `Hi <${tag}>@Honey</${tag}>`,
-    );
-    await act(async () => {});
-    h.submit();
-    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-    expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
-    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
-  },
-);
+it.each([
+  "code",
+  "pre",
+  "blockquote",
+  "a",
+  "encoded",
+  "paragraphs",
+  "line break",
+])("keeps external clipboard %s handles literal", async (tag) => {
+  const h = mount();
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]),
+  );
+  const examples: Record<string, [string, string]> = {
+    paragraphs: [
+      "Hi\n\n@Honey",
+      "<blockquote><p>Hi</p><p>@Honey</p></blockquote>",
+    ],
+    "line break": ["Hi\n@Honey", "<blockquote>Hi<br>@Honey</blockquote>"],
+    encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
+  };
+  const [plain, html] = examples[tag] ?? [
+    "Hi @Honey",
+    `Hi <${tag}>@Honey</${tag}>`,
+  ];
+  pasteText(h.input(), plain, html);
+  await act(async () => {});
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe(plain);
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+});
 
 it.each(["@Robin @unknown", "@unknown @Robin @Honey"])(
   "applies the pasted recipient cap after resolving %s",

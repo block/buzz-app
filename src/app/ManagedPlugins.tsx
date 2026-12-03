@@ -53,7 +53,6 @@ export function ManagedPlugins({
   busy,
   authorizeGit,
   holdReview,
-  retryOnMount = true,
 }: {
   plugins: PluginManager;
   managed: ManagedPolicy | undefined;
@@ -61,21 +60,9 @@ export function ManagedPlugins({
   busy: boolean;
   authorizeGit?: Authorize | undefined;
   holdReview?: (() => () => void) | undefined;
-  /** Settings runs the open retry itself so it fires before Plugins is visited. */
-  retryOnMount?: boolean;
 }) {
   const [reviewingId, setReviewingId] = useState<string>();
   const trigger = useRef<HTMLElement | null>(null);
-  // Opening Settings after a failed first fetch retries once, so restored
-  // connectivity shows up without waiting for the next scheduled attempt.
-  const retried = useRef(false);
-  const unavailable =
-    retryOnMount && !!plugins.imports && managed?.status === "unavailable";
-  useEffect(() => {
-    if (!unavailable || busy || retried.current) return;
-    retried.current = true;
-    void plugins.refreshManaged();
-  }, [unavailable, busy, plugins]);
   if (!plugins.imports || !managed) return null;
   const source = managed.status === "ready" ? managed.source : "";
   const reviewingEntry =

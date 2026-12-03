@@ -1731,7 +1731,6 @@ export function Settings({
                   busy={busy}
                   authorizeGit={authorizePluginGit}
                   holdReview={installRequests?.holdReview}
-                  retryOnMount={false}
                 />
               )}
               {catalog && (

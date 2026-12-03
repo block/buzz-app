@@ -312,12 +312,27 @@ export function createTabs({
     agent,
     save,
     settingsHost,
+    settingsSection,
     settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
     const [draft, setDraft] = useState(saved);
     const [rows, setRows] = useState(() => rowsOf(saved.env));
+    // A config changed elsewhere replaces each field the owner hasn't touched.
+    const [base, setBase] = useState(saved);
+    const same = (a: unknown, b: unknown) =>
+      JSON.stringify(a) === JSON.stringify(b);
+    if (!same(base, saved)) {
+      setBase(saved);
+      setDraft((value) => {
+        const next: Record<string, unknown> = { ...value };
+        for (const [key, was] of Object.entries(base))
+          if (same(next[key], was)) next[key] = saved[key as keyof Config];
+        return next as Config;
+      });
+      if (same(envOf(rows), base.env)) setRows(rowsOf(saved.env));
+    }
     // Untouched, the stored argv stays exact, so one the box can't show is refused.
     const [args, setArgs] = useState<string>();
     const [busy, setBusy] = useState(false);
@@ -666,7 +681,7 @@ export function createTabs({
           </Dialog>
         )}
         {/* What the host adds, such as the agent's version history. */}
-        {settingsContent}
+        {settingsSection !== "identity" && settingsContent}
         <AgentSaveButton
           form={form}
           saving={busy}

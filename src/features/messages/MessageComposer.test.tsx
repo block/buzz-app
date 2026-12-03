@@ -127,7 +127,7 @@ import {
   writeView,
 } from "../../shared/view-state";
 import { clearDraft } from "../drafts-sent/drafts";
-import { followupDraft } from "./mention-draft";
+import { followupDraft, withHumanMentionSelection } from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import { CustomEmoji as CustomEmojiImage } from "../../bundled/emoji/CustomEmoji";
 import { EmojiCompletion } from "../../bundled/emoji/EmojiCompletion";
@@ -785,6 +785,17 @@ it.each([undefined, "thread-root"])(
   },
 );
 
+/** Picks `person` as a trusted click on a chooser does; jsdom's events are
+ * never trusted, so a plain test click is a plugin's insertion. */
+const pick = (
+  h: { commands(): { insertMention(person: MentionRecipient): unknown } },
+  person: MentionRecipient,
+) =>
+  act(() => {
+    withHumanMentionSelection({ isTrusted: true } as Event, () =>
+      h.commands().insertMention(person),
+    );
+  });
 /** The strip above the composer naming the draft's outside recipients. */
 const outsideNotice = () =>
   screen.getByRole("group", { name: "People outside this channel" });
@@ -9554,6 +9565,8 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: {},
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -9566,13 +9579,16 @@ for (const threadRootId of [undefined, "f".repeat(64)])
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     expect(add).not.toHaveBeenCalled();
-    // The viewer's own agent needs no choice: it is not in the strip.
+    // The viewer's own agent, picked in this draft, needs no choice: it is
+    // not in the strip.
     expect(
       screen.queryByRole("group", { name: "People outside this channel" }),
     ).toBeNull();
     fireEvent.submit(screen.getByRole("form"));
+    // A fresh roster read first: Undo only takes back what this send adds.
+    await act(async () => {});
     await act(async () => {});
     expect(add).toHaveBeenCalledWith(
       {
@@ -9612,6 +9628,37 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       expect(h.input().value).toBe("@Fixture agent ");
     }
   });
+
+it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  // A plugin's mention (like a prefilled follow-up) is no pick: after Undo,
+  // Enter on the follow-up must not add the agent again.
+  act(() => h.commands().insertMention(first));
+  expect(addSwitch("Honey")).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+});
 
 it.each([false, true])(
   "keeps the selected draft on an enrollment error (expired=%s) without sending the message",
@@ -9676,6 +9723,8 @@ it.each([false, true])(
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: {},
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -9688,8 +9737,9 @@ it.each([false, true])(
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     fireEvent.submit(screen.getByRole("form"));
+    await act(async () => {});
     await act(async () => {});
     // An expired failed addition is replaced, so both reach the new send.
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -12764,6 +12814,8 @@ it.each(["retry", "unmount", "retarget", "disabled", "suspended"])(
       await waitFor(() =>
         expect(add).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1),
       );
+      // The send read the switches; they hold still until it ends.
+      expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
       if (outcome === "unmount") h.unmount();
       else if (outcome === "retarget") h.retarget({ channelId: "other" });
       else if (outcome === "disabled") h.retarget({ disabled: true });

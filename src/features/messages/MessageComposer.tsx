@@ -1471,6 +1471,7 @@ function Composer({
     channelId,
     channelName,
     recipients: value.recipients,
+    sending: sending || admitting,
     focusComposer: () => {
       if (permitted.current) input.current?.focus();
     },
@@ -2152,6 +2153,8 @@ function Composer({
     valueRef.current = next;
     updateDraft(next);
     input.current?.reset(next);
+    // A replaced draft keeps none of the outside-mention switches.
+    outside.reset();
     completion.invalidate();
     setLinkEdit(null);
     restoreSelection.current = undefined;
@@ -3742,6 +3745,8 @@ function Composer({
         return;
       }
       let references: readonly string[] = [];
+      // Undo for the agents this send added, offered once the message is out.
+      let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
       let declinedImports: readonly string[] = [];
       if (soloConversation || ownSoloConversation) {
@@ -3820,11 +3825,13 @@ function Composer({
             // the people switched on join first, everyone else is a reference.
             setSending(true);
             setError(undefined);
-            references = await outside.prepare(
+            const decision = await outside.prepare(
               missing,
               attempt.signal,
               current,
             );
+            references = decision.references;
+            announceAdded = decision.announce;
             recipients = recipients.filter((key) => !references.includes(key));
           }
         }
@@ -3893,9 +3900,13 @@ function Composer({
       // The reader keeps the reply this draft is aimed at beside the draft. A
       // send that lands once this composer is gone, where its reader cannot
       // hear of it, still answers that reply.
-      const answered = () => {
+      const answered = (sent: string) => {
         if (threadKey)
           retireReplyTarget(session, scope, threadKey, replyParentId);
+        announceAdded(
+          sent,
+          threadRootId ? (sourceRootId ?? threadRootId) : sent,
+        );
       };
       // Destination and content are fixed here; a background send never retargets.
       function publishNow(
@@ -4092,7 +4103,7 @@ function Composer({
               return send.publish(recovery);
             },
             onSend: (id) => {
-              answered();
+              answered(id);
               if (live.current) onSend?.(id);
             },
           },
@@ -4134,7 +4145,7 @@ function Composer({
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;
-            if (sent) answered();
+            if (sent) answered(sent);
             if (sent && live.current) onSend?.(sent);
           },
           (files, preparationError) => {
@@ -4226,6 +4237,8 @@ function Composer({
         const result = publish([], true);
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
+        if (id)
+          announceAdded(id, threadRootId ? (sourceRootId ?? threadRootId) : id);
       }
       // Nothing is saved for the remembered agents: this composer shows them
       // in memory, and any composer here, on any device, seeds them from the

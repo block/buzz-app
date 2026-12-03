@@ -7,13 +7,13 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { ComposerSession } from "./composer-session";
-import { fullSession } from "./composer-session";
 import type { MentionRecipient } from "./mention-draft";
 import { allowsOutsideMentions } from "./mention-admission";
 import { undoAgentAdd } from "./agent-add-undo";
 import { canAddMembers } from "../channel-members/members";
 import { channelText } from "../channels/channel-icon";
 import type { ChannelSummary } from "../relay/contracts";
+import type { RelaySession } from "../relay/session";
 import { useListedChannel } from "../relay/listed-channel";
 import { AgentsContext } from "../agents/react";
 import { Switch } from "../../shared/design-system/ui/Switch";
@@ -26,7 +26,7 @@ import {
 import styles from "./OutsideMentions.module.css";
 
 const UNDO_MS = 10_000;
-const none: readonly string[] = [];
+const none_: readonly string[] = [];
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -53,6 +53,34 @@ function ownAgents(session: ComposerSession) {
   );
 }
 
+/** The session parts Undo needs, when this composer has them. */
+function undoSession(session: ComposerSession) {
+  const relay = session as ComposerSession &
+    Partial<Pick<RelaySession, "memberAdministration" | "agentActivity">>;
+  return relay.memberAdministration
+    ? (relay as Pick<RelaySession, "memberAdministration" | "agentActivity">)
+    : undefined;
+}
+
+/** An own agent joins without a switch only when the sender picked it in this
+ * draft, and only where its toast can offer Undo. A prefilled follow-up, a
+ * seeded or restored draft and a plugin's mention don't pick it. */
+function joinsOnSend(
+  person: MentionRecipient,
+  own: ReadonlySet<string> | undefined,
+  undoable: boolean,
+) {
+  return undoable && !!person.explicit && !!own?.has(person.pubkey);
+}
+
+/** What a send did for its outside mentions. */
+export type OutsideDecision = {
+  /** Keys sent as references. */
+  references: readonly string[];
+  /** Offers Undo for the agents this send added, once its message is out. */
+  announce(messageId: string, threadRootId: string): void;
+};
+
 /**
  * Outside-channel mentions, decided in the draft (mentions spec §7). The
  * viewer's own agents here join when the message sends, with an Undo toast.
@@ -64,12 +92,15 @@ export function useOutsideMentions({
   channelId,
   channelName,
   recipients,
+  sending,
   focusComposer,
 }: {
   session: ComposerSession;
   channelId: string;
   channelName: string;
   recipients: readonly MentionRecipient[];
+  /** A send is preparing: the switches it read are fixed until it ends. */
+  sending: boolean;
   focusComposer(): void;
 }) {
   const agents = useContext(AgentsContext);
@@ -96,13 +127,18 @@ export function useOutsideMentions({
   const [choice, setChoice] = useState<{
     channelId: string;
     keys: readonly string[];
-  }>({ channelId, keys: none });
-  const chosen = choice.channelId === channelId ? choice.keys : none;
+  }>({ channelId, keys: none_ });
+  const chosen = choice.channelId === channelId ? choice.keys : none_;
   const chosenRef = useRef(chosen);
   chosenRef.current = chosen;
   const pointer = useRef(false);
   const id = useId();
 
+  // Undo needs the owner window's member roles and agent activity, which a
+  // detached composer (such as a huddle's) doesn't have; there own agents
+  // take a switch too.
+  const relay = undoSession(session);
+  const undoable = !!relay;
   const own = members && canAdd ? ownAgents(session) : undefined;
   const elsewhere = new Set(
     members ? (agents?.joinable() ?? []).map((agent) => agent.pubkey) : [],
@@ -111,7 +147,7 @@ export function useOutsideMentions({
     ? recipients.filter(
         (person, index) =>
           !members.includes(person.pubkey) &&
-          !own?.has(person.pubkey) &&
+          !joinsOnSend(person, own, undoable) &&
           !elsewhere.has(person.pubkey) &&
           recipients.findIndex((item) => item.pubkey === person.pubkey) ===
             index,
@@ -125,7 +161,7 @@ export function useOutsideMentions({
 
   function choose(pubkey: string, on: boolean) {
     setChoice((current) => {
-      const keys = current.channelId === channelId ? current.keys : none;
+      const keys = current.channelId === channelId ? current.keys : none_;
       return {
         channelId,
         keys: on
@@ -146,10 +182,10 @@ export function useOutsideMentions({
 
   function announce(
     added: readonly MentionRecipient[],
-    channel?: ChannelSummary,
+    channel: ChannelSummary | undefined,
+    sent: { messageId: string; threadRootId: string },
   ) {
     const where = channelText({ ...channel, name: channelName });
-    const relay = fullSession(session);
     for (const agent of added)
       notify(
         `Added ${agent.name} to ${where}`,
@@ -164,6 +200,7 @@ export function useOutsideMentions({
                   agents ?? undefined,
                   channelId,
                   agent.pubkey,
+                  sent,
                 ).then(
                   () => notify(`Removed ${agent.name} from ${where}`, "info"),
                   (error: unknown) =>
@@ -180,38 +217,45 @@ export function useOutsideMentions({
 
   /**
    * At send, for the outside keys the draft addresses: adds the viewer's own
-   * agents and the people switched on, each confirmed by the relay, and
-   * resolves with the keys that stay references. Throws, keeping the draft,
-   * when an addition fails or the draft changes meanwhile.
+   * agents picked in this draft and the people switched on, each confirmed by
+   * the relay. Resolves with the keys that stay references, and the Undo toast
+   * to show once the message is out. Throws, keeping the draft, when an
+   * addition fails or the draft or its switches change meanwhile.
    */
   async function prepare(
     missing: readonly MentionRecipient[],
     signal: AbortSignal,
     current: () => boolean,
-  ): Promise<readonly string[]> {
+  ): Promise<OutsideDecision> {
     const channel = session.channels
       .list()
       .channels.find((item) => item.id === channelId);
     if (!channel || !canAddMembers(session, channel))
-      return missing.map((person) => person.pubkey);
+      return {
+        references: missing.map((person) => person.pubkey),
+        announce() {},
+      };
     // Only a complete read tells a name is not the viewer's agent.
     if (!session.agentChoices.snapshot().complete) {
       await session.agentChoices.refresh().catch(() => {});
       signal.throwIfAborted();
     }
     const mine = ownAgents(session);
-    const optedIn = new Set(chosenRef.current);
-    const agentsAdded = missing.filter((person) => mine.has(person.pubkey));
+    const captured = chosenRef.current;
+    const agentsJoining = missing.filter((person) =>
+      joinsOnSend(person, mine, undoable),
+    );
     const join = [
-      ...agentsAdded,
+      ...agentsJoining,
       ...missing.filter(
-        (person) => !mine.has(person.pubkey) && optedIn.has(person.pubkey),
+        (person) =>
+          !agentsJoining.includes(person) && captured.includes(person.pubkey),
       ),
     ];
     const references = missing
       .filter((person) => !join.includes(person))
       .map((person) => person.pubkey);
-    if (!join.length) return references;
+    if (!join.length) return { references, announce() {} };
     const changed = () => {
       signal.throwIfAborted();
       if (!current())
@@ -220,6 +264,15 @@ export function useOutsideMentions({
         );
     };
     changed();
+    // Undo may only take back what this send granted: an agent someone else
+    // added meanwhile is already a member and gets no toast.
+    const roster = agentsJoining.length
+      ? (await session.channelWrites.refreshMembership(channelId)).members
+      : undefined;
+    changed();
+    const granted = agentsJoining.filter(
+      (person) => !roster?.includes(person.pubkey),
+    );
     // Requested together, so they go to the relay together.
     const results = await Promise.allSettled(
       join.map((person) =>
@@ -229,9 +282,22 @@ export function useOutsideMentions({
     const failed = join.filter(
       (_, index) => results[index]?.status === "rejected",
     );
-    const added = agentsAdded.filter((person) => !failed.includes(person));
-    if (added.length) announce(added, channel);
+    const added = granted.filter((person) => !failed.includes(person));
+    let announced = false;
+    const announceAdded = (messageId: string, threadRootId: string) => {
+      if (announced || !added.length) return;
+      announced = true;
+      announce(added, channel, { messageId, threadRootId });
+    };
     if (failed.length) {
+      // Nothing was sent: the agents that joined stay, without Undo.
+      if (added.length)
+        notify(
+          `Added ${added.map((person) => person.name).join(", ")} to ${channelText(
+            { ...channel, name: channelName },
+          )}`,
+          "success",
+        );
       const reason = results.find((result) => result.status === "rejected");
       throw new Error(
         `Couldn't add ${failed.map((person) => person.name).join(", ")}: ${sentence(
@@ -240,8 +306,8 @@ export function useOutsideMentions({
       );
     }
     changed();
-    setChoice({ channelId, keys: none });
-    return references;
+    setChoice({ channelId, keys: none_ });
+    return { references, announce: announceAdded };
   }
 
   const strip = outside.length ? (
@@ -307,6 +373,7 @@ export function useOutsideMentions({
                   id={control}
                   aria-label={`Add ${person.name} when I send`}
                   checked={on}
+                  disabled={sending}
                   onKeyDown={refuseEnter}
                   onCheckedChange={(checked) => choose(person.pubkey, checked)}
                 />
@@ -325,5 +392,9 @@ export function useOutsideMentions({
       .map((person) => person.pubkey),
     prepare,
     strip,
+    /** The draft was replaced (a saved or peer revision): its choices go. */
+    reset() {
+      setChoice({ channelId, keys: none_ });
+    },
   };
 }

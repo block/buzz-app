@@ -3,6 +3,7 @@ import { stopAgentWork, undoAgentAdd } from "./agent-add-undo";
 
 const agent = "a".repeat(64);
 const channelId = "channel";
+const sent = { messageId: "message", threadRootId: "message" };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -23,6 +24,7 @@ function activity() {
     /** The mention reaches the agent and its turn starts. */
     start(messageId: string) {
       local = [
+        ...local,
         {
           scope: "scope",
           agent,
@@ -62,6 +64,7 @@ it("Undo removes the agent and stops the turn its mention starts after Undo", as
     undefined,
     channelId,
     agent,
+    sent,
   );
   expect(admin.run).toHaveBeenCalledWith(channelId, {
     pubkey: agent,
@@ -69,7 +72,10 @@ it("Undo removes the agent and stops the turn its mention starts after Undo", as
     role: "remove",
   });
   expect(admin.roles).toEqual({});
-  // Nothing ran yet; the mention was still on its way.
+  // Nothing ran yet; the mention was still on its way. The agent's other
+  // work in the channel isn't this send's.
+  work.start("other");
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(work.interrupt).not.toHaveBeenCalled();
   work.start("message");
   await vi.waitFor(() =>
@@ -82,7 +88,13 @@ it("tries a stop that found nothing running again only on new activity, a bounde
   const work = activity();
   work.interrupt.mockResolvedValue(false as never);
   work.start("message");
-  const dispose = stopAgentWork(work as never, undefined, agent, channelId);
+  const dispose = stopAgentWork(
+    work as never,
+    undefined,
+    agent,
+    channelId,
+    sent,
+  );
   await vi.waitFor(() => expect(work.interrupt).toHaveBeenCalledOnce());
   // The same snapshot is never retried on its own.
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -98,7 +110,7 @@ it("tries a stop that found nothing running again only on new activity, a bounde
 it("stops watching for the agent's work once the Undo window ends", () => {
   vi.useFakeTimers();
   const work = activity();
-  stopAgentWork(work as never, undefined, agent, channelId, 1_000);
+  stopAgentWork(work as never, undefined, agent, channelId, sent, 1_000);
   expect(work.listeners.size).toBe(1);
   vi.advanceTimersByTime(1_000);
   expect(work.listeners.size).toBe(0);
@@ -106,15 +118,21 @@ it("stops watching for the agent's work once the Undo window ends", () => {
   expect(work.interrupt).not.toHaveBeenCalled();
 });
 
-it("Undo reports a removal the relay refused", async () => {
+it("Undo reports a removal the relay refused and stops nothing more", async () => {
+  const work = activity();
   const admin = administration();
   admin.run.mockRejectedValueOnce(new Error("Only owners can remove this."));
   await expect(
     undoAgentAdd(
-      { agentActivity: activity(), memberAdministration: admin } as never,
+      { agentActivity: work, memberAdministration: admin } as never,
       undefined,
       channelId,
       agent,
+      sent,
     ),
   ).rejects.toThrow("Only owners can remove this.");
+  // The agent stays a member, so its turn is its own again.
+  expect(work.listeners.size).toBe(0);
+  work.start("message");
+  expect(work.interrupt).not.toHaveBeenCalled();
 });

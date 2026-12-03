@@ -424,8 +424,8 @@ must never add anyone.
 
 | Outside key | Shown before sending | On send |
 | --- | --- | --- |
-| The viewer's own agent, when the viewer can add members | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient, and show "Added *name* to *channel*" with Undo. |
-| Anyone else, when the viewer can add members | A muted chip and a row above the composer: "*name* isn't in this channel and won't be notified", with an "Add when I send" switch, off | Off: a reference. Nobody is added or notified. On: add them, wait until the relay confirms membership, then send with them as recipients. |
+| The viewer's own agent, picked in this draft, when the viewer can add members and Undo is available | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient. Once the message is out, show "Added *name* to *channel*" with Undo. |
+| Anyone else, including the viewer's own agent from a prefilled follow-up, a seeded draft or a plugin, when the viewer can add members | A muted chip and a row above the composer: "*name* isn't in this channel and won't be notified", with an "Add when I send" switch, off | Off: a reference. Nobody is added or notified. On: add them, wait until the relay confirms membership, then send with them as recipients. |
 | Anyone, without add-member permission | A muted chip and the same row, which says "You can't add members here" and has no switch | A reference. |
 
 Rules for the switch:
@@ -434,7 +434,9 @@ Rules for the switch:
   some and not others.
 - It starts off for every outside key: one the sender picks, one a plugin
   inserts, and one in a restored or older draft. The choice lives with the open
-  draft only and is never saved.
+  draft only, is never saved, and is cleared when another revision of the
+  draft replaces it.
+- While a send prepares, the switches are disabled: the send already read them.
 - Pointer and Space change it. Enter MUST NOT change it, in the composer or on
   the switch.
 - Switched on, the chip returns to an ordinary mention's look. In a private
@@ -443,12 +445,21 @@ Rules for the switch:
 "The viewer's own agent" needs the viewer's agent sources, never a profile's
 own agent flag: another person's agent, or a profile that claims to be one, is
 decided like a person. When the agent read is incomplete, the send reads it
-again first. A key it still does not list is decided like a person.
+again first. A key it still does not list is decided like a person. "Picked in
+this draft" means a trusted selection in the chooser; a follow-up prefill, a
+draft seeded from history and a plugin's insertion are not picks, so a removed
+agent is never added back by pressing Enter. A composer without the owner's
+member roles, such as a detached huddle composer, cannot offer Undo, so its
+own agents take the switch too.
 
-Undo removes the agent from the channel and stops its work there through the
-same controls as Stop, local or hosted. For a short while after Undo, a turn
-that starts late, because the mention was still on its way, is stopped too.
-The agent may already have read the channel by then.
+Undo is offered only for an agent this send added, after its message is out:
+an agent someone else added meanwhile gets no toast, and an Undo can't land
+before the message that names the agent. Undo removes the agent and stops its
+turn on that message through the same controls as Stop, local or hosted. For
+a short while after Undo, a turn that starts late, because the mention was
+still on its way, is stopped too. If the removal doesn't confirm, the agent
+stays and nothing more is stopped. The agent may already have read the
+channel by then.
 
 If an addition fails, or the draft or its attachments change while additions
 run, the client MUST stop, keep the draft and its switches, and show the error.

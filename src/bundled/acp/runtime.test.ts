@@ -378,6 +378,10 @@ describe("AcpRuntime", () => {
     );
     expect(awaySession.agentMemories.read).toHaveBeenCalledTimes(1);
     expect(session.agentMemories.read).toHaveBeenCalledTimes(1);
+    // Each prompt's context names the membership it was delivered to.
+    const named = (text = "") => /^Agent: (.*)$/m.exec(text)?.[1];
+    expect(named(home?.turns[0]?.text)).toBe(self);
+    expect(named(awayHarness?.turns[0]?.text)).toBe(away.key);
     home?.turns[0]?.finish();
     awayHarness?.turns[0]?.finish();
   });

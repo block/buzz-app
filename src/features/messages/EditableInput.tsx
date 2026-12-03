@@ -60,10 +60,7 @@ import {
   resourceBlockingMarks,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
-import {
-  hasProtectedClipboardMentions,
-  pastedMentionRanges,
-} from "./pasted-mentions";
+import { pastedMentionRanges } from "./pasted-mentions";
 import type {
   AnnotationObservation,
   ComposerResource,
@@ -132,6 +129,7 @@ import {
   buzzCopyDocument,
   externalLinkMarkdown,
   composerClipboard,
+  hasProtectedClipboardMentions,
   identityLink,
   pastedFiles,
 } from "./composer-clipboard";

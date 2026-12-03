@@ -338,6 +338,27 @@ const hiddenStylePattern =
   /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i;
 const blockElementTag =
   /^(DIV|P|LI|OL|UL|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|BR|DT|DD|DL|FIGCAPTION)$/;
+
+/** The plain-text flavor may lose code, quotes, and links. Screen protected
+ * content using the same block boundaries as the external link importer. */
+export function hasProtectedClipboardMentions(html: string) {
+  if (!html) return false;
+  const body = new DOMParser().parseFromString(html, "text/html").body;
+  const protectedNodes = body.querySelectorAll("pre, code, blockquote, q, a");
+  if (!protectedNodes.length) return false;
+  const handle = /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_]/u;
+  for (const element of body.querySelectorAll("*")) {
+    if (!blockElementTag.test(element.tagName.toUpperCase())) continue;
+    element.before("\n");
+    element.after("\n");
+  }
+  return [...protectedNodes].some(
+    (node) =>
+      handle.test(node.textContent ?? "") ||
+      handle.test(serializeNode(node, "text")),
+  );
+}
+
 const tokenPattern =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc\u3005\u3006]|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc\u3005\u3006])[\p{L}\p{N}_])+|[^\s\u200b\ufeff]/gu;
 const wordPattern = /^[\p{L}\p{N}_]+$/u;

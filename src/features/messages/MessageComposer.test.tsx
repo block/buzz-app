@@ -11852,6 +11852,7 @@ it.each([
   "encoded",
   "paragraphs",
   "line break",
+  "definition list",
 ])("keeps external clipboard %s handles literal", async (tag) => {
   const h = mount();
   h.setProfiles(
@@ -11866,6 +11867,10 @@ it.each([
       "<blockquote><p>Hi</p><p>@Honey</p></blockquote>",
     ],
     "line break": ["Hi\n@Honey", "<blockquote>Hi<br>@Honey</blockquote>"],
+    "definition list": [
+      "Label\n@Honey",
+      "<blockquote><dl><dt>Label</dt><dd>@Honey</dd></dl></blockquote>",
+    ],
     encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
   };
   const [plain, html] = examples[tag] ?? [

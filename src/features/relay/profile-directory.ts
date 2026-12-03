@@ -204,6 +204,7 @@ export function createProfileDirectory(
   // every profile. Coalesce them to one publish per macrotask so socket frames,
   // input and paint run between refolds instead of behind a burst.
   let verifiedFlush: ReturnType<typeof setTimeout> | undefined;
+  let verifiedReplaySettled = false;
   let verifiedRevision = 0;
   // The revision that published each subject's latest accepted head, oldest
   // first, so a search can tell a head the cache has already dropped.
@@ -214,7 +215,8 @@ export function createProfileDirectory(
     createVerifiedProfileDirectory(
       verification.authority,
       verification.subscribe,
-      () => {
+      (replaySettled = false) => {
+        verifiedReplaySettled ||= replaySettled;
         verifiedFlush ??= setTimeout(flushVerified);
       },
       verification.refresh,
@@ -285,6 +287,8 @@ export function createProfileDirectory(
   /** Publishes the snapshot; true when a verified collision wants archives. */
   function fold(headChanged = false): boolean {
     folded = false;
+    const replaySettled = verifiedReplaySettled;
+    verifiedReplaySettled = false;
     const authority = verified?.authority();
     const discoveryReady = verified?.discoveryReady() ?? true;
     const checked = verified?.checked() ?? new Set<string>();
@@ -419,6 +423,7 @@ export function createProfileDirectory(
         unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
     } else if (
       !headChanged &&
+      !replaySettled &&
       !headsChanged &&
       !checkedChanged &&
       publishedDiscoveryReady === discoveryReady &&
@@ -797,6 +802,7 @@ export function createProfileDirectory(
     verifiedEvidence() {
       if (
         !publishedDiscoveryReady ||
+        verifiedReplaySettled ||
         (verified &&
           (!verified.discoveryReady() ||
             verified.hasUnpublishedHeads() ||

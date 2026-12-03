@@ -10,7 +10,6 @@ import type { ComposerSession } from "./composer-session";
 import type { MentionRecipient } from "./mention-draft";
 import { mentionAdmission, mentionChannel } from "./mention-admission";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
-import { serializeNode } from "./selection-copy";
 
 /** Only standalone handles in pasted prose, never existing chips, links, code,
  * quoted text or a partial handle joined to text outside the paste. */
@@ -227,15 +226,4 @@ export function pastedMentionResolver(
       release();
     }
   };
-}
-
-/** External HTML's code/quote/link structure may be lost on the plain-text
- * path. Without a reliable mapping, leave this paste's handles literal. */
-export function hasProtectedClipboardMentions(html: string) {
-  if (!html) return false;
-  const body = new DOMParser().parseFromString(html, "text/html").body;
-  return [...body.querySelectorAll("pre, code, blockquote, q, a")].some(
-    (node) =>
-      /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_]/u.test(serializeNode(node, "text")),
-  );
 }

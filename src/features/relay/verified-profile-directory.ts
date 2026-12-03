@@ -18,7 +18,7 @@ export function createVerifiedProfileDirectory(
     filter: VerifiedProfileFilter,
     sink: VerifiedProfileSink,
   ) => (() => void) | undefined,
-  changed: () => void,
+  changed: (replaySettled?: boolean) => void,
   readDiscovery?: (
     signal: AbortSignal,
   ) => Promise<VerifiedProfileAuthority | null>,
@@ -169,10 +169,11 @@ export function createVerifiedProfileDirectory(
     };
     const fail = () => {
       if (!active) return;
+      const wasPending = batch.pending();
       batch.stop();
       batches.delete(batch);
       for (const subject of chunk) checked.delete(subject);
-      changed();
+      changed(wasPending);
       // No hot retry loop. A later ensure or connection recovery restarts it.
     };
     const timeout = setTimeout(fail, 10_000);
@@ -206,7 +207,7 @@ export function createVerifiedProfileDirectory(
                 answered.add(subject);
                 dirty = true;
               }
-              if (dirty) changed();
+              if (dirty) changed(true);
               return;
             }
             // A full response with missing subjects may be truncated. It is
@@ -223,11 +224,12 @@ export function createVerifiedProfileDirectory(
               if (had !== checked.has(subject)) dirty = true;
               if (complete && !seen.has(subject) && heads.peek(subject)) {
                 heads.delete(subject);
+                accepted.add(subject);
                 dirty = true;
               }
             }
             // A replay that confirmed what was already shown changes nothing.
-            if (dirty) changed();
+            if (dirty) changed(true);
           },
           closed(reason, resume) {
             if (!reason.startsWith("disconnected:")) return fail();

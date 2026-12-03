@@ -17,8 +17,12 @@ function flushLabels(targets: Iterable<HTMLSpanElement>) {
   // Phase 2: apply only changed attributes directly on the DOM node so
   // sidebar resizes never trigger React re-renders across every row.
   for (const [element, overflowing] of updates) {
-    if (element.hasAttribute("data-overflowing") !== overflowing) {
-      element.toggleAttribute("data-overflowing", overflowing);
+    if (overflowing) {
+      if (element.getAttribute("data-overflowing") !== "true") {
+        element.setAttribute("data-overflowing", "true");
+      }
+    } else if (element.hasAttribute("data-overflowing")) {
+      element.removeAttribute("data-overflowing");
     }
   }
 }

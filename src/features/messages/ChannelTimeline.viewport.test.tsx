@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
 import { ChannelTimeline } from "./ChannelTimeline";
+import { TypingIndicator } from "./TypingIndicator";
 import styles from "./Messages.module.css";
 import { createRelaySession } from "../relay/session";
 import { writeView } from "../../shared/view-state";
@@ -362,13 +363,13 @@ it.each([1, 4])(
 );
 
 it.each([
-  [false, undefined],
-  [true, undefined],
-  [true, "request"],
-  [true, "reply"],
+  ["no row showing the agent", false, undefined],
+  ["a recorded row showing its steps", true, undefined],
+  ["a live bubble on the request", true, "request"],
+  ["a live bubble on the reply", true, "reply"],
 ])(
-  "keeps ongoing typing in the reply group after completed history (replaced=%s, live bubble on %s)",
-  (replaced, presented) => {
+  "keeps ongoing typing in the reply group after completed history (%s)",
+  (_case, replaced, presented) => {
     const { owner, updates, content } = activityFixture();
     try {
       const history = updates(2);
@@ -410,10 +411,20 @@ it.each([
               true,
               queries,
             )}
+            {/* What the composer mounts for its screen-reader status. */}
+            <TypingIndicator
+              audience="humans"
+              session={queries}
+              channelId="alpha"
+            />
           </TypingPresentation>
         </ActivityIndicatorPresentation>,
       );
       expect(screen.queryByText("2 completed steps")).toBeNull();
+      // The composer's status says what the end of the conversation shows.
+      const status = screen.getByRole("status", {
+        name: "Conversation activity",
+      });
       if (presented === "reply") {
         // The latest message's live bubble shows the agent: no conversation
         // cue, and the reply does not join one. A bubble on an earlier
@@ -421,6 +432,7 @@ it.each([
         expect(
           screen.queryByRole("button", { name: /Activity: .*working/ }),
         ).toBeNull();
+        expect(status).toBeEmptyDOMElement();
         expect(
           screen.getByText("Main reply").closest("li"),
         ).not.toHaveAttribute("data-stack-next", "true");
@@ -429,6 +441,7 @@ it.each([
       expect(
         screen.getByRole("button", { name: /Activity: .*working/ }),
       ).toBeVisible();
+      expect(status).toHaveTextContent(/^agent is working$/);
       expect(
         view.container.querySelector(
           "[data-conversation-activity] [data-agent-response-preview]",

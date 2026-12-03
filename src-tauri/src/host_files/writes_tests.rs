@@ -88,6 +88,7 @@ fn copy_file_keeps_the_time_finishes_the_line_and_never_clobbers() {
         no_clobber: true,
         ensure_trailing_newline: true,
         replace_link: false,
+        follow_from: false,
     };
     assert!(copy_file(&from, &to, &options).unwrap());
     assert_eq!(std::fs::read(&to).unwrap(), b"{\"a\":1}\n");
@@ -281,7 +282,10 @@ fn writes_refuse_parts_the_os_would_resolve_later() {
     for path in [r"C:\a\..\b", r"C:\a\b\", r"C:\a\b\."] {
         assert!(writable(path).is_err(), "{path}");
     }
+    #[cfg(unix)]
     writable("/a/b").unwrap();
+    #[cfg(windows)]
+    writable(r"C:\a\b").unwrap();
 }
 
 #[test]
@@ -355,6 +359,34 @@ fn copy_replaces_a_link_at_its_target_without_following_it() {
     symlink(&outside, &base.join("linked"));
     assert!(copy_file(&base.join("from"), &base.join("linked/auth.json"), &options).is_err());
     only_temp_files_gone(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_reads_a_linked_source_only_when_asked_and_keeps_its_time() {
+    let (_temp, base) = dir();
+    std::fs::write(base.join("dotfiles-config.toml"), "model = 'x'").unwrap();
+    symlink(
+        &base.join("dotfiles-config.toml"),
+        &base.join("config.toml"),
+    );
+    let to = base.join("copy.toml");
+    assert!(copy_file(&base.join("config.toml"), &to, &CopyOptions::default()).is_err());
+    let options = CopyOptions {
+        keep_mtime: true,
+        follow_from: true,
+        ..CopyOptions::default()
+    };
+    copy_file(&base.join("config.toml"), &to, &options).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"model = 'x'");
+    let modified = |path: &Path| path.metadata().unwrap().modified().unwrap();
+    assert_eq!(modified(&to), modified(&base.join("dotfiles-config.toml")));
+    assert!(base
+        .join("config.toml")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
 
 #[cfg(unix)]

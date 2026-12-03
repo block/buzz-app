@@ -126,7 +126,7 @@ function fakeHost({
       files.set(path, { bytes, mtimeMs: ++clock });
     },
     copyFile: async (from, to, options = {}) => {
-      if (links.has(from)) throw new Error("is a link");
+      if (links.has(from) && !options.followFrom) throw new Error("is a link");
       const file = files.get(resolve(from));
       if (!file) throw new Error(`${from}: No such file`);
       if (links.has(to) && !options.replaceLink) throw new Error("is a link");
@@ -358,6 +358,20 @@ describe("on macOS and Linux", () => {
     await output(new CodexLauncher(fake.host), "adopt", ["abc"]);
     expect(fake.text(`${HOME}/sessions/2026/11/30/rollout-1-abc.jsonl`)).toBe(
       "x\n",
+    );
+  });
+
+  it("leaves a review home as it is when it is made again", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher(fake.host);
+    const first = await output(launcher, "review");
+    fake.put(`${STATE}/installation_id`, "id");
+    const links = new Map(fake.links);
+    const again = await output(launcher, "review");
+    expect(again.stdout).toBe(first.stdout);
+    expect(fake.links).toEqual(links);
+    expect(decode(await fake.host.readFile(`${REVIEW}/installation_id`))).toBe(
+      "id",
     );
   });
 

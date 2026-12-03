@@ -66,6 +66,7 @@ fn refuses_entries_that_could_escape_or_collide() {
         vec![Entry::File("bin/NUL.txt", b"x", 0o644)],
         vec![Entry::File("bin/nul .txt", b"x", 0o644)],
         vec![Entry::FullDir("bin", b"hidden")],
+        vec![Entry::FullDir("./", b"hidden")],
         vec![Entry::File("bin/codex.", b"x", 0o644)],
         vec![Entry::File("C:evil", b"x", 0o644)],
     ] {

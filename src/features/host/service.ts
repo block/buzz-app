@@ -21,6 +21,7 @@ export type HostCopyOptions = Readonly<{
   noClobber?: boolean;
   ensureTrailingNewline?: boolean;
   replaceLink?: boolean;
+  followFrom?: boolean;
 }>;
 export type HostPlatform = Readonly<{ os: string; arch: string }>;
 
@@ -301,7 +302,8 @@ export interface Host {
   /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
    * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
    * adds it only when nothing is at `to`, resolving `false` if something was,
-   * and `replaceLink` replaces a link at `to` without following it.
+   * `replaceLink` replaces a link at `to` without following it, and
+   * `followFrom` reads a link at `from` as the file it names.
    * `host.fileWrites`, bundled plugins only. */
   copyFile?: (
     from: string,

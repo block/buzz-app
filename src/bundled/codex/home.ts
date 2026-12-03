@@ -20,7 +20,8 @@ export type HomeFiles = Readonly<{
   /** Copies `from` to `to`. `keepMtime` gives `to` the time of `from`;
    * `ensureTrailingNewline` ends an unfinished last line; `noClobber`
    * publishes only when `to` doesn't exist, returning `false` if it did;
-   * `replaceLink` replaces a link at `to` without following it. */
+   * `replaceLink` replaces a link at `to` without following it;
+   * `followFrom` reads a link at `from` as the file it names. */
   copyFile(
     from: string,
     to: string,
@@ -29,6 +30,7 @@ export type HomeFiles = Readonly<{
       noClobber?: boolean;
       ensureTrailingNewline?: boolean;
       replaceLink?: boolean;
+      followFrom?: boolean;
     }>,
   ): Promise<boolean>;
   /** Removes a file; a missing one is not an error. */
@@ -138,7 +140,7 @@ export async function syncSignIn(
   if (remote.size === 0) return;
   local = await files.stat(ours);
   if (local?.mtimeMs === remote.mtimeMs && last === remote.mtimeMs) return;
-  await files.copyFile(theirs, ours, { keepMtime: true });
+  await files.copyFile(theirs, ours, { keepMtime: true, followFrom: true });
   await record(remote.mtimeMs);
 }
 
@@ -157,7 +159,7 @@ export async function syncSettings(
     const to = join(home, name);
     const copy = await files.stat(to);
     if (copy && copy.mtimeMs >= source.mtimeMs) continue;
-    await files.writeFile(to, await files.readFile(from));
+    await files.copyFile(from, to, { keepMtime: true, followFrom: true });
   }
 }
 
@@ -228,10 +230,9 @@ export async function signIn(
   try {
     const config = join(shared, "config.toml");
     if (await files.stat(config))
-      await files.writeFile(
-        join(temp, "config.toml"),
-        await files.readFile(config),
-      );
+      await files.copyFile(config, join(temp, "config.toml"), {
+        followFrom: true,
+      });
     if (!(await host.login(temp))) return false;
     const made = join(temp, "auth.json");
     const stat = await files.stat(made);

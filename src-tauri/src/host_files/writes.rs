@@ -156,6 +156,9 @@ fn temp_beside(
 /// nothing is at `path`, returning whether it did. With `replace_link`, a
 /// link at `path` itself is replaced, never followed.
 fn publish(temp: Temp, path: &Path, no_clobber: bool, replace_link: bool) -> Result<bool, String> {
+    // `refuse_links` checks the path's own parts too; a replaced link's parent
+    // doesn't, so the path is checked here.
+    plain(path)?;
     refuse_links(if replace_link {
         path.parent().ok_or("No folder")?
     } else {
@@ -204,14 +207,29 @@ pub(crate) struct CopyOptions {
     /// `mv -f -h` does; a link above it is still refused.
     #[serde(default)]
     replace_link: bool,
+    /// `from` may be a link, read as the file it names, as `readFile` reads.
+    #[serde(default)]
+    follow_from: bool,
 }
 
 fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, String> {
+    // `refuse_links` checks the path's own parts too; a replaced link's parent
+    // doesn't, so the path is checked here.
+    plain(to)?;
     refuse_links(if options.replace_link {
         to.parent().ok_or("No folder")?
     } else {
         to
     })?;
+    let named;
+    let from = if options.follow_from {
+        named = from
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", from.display()))?;
+        &named
+    } else {
+        from
+    };
     refuse_links(from)?;
     let at_to = to.symlink_metadata();
     let link_at_to = at_to.as_ref().is_ok_and(is_link);

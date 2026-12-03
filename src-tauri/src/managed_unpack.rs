@@ -77,6 +77,14 @@ fn unpack_within(
         budget.left.set(size.saturating_add(BETWEEN));
         let relative = checked_path(&entry.path().map_err(bad)?)?;
         let kind = entry.header().entry_type();
+        // A folder carries no data; one that declares some would be skipped
+        // past by `tar`, uncounted.
+        if kind == tar::EntryType::Directory && size != 0 {
+            return Err(format!(
+                "The package has a folder with data: {}",
+                relative.display()
+            ));
+        }
         // `tar -C dir .` starts with the root itself, as `./`.
         if relative.as_os_str().is_empty() {
             if kind == tar::EntryType::Directory {
@@ -90,9 +98,7 @@ fn unpack_within(
         }
         let target = dest.join(&relative);
         match kind {
-            tar::EntryType::Directory if size == 0 => {
-                fs::create_dir_all(&target).map_err(io_error)?
-            }
+            tar::EntryType::Directory => fs::create_dir_all(&target).map_err(io_error)?,
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(io_error)?;

@@ -74,11 +74,22 @@ async function returnedFocus(page) {
     const settings = document.querySelector('[aria-modal="true"]');
     const close = settings.querySelector('[aria-label="Close Settings"]');
     const focused = document.activeElement;
-    const style = getComputedStyle(focused);
-    const ring =
-      Number.parseFloat(style.outlineWidth) +
-      Number.parseFloat(style.outlineOffset);
-    const box = focused.getBoundingClientRect();
+    // Shared text fields draw focus as a border stroke on their group, not a ring.
+    const field = focused.closest(".buzz-input-group");
+    const focusStroke = (group) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--interaction-border)";
+      group.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    };
+    const style = getComputedStyle(field ?? focused);
+    const ring = field
+      ? 0
+      : Number.parseFloat(style.outlineWidth) +
+        Number.parseFloat(style.outlineOffset);
+    const box = (field ?? focused).getBoundingClientRect();
     const corners = [
       [box.left - ring, box.top - ring],
       [box.right + ring - 1, box.top - ring],
@@ -88,7 +99,11 @@ async function returnedFocus(page) {
     return {
       closeUnderToast: meets(close.getBoundingClientRect(), 4) > 0,
       inSettings: settings.contains(focused),
-      ring: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineOffset}`,
+      ring: field
+        ? `stroke ${style.borderStyle} ${style.borderWidth} ${
+            style.borderColor === focusStroke(field) ? "focus" : "rest"
+          }`
+        : `${style.outlineStyle} ${style.outlineWidth} ${style.outlineOffset}`,
       toastsOverRing: meets(box, ring),
       centreOnFocus: focused.contains(
         document.elementFromPoint(
@@ -103,10 +118,11 @@ async function returnedFocus(page) {
   });
 }
 
+// Settings search is the first control clear of the notice.
 const visibleInSettings = {
   closeUnderToast: true,
   inSettings: true,
-  ring: "solid 2px 2px",
+  ring: "stroke solid 1px focus",
   toastsOverRing: 0,
   centreOnFocus: true,
   ringCornersOnToast: 0,

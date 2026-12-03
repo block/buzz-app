@@ -56,8 +56,9 @@ export function fakeHarness(
     exitCode?: number;
     /** Turns stay open until finished. */
     hold?: boolean;
-    /** Asks permission as it initializes; the answer has id `asked`. */
-    asks?: boolean;
+    /** Asks permission as it answers this method; the answer has id
+     * `asked`. */
+    asks?: string;
     /** `session/new` is answered only once this settles. */
     opening?: Promise<void>;
     /** Kill asks it to stop, and it never exits. */
@@ -170,14 +171,14 @@ export function fakeHarness(
             options.gone?.includes(String(params.sessionId))
               ? { code: -32002, message: "Session not found" }
               : undefined);
+          if (method === options.asks)
+            send({
+              id: "asked",
+              method: "session/request_permission",
+              params: { options: [{ optionId: "ok", kind: "allow_always" }] },
+            });
           if (error) send({ id, error });
           else if (method === "initialize") {
-            if (options.asks)
-              send({
-                id: "asked",
-                method: "session/request_permission",
-                params: { options: [{ optionId: "ok", kind: "allow_always" }] },
-              });
             send({
               id,
               result: {

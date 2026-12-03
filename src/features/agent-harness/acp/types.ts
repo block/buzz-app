@@ -116,9 +116,9 @@ export type Pinned<S = unknown> = Readonly<{
 }>;
 
 /** Starts the agent's confirmed launch, as a run does; with no `serve`
- * there are no Buzz tools. */
+ * there are no Buzz tools. Only inspecting it, it refuses every permission. */
 export type StartConfirmed = (
-  o: Readonly<{ signal: AbortSignal }>,
+  o: Readonly<{ signal: AbortSignal; readOnly: true }>,
 ) => Promise<AcpProcess>;
 
 /** A transcript read: one short-lived process, `initialize` and

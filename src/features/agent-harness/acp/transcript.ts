@@ -79,7 +79,7 @@ async function withProcess<T>(
   const deadline = AbortSignal.timeout(o.deadlineMs ?? DEADLINE_MS);
   const signal = o.signal ? AbortSignal.any([o.signal, deadline]) : deadline;
   signal.throwIfAborted();
-  const acp = await start({ signal });
+  const acp = await start({ signal, readOnly: true });
   try {
     signal.throwIfAborted();
     return await work(acp, signal);

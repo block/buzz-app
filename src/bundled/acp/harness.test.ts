@@ -4,7 +4,8 @@ import { REQUEST_TIMEOUT_MS } from "../../features/agent-harness/acp/process";
 import { flush } from "../goose/goose-testing";
 import { fakeHarness } from "./acp-testing";
 import { approve, type Config, DEFAULT_CONFIG, UNCONFIRMED } from "./config";
-import { check, HarnessProcess, READY } from "./harness";
+import { readTranscript } from "../../features/agent-harness/acp/transcript";
+import { check, HarnessProcess, READY, start } from "./harness";
 
 const confirmed = (value: Partial<Config> = {}) =>
   approve({
@@ -68,11 +69,35 @@ describe("check", () => {
     );
   });
 
+  const refused = (fake: ReturnType<typeof fakeHarness>) =>
+    fake.harnesses.flatMap((h) => h.received).find((m) => m.id === "asked")
+      ?.result;
+
   it("refuses the permission a harness asks for while it is checked", async () => {
-    const fake = fakeHarness({ asks: true });
-    expect(await check(fake.spawn, await confirmed())).toBe(READY);
-    const answer = fake.harnesses[0]?.received.find((m) => m.id === "asked");
-    expect(answer?.result).toEqual({ outcome: { outcome: "cancelled" } });
+    for (const asks of ["initialize", "session/new"]) {
+      const fake = fakeHarness({ asks });
+      const probe = {
+        resolveDirectory: async (path: string) => path,
+        onState: () => undefined,
+      };
+      expect(await check(fake.spawn, await confirmed(), probe)).toBe(READY);
+      expect(refused(fake)).toEqual({ outcome: { outcome: "cancelled" } });
+    }
+  });
+
+  it("refuses the permission a harness asks for while its history is read", async () => {
+    const fake = fakeHarness({
+      asks: "session/load",
+      capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+    });
+    const stored = await confirmed();
+    await readTranscript({
+      start: (o) => start(fake.spawn, stored, o),
+      cwd: "/work",
+      sessionId: "old",
+      threadOf: () => undefined,
+    });
+    expect(refused(fake)).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
   it("refuses a harness without HTTP MCP", async () => {

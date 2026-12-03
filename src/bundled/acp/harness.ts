@@ -227,7 +227,7 @@ export async function check(
     try {
       const cwd = await probe.resolveDirectory(config(stored).workspace);
       const state = await probeOptions(
-        (o) => start(spawn, stored, { ...o, readOnly: true }),
+        (o) => start(spawn, stored, o),
         cwd,
         AbortSignal.timeout(PROBE_MS),
       );

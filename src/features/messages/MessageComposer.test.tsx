@@ -5572,7 +5572,9 @@ it("asks a mentioned agent of the viewer's for a model and effort on the next ru
     screen.getByRole("button", { name: "Model for Honey's next run" });
   // Writes the message and mentions an agent before any pick is made.
   const write = async (name: string, text: string) => {
-    await h.user.click(h.input());
+    // Not a click: the editor maps a click to a position, which jsdom lacks
+    // layout for, so it would move the caret to the start of the draft.
+    act(() => h.input().focus());
     await h.user.paste(text);
     await h.user.click(screen.getByRole("button", { name }));
   };
@@ -8339,7 +8341,8 @@ it("renders a leading custom emoji inline without changing trailing text", () =>
   h.fill(":bufo:lakjsdlkjflakjsdf");
   expect(h.input()).not.toHaveAttribute("data-single-emoji");
   expect(h.input()).toHaveValue(":bufo:lakjsdlkjflakjsdf");
-  expect(h.container.querySelectorAll("img")).toHaveLength(1);
+  // The editor adds its own empty-alt spacer image before a leading emoji.
+  expect(within(h.container).getAllByRole("img")).toHaveLength(1);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
@@ -8729,7 +8732,7 @@ it("restores the typed colon and collapsed caret with one undo, and isolates sub
   expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([10, 10]);
   act(() => h.input().undo(true));
   expect(h.input()).toHaveValue("hello 👎 ");
-  await h.user.type(h.input(), "!");
+  await h.user.type(h.input(), "!", { skipClick: true });
   expect(h.input()).toHaveValue("hello 👎 !");
   act(() => h.input().undo(false));
   expect(h.input()).toHaveValue("hello 👎 ");
@@ -13732,8 +13735,13 @@ it("holds a conflict raised by the send-start guard through an unrelated write",
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
   // The typed text was saved before the guard ran and focus has left the
-  // composer, so only the shown conflict keeps it.
-  act(() => (document.activeElement as HTMLElement).blur());
+  // composer, so only the shown conflict keeps it. The conflict disabled the
+  // Send button the click focused: a browser moves focus to the page then,
+  // but jsdom keeps it on the button and cannot blur a disabled control.
+  act(() => {
+    h.input().focus();
+    h.input().blur();
+  });
   expect(document.body).toHaveFocus();
   act(() => writeView("scope", "draft:other", "Unrelated"));
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);

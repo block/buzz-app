@@ -2024,7 +2024,7 @@ it("`#` chooses New chat's workspace without leaving text, and Send files the ch
     screen.getByRole("button", { name: "Workspace: Other" }),
   ).toBeVisible();
   expect(screen.queryByRole("option")).toBeNull();
-  await user.type(input, "it");
+  await user.type(input, "it", { skipClick: true });
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
   expect(f.assign).toHaveBeenCalledWith(expect.any(String), "other");

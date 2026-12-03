@@ -708,8 +708,6 @@ export function createTabs({
                 )}
               </Dialog>
             )}
-            {/* What the host adds, such as the agent's version history. */}
-            {settingsContent}
           </>
         )}
         <AgentSaveButton
@@ -718,6 +716,8 @@ export function createTabs({
           disabled={!changed || checking}
           dirty={changed}
         />
+        {/* What the host adds, such as the agent's version history. */}
+        {launch && settingsContent}
       </form>
     );
   }

@@ -19,6 +19,7 @@ const ROW = 32;
 afterEach(cleanup);
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 /** Reports from the card's size observer, as a width or row-height change
  * would send. */
@@ -557,6 +558,55 @@ it("pins the open conversation under the last row while it sorts past the edge",
   expect(pinned).not.toHaveAttribute("data-card-pinned");
   expect(pinned).toHaveAttribute("data-card-clipped");
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
+});
+
+it("keeps rows showing while a glide trims past the open conversation, then pins it", () => {
+  render(<Card rows={12} open={10} />);
+  const list = layOut();
+  resized();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const open = rows[10] as HTMLElement;
+  fireEvent.doubleClick(grip);
+  expect(list.style.maxHeight).toBe("");
+  // Closing full glides; until the edge lands, the rows past it still show.
+  const computed = window.getComputedStyle.bind(window);
+  const transition: Record<string, string> = {
+    transitionProperty: "max-height",
+    transitionDuration: "0.5s",
+    transitionDelay: "0s",
+  };
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const style = computed(element, pseudo);
+    if (element !== list) return style;
+    return new Proxy(style, {
+      get: (target, key) =>
+        typeof key === "string" && key in transition
+          ? transition[key]
+          : Reflect.get(target, key),
+    });
+  });
+  fireEvent.doubleClick(grip);
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  expect(open.inert).toBe(false);
+  expect(rows[7]).toHaveAttribute("data-card-clipped");
+  // A frame mid-glide settles again without pinning.
+  resized();
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  // Another property finishing is not the edge landing.
+  fireEvent(
+    list,
+    Object.assign(new Event("transitionend"), { propertyName: "opacity" }),
+  );
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  fireEvent(
+    list,
+    Object.assign(new Event("transitionend"), { propertyName: "max-height" }),
+  );
+  expect(open).toHaveAttribute("data-card-pinned");
+  expect(open.style.getPropertyValue("--card-pin-top")).toBe(`${7 * ROW}px`);
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
 });
 
 it("pins a row just moved past the edge in place of the open one, before focus moves", () => {

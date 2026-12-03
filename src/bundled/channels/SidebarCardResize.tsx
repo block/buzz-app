@@ -233,7 +233,11 @@ export function SidebarCardResize({
   }, [waiting.count]);
   const apply = useCallback(
     (rows: HTMLElement, size: number | undefined, glide = false) => {
-      const next = clip(rows, size, glide);
+      // A glide that leaves the open conversation past the edge pins it once
+      // the edge lands, then settles again.
+      const next = clip(rows, size, glide, () => {
+        if (rows.isConnected && !stop.current) apply(rows, saved.current);
+      });
       // What the default would hide, after tiles round up to fill a line.
       const ends = stops(rows);
       setTrims(ends.length - shownAt(ends, DEFAULT_SIZE));
@@ -622,10 +626,33 @@ function shownAt(ends: readonly number[], size: number) {
     : wanted;
 }
 
+/** Lists gliding to a new size, until the edge lands. */
+const gliding = new WeakSet<HTMLElement>();
+
+/** The longest max-height transition the list runs, in milliseconds. */
+function glideDuration(list: HTMLElement) {
+  const style = getComputedStyle(list);
+  const durations = style.transitionDuration.split(",");
+  const delays = style.transitionDelay.split(",");
+  let longest = 0;
+  style.transitionProperty.split(",").forEach((property, index) => {
+    if (!/^\s*(max-height|all)\s*$/.test(property)) return;
+    const ms = (value: string | undefined) => {
+      const number = Number.parseFloat(value ?? "");
+      if (!Number.isFinite(number)) return 0;
+      return value?.trim().endsWith("ms") ? number : number * 1000;
+    };
+    const at = (list: string[]) => list[index % list.length];
+    longest = Math.max(longest, ms(at(durations)) + ms(at(delays)));
+  });
+  return longest;
+}
+
 function clip(
   list: HTMLElement,
   size: number | undefined,
   glide = false,
+  landed?: () => void,
 ): number {
   unpin(list);
   const ends = stops(list);
@@ -647,11 +674,39 @@ function clip(
   };
   const held = past(HELD);
   const open = held >= 0 ? held : past('[aria-current="page"]');
-  const pinned = clipped && laidOut && open >= 0 ? rows[open] : undefined;
+  const outside = clipped && laidOut && open >= 0 ? rows[open] : undefined;
+  // Pinned while the edge still glides, every row past it would hide at once
+  // and leave the card blank until it lands. It stays in its place until then,
+  // and the card glides to the height it has pinned.
+  if (outside && glide && !gliding.has(list)) {
+    const duration = glideDuration(list);
+    if (duration > 0) {
+      gliding.add(list);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (event?: TransitionEvent) => {
+        if (
+          event &&
+          (event.target !== list || event.propertyName !== "max-height")
+        )
+          return;
+        clearTimeout(timer);
+        list.removeEventListener("transitionend", done);
+        list.removeEventListener("transitioncancel", done);
+        if (!gliding.delete(list)) return;
+        landed?.();
+      };
+      list.addEventListener("transitionend", done);
+      list.addEventListener("transitioncancel", done);
+      timer = setTimeout(done, duration + 100);
+    }
+  }
+  const pinned = gliding.has(list) ? undefined : outside;
   let room = 0;
-  if (pinned) {
+  if (outside) {
     const top = list.getBoundingClientRect().top - list.scrollTop;
-    room = (ends[open] ?? 0) - (pinned.getBoundingClientRect().top - top);
+    room = (ends[open] ?? 0) - (outside.getBoundingClientRect().top - top);
+  }
+  if (pinned) {
     // Writes only what changed: style and attribute writes wake the unread cue.
     const at = `${end}px`;
     if (pinned.style.getPropertyValue("--card-pin-top") !== at)
@@ -666,7 +721,7 @@ function clip(
   }
   setMaxHeight(list, clipped && laidOut ? `${end + room}px` : "");
   rows.forEach((row, index) => {
-    const hidden = index >= shown && row !== pinned;
+    const hidden = index >= shown && row !== outside;
     // Only undo inertness this clip gave: a row leaving the list keeps its own.
     // Unchanged writes are skipped, so they don't wake the unread edge cue.
     if (hidden !== row.hasAttribute("data-card-clipped")) {

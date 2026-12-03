@@ -2,7 +2,9 @@ import type { ReadFilter, RelayEvent } from "./events.ts";
 import { threadReference } from "./thread-reference.ts";
 
 const ROW_KINDS = [9, 40002, 45001, 45003];
-const AUX_KINDS = [5, 7, 9005, 39005, 40003];
+// Mirrors the relay's WINDOW_AUX_KINDS and WINDOW_AUX_DELETE_KINDS
+// (buzz-relay api/bridge.rs). Thread summaries (39005) need their own read.
+const AUX_KINDS = [5, 7, 9005, 40003];
 const AUX_DELETE_KINDS = [5, 9005];
 
 export type ThreadWindowSelection = Readonly<{

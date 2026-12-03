@@ -165,7 +165,8 @@ for (const reading of [false, true]) {
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 0");
     let last;
-    // The newest window plus one viewport-fill older page reaches the branch.
+    // Root 0's oldest reply is a broadcast the channel timeline already holds,
+    // so opening pages back until it reaches it and loads every reply.
     for (let i = 0; i < 55; i++) last = app.reply(root.id, false, false);
     await open(page, app, { cold: true });
     await markAllRead(page);
@@ -180,7 +181,7 @@ for (const reading of [false, true]) {
     // for input readiness before activating the row trigger.
     await virtuaIdle(page);
     await activate(trigger);
-    // The newest window and its older fill reach the collapsed branch.
+    // Paging back to the held broadcast reply loads its collapsed branch too.
     await expect(region.locator("[data-message-id]")).toHaveCount(58);
     await expect(
       region.getByText("Broadcast descendant", { exact: true }),

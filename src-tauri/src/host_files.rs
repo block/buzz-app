@@ -64,6 +64,20 @@ pub(crate) async fn bounded_listing<T: Send + 'static>(
         .map_err(|_| late.to_string())?
 }
 
+/// The most names a listing returns, so a huge folder can't flood the page.
+const MAX_LISTED: usize = 10_000;
+
+/// Runs `work` as `bounded` does with the reads' places, answering its caller
+/// that `what` took too long after the read timeout.
+async fn timed<T: Send + 'static>(
+    what: String,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::time::timeout(READ_TIMEOUT, bounded(&READS, work))
+        .await
+        .map_err(|_| format!("{what} took too long"))?
+}
+
 /// `path`, absolute or `~/…` (`~\…` too on Windows), or else relative to
 /// `cwd`, which is one of those.
 fn locate(path: &str, cwd: Option<&str>) -> Result<PathBuf, String> {
@@ -1121,6 +1135,70 @@ fn save_managed_with_io(
         let _ = std::fs::remove_file(&path);
     }
     result
+}
+
+/// What the link at `path` names, or `None` when it isn't a link.
+fn read_link(path: &Path) -> Result<Option<String>, String> {
+    writes::plain(path)?;
+    let Ok(metadata) = path.symlink_metadata() else {
+        return Ok(None);
+    };
+    if !crate::managed::is_link(&metadata) {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    let target = std::fs::read_link(path);
+    // A Developer Mode symlink is a reparse point too, but not a junction.
+    #[cfg(windows)]
+    let target = junction::get_target(path).or_else(|_| std::fs::read_link(path));
+    let target = target.map_err(|error| error.to_string())?;
+    target
+        .into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "The link is not a UTF-8 path".into())
+}
+
+/// The names directly in the folder `dir`, which must not be a link: at
+/// most `MAX_LISTED` of them.
+fn entries(dir: &Path) -> Result<Vec<String>, String> {
+    writes::refuse_links(dir)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        if names.len() == MAX_LISTED {
+            break;
+        }
+        let name = entry.map_err(|error| error.to_string())?.file_name();
+        names.push(name.into_string().map_err(|_| "A name is not UTF-8")?);
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// What the link at `path` names, for a plugin that reads files.
+#[tauri::command]
+pub(crate) async fn plugin_host_read_link(
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    path: String,
+) -> Result<Option<String>, String> {
+    granted(manager, id, revision).await?;
+    let file = locate(&path, None)?;
+    timed(format!("Reading {path}"), move || read_link(&file)).await
+}
+
+/// The names directly in a folder, for a plugin that reads files.
+#[tauri::command]
+pub(crate) async fn plugin_host_list_entries(
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    dir: String,
+) -> Result<Vec<String>, String> {
+    granted(manager, id, revision).await?;
+    let folder = locate(&dir, None)?;
+    timed(format!("Listing {dir}"), move || entries(&folder)).await
 }
 
 #[cfg(test)]

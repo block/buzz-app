@@ -2,6 +2,8 @@ use super::*;
 
 enum Entry<'a> {
     Dir(&'a str),
+    /// A folder whose header claims contents.
+    FullDir(&'a str, &'a [u8]),
     File(&'a str, &'a [u8], u32),
     Link(&'a str),
 }
@@ -14,6 +16,7 @@ fn package(entries: &[Entry]) -> Vec<u8> {
         let (name, data, kind, mode) = match entry {
             Entry::File(name, data, mode) => (*name, *data, tar::EntryType::Regular, *mode),
             Entry::Dir(name) => (*name, &b""[..], tar::EntryType::Directory, 0o755),
+            Entry::FullDir(name, data) => (*name, *data, tar::EntryType::Directory, 0o755),
             Entry::Link(name) => (*name, &b""[..], tar::EntryType::Symlink, 0o777),
         };
         header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
@@ -60,11 +63,9 @@ fn refuses_entries_that_could_escape_or_collide() {
         vec![Entry::File("../evil", b"x", 0o644)],
         vec![Entry::File("/etc/evil", b"x", 0o644)],
         vec![Entry::Link("bin/codex")],
-        vec![
-            Entry::File("bin/Codex", b"x", 0o644),
-            Entry::File("bin/codex", b"x", 0o644),
-        ],
         vec![Entry::File("bin/NUL.txt", b"x", 0o644)],
+        vec![Entry::File("bin/nul .txt", b"x", 0o644)],
+        vec![Entry::FullDir("bin", b"hidden")],
         vec![Entry::File("bin/codex.", b"x", 0o644)],
         vec![Entry::File("C:evil", b"x", 0o644)],
     ] {
@@ -72,6 +73,34 @@ fn refuses_entries_that_could_escape_or_collide() {
         assert!(result.is_err());
         assert!(!dir.path().join("evil").exists());
     }
+}
+
+#[test]
+fn refuses_two_names_that_differ_only_by_case() {
+    let (_dir, result) = unpacked(&[
+        Entry::File("bin/Codex", b"x", 0o644),
+        Entry::File("bin/codex", b"x", 0o644),
+    ]);
+    assert_eq!(result, Err("The package repeats bin/codex".into()));
+}
+
+#[test]
+fn refuses_extension_metadata_past_its_budget() {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(0);
+    header.set_mode(0o644);
+    // A name this long goes in a GNU long-name entry, which tar reads whole.
+    let name = "a".repeat(2 * BETWEEN as usize);
+    builder.append_data(&mut header, &name, &b""[..]).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&builder.into_inner().unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let result = unpack_within(&gz.finish().unwrap()[..], &dir.path().join("out"), 64, 8);
+    assert_eq!(
+        result,
+        Err("The package unpacks to more than Buzz allows".into())
+    );
 }
 
 #[test]

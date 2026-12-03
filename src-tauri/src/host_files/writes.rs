@@ -1,23 +1,27 @@
-//! Files a bundled plugin granted file writes changes, with the user's own access.
+//! Files a bundled plugin granted `host.fileWrites` changes, with the user's
+//! own access.
 //! Nothing here follows a link: a symlink or Windows reparse point at the
 //! path, or at any folder above it, is refused, so a link someone planted
 //! can't send a write elsewhere. Every write goes to a new temp file beside
 //! its target, which then replaces or joins it whole.
-use super::{bounded, locate, READS};
+use super::{locate, timed};
 use crate::managed::is_link;
 use crate::{with_manager, PluginManager};
 use buzzodz_plugins::HostGrants;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-/// The largest file a plugin writes or copies, as for reads.
+/// The largest file a plugin copies, as for reads.
 const MAX_BYTES: u64 = super::MAX_READ_BYTES;
+/// The largest file a plugin writes: its bytes come over IPC as JSON, and
+/// Codex writes only small settings and markers.
+const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Whether a plugin at `revision` with `grants` may write files: only a
-/// bundled one with `host.files`. For an installed plugin, `host.files`
-/// stays read-only. The one place the permission is decided.
-pub(crate) fn writes_granted(grants: &HostGrants, revision: &str) -> bool {
-    grants.files && revision == "bundled"
+/// bundled one that declares `host.fileWrites`. The one place the permission
+/// is decided.
+fn writes_granted(grants: &HostGrants, revision: &str) -> bool {
+    grants.file_writes && revision == "bundled"
 }
 
 async fn granted(
@@ -34,20 +38,40 @@ async fn granted(
     }
 }
 
-/// `path`, absolute or `~/…`, with no `..`.
+/// `path`, absolute or `~/…`, written plainly.
 fn writable(path: &str) -> Result<PathBuf, String> {
     let full = locate(path, None)?;
-    if full.components().any(|part| part == Component::ParentDir) {
-        return Err(format!("Cannot write {path}"));
-    }
+    plain(&full)?;
     Ok(full)
 }
 
-/// Refuses `path` when it, or a folder above it, is a link. Parts that don't
-/// exist yet are fine. Inside Buzz's data folder, only the parts below the
+/// Refuses a `.` or `..` part, an empty one, or a separator at the end: the
+/// OS would resolve those after the checks here, so `link/` could name what
+/// the link names, and `missing/../link` the link past a walk that stopped
+/// at `missing`.
+pub(super) fn plain(path: &Path) -> Result<(), String> {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.replace('/', "\\");
+    #[cfg(windows)]
+    let (text, separator) = (text.strip_prefix(r"\\?\").unwrap_or(&text), '\\');
+    #[cfg(unix)]
+    let separator = '/';
+    let mut parts = text.split(separator);
+    // An absolute path starts with an empty part before its root.
+    parts.next();
+    if parts.any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(format!("Cannot use {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Refuses `path` when it, or a folder above it, is a link, or when it isn't
+/// written plainly. Parts that don't exist yet are fine. Inside Buzz's data folder, only the parts below the
 /// folder that holds it are checked, as `private_folder::make` does, so a
 /// link the user or Windows put above it doesn't stop every write there.
-fn refuse_links(path: &Path) -> Result<(), String> {
+pub(super) fn refuse_links(path: &Path) -> Result<(), String> {
+    plain(path)?;
     let base = crate::managed::root("")
         .ok()
         .filter(|data| inside(data, path))
@@ -82,13 +106,23 @@ fn refuse_links_below(base: Option<&Path>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes `path`'s folder, refusing links before and after.
+/// Makes `path`'s folder, refusing links in it before and after.
 fn folder_for(path: &Path) -> Result<&Path, String> {
     let parent = path.parent().ok_or("No folder")?;
-    refuse_links(path)?;
+    refuse_links(parent)?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    refuse_links(path)?;
+    refuse_links(parent)?;
     Ok(parent)
+}
+
+/// A temp file beside a target, removed when dropped however the write
+/// ended, so a sign-in it carries is never left behind.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A new temp file beside `path` holding `bytes`, with `modified` if given.
@@ -98,46 +132,46 @@ fn temp_beside(
     path: &Path,
     bytes: &[u8],
     modified: Option<std::time::SystemTime>,
-) -> Result<PathBuf, String> {
+) -> Result<Temp, String> {
     let parent = folder_for(path)?;
     let name = path.file_name().ok_or("No file name")?.to_string_lossy();
-    let temp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let written = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&temp)?;
+    let temp = Temp(parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple())));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    (|| {
+        let mut file = options.open(&temp.0)?;
         file.write_all(bytes)?;
         if let Some(modified) = modified {
             file.set_times(std::fs::FileTimes::new().set_modified(modified))?;
         }
         file.sync_all()
-    })();
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error.to_string());
-    }
+    })()
+    .map_err(|error| error.to_string())?;
     Ok(temp)
 }
 
 /// Replaces `path` with `temp`, or with `no_clobber` adds it only when
-/// nothing is at `path`, returning whether it did.
-fn publish(temp: &Path, path: &Path, no_clobber: bool) -> Result<bool, String> {
-    refuse_links(path)?;
-    let result = if no_clobber {
-        match std::fs::hard_link(temp, path) {
+/// nothing is at `path`, returning whether it did. With `replace_link`, a
+/// link at `path` itself is replaced, never followed.
+fn publish(temp: Temp, path: &Path, no_clobber: bool, replace_link: bool) -> Result<bool, String> {
+    refuse_links(if replace_link {
+        path.parent().ok_or("No folder")?
+    } else {
+        path
+    })?;
+    if no_clobber {
+        match std::fs::hard_link(&temp.0, path) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(error) => Err(error.to_string()),
         }
     } else {
-        std::fs::rename(temp, path)
+        std::fs::rename(&temp.0, path)
             .map(|()| true)
             .map_err(|error| error.to_string())
-    };
-    let _ = std::fs::remove_file(temp);
-    result
+    }
 }
 
 /// Whether something that isn't a regular file is at `path`.
@@ -147,14 +181,14 @@ fn not_a_file(path: &Path) -> bool {
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() > MAX_WRITE_BYTES {
         return Err("The file is too large".into());
     }
     if not_a_file(path) {
         return Err(format!("{} is not a file", path.display()));
     }
     let temp = temp_beside(path, bytes, None)?;
-    publish(&temp, path, false).map(drop)
+    publish(temp, path, false, false).map(drop)
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -166,39 +200,79 @@ pub(crate) struct CopyOptions {
     no_clobber: bool,
     #[serde(default)]
     ensure_trailing_newline: bool,
+    /// A link at `to` itself is replaced by the copy, never followed, as
+    /// `mv -f -h` does; a link above it is still refused.
+    #[serde(default)]
+    replace_link: bool,
 }
 
 fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, String> {
+    refuse_links(if options.replace_link {
+        to.parent().ok_or("No folder")?
+    } else {
+        to
+    })?;
     refuse_links(from)?;
-    let metadata = from
-        .symlink_metadata()
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => format!("{}: No such file", from.display()),
-            _ => error.to_string(),
-        })?;
-    if !metadata.is_file() {
-        return Err(format!("{} is not a file", from.display()));
-    }
-    if metadata.len() > MAX_BYTES {
-        return Err("The file is too large".into());
-    }
-    if not_a_file(to) {
+    let at_to = to.symlink_metadata();
+    let link_at_to = at_to.as_ref().is_ok_and(is_link);
+    if !(options.replace_link && link_at_to) && not_a_file(to) {
         return Err(format!("{} is not a file", to.display()));
     }
-    if options.no_clobber && to.symlink_metadata().is_ok() {
+    if options.no_clobber && at_to.is_ok() {
         return Ok(false);
     }
-    let mut bytes = std::fs::read(from).map_err(|error| error.to_string())?;
+    let (mut bytes, modified) = read_plain(from)?;
     if options.ensure_trailing_newline && bytes.last().is_some_and(|byte| *byte != b'\n') {
         bytes.push(b'\n');
     }
-    let modified = options
-        .keep_mtime
-        .then(|| metadata.modified())
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let temp = temp_beside(to, &bytes, modified)?;
-    publish(&temp, to, options.no_clobber)
+    let temp = temp_beside(to, &bytes, options.keep_mtime.then_some(modified))?;
+    publish(temp, to, options.no_clobber, options.replace_link)
+}
+
+/// The bytes and modification time of the regular file at `path`, opened
+/// without following a link or waiting on a FIFO, and checked on the open
+/// file, so nothing swapped in after a check is read instead.
+fn read_plain(path: &Path) -> Result<(Vec<u8>, std::time::SystemTime), String> {
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("{}: No such file", path.display()),
+        _ => error.to_string(),
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link opens as itself, and fails the
+    // check below.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let file = options.open(path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return format!("{} is not a file", path.display());
+        }
+        failed(error)
+    })?;
+    let metadata = file.metadata().map_err(failed)?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let too_large = || "The file is too large".to_string();
+    if metadata.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    // One more byte than allowed tells a file that grew past it.
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(too_large());
+    }
+    let modified = metadata.modified().map_err(|error| error.to_string())?;
+    Ok((bytes, modified))
 }
 
 /// Removes the regular file at `path`; nothing there is not an error.
@@ -214,26 +288,10 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether `folder` is one only the user can open, as `private_folder::make`
-/// leaves it.
-fn is_private(folder: &Path) -> Result<bool, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = folder
-            .symlink_metadata()
-            .map_err(|error| error.to_string())?;
-        Ok(metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0)
-    }
-    #[cfg(windows)]
-    {
-        crate::private_folder::is_private(folder)
-    }
-}
-
 /// Deletes `path`, a link itself or a folder and everything in it, when it is
 /// one of the private folders `owned` directly in `data` or inside one.
 fn delete_private(data: &Path, owned: &[String], path: &Path) -> Result<(), String> {
+    plain(path)?;
     let outside = || format!("{} is not in a private folder", path.display());
     let rest = path.strip_prefix(data).map_err(|_| outside())?;
     let Some(Component::Normal(name)) = rest.components().next() else {
@@ -252,7 +310,7 @@ fn delete_private(data: &Path, owned: &[String], path: &Path) -> Result<(), Stri
         Ok(metadata) if is_link(&metadata) || !metadata.is_dir() => return Err(outside()),
         Ok(_) => {}
     }
-    if !is_private(&folder)? {
+    if !crate::private_folder::is_private(&folder)? {
         return Err(outside());
     }
     match path.symlink_metadata() {
@@ -304,39 +362,6 @@ fn link(target: &Path, path: &Path) -> Result<(), String> {
     made.map_err(|error| error.to_string())
 }
 
-/// What the link at `path` names, or `None` when it isn't a link.
-fn read_link(path: &Path) -> Result<Option<String>, String> {
-    let Ok(metadata) = path.symlink_metadata() else {
-        return Ok(None);
-    };
-    if !is_link(&metadata) {
-        return Ok(None);
-    }
-    #[cfg(unix)]
-    let target = std::fs::read_link(path);
-    // A Developer Mode symlink is a reparse point too, but not a junction.
-    #[cfg(windows)]
-    let target = junction::get_target(path).or_else(|_| std::fs::read_link(path));
-    let target = target.map_err(|error| error.to_string())?;
-    target
-        .into_os_string()
-        .into_string()
-        .map(Some)
-        .map_err(|_| "The link is not a UTF-8 path".into())
-}
-
-/// The names directly in the folder `dir`, which must not be a link.
-fn entries(dir: &Path) -> Result<Vec<String>, String> {
-    refuse_links(dir)?;
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
-        let name = entry.map_err(|error| error.to_string())?.file_name();
-        names.push(name.into_string().map_err(|_| "A name is not UTF-8")?);
-    }
-    names.sort();
-    Ok(names)
-}
-
 /// Writes `bytes` to `path`, replacing it whole, for a plugin granted file
 /// writes.
 #[tauri::command]
@@ -349,7 +374,7 @@ pub(crate) async fn plugin_host_write_file(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let file = writable(&path)?;
-    bounded(&READS, move || write_file(&file, &bytes)).await
+    timed(format!("Writing {path}"), move || write_file(&file, &bytes)).await
 }
 
 /// Copies `from` to `to`, for a plugin granted file writes; `false` when
@@ -366,7 +391,10 @@ pub(crate) async fn plugin_host_copy_file(
     granted(manager, id, revision).await?;
     let (from, to) = (writable(&from)?, writable(&to)?);
     let options = options.unwrap_or_default();
-    bounded(&READS, move || copy_file(&from, &to, &options)).await
+    timed(format!("Copying to {}", to.display()), move || {
+        copy_file(&from, &to, &options)
+    })
+    .await
 }
 
 /// Removes a file, for a plugin granted file writes.
@@ -379,7 +407,7 @@ pub(crate) async fn plugin_host_remove_file(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let file = writable(&path)?;
-    bounded(&READS, move || remove(&file)).await
+    timed(format!("Removing {path}"), move || remove(&file)).await
 }
 
 /// Deletes anything inside the private folders a plugin granted file writes
@@ -394,7 +422,10 @@ pub(crate) async fn plugin_host_delete_private(
     let owned = granted(manager, id, revision).await?.private_folders;
     let target = writable(&path)?;
     let data = crate::managed::root("")?;
-    bounded(&READS, move || delete_private(&data, &owned, &target)).await
+    timed(format!("Deleting {path}"), move || {
+        delete_private(&data, &owned, &target)
+    })
+    .await
 }
 
 /// Links `path` to `target`, for a plugin granted file writes.
@@ -408,33 +439,10 @@ pub(crate) async fn plugin_host_link(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let (target, path) = (writable(&target)?, writable(&path)?);
-    bounded(&READS, move || link(&target, &path)).await
-}
-
-/// What the link at `path` names, for a plugin that reads files.
-#[tauri::command]
-pub(crate) async fn plugin_host_read_link(
-    manager: tauri::State<'_, PluginManager>,
-    id: String,
-    revision: String,
-    path: String,
-) -> Result<Option<String>, String> {
-    super::granted(manager, id, revision).await?;
-    let file = locate(&path, None)?;
-    bounded(&READS, move || read_link(&file)).await
-}
-
-/// The names directly in a folder, for a plugin that reads files.
-#[tauri::command]
-pub(crate) async fn plugin_host_list_entries(
-    manager: tauri::State<'_, PluginManager>,
-    id: String,
-    revision: String,
-    dir: String,
-) -> Result<Vec<String>, String> {
-    super::granted(manager, id, revision).await?;
-    let folder = locate(&dir, None)?;
-    bounded(&READS, move || entries(&folder)).await
+    timed(format!("Linking {}", path.display()), move || {
+        link(&target, &path)
+    })
+    .await
 }
 
 #[cfg(test)]

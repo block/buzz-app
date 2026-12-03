@@ -10,6 +10,10 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const MAX_UNPACKED: u64 = 2 << 30;
 /// Entries a package may hold; Codex has about 55.
 pub(crate) const MAX_ENTRIES: usize = 1_000;
+/// What tar may read between one entry's contents and the next's: padding,
+/// headers and extension metadata such as long names, which tar reads into
+/// memory whole.
+const BETWEEN: u64 = 64 * 1024;
 
 /// Unpacks the package at `archive` into `staging` and moves it to `version`
 /// once `entry` inside it is a regular file. A `version` another build put in
@@ -45,7 +49,20 @@ fn unpack_within(
     max_entries: usize,
 ) -> Result<(), String> {
     fs::create_dir(dest).map_err(|error| format!("Couldn't create {}: {error}", dest.display()))?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(source));
+    let budget = std::rc::Rc::new(Budget::default());
+    budget.left.set(BETWEEN);
+    let mut archive = tar::Archive::new(Budgeted {
+        inner: flate2::read::GzDecoder::new(source),
+        budget: budget.clone(),
+    });
+    let too_large = || "The package unpacks to more than Buzz allows".to_string();
+    let bad = |error: io::Error| {
+        if budget.over.get() {
+            too_large()
+        } else {
+            bad(error)
+        }
+    };
     let mut seen = HashSet::new();
     let mut total = 0u64;
     let entries = archive.entries().map_err(bad)?;
@@ -54,6 +71,10 @@ fn unpack_within(
             return Err("The package has too many files".into());
         }
         let mut entry = entry.map_err(bad)?;
+        // Each entry's contents, and what comes before the next, is all the
+        // stream may give until then, so nothing is decompressed uncounted.
+        let size = entry.header().size().map_err(bad)?;
+        budget.left.set(size.saturating_add(BETWEEN));
         let relative = checked_path(&entry.path().map_err(bad)?)?;
         let kind = entry.header().entry_type();
         // `tar -C dir .` starts with the root itself, as `./`.
@@ -69,7 +90,9 @@ fn unpack_within(
         }
         let target = dest.join(&relative);
         match kind {
-            tar::EntryType::Directory => fs::create_dir_all(&target).map_err(io_error)?,
+            tar::EntryType::Directory if size == 0 => {
+                fs::create_dir_all(&target).map_err(io_error)?
+            }
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(io_error)?;
@@ -83,9 +106,15 @@ fn unpack_within(
                 // Count what is written, not what the header claims.
                 let limit = max_bytes - total;
                 let copied =
-                    io::copy(&mut (&mut entry).take(limit + 1), &mut file).map_err(io_error)?;
+                    io::copy(&mut (&mut entry).take(limit + 1), &mut file).map_err(|error| {
+                        if budget.over.get() {
+                            too_large()
+                        } else {
+                            io_error(error)
+                        }
+                    })?;
                 if copied > limit {
-                    return Err("The package unpacks to more than Buzz allows".into());
+                    return Err(too_large());
                 }
                 total += copied;
                 file.flush().map_err(io_error)?;
@@ -100,6 +129,33 @@ fn unpack_within(
         }
     }
     Ok(())
+}
+
+/// What a package's stream may still give before it is refused.
+#[derive(Default)]
+struct Budget {
+    left: std::cell::Cell<u64>,
+    over: std::cell::Cell<bool>,
+}
+
+/// The decompressed stream, failing once it gives more than its budget.
+struct Budgeted<R> {
+    inner: R,
+    budget: std::rc::Rc<Budget>,
+}
+
+impl<R: Read> Read for Budgeted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.budget.left.get();
+        if left == 0 && !buf.is_empty() {
+            self.budget.over.set(true);
+            return Err(io::Error::other("The package is too large"));
+        }
+        let most = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        let read = self.inner.read(&mut buf[..most])?;
+        self.budget.left.set(left - read as u64);
+        Ok(read)
+    }
 }
 
 /// A relative path of plain names that every OS can hold; empty for the root.
@@ -130,7 +186,13 @@ fn checked_path(path: &Path) -> Result<PathBuf, String> {
 
 fn portable(name: &str) -> bool {
     const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
-    let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    // Windows ignores spaces at the end of a name's stem, so `nul .txt` is `nul`.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_lowercase();
     let numbered = (stem.starts_with("com") || stem.starts_with("lpt"))
         && stem.len() == 4
         && matches!(stem.as_bytes()[3], b'1'..=b'9');

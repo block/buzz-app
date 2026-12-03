@@ -1,3 +1,4 @@
+use super::super::{entries, read_link};
 use super::*;
 
 /// A temp folder by its real path, so no link above it (macOS `/var`) trips
@@ -86,6 +87,7 @@ fn copy_file_keeps_the_time_finishes_the_line_and_never_clobbers() {
         keep_mtime: true,
         no_clobber: true,
         ensure_trailing_newline: true,
+        replace_link: false,
     };
     assert!(copy_file(&from, &to, &options).unwrap());
     assert_eq!(std::fs::read(&to).unwrap(), b"{\"a\":1}\n");
@@ -270,16 +272,110 @@ fn link_makes_a_link_once_and_reads_it_back() {
 }
 
 #[test]
-fn writes_refuse_parent_folder_parts() {
-    assert!(writable("/a/../b").is_err());
+fn writes_refuse_parts_the_os_would_resolve_later() {
+    for path in ["/a/../b", "/a/./b", "/a/b/", "/a/b/.", "/a//b"] {
+        assert!(writable(path).is_err(), "{path}");
+        assert!(refuse_links(Path::new(path)).is_err(), "{path}");
+    }
+    #[cfg(windows)]
+    for path in [r"C:\a\..\b", r"C:\a\b\", r"C:\a\b\."] {
+        assert!(writable(path).is_err(), "{path}");
+    }
+    writable("/a/b").unwrap();
 }
 
 #[test]
-fn entries_names_a_folder_and_refuses_a_linked_one() {
+fn delete_private_and_read_link_never_follow_a_link_written_with_a_slash() {
+    let (_temp, data) = dir();
+    let (_outside, outside) = dir();
+    std::fs::write(outside.join("keep"), "x").unwrap();
+    let folder = private(&data, "codex");
+    symlink(&outside, &folder.join("skills"));
+    for written in ["skills/", "skills/."] {
+        let path = PathBuf::from(format!("{}/{written}", folder.display()));
+        assert!(delete_private(&data, &owned(), &path).is_err(), "{written}");
+        assert!(read_link(&path).is_err(), "{written}");
+    }
+    assert!(outside.join("keep").exists());
+    assert!(read_link(&folder.join("skills")).unwrap().is_some());
+}
+
+#[test]
+fn entries_refuse_a_link_reached_past_a_missing_folder() {
     let (_temp, base) = dir();
-    std::fs::write(base.join("b"), "x").unwrap();
-    std::fs::create_dir(base.join("a")).unwrap();
-    assert_eq!(entries(&base).unwrap(), ["a", "b"]);
-    symlink(&base.join("a"), &base.join("linked"));
-    assert!(entries(&base.join("linked")).is_err());
+    let (_outside, outside) = dir();
+    symlink(&outside, &base.join("linked"));
+    let path = PathBuf::from(format!("{}/missing/../linked", base.display()));
+    assert!(entries(&path).is_err());
+}
+
+#[test]
+fn copy_never_clobbers_through_a_linked_folder() {
+    let (_temp, base) = dir();
+    let (_outside, outside) = dir();
+    symlink(&outside, &base.join("linked"));
+    std::fs::write(base.join("from"), "x").unwrap();
+    let options = CopyOptions {
+        no_clobber: true,
+        ..CopyOptions::default()
+    };
+    assert!(copy_file(&base.join("from"), &base.join("linked/to"), &options).is_err());
+    assert!(!outside.join("to").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_replaces_a_link_at_its_target_without_following_it() {
+    let (_temp, base) = dir();
+    std::fs::write(base.join("dotfiles-auth.json"), "first").unwrap();
+    symlink(&base.join("dotfiles-auth.json"), &base.join("auth.json"));
+    std::fs::create_dir(base.join("protected")).unwrap();
+    symlink(&base.join("protected"), &base.join("folder.json"));
+    std::fs::write(base.join("from"), "second").unwrap();
+    let options = CopyOptions {
+        replace_link: true,
+        ..CopyOptions::default()
+    };
+    for to in ["auth.json", "folder.json"] {
+        copy_file(&base.join("from"), &base.join(to), &options).unwrap();
+        let copied = base.join(to).symlink_metadata().unwrap();
+        assert!(copied.is_file(), "{to}");
+        assert_eq!(std::fs::read(base.join(to)).unwrap(), b"second");
+    }
+    assert_eq!(
+        std::fs::read(base.join("dotfiles-auth.json")).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        std::fs::read_dir(base.join("protected")).unwrap().count(),
+        0
+    );
+    // A link above it is still refused.
+    let (_outside, outside) = dir();
+    symlink(&outside, &base.join("linked"));
+    assert!(copy_file(&base.join("from"), &base.join("linked/auth.json"), &options).is_err());
+    only_temp_files_gone(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_refuses_a_fifo_without_waiting_for_a_writer() {
+    let (_temp, base) = dir();
+    let fifo = base.join("fifo");
+    let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let error = copy_file(&fifo, &base.join("to"), &CopyOptions::default()).unwrap_err();
+    assert!(error.ends_with("is not a file"), "{error}");
+}
+
+#[test]
+fn a_refused_publish_leaves_no_temp_file() {
+    let (_temp, base) = dir();
+    let (_outside, outside) = dir();
+    let to = base.join("home/auth.json");
+    let temp = temp_beside(&to, b"secret", None).unwrap();
+    // A link planted at the target after the temp file was made beside it.
+    symlink(&outside, &to);
+    assert!(publish(temp, &to, false, false).is_err());
+    only_temp_files_gone(&base.join("home"));
 }

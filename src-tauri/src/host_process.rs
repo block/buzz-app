@@ -1084,7 +1084,7 @@ pub(crate) fn env_present(command: &Command, name: &str) -> bool {
 
 /// The folder `name` names in the environment a declared process would start
 /// with, when that is an absolute path, for a name its manifest lists in
-/// `managed.envFolders`. Only for a bundled plugin with `host.files`.
+/// `managed.envFolders`, which only a bundled plugin declares.
 #[tauri::command]
 pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1093,22 +1093,16 @@ pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
     revision: String,
     process_id: String,
     name: String,
-    env_agent: Option<String>,
 ) -> Result<Option<String>, String> {
     let lookup = revision.clone();
-    let grants = with_manager(manager, move |manager| manager.host_grants(&id, &lookup)).await?;
-    if !crate::host_files::writes::writes_granted(&grants, &revision) {
-        return Err("File writes are not granted".into());
-    }
-    let declared = grants
-        .processes
-        .into_iter()
-        .find(|process| process.id == process_id)
-        .ok_or("Process is not declared")?;
+    let declared = with_manager(manager, move |manager| {
+        declared_process(&manager, &id, &lookup, &process_id)
+    })
+    .await?;
     if !folder_declared(&declared, &name) {
         return Err("The variable is not declared".into());
     }
-    let command = spawn_environment(&app, &declared, &revision, env_agent.as_deref()).await?;
+    let command = spawn_environment(&app, &declared, &revision, None).await?;
     Ok(inherited(&command, &name)
         .and_then(|value| value.into_string().ok())
         .filter(|value| std::path::Path::new(value).is_absolute()))

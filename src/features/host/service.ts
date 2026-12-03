@@ -7,6 +7,7 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { isBundledOwner } from "../../plugins/provenance";
 
 export type HostListedFile = Readonly<{ path: string; mtimeMs: number }>;
 export type HostFileStat = Readonly<{
@@ -19,6 +20,7 @@ export type HostCopyOptions = Readonly<{
   keepMtime?: boolean;
   noClobber?: boolean;
   ensureTrailingNewline?: boolean;
+  replaceLink?: boolean;
 }>;
 export type HostPlatform = Readonly<{ os: string; arch: string }>;
 
@@ -293,25 +295,26 @@ export interface Host {
     end: number,
   ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
   /** Writes `bytes` to `path`, replacing it whole through a temp file beside
-   * it. Refuses a link at `path` or any folder above it, as every write does.
-   * `host.files`, bundled plugins only. */
+   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
+   * every write does. `host.fileWrites`, bundled plugins only. */
   writeFile?: (path: string, bytes: Uint8Array) => Promise<void>;
   /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
    * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
-   * adds it only when nothing is at `to`, resolving `false` if something was.
-   * `host.files`, bundled plugins only. */
+   * adds it only when nothing is at `to`, resolving `false` if something was,
+   * and `replaceLink` replaces a link at `to` without following it.
+   * `host.fileWrites`, bundled plugins only. */
   copyFile?: (
     from: string,
     to: string,
     options?: HostCopyOptions,
   ) => Promise<boolean>;
-  /** Removes a file; a missing one is fine. `host.files`, bundled plugins only. */
+  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
   removeFile?: (path: string) => Promise<void>;
   /** Deletes a whole private folder, or anything in one; a link goes, never
-   * what it names. `host.files`, bundled plugins only. */
+   * what it names. `host.fileWrites`, bundled plugins only. */
   deletePrivate?: (path: string) => Promise<void>;
   /** Links `path` to `target` unless something is there: a symlink, or on
-   * Windows a junction, for folders only. `host.files`, bundled plugins only. */
+   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
   link?: (target: string, path: string) => Promise<void>;
   /** The names directly in the folder `dir`, which must not be a link.
    * `host.files`. */
@@ -320,7 +323,7 @@ export interface Host {
    * `host.files`. */
   readLink?: (path: string) => Promise<string | null>;
   /** The folder the variable `name` names in the environment the declared
-   * process would start with, when that is an absolute path. `host.files`, bundled plugins only. */
+   * process would start with, when that is an absolute path, for a name in its `managed.envFolders`; bundled plugins only. */
   envFolder?: (processId: string, name: string) => Promise<string | null>;
   /** Buzz's private folder `name` beside its data, created only the user can
    * open; refuses one that is a link. `host.files`. */
@@ -785,6 +788,14 @@ export class HostService extends Service implements Host {
     return new Uint8Array(data);
   }
 
+  /** A file command only bundled plugins may call, refused before any IPC. */
+  private bundled<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      return Promise.reject(new Error("Only a bundled plugin can do this"));
+    return this.files<T>(command, args);
+  }
+
   private files<T>(command: string, args: Record<string, unknown>) {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
@@ -830,26 +841,30 @@ export class HostService extends Service implements Host {
   }
 
   writeFile(path: string, bytes: Uint8Array) {
-    return this.files<void>("plugin_host_write_file", {
+    return this.bundled<void>("plugin_host_write_file", {
       path,
       bytes: Array.from(bytes),
     });
   }
 
   copyFile(from: string, to: string, options: HostCopyOptions = {}) {
-    return this.files<boolean>("plugin_host_copy_file", { from, to, options });
+    return this.bundled<boolean>("plugin_host_copy_file", {
+      from,
+      to,
+      options,
+    });
   }
 
   removeFile(path: string) {
-    return this.files<void>("plugin_host_remove_file", { path });
+    return this.bundled<void>("plugin_host_remove_file", { path });
   }
 
   deletePrivate(path: string) {
-    return this.files<void>("plugin_host_delete_private", { path });
+    return this.bundled<void>("plugin_host_delete_private", { path });
   }
 
   link(target: string, path: string) {
-    return this.files<void>("plugin_host_link", { target, path });
+    return this.bundled<void>("plugin_host_link", { target, path });
   }
 
   listEntries(dir: string) {
@@ -861,7 +876,7 @@ export class HostService extends Service implements Host {
   }
 
   envFolder(processId: string, name: string) {
-    return this.files<string | null>("plugin_host_env_folder", {
+    return this.bundled<string | null>("plugin_host_env_folder", {
       processId,
       name,
     });

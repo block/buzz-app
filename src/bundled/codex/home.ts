@@ -19,7 +19,8 @@ export type HomeFiles = Readonly<{
   writeFile(path: string, bytes: Uint8Array): Promise<void>;
   /** Copies `from` to `to`. `keepMtime` gives `to` the time of `from`;
    * `ensureTrailingNewline` ends an unfinished last line; `noClobber`
-   * publishes only when `to` doesn't exist, returning `false` if it did. */
+   * publishes only when `to` doesn't exist, returning `false` if it did;
+   * `replaceLink` replaces a link at `to` without following it. */
   copyFile(
     from: string,
     to: string,
@@ -27,6 +28,7 @@ export type HomeFiles = Readonly<{
       keepMtime?: boolean;
       noClobber?: boolean;
       ensureTrailingNewline?: boolean;
+      replaceLink?: boolean;
     }>,
   ): Promise<boolean>;
   /** Removes a file; a missing one is not an error. */
@@ -122,7 +124,7 @@ export async function syncSignIn(
     local.mtimeMs !== last &&
     !(remote && remote.mtimeMs > local.mtimeMs)
   ) {
-    await files.copyFile(ours, theirs, { keepMtime: true });
+    await files.copyFile(ours, theirs, { keepMtime: true, replaceLink: true });
     await record(local.mtimeMs);
     last = local.mtimeMs;
     remote = await files.stat(theirs);
@@ -141,7 +143,8 @@ export async function syncSignIn(
 }
 
 /** Windows only: copies `config.toml` and `AGENTS.md` in when the shared copy
- * is newer. Buzz's copies are never handed back. */
+ * is newer, reading through a link there as Codex would. Buzz's copies are
+ * never handed back. */
 export async function syncSettings(
   files: HomeFiles,
   home: string,
@@ -154,7 +157,7 @@ export async function syncSettings(
     const to = join(home, name);
     const copy = await files.stat(to);
     if (copy && copy.mtimeMs >= source.mtimeMs) continue;
-    await files.copyFile(from, to, { keepMtime: true });
+    await files.writeFile(to, await files.readFile(from));
   }
 }
 
@@ -225,7 +228,10 @@ export async function signIn(
   try {
     const config = join(shared, "config.toml");
     if (await files.stat(config))
-      await files.copyFile(config, join(temp, "config.toml"));
+      await files.writeFile(
+        join(temp, "config.toml"),
+        await files.readFile(config),
+      );
     if (!(await host.login(temp))) return false;
     const made = join(temp, "auth.json");
     const stat = await files.stat(made);

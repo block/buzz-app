@@ -12,7 +12,7 @@ Create agents that run Codex on your computer and answer you in Buzz. Each agent
 
 # Codex for Agents
 
-A bundled desktop plugin, on by default on macOS and Linux. Agents owns identity,
+A bundled desktop plugin, on by default on macOS, Linux and Windows. Agents owns identity,
 admission, configuration and signing; this plugin runs one `codex app-server`
 shared by all agents, with a separate Codex thread per Buzz conversation.
 It exposes the [shared session tools](../../buzz-mcp/session-tools.ts) in the
@@ -155,5 +155,7 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
   current turns; the next mention reopens it.
 - Dynamic tools, model discovery, application context and terminal cleanup use
   experimental app-server APIs. Linux native behavior, packaged builds, full relay
-  signing and human acceptance need separate validation. Windows is unsupported.
+  signing and human acceptance need separate validation. On Windows, Buzz copies the shared
+  sign-in and settings in instead of linking them, and security reviews are
+  unavailable.
   Forced native kills depend on the host's descendant-cleanup support.

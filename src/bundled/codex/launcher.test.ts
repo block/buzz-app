@@ -24,7 +24,11 @@ function fakeHost({
   windows = false,
   current = "0.1.0" as string | null,
   codexHome = null as string | null,
-  login = (_home: string, _files: Map<string, File>) => 0 as number | null,
+  login = (
+    _home: string,
+    _files: Map<string, File>,
+    _held: () => number,
+  ): number | null | Promise<number | null> => 0,
 } = {}) {
   const files = new Map<string, File>();
   const links = new Map<string, string>();
@@ -32,7 +36,12 @@ function fakeHost({
   const spawned: Spawned[] = [];
   const locks: string[] = [];
   let clock = 1_000;
+  // `managed.lock` holds one lock at a time, as the host's does.
+  let tail = Promise.resolve();
+  let held = 0;
   const state = {
+    failCopies: 0,
+    spawnError: "",
     current,
     missing: new Set<string>(),
     reads: [] as string[],
@@ -60,8 +69,14 @@ function fakeHost({
       spawned.push({ id, options });
       if (id === "codex" && state.missing.has(options.version ?? ""))
         throw new Error("not-installed");
+      if (id === "codex" && state.spawnError) throw new Error(state.spawnError);
       if (id === "codex" && options.args?.includes("login"))
-        return process(login(options.env?.CODEX_HOME ?? "", files));
+        return {
+          ...process(0),
+          exited: Promise.resolve(
+            login(options.env?.CODEX_HOME ?? "", files, () => held),
+          ),
+        };
       return process(0);
     },
     managed: {
@@ -69,9 +84,18 @@ function fakeHost({
       current: async () => state.reads.shift() ?? state.current,
       use: async () => ({ previous: null, pruned: [], skipped: [] }),
       lock: async (_id, name) => {
+        const before = tail;
+        let release = () => {};
+        tail = new Promise((resolve) => {
+          release = resolve;
+        });
+        await before;
+        held++;
         locks.push(`lock ${name}`);
         return async () => {
+          held--;
           locks.push(`unlock ${name}`);
+          release();
         };
       },
     },
@@ -102,9 +126,15 @@ function fakeHost({
       files.set(path, { bytes, mtimeMs: ++clock });
     },
     copyFile: async (from, to, options = {}) => {
+      if (links.has(from)) throw new Error("is a link");
       const file = files.get(resolve(from));
       if (!file) throw new Error(`${from}: No such file`);
-      if (links.has(to)) throw new Error("is a link");
+      if (links.has(to) && !options.replaceLink) throw new Error("is a link");
+      if (state.failCopies > 0 && to === `${SHARED}/auth.json`) {
+        state.failCopies--;
+        throw new Error("disk full");
+      }
+      links.delete(to);
       if (options.noClobber && exists(to)) return false;
       files.set(to, {
         bytes: file.bytes,
@@ -225,6 +255,61 @@ describe("on macOS and Linux", () => {
     ]);
   });
 
+  it("sets up Buzz's home once when runs start at once", async () => {
+    const fake = fakeHost();
+    fake.put(`${SHARED}/auth.json`, "old", 10);
+    fake.put(`${HOME}/auth.json`, "new", 20);
+    const launcher = new CodexLauncher(fake.host);
+    await Promise.all(Array.from({ length: 6 }, () => launcher.spawn("codex")));
+    expect(fake.text(`${SHARED}/auth.json`)).toBe("new");
+    expect(fake.links.get(`${HOME}/auth.json`)).toBe(`${SHARED}/auth.json`);
+    expect(fake.links.get(`${HOME}/skills`)).toBe(`${SHARED}/skills`);
+  });
+
+  it("replaces a linked shared sign-in with its own file, never writing through the link", async () => {
+    const fake = fakeHost();
+    fake.links.set(`${SHARED}/auth.json`, "/dotfiles/auth.json");
+    fake.put("/dotfiles/auth.json", "dotfile", 10);
+    fake.put(`${HOME}/auth.json`, "new", 20);
+    await new CodexLauncher(fake.host).spawn("codex");
+    expect(fake.links.has(`${SHARED}/auth.json`)).toBe(false);
+    expect(fake.text(`${SHARED}/auth.json`)).toBe("new");
+    expect(fake.text("/dotfiles/auth.json")).toBe("dotfile");
+  });
+
+  it("doesn't hand back an empty sign-in, one Codex is still writing", async () => {
+    const fake = fakeHost();
+    fake.put(`${SHARED}/auth.json`, "old", 10);
+    fake.put(`${HOME}/auth.json`, "", 20);
+    await new CodexLauncher(fake.host).spawn("codex").catch(() => {});
+    expect(fake.text(`${SHARED}/auth.json`)).toBe("old");
+  });
+
+  it("keeps a sign-in it failed to hand back, and hands it back next time", async () => {
+    const fake = fakeHost();
+    fake.state.failCopies = 1;
+    fake.put(`${SHARED}/auth.json`, "old", 10);
+    fake.put(`${HOME}/auth.json`, "new", 20);
+    const launcher = new CodexLauncher(fake.host);
+    await expect(launcher.spawn("codex")).rejects.toThrow(
+      `couldn't save the Codex sign-in to ${SHARED}/auth.json`,
+    );
+    expect(fake.text(`${HOME}/auth.json`)).toBe("new");
+    expect(fake.locks.at(-1)).toBe("unlock codex-home.lock");
+    await launcher.spawn("codex");
+    expect(fake.text(`${SHARED}/auth.json`)).toBe("new");
+  });
+
+  it("starts the release in use again only when its own was not installed", async () => {
+    const fake = fakeHost();
+    fake.state.spawnError = "permission denied";
+    fake.state.reads.push("0.1.0", "0.2.0");
+    await expect(new CodexLauncher(fake.host).spawn("codex")).rejects.toThrow(
+      "permission denied",
+    );
+    expect(fake.spawned.filter((s) => s.id === "codex")).toHaveLength(1);
+  });
+
   it("keeps a newer shared sign-in", async () => {
     const fake = fakeHost();
     fake.put(`${SHARED}/auth.json`, "newer", 30);
@@ -315,6 +400,82 @@ describe("on macOS and Linux", () => {
     expect(fake.text(`${SHARED}/auth.json`)).toBe(auth);
   });
 
+  it("makes a review wait for a sign-in in progress", async () => {
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const auth = JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { account_id: "ws_1" },
+    });
+    const fake = fakeHost({
+      login: async (home, files) => {
+        await done;
+        files.set(`${home}/auth.json`, { bytes: encode(auth), mtimeMs: 50 });
+        return 0;
+      },
+    });
+    // Signing in again, so the sign-in the review sees names the workspace.
+    fake.put(`${SHARED}/auth.json`, auth, 10);
+    const launcher = new CodexLauncher(fake.host);
+    const login = output(launcher, "login");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let reviewed = "";
+    const review = output(launcher, "review").then(({ stdout }) => {
+      reviewed = stdout;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reviewed).toBe("");
+    finish();
+    expect((await login).code).toBe(0);
+    await review;
+    expect(reviewed).toBe(`${REVIEW}\n${STATE}\nws_1\n`);
+  });
+
+  it("names no review workspace for a sign-in from another workspace", async () => {
+    const fake = fakeHost();
+    fake.put(`${REVIEW}/workspace`, "ws_a\n");
+    fake.put(
+      `${SHARED}/auth.json`,
+      JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: "ws_b" } }),
+    );
+    const { stdout } = await output(new CodexLauncher(fake.host), "review");
+    expect(stdout).not.toContain("ws_");
+  });
+
+  it("refuses an API-key sign-in for reviews, and still signs Codex in", async () => {
+    const fake = fakeHost({
+      login: (home, files) => {
+        files.set(`${home}/auth.json`, {
+          bytes: encode(JSON.stringify({ auth_mode: "apikey" })),
+          mtimeMs: 50,
+        });
+        return 0;
+      },
+    });
+    const { code, stderr } = await output(
+      new CodexLauncher(fake.host),
+      "login",
+    );
+    expect(code).toBe(0);
+    expect(stderr).toContain("names no ChatGPT workspace");
+    expect(fake.files.has(`${REVIEW}/workspace`)).toBe(false);
+    expect(fake.files.has(`${HOME}/auth.json`)).toBe(true);
+  });
+
+  it("reports a sign-in Codex didn't save", async () => {
+    const fake = fakeHost();
+    fake.put(`${SHARED}/auth.json`, "old", 10);
+    const { code, stderr } = await output(
+      new CodexLauncher(fake.host),
+      "login",
+    );
+    expect(code).toBe(1);
+    expect(stderr).toContain("did not save a sign-in");
+    expect(fake.text(`${SHARED}/auth.json`)).toBe("old");
+  });
+
   it("keeps the shared sign-in when sign-in is cancelled", async () => {
     const fake = fakeHost({ login: () => 1 });
     fake.put(`${SHARED}/auth.json`, "old", 10);
@@ -326,7 +487,8 @@ describe("on macOS and Linux", () => {
   it("signs in under Buzz's home with the keyring", async () => {
     const homes: string[] = [];
     const fake = fakeHost({
-      login: (home) => {
+      login: (home, _files, held) => {
+        expect(held()).toBe(0);
         homes.push(home);
         return 0;
       },
@@ -373,6 +535,15 @@ describe("on Windows", () => {
       expect(stderr).toContain(`conflicts with ${HOME}/${name}`);
     },
   );
+
+  it("reads a linked shared config.toml instead of copying the link", async () => {
+    const fake = fakeHost({ windows: true });
+    fake.links.set(`${SHARED}/config.toml`, "/dotfiles/config.toml");
+    fake.put("/dotfiles/config.toml", "model = 'x'\n", 10);
+    await new CodexLauncher(fake.host).spawn("codex");
+    expect(fake.text(`${HOME}/config.toml`)).toBe("model = 'x'\n");
+    expect(fake.text("/dotfiles/config.toml")).toBe("model = 'x'\n");
+  });
 
   it("refuses a security review, which needs file links", async () => {
     const fake = fakeHost({ windows: true });

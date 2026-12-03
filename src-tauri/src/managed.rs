@@ -423,6 +423,10 @@ async fn install_package(
     if program(root, managed, program_name, version).is_ok() {
         return Ok("already-installed");
     }
+    // Checked before anything is made through a link there, and again after.
+    if root.symlink_metadata().is_ok() {
+        check(root, true)?;
+    }
     std::fs::create_dir_all(root).map_err(|_| "Could not make the install folder")?;
     check(root, true)?;
     let tag = uuid::Uuid::new_v4().simple().to_string();
@@ -437,6 +441,7 @@ async fn install_package(
     // staging folder belongs to no running install.
     tauri::async_runtime::spawn_blocking(move || {
         let _held = hold(&root.join(".lock"))?;
+        check(&root, true)?;
         let installed = || program(&root, &managed, &program_name, &version).is_ok();
         if installed() {
             return Ok("already-installed");

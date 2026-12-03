@@ -202,10 +202,11 @@ export class CodexLauncher {
     // Buzz leaves a file here. It replaces the shared sign-in, which that
     // revoked, unless the shared one is newer. Under the lock, so runs
     // starting at once hand it over once. An empty file is one Codex is
-    // still writing.
+    // still writing. The size comes first: another run may link this file
+    // meanwhile, and the link makes the size the shared one's.
     const written = async () =>
-      (await this.host.readLink(auth)) === null &&
-      ((await this.files.stat(auth))?.size ?? 0) > 0;
+      ((await this.files.stat(auth))?.size ?? 0) > 0 &&
+      (await this.host.readLink(auth)) === null;
     if (await written()) {
       const unlock = await this.lock();
       try {
@@ -214,7 +215,10 @@ export class CodexLauncher {
           const theirs = await this.files.stat(join(shared, "auth.json"));
           if (!(theirs && ours && theirs.mtimeMs > ours.mtimeMs)) {
             await this.files
-              .copyFile(auth, join(shared, "auth.json"), { keepMtime: true })
+              .copyFile(auth, join(shared, "auth.json"), {
+                keepMtime: true,
+                replaceLink: true,
+              })
               .catch(() => {
                 throw new Error(
                   `Buzz couldn't save the Codex sign-in to ${join(shared, "auth.json")}`,
@@ -230,8 +234,9 @@ export class CodexLauncher {
     for (const name of LINKED) {
       const path = join(home, name);
       const target = join(shared, name);
+      // `link` refuses anything there, a link another run just made too.
       let linked = await this.host.readLink(path);
-      if (linked === null && !(await this.files.stat(path))) {
+      if (linked === null) {
         await this.host.link(target, path).catch(() => undefined);
         linked = await this.host.readLink(path);
       }

@@ -71,8 +71,7 @@ fn restrict(folder: &Path) -> Result<(), String> {
 }
 
 /// Whether `folder` is a real folder, not a link or junction to one, that
-/// only the user can open.
-#[cfg(windows)]
+/// only the user can open, as `make` leaves it.
 pub(crate) fn is_private(folder: &Path) -> Result<bool, String> {
     let metadata = folder
         .symlink_metadata()
@@ -80,7 +79,15 @@ pub(crate) fn is_private(folder: &Path) -> Result<bool, String> {
     if crate::managed::is_link(&metadata) || !metadata.is_dir() {
         return Ok(false);
     }
-    windows::private(folder)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(metadata.permissions().mode() & 0o077 == 0)
+    }
+    #[cfg(windows)]
+    {
+        windows::private(folder)
+    }
 }
 
 /// Makes `folder` private, wherever it is.

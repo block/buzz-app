@@ -104,12 +104,16 @@ pub struct HostGrants {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,
     /// The plugin may read files and resolve directories with the user's own
-    /// access, without starting a program for it. A bundled plugin may also
-    /// write, copy, link and remove files; writes never go through a link.
+    /// access, without starting a program for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// The plugin may also write, copy, link and remove files with the user's
+    /// own access; writes never go through a link. Needs `files`; bundled
+    /// plugins only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_writes: bool,
     /// Buzz's private folders that `host.deletePrivate` may delete in, by
-    /// name. Needs `files`; bundled plugins only.
+    /// name. Needs `fileWrites`; bundled plugins only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_folders: Vec<String>,
     /// Pathless temporary saves in host-selected private storage; no read access.
@@ -200,7 +204,7 @@ pub struct ManagedCopy {
     #[serde(default, rename = "envPresence", skip_serializing_if = "Vec::is_empty")]
     pub env_presence: Vec<String>,
     /// Variables naming a folder that `host.envFolder` may read from the
-    /// environment the program would start with.
+    /// environment the program would start with. Bundled plugins only.
     #[serde(default, rename = "envFolders", skip_serializing_if = "Vec::is_empty")]
     pub env_folders: Vec<String>,
 }
@@ -450,8 +454,22 @@ impl Manifest {
                     return Err("Invalid host process declaration".into());
                 }
             }
+            let bundled_only = host.file_writes
+                || !host.private_folders.is_empty()
+                || host.processes.iter().any(|process| {
+                    process
+                        .managed
+                        .as_ref()
+                        .is_some_and(|managed| !managed.env_folders.is_empty())
+                });
+            if bundled_only && !is_bundled(&self.id) {
+                return Err("Only a bundled plugin can write files or name private folders".into());
+            }
+            if host.file_writes && !host.files {
+                return Err("File writes need host.files".into());
+            }
             if !host.private_folders.is_empty()
-                && (!host.files
+                && (!host.file_writes
                     || !host
                         .private_folders
                         .iter()
@@ -2895,39 +2913,55 @@ mod tests {
 
     #[test]
     fn validates_private_folders_and_env_folders() {
-        let manifest = |host: serde_json::Value| -> Manifest {
+        let manifest = |id: &str, host: serde_json::Value| -> Manifest {
             serde_json::from_value(serde_json::json!({
-                "id": "example.page", "name": "Example", "apiVersion": 1, "host": host
+                "id": id, "name": "Example", "apiVersion": 1, "host": host
             }))
             .unwrap()
         };
+        let bundled = |host| manifest("buzz.codex", host);
         let process = |names: serde_json::Value| {
-            serde_json::json!({"files": true, "processes": [{
+            serde_json::json!({"processes": [{
                 "id": "agent", "program": "agent",
                 "managed": {"dir": "agent", "envFolders": names}
             }]})
         };
-        assert!(
-            manifest(serde_json::json!({"files": true, "privateFolders": ["agent-home"]}))
-                .validate()
-                .is_ok()
-        );
-        assert!(
-            manifest(serde_json::json!({"privateFolders": ["agent-home"]}))
-                .validate()
-                .is_err()
-        );
-        assert!(
-            manifest(serde_json::json!({"files": true, "privateFolders": ["../home"]}))
-                .validate()
-                .is_err()
-        );
-        assert!(manifest(process(serde_json::json!(["AGENT_HOME"])))
+        let writes = |folders: serde_json::Value| serde_json::json!({"files": true, "fileWrites": true, "privateFolders": folders});
+        assert!(bundled(writes(serde_json::json!(["agent-home"])))
             .validate()
             .is_ok());
-        assert!(manifest(process(serde_json::json!(["agent_home"])))
+        assert!(bundled(serde_json::json!({"fileWrites": true}))
             .validate()
             .is_err());
+        assert!(
+            bundled(serde_json::json!({"files": true, "privateFolders": ["agent-home"]}))
+                .validate()
+                .is_err()
+        );
+        assert!(bundled(writes(serde_json::json!(["../home"])))
+            .validate()
+            .is_err());
+        assert!(bundled(process(serde_json::json!(["AGENT_HOME"])))
+            .validate()
+            .is_ok());
+        assert!(bundled(process(serde_json::json!(["agent_home"])))
+            .validate()
+            .is_err());
+        // Will's call: only a bundled plugin writes files, names private
+        // folders or reads a folder variable.
+        for host in [
+            serde_json::json!({"files": true, "fileWrites": true}),
+            writes(serde_json::json!(["agent-home"])),
+            process(serde_json::json!(["AGENT_HOME"])),
+        ] {
+            assert_eq!(
+                manifest("example.page", host)
+                    .validate()
+                    .unwrap_err()
+                    .to_string(),
+                "Only a bundled plugin can write files or name private folders"
+            );
+        }
     }
 
     #[test]

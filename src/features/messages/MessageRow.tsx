@@ -732,7 +732,6 @@ function MessageRowContent({
           openReport({
             report: (type, note) => report(row.id, type, note),
             finalFocus: menuTrigger,
-            lifetime: session?.lifetimeSignal,
           })
         }
       >

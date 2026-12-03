@@ -9,6 +9,7 @@ import { createRelaySession } from "../relay/session";
 import { PublishRejected } from "../relay/outbox";
 import type { LiveCallbacks } from "../relay/live";
 import type { RelayEvent } from "../relay/events";
+import type { RelayData } from "../relay/service";
 import {
   keypair,
   message,
@@ -26,16 +27,27 @@ const viewer = keypair(),
   relay = keypair();
 const root = message(other, "c", "Report me", 1);
 const owners: { dispose(): void }[] = [];
+// The selected community, as the app's relay service reports it.
+let selected: unknown;
+const listeners = new Set<() => void>();
+const selection = {
+  snapshot: () => ({ session: selected }),
+  subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+} as unknown as Pick<RelayData, "snapshot" | "subscribe">;
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  listeners.clear();
   for (const owner of owners.splice(0)) owner.dispose();
 });
 
 const Providers = ({ children }: { children: ReactNode }) => (
   <ToastProvider>
-    <ReportMessageProvider>{children}</ReportMessageProvider>
+    <ReportMessageProvider relay={selection}>{children}</ReportMessageProvider>
   </ToastProvider>
 );
 
@@ -54,6 +66,7 @@ async function mount(publish: (event: RelayEvent) => Promise<void>) {
     { outboxStorage: { load: () => [], save() {} } },
   );
   owners.push(owner);
+  selected = owner.session;
   owner.session.channels.ensure("c");
   live?.receive([roster(relay, "c", [viewer.pubkey], 1), root]);
   completeHeads(wire, relay, [root]);
@@ -74,7 +87,15 @@ async function mount(publish: (event: RelayEvent) => Promise<void>) {
   );
   // A virtualized list evicts rows, and regrouping or a pane switch replaces
   // them; any of these unmounts the row that opened the report.
-  return { owner, removeRow: () => view.rerender(null) };
+  return {
+    removeRow: () => view.rerender(null),
+    // A notification or buzz:// link can switch community under the modal.
+    switchCommunity: () =>
+      act(() => {
+        selected = {};
+        for (const listener of listeners) listener();
+      }),
+  };
 }
 
 it("keeps coarse-pointer entry on the dialog until a reason is chosen", async () => {
@@ -170,7 +191,7 @@ it("reports from the message menu, keeps input after failure and after its row u
   ).toBeTruthy();
 });
 
-it("starts each report with an empty form, returns focus, and closes when its session ends", async () => {
+it("starts each report with an empty form, returns focus, and closes when the community changes", async () => {
   const user = userEvent.setup();
   const h = await mount(async () => {});
   const trigger = screen.getByRole("button", { name: "More message actions" });
@@ -189,7 +210,6 @@ it("starts each report with an empty form, returns focus, and closes when its se
       (await screen.findByRole("radio", { name: "Other" })) as HTMLElement
     ).getAttribute("aria-checked"),
   ).toBe("false");
-  // Switching workspace or account disposes the session the report targets.
-  act(() => h.owner.dispose());
+  h.switchCommunity();
   expect(screen.queryByRole("dialog", { name: "Report message" })).toBeNull();
 });

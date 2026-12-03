@@ -16,6 +16,7 @@ import { Radio, RadioGroup } from "../../shared/design-system/ui/RadioGroup";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { ReportType } from "../relay/messages";
+import type { RelayData } from "../relay/service";
 
 /** Same order and copy as Buzz desktop; `other` reads as the fallback. */
 const CATEGORIES: readonly (readonly [ReportType, string])[] = [
@@ -31,8 +32,6 @@ const CATEGORIES: readonly (readonly [ReportType, string])[] = [
 type ReportRequest = Readonly<{
   report(type: ReportType, note: string): Promise<void>;
   finalFocus: RefObject<HTMLElement | null>;
-  /** The reported message's session; the dialog closes when it ends. */
-  lifetime?: AbortSignal | undefined;
 }>;
 
 const ReportMessageContext = createContext<
@@ -43,17 +42,24 @@ const ReportMessageContext = createContext<
 export const useReportMessage = () => useContext(ReportMessageContext);
 
 /** One report dialog above the page, so it outlives the row that opened it. */
-export function ReportMessageProvider({ children }: { children: ReactNode }) {
+export function ReportMessageProvider({
+  relay,
+  children,
+}: {
+  /** The selected community; the dialog closes when its session changes. */
+  relay?: Pick<RelayData, "snapshot" | "subscribe"> | undefined;
+  children: ReactNode;
+}) {
   const notify = useToastNotification();
   const [request, setRequest] = useState<ReportRequest>();
   useEffect(() => {
-    const lifetime = request?.lifetime;
-    if (!lifetime) return;
-    const end = () => setRequest(undefined);
-    if (lifetime.aborted) end();
-    lifetime.addEventListener("abort", end);
-    return () => lifetime.removeEventListener("abort", end);
-  }, [request]);
+    if (!request || !relay) return;
+    // A notification or link can switch community under the modal.
+    const session = relay.snapshot().session;
+    return relay.subscribe(() => {
+      if (relay.snapshot().session !== session) setRequest(undefined);
+    });
+  }, [request, relay]);
   return (
     <ReportMessageContext value={setRequest}>
       {children}

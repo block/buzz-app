@@ -223,7 +223,7 @@ function ConnectedApp({ services }: { services: AppServices }) {
           installRequests={services.pluginInstallRequests}
           navigation={services.navigation}
         >
-          <ReportMessageProvider>
+          <ReportMessageProvider relay={services.relay}>
             <ConnectedAppContent services={services} />
           </ReportMessageProvider>
         </PluginUpdates>

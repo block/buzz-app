@@ -43,6 +43,8 @@ import { setThreadPlacementPreference } from "../../features/messages/thread-pre
 import { SOLO_LABEL } from "../../features/solo/labels";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { ChannelsPage } from "./ChannelsPage";
+import { createConversationFocus } from "./conversation-focus";
+import type { FocusPublisher } from "./useConversationFocus";
 import type { CommunityMembership } from "../moderation/membership";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { BrowserHostView } from "../../features/browser/BrowserHostView";
@@ -127,6 +129,7 @@ async function page(
   uploadAttachment?: (file: File) => Promise<never>,
   linkedPanel?: Partial<RegisteredPanel>,
   menuPanel = false,
+  focus?: FocusPublisher,
 ) {
   const viewer = keypair(),
     authority = keypair();
@@ -295,6 +298,7 @@ async function page(
           createNavigationController(createMemoryHistory()).navigation
         }
         navigation={navigation}
+        focus={focus}
       />
     </ToastProvider>
   );
@@ -1630,4 +1634,59 @@ it("opens another conversation's tab in its channel, but not the current channel
       context: "channel",
     }),
   );
+});
+
+it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {
+  const focus = createConversationFocus();
+  const h = await page(
+    "stream",
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  const main = { scope, channelId: "alpha", pane: "main" };
+  const side = { scope, channelId: "beta", pane: "side" };
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  const changed = vi.fn();
+  focus.service.subscribe(changed);
+  // Another community's chat is not this page's to open.
+  expect(
+    focus.service.openInSide({
+      scope: { ...scope, communityOrigin: "https://other.test" },
+      channelId: "beta",
+    }),
+  ).toBe(false);
+  expect(changed).not.toHaveBeenCalled();
+  act(() => {
+    expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(true);
+  });
+  expect(
+    await screen.findByRole("tab", { name: "Beta", selected: true }),
+  ).toBeVisible();
+  expect(focus.service.snapshot()).toEqual(side);
+  // Working in the main conversation brings it back into view.
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual(main);
+  await h.user.click(screen.getByRole("tab", { name: "Beta" }));
+  expect(focus.service.snapshot()).toEqual(side);
+  // Opening the main conversation adds no tab.
+  act(() => {
+    expect(focus.service.openInSide({ scope, channelId: "alpha" })).toBe(true);
+  });
+  expect(focus.service.snapshot()).toEqual(main);
+  expect(screen.getAllByRole("tab", { name: "Beta" })).toHaveLength(1);
+  expect(changed).toHaveBeenCalledTimes(4);
+  // Leaving Channels takes it out of view.
+  cleanup();
+  expect(focus.service.snapshot()).toBeUndefined();
+  expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(false);
 });

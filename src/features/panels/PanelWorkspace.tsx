@@ -384,16 +384,19 @@ export function PanelWorkspace({
   });
   // A tab can be named after it is scrolled into view (a thread once its first
   // message loads); a longer name would push its close button past the edge.
+  // A tab the person has scrolled out of the strip stays where they left it.
   const shownLabel = useRef(active?.label);
   useLayoutEffect(() => {
     if (shownLabel.current === active?.label) return;
     shownLabel.current = active?.label;
-    root.current
-      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.parentElement?.scrollIntoView?.({
-        block: "nearest",
-        inline: "nearest",
-      });
+    const item = root.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    )?.parentElement;
+    const strip = item?.parentElement?.getBoundingClientRect();
+    const tab = item?.getBoundingClientRect();
+    if (!strip || !tab || tab.left >= strip.right || tab.right <= strip.left)
+      return;
+    item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   });
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (

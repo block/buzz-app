@@ -24,12 +24,19 @@ export type CommunityUnread = Readonly<{ unread: boolean; attention: number }>;
  * and no fresh evidence has arrived since, which the reconnect's read or a newly
  * arrived event provides) or no counted channel has observed evidence; channels without it are left out of the count.
  * Its second argument says whether a repair has sampled every counted channel
- * with evidence, so nothing older is still on its way. */
+ * with evidence, so nothing older is still on its way. Its third says whether
+ * `attention` is current: the live connection is up, no counted channel's
+ * unread is stale and at least one has observed evidence. It always is with
+ * `known`. */
 export function observeCommunityUnread(
   session: RelaySession,
   viewer: string,
   communityOrigin: string,
-  publish: (state: CommunityUnread | undefined, sampled?: boolean) => void,
+  publish: (
+    state: CommunityUnread | undefined,
+    sampled?: boolean,
+    current?: boolean,
+  ) => void,
   gates?: UnreadGates,
   known = false,
 ) {
@@ -42,28 +49,35 @@ export function observeCommunityUnread(
     const preferences = session.sidebarPreferences.snapshot();
     if (preferences.status !== "ready" && preferences.status !== "unsupported")
       return publish(undefined);
-    if (known && session.live.snapshot().status !== "connected")
-      return publish(undefined);
+    const live = session.live.snapshot().status === "connected";
+    if (known && !live) return publish(undefined);
     const muted = new Set(preferences.data?.muted ?? []);
     let unread = false;
     let attention = 0;
     let observed = 0;
     let sampled = true;
+    let stale = false;
     for (const channelId of channels.keys()) {
       const snapshot = session.unread.snapshot({ kind: "channel", channelId });
-      if (known) {
-        if (snapshot.freshness === "stale") return publish(undefined);
-        if (snapshot.coverage !== "observed") continue;
+      if (snapshot.freshness === "stale") {
+        if (known) return publish(undefined);
+        stale = true;
+      }
+      if (snapshot.coverage === "observed") {
         observed++;
         if (!snapshot.sampled) sampled = false;
-      }
+      } else if (known) continue;
       // Count what the channel's sidebar row shows.
       if (rowUnread(snapshot, dms.has(channelId), muted.has(channelId)))
         unread = true;
       attention += (snapshot.row ?? snapshot).attentionCount ?? 0;
     }
     if (known && !observed) return publish(undefined);
-    publish({ unread, attention }, known && sampled);
+    publish(
+      { unread, attention },
+      known && sampled,
+      live && !stale && !!observed,
+    );
   };
   const roster = () => {
     if (closed) return;
@@ -107,7 +121,15 @@ export function observeCommunityUnread(
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster);
   const stopGates = gates?.subscribe(roster) ?? (() => {});
-  const stopLive = known ? session.live.subscribe(changed) : () => {};
+  // The live view also changes with catch-up and roster progress; only its
+  // status matters here.
+  let status = session.live.snapshot().status;
+  const stopLive = session.live.subscribe(() => {
+    const next = session.live.snapshot().status;
+    if (next === status) return;
+    status = next;
+    changed();
+  });
   roster();
   return () => {
     if (closed) return;

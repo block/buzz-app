@@ -24,6 +24,7 @@ function setup(
     peer = keypair(),
     relay = keypair();
   let incoming = (_events: readonly RelayEvent[]) => {};
+  let connection = (_state: { status: "connected" | "retrying" }) => {};
   let journal: ReadJournal | undefined;
   const query = vi.fn(async () => [] as RelayEvent[]);
   const owner = createRelaySession(
@@ -47,6 +48,7 @@ function setup(
         : {}),
       subscribe(callbacks) {
         incoming = callbacks.receive;
+        connection = (state) => callbacks.state({ ...state, routes: [] });
         return { update() {}, retry() {}, dispose() {} };
       },
     },
@@ -108,6 +110,9 @@ function setup(
     },
     emit(events: readonly RelayEvent[]) {
       incoming(events);
+    },
+    connection(status: "connected" | "retrying") {
+      connection({ status });
     },
     grant(id = "room", time = 10) {
       incoming([
@@ -384,4 +389,62 @@ it("relights the Dock projection for attention arriving during a background visi
   expect(h.project).toHaveBeenLastCalledWith(true);
   h.session.unread.leaveChannel("room");
   expect(h.project).toHaveBeenLastCalledWith(true);
+});
+
+it("counts mentions, DM messages and followed-thread replies while unread is current", async () => {
+  const h = setup();
+  h.grant();
+  h.emit([
+    roster(h.relay, "dm", [h.viewer.pubkey, h.peer.pubkey], 10),
+    signed(h.relay, {
+      kind: 39000,
+      content: JSON.stringify({ name: "dm", channel_type: "dm" }),
+      tags: [
+        ["d", "dm"],
+        ["name", "dm"],
+        ["t", "dm"],
+      ],
+      created_at: 10,
+    }),
+  ]);
+  const root = message(h.viewer, "room", "my thread", 11);
+  h.emit([root]);
+  h.connection("connected");
+  h.bind();
+  h.emit([message(h.peer, "room", "ordinary", 12)]);
+  expect(h.project).toHaveBeenLastCalledWith(true);
+  const mention = message(h.peer, "room", "mention", 13, [
+    ["p", h.viewer.pubkey],
+  ]);
+  const dm = message(h.peer, "dm", "two", 15);
+  h.emit([
+    mention,
+    message(h.peer, "dm", "one", 14),
+    dm,
+    message(h.peer, "room", "reply", 16, [["e", root.id, "", "reply"]]),
+  ]);
+  expect(h.project).toHaveBeenLastCalledWith(4);
+  await h.session.unread.markThrough(
+    { kind: "channel", channelId: "dm" },
+    dm.id,
+  );
+  await h.session.unread.markThrough(target, mention.id);
+  expect(h.project).toHaveBeenLastCalledWith(1);
+});
+
+it("shows a dot instead of a count until unread is current again", () => {
+  const h = setup();
+  h.grant();
+  h.bind();
+  h.emit([message(h.peer, "room", "mention", 11, [["p", h.viewer.pubkey]])]);
+  expect(h.project).toHaveBeenLastCalledWith(true);
+  h.connection("connected");
+  expect(h.project).toHaveBeenLastCalledWith(1);
+  h.connection("retrying");
+  expect(h.project).toHaveBeenLastCalledWith(true);
+  // Reconnecting alone leaves the unread stale.
+  h.connection("connected");
+  expect(h.project).toHaveBeenLastCalledWith(true);
+  h.emit([message(h.peer, "room", "again", 12, [["p", h.viewer.pubkey]])]);
+  expect(h.project).toHaveBeenLastCalledWith(2);
 });

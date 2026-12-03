@@ -35,7 +35,7 @@ export type NotificationInput = Readonly<{
    * alerts: false (or a throw) drops the alert, "wait" holds it. */
   eligible?: () => NotificationEligibility;
 }>;
-/** Narrows which targets may alert: banners, sounds and the Dock unread dot. */
+/** Narrows which targets may alert: banners, sounds and the Dock badge. */
 export type NotificationGate = Readonly<{
   id: string;
   /** A throwing gate is skipped. */

@@ -17,21 +17,32 @@ pub(crate) enum Permission {
     Unavailable,
 }
 
+/// A positive count shows the number, up to `99+`; otherwise unread shows a dot.
+#[cfg(any(target_os = "macos", test))]
+fn badge_label(unread: bool, count: u32) -> Option<String> {
+    match count {
+        100.. => Some("99+".into()),
+        1.. => Some(count.to_string()),
+        0 => unread.then(|| "•".into()),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     unread: bool,
+    count: u32,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Dock badges belong to the main window".into());
     }
     #[cfg(target_os = "macos")]
     return window
-        .set_badge_label(unread.then(|| "•".into()))
+        .set_badge_label(badge_label(unread, count))
         .map_err(|e| e.to_string());
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = unread;
+        let _ = (unread, count);
         Err("Dock badges are only available on macOS".into())
     }
 }
@@ -456,5 +467,19 @@ mod macos {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::badge_label;
+
+    #[test]
+    fn badge_shows_a_bounded_count_then_a_dot_then_nothing() {
+        assert_eq!(badge_label(true, 1).as_deref(), Some("1"));
+        assert_eq!(badge_label(false, 99).as_deref(), Some("99"));
+        assert_eq!(badge_label(true, 100).as_deref(), Some("99+"));
+        assert_eq!(badge_label(true, 0).as_deref(), Some("•"));
+        assert_eq!(badge_label(false, 0), None);
     }
 }

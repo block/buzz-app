@@ -2,26 +2,29 @@ import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
 import { communityDestination } from "../communities/destination";
 import { observeCommunityUnread, type UnreadGates } from "./community-unread";
+import type { DockBadge } from "./indicator";
 
 /** Notification gates: only conversations they allow light the indicator. */
 export type IndicatorGates = UnreadGates;
 
 /** A host projection of the selected community's existing evidence, never a
- * count or a new read owner. */
+ * new read owner. It counts the mentions, DMs and followed-thread replies the
+ * community picker counts, and shows a dot for other unread activity or while
+ * that count isn't current. */
 export function bindUnreadIndicator(
   communities: Communities,
-  project: (unread: boolean) => void,
+  project: (badge: DockBadge) => void,
   gates?: IndicatorGates,
 ) {
   let closed = false;
   let session: RelaySession | undefined;
   let identity = "";
-  let previous: boolean | undefined;
+  let previous: DockBadge | undefined;
   let stopObserving = () => {};
-  const publish = (unread: boolean) => {
-    if (unread === previous) return;
-    previous = unread;
-    project(unread);
+  const publish = (badge: DockBadge) => {
+    if (badge === previous) return;
+    previous = badge;
+    project(badge);
   };
   const update = () => {
     if (closed) return;
@@ -46,7 +49,12 @@ export function bindUnreadIndicator(
       owned,
       client.viewer as string,
       communityDestination(client.selected as string).url,
-      (state) => publish(!!state?.unread),
+      (state, _sampled, current) =>
+        publish(
+          current && state && state.attention > 0
+            ? state.attention
+            : !!state?.unread,
+        ),
       gates,
     );
   };

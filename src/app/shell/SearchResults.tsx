@@ -2320,23 +2320,29 @@ export function SearchResults({
   const guideGroup: SearchGroup = {
     label: "Filters",
     why: "Type one, or press ↵ to add it",
-    destinations: filters.map((filter) => ({
-      key: `guide:${filter.key}`,
-      label: filter.label,
-      // A filter with no example here has no second line.
-      ...(filter.examples.length
-        ? { detail: filter.examples.map(([example]) => example).join(" · ") }
-        : {}),
-      icon: filter.icon,
-      trailing: (
-        <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
-      ),
-      run: () => {
-        const chip = exampleChip(filter.syntax);
-        if (chip) selectChip(query.length, query.length, chip);
-        else addFilter(filter.syntax);
-      },
-    })),
+    destinations: filters.map((filter) => {
+      const examples = filter.examples.filter(
+        ([example]) => example !== filter.syntax,
+      );
+      return {
+        key: `guide:${filter.key}`,
+        label: filter.label,
+        // A filter with no distinct example here has no second line.
+        ...(examples.length
+          ? { detail: examples.map(([example]) => example).join(" · ") }
+          : {}),
+        icon: filter.icon,
+        trailing: (
+          <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
+        ),
+        run: () => {
+          setGuideQuery(undefined);
+          const chip = exampleChip(filter.syntax);
+          if (chip) selectChip(query.length, query.length, chip);
+          else addFilter(filter.syntax);
+        },
+      };
+    }),
   };
   const guidePreview = (row: SearchDestination | undefined) => {
     const filter = filters.find(({ key }) => `guide:${key}` === row?.key);
@@ -2344,6 +2350,7 @@ export function SearchResults({
       <FilterGuidePreview
         filter={filter}
         onTry={(example) => {
+          setGuideQuery(undefined);
           const chip = exampleChip(example);
           // As a picker would: it replaces a typed filter of its kind.
           if (chip) selectChip(query.length, query.length, chip);

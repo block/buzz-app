@@ -7168,7 +7168,7 @@ it("offers People only first in the filter guide when the relay advertises buzz-
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     const guide = within(screen.getByRole("group", { name: "Filters" }));
     const options = guide.getAllByRole("option");
-    expect(options[0]?.textContent).toMatch(/^People only/);
+    expect(options[0]?.textContent).toBe("People onlyfrom:people");
     expect(options[1]?.textContent).toMatch(/^Who sent it/);
 
     // Choosing People only applies the chip and waits for search words.
@@ -7176,6 +7176,21 @@ it("offers People only first in the filter guide when the relay advertises buzz-
     expect(
       screen.getByRole("button", { name: "Remove people-only filter" }),
     ).toHaveTextContent("from:people");
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
+
+    // Re-opening the guide and choosing People only again still dismisses it.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Filters" })).getByRole(
+        "option",
+        { name: /^People only/ },
+      ),
+    );
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });

@@ -213,19 +213,6 @@ const confirmedMutes = (
 const PERSON_ROWS = 6;
 const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
 const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
-/** Host group names a plugin's group may not take: groups are told apart
- * by their names. */
-const HOST_GROUPS = new Set([
-  "Agents",
-  "Chats",
-  "Channels",
-  "People",
-  "Pages",
-  "Messages",
-  "Settings",
-  "Plugins",
-  "Top results",
-]);
 const noMembers: readonly string[] = [];
 
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
@@ -2568,20 +2555,16 @@ export function SearchResults({
   // they answer the text: a topic of three or more words, or many hits
   // against only weak name matches, puts them ahead.
   function supplementGroups() {
-    const taken = new Set([
-      ...HOST_GROUPS,
-      ...(inlineSettings ?? []).map(({ label }) => label),
-    ]);
     return supplementAnswers.flatMap((answer) => {
-      const label = answer.entry.title;
-      if (taken.has(label)) return [];
-      taken.add(label);
+      // The contribution key tells groups apart, so a plugin's title never
+      // hides another group, whatever it is called.
+      const title = answer.entry.title;
       const group = {
-        label,
+        label: answer.entry.key,
+        title,
         tone: "plugin" as const,
         icon: GearIcon,
         exactName: undefined,
-        nameTier: undefined,
         ...(answer.status
           ? {
               notice: (
@@ -2596,14 +2579,23 @@ export function SearchResults({
             ...group,
             destinations: [],
             best: Infinity,
-            empty: `Could not load ${label}.`,
+            nameTier: undefined,
+            empty: `Could not load ${title}.`,
           },
         ];
-      if (!answer.rows.length) return [];
-      const ranked = answer.rows.map((row) => ({
-        row,
-        rank: rankOf(row.label, row.key),
-      }));
+      // A row whose page has since unregistered could take Enter and then
+      // open nothing.
+      const ranked = answer.rows
+        .filter((row) => supplements?.pagePresentation(row.target))
+        .map((row) => ({
+          row,
+          rank: rankOf(row.label, row.key),
+          tier: rankName(row.label),
+        }));
+      if (!ranked.length) return [];
+      const tiers = ranked.flatMap(({ tier }) =>
+        tier === undefined ? [] : [tier],
+      );
       // An exact name leads its group; otherwise the plugin's order stands.
       const ordered = [
         ...ranked.filter(({ rank }) => exact(rank)),
@@ -2636,6 +2628,8 @@ export function SearchResults({
             };
           }),
           best: Math.min(...ranked.map(({ rank }) => rank)),
+          // Messages weigh against the best name, not the first row's.
+          nameTier: tiers.length ? Math.min(...tiers) : undefined,
         },
       ];
     });
@@ -2709,7 +2703,7 @@ export function SearchResults({
       // takes Enter ahead of a chat with the same exact name. Both rows
       // stay, and the host groups keep their order among themselves.
       const exactChats = all.find(
-        ({ label, named }) => named && label === "Chats",
+        ({ tone, named }) => named && tone === "chat",
       );
       return {
         ...group,

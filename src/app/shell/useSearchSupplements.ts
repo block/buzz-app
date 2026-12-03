@@ -183,8 +183,10 @@ export function useSearchSupplements({
   hasPageRef.current = hasPage;
 
   // A change notice asks again once, however often it fires before the
-  // next render.
+  // next render. Supplements are only watched while search can ask them.
+  const asking = !!request;
   useEffect(() => {
+    if (!asking) return;
     const stops = entries.map((entry) => {
       if (!entry.subscribe) return () => {};
       let queued = false;
@@ -218,7 +220,7 @@ export function useSearchSupplements({
         } catch {}
       }
     };
-  }, [entries]);
+  }, [entries, asking]);
 
   const runs = useRef(
     new Map<
@@ -229,12 +231,30 @@ export function useSearchSupplements({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `request` holds the text and scope; each answer is checked against it.
   useEffect(() => {
     const live = new Set(entries.map((entry) => entry.key));
+    const ended: string[] = [];
     for (const [key, run] of runs.current)
       if (!live.has(key) || !request) {
         run.abort();
         runs.current.delete(key);
+        ended.push(key);
       }
+    // An answer outlives its run only while search keeps asking the same
+    // supplement: one shown before search stopped asking could open before
+    // the fresh answer arrives.
+    if (ended.length)
+      setAnswers((before) => {
+        if (!ended.some((key) => before.has(key))) return before;
+        const after = new Map(before);
+        for (const key of ended) after.delete(key);
+        return after;
+      });
     if (!request) return;
+    // The plugin gets its own frozen copy, so nothing it does to the request
+    // changes the scope its rows are checked against.
+    const hostScope = Object.freeze({
+      viewer: scope.viewer,
+      communityOrigin: scope.communityOrigin,
+    });
     for (const entry of entries) {
       const run = `${request}\u0000${versions.get(entry.key) ?? 0}`;
       const previous = runs.current.get(entry.key);
@@ -274,7 +294,7 @@ export function useSearchSupplements({
           entry.search(
             Object.freeze({
               query: text,
-              scope,
+              scope: Object.freeze({ ...hostScope }),
               limit: SUPPLEMENT_LIMIT,
               signal: controller.signal,
             }),
@@ -282,10 +302,15 @@ export function useSearchSupplements({
         ).then((result) => {
           // A superseded answer is never read.
           if (controller.signal.aborted) return;
-          settle({
-            state: "ready",
-            ...acceptRows(entry, result, scope, hasPageRef.current),
-          });
+          let accepted: ReturnType<typeof acceptRows>;
+          try {
+            accepted = acceptRows(entry, result, hostScope, hasPageRef.current);
+          } catch (error) {
+            // Reading the answer runs plugin code too, as getters.
+            fail(error);
+            return;
+          }
+          settle({ state: "ready", ...accepted });
         }, fail);
       } catch (error) {
         fail(error);

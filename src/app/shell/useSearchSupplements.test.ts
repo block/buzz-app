@@ -173,3 +173,85 @@ it("asks again once when the supplement reports a change, and shows a failure", 
   unmount();
   expect(stop).toHaveBeenCalledOnce();
 });
+
+it("gives the plugin its own frozen scope and checks rows against the host's", async () => {
+  const hostScope = { ...scope };
+  let asked: SearchSupplementRequest | undefined;
+  const entry = supplement((request) => {
+    asked = request;
+    try {
+      (request.scope as { communityOrigin: string }).communityOrigin =
+        "wss://other.test";
+    } catch {}
+    return {
+      items: [
+        {
+          id: "other",
+          label: "Release",
+          target: target({
+            scope: { ...scope, communityOrigin: "wss://other.test" },
+          }),
+        },
+      ],
+    };
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const entries = [entry];
+  const { result } = renderHook(() =>
+    useSearchSupplements({ entries, query: "rel", scope: hostScope, hasPage }),
+  );
+  await waitFor(() => expect(result.current[0]?.state).toBe("ready"));
+  expect(asked?.scope).not.toBe(hostScope);
+  expect(Object.isFrozen(asked?.scope)).toBe(true);
+  expect(hostScope).toEqual(scope);
+  expect(result.current[0]?.rows).toEqual([]);
+});
+
+it("shows a failure when reading the answer throws", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const entry = supplement(() => ({
+    get items(): never {
+      throw new Error("broken getter");
+    },
+  }));
+  const entries = [entry];
+  const { result } = renderHook(() =>
+    useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+  );
+  await waitFor(() => expect(result.current[0]?.state).toBe("failed"));
+});
+
+it("watches and keeps answers only while search asks", async () => {
+  const subscribe = vi.fn(() => stop);
+  const stop = vi.fn();
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = supplement(
+    () =>
+      ++calls === 1
+        ? { items: [{ id: "one", label: "Release", target: target() }] }
+        : new Promise((resolve) => (answer = resolve)),
+    subscribe,
+  );
+  const entries = [entry];
+  const { result, rerender } = renderHook(
+    ({ query }) => useSearchSupplements({ entries, query, scope, hasPage }),
+    { initialProps: { query: "" } },
+  );
+  expect(subscribe).not.toHaveBeenCalled();
+  rerender({ query: "rel" });
+  await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
+  expect(subscribe).toHaveBeenCalledOnce();
+  rerender({ query: "" });
+  expect(stop).toHaveBeenCalledOnce();
+  // Asking the same text again shows nothing until the new answer lands.
+  rerender({ query: "rel" });
+  expect(result.current[0]?.rows ?? []).toEqual([]);
+  expect(result.current[0]?.state ?? "pending").toBe("pending");
+  await act(async () =>
+    answer({ items: [{ id: "two", label: "Released", target: target() }] }),
+  );
+  expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+    "Released",
+  ]);
+});

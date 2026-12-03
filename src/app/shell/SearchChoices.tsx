@@ -89,7 +89,11 @@ export type SearchDestination = {
 };
 
 export type SearchGroup = {
+  /** Tells groups apart, and names the group unless `title` does. */
   label: string;
+  /** The group's name when `label` can't be it, as two plugins' groups
+   * with the same name. */
+  title?: string | undefined;
   /** Name the group for assistive technology only, when the view's own tab
    * already says what it holds. */
   hideLabel?: boolean;
@@ -1114,7 +1118,7 @@ export function SearchChoices({
                 />
                 {group?.label === "Direct messages"
                   ? "DMs"
-                  : (group?.label ?? "Top results")}
+                  : (group?.title ?? group?.label ?? "Top results")}
                 {/* A landing group has no count yet. Top results has none:
                   it shows only the first rows of each group. */}
                 {group && group !== landing && (
@@ -1176,6 +1180,7 @@ export function SearchChoices({
                   .map(
                     ({
                       label,
+                      title = label,
                       hideLabel,
                       destinations,
                       empty,
@@ -1206,7 +1211,7 @@ export function SearchChoices({
                           className={`navigation-section-label text-body text-secondary${headingStatus ? " truncate" : ""}`}
                         >
                           <span className="search-peek-group-label text-label-sm">
-                            {label}
+                            {title}
                           </span>
                           {peek?.ranked &&
                             ranked.some((group) => group.label === label) && (
@@ -1245,7 +1250,7 @@ export function SearchChoices({
                         <div
                           key={label}
                           role={hasControls ? "rowgroup" : "group"}
-                          aria-label={label}
+                          aria-label={title}
                           aria-describedby={
                             summary
                               ? `${peekPanelId(label)}-summary`
@@ -1282,7 +1287,7 @@ export function SearchChoices({
                                   <Button
                                     variant="ghost"
                                     size="xs"
-                                    aria-label={`Show all ${label}`}
+                                    aria-label={`Show all ${title}`}
                                     tabIndex={-1}
                                     onMouseDown={(event) =>
                                       event.preventDefault()

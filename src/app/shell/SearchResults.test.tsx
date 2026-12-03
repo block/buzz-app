@@ -12306,3 +12306,200 @@ it("lets an exact plugin row take Enter from a chat with the same exact name onc
     owner.dispose();
   }
 });
+
+it("keeps each plugin's group apart and drops rows whose page is gone", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (pluginId: string, pageId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId,
+    pageId,
+    scope,
+  });
+  const entry = (
+    pluginId: string,
+    title: string,
+    search: () => SearchSupplementResult | Promise<SearchSupplementResult>,
+  ) => ({
+    key: `${pluginId}/search`,
+    pluginId,
+    revision: "one",
+    id: "search",
+    title,
+    search,
+  });
+  const entries = [
+    // Still loading: it takes no name from the next plugin.
+    entry("first.tasks", "Tasks", () => new Promise(() => {})),
+    entry("second.tasks", "Tasks", () => ({
+      items: [
+        {
+          id: "old",
+          label: "Old release",
+          target: target("second.tasks", "task"),
+        },
+        {
+          id: "plan",
+          label: "Release plan",
+          target: target("second.tasks", "task"),
+        },
+        {
+          id: "gone",
+          label: "Release notes",
+          target: target("second.tasks", "notes"),
+        },
+      ],
+    })),
+    entry("third.places", "Channels", () => ({
+      items: [
+        {
+          id: "hall",
+          label: "Release hall",
+          target: target("third.places", "place"),
+        },
+      ],
+    })),
+  ];
+  const results = (pages: readonly string[]) => (
+    <SearchResults
+      session={owner.session}
+      query="release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries,
+        scope,
+        pagePresentation: (page) =>
+          pages.includes(`${page.pluginId}/${page.pageId}`)
+            ? { icon: ChatCircleIcon }
+            : undefined,
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(
+      results([
+        "second.tasks/task",
+        "second.tasks/notes",
+        "third.places/place",
+      ]),
+    );
+    const tasks = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(tasks)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Old release/),
+      expect.stringMatching(/^Release plan/),
+      expect.stringMatching(/^Release notes/),
+    ]);
+    // The group weighs in by its best name, not its first row.
+    expect(tasks).toHaveTextContent("Name starts with it");
+    const places = await screen.findByRole("group", { name: "Channels" });
+    expect(within(places).getByRole("option")).toHaveTextContent(
+      "Release hall",
+    );
+    rerender(results(["second.tasks/task", "third.places/place"]));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("group", { name: "Tasks" })).queryByRole(
+          "option",
+          { name: /Release notes/ },
+        ),
+      ).toBeNull(),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("opens no plugin row kept from before search left a conversation's scope", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? {
+            items: [
+              {
+                id: "task",
+                label: "Release",
+                target: {
+                  version: 1 as const,
+                  kind: "page" as const,
+                  pluginId: "example.tasks",
+                  pageId: "task",
+                  scope,
+                },
+              },
+            ],
+          }
+        : new Promise<SearchSupplementResult>(() => {}),
+  };
+  const open = vi.fn();
+  const results = (scopedChannelId?: string) => (
+    <SearchResults
+      session={owner.session}
+      query="release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      scopedChannelId={scopedChannelId}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results());
+    await screen.findByRole("group", { name: "Tasks" });
+    rerender(results("crew"));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    rerender(results());
+    await waitFor(() => expect(calls).toBe(2));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

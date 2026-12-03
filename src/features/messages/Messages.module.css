@@ -304,6 +304,11 @@
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
+.timestampWithPin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+}
 .byline time {
   color: var(--text-subtle);
   font-size: var(--text-caption);

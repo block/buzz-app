@@ -1601,15 +1601,16 @@ function MessageRowContent({
                   </span>
                 )}
                 {!stackPrevious && (
-                  <MessageTimestamp
-                    createdAt={row.createdAt}
-                    visible={showTime}
-                  />
+                  <span className={styles.timestampWithPin}>
+                    <MessageTimestamp
+                      createdAt={row.createdAt}
+                      visible={showTime}
+                    />
+                    {session?.relayAuthor && !row.membership && !row.huddle && (
+                      <PinnedLineMark session={session} row={row} />
+                    )}
+                  </span>
                 )}
-                {!stackPrevious &&
-                  session?.relayAuthor &&
-                  !row.membership &&
-                  !row.huddle && <PinnedLineMark session={session} row={row} />}
                 {!stackPrevious && canViewTranscript && taskCompleted && (
                   <span className="text-caption">
                     <button

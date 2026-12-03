@@ -146,7 +146,7 @@ export async function syncSignIn(
 }
 
 /** Windows only: copies `config.toml` and `AGENTS.md` in when the shared copy
- * is newer, reading through a link there as Codex would. Buzz's copies are
+ * is newer, and removes Buzz's when it is gone, reading through a link there as Codex would. Buzz's copies are
  * never handed back. */
 export async function syncSettings(
   files: HomeFiles,
@@ -156,8 +156,10 @@ export async function syncSettings(
   for (const name of ["config.toml", "AGENTS.md"]) {
     const from = join(shared, name);
     const source = await files.stat(from);
-    if (!source || source.size === 0) continue;
     const to = join(home, name);
+    // Gone from the shared home, as a dangling link would be on Unix.
+    if (!source) await files.remove(to);
+    if (!source || source.size === 0) continue;
     const copy = await files.stat(to);
     if (copy && copy.mtimeMs >= source.mtimeMs) continue;
     await files.copyFile(from, to, { keepMtime: true, followFrom: true });

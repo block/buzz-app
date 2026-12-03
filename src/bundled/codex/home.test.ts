@@ -200,6 +200,13 @@ describe("syncSettings", () => {
     expect(fs.text(`${HOME}/AGENTS.md`)).toBe("buzz");
     expect(fs.text(`${SHARED}/AGENTS.md`)).toBe("user");
   });
+
+  it("removes Buzz's copy of a setting the shared home no longer has", async () => {
+    const fs = fakeFiles();
+    fs.put(`${HOME}/config.toml`, "stale", 50);
+    await syncSettings(fs.files, HOME, SHARED);
+    expect(fs.text(`${HOME}/config.toml`)).toBeUndefined();
+  });
 });
 
 describe("usesKeyring", () => {

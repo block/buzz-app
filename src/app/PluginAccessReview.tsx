@@ -318,6 +318,33 @@ function hostDeclarations(
           },
         ]
       : []),
+    ...(manifest.host?.fileWrites
+      ? [
+          {
+            key: "fileWrites",
+            signature: `File writes: write, copy, link and remove any file · private folders: ${JSON.stringify(manifest.host.privateFolders ?? [])} · full user access`,
+            title: "File writes:",
+            label: "Change your files",
+            hint: "Can write, copy, link and remove any file your account can, never through a link.",
+            icon: FolderOpenIcon,
+            details: (
+              <>
+                <p className="m-0">
+                  Writes, copies, links and removes files with your account’s
+                  full access. It never writes through a link.
+                </p>
+                {!!manifest.host.privateFolders?.length && (
+                  <p className="m-0">
+                    Fully manages, and may delete anything in, Buzz’s private
+                    folders{" "}
+                    <code>{manifest.host.privateFolders.join(", ")}</code>.
+                  </p>
+                )}
+              </>
+            ),
+          },
+        ]
+      : []),
   ];
 }
 

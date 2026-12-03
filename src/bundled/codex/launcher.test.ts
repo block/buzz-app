@@ -105,7 +105,7 @@ function fakeHost({
     },
     envFolder: async () => codexHome,
     resolveDirectory: async (path) => {
-      const full = path.replace(/^~/, "/user");
+      const full = resolve(path.replace(/^~/, "/user"));
       folders.add(full);
       return full;
     },
@@ -350,6 +350,16 @@ describe("on macOS and Linux", () => {
     const lost = fakeHost({ codexHome: HOME });
     const { stderr } = await output(new CodexLauncher(lost.host), "home");
     expect(stderr).toContain("must differ from the shared one");
+  });
+
+  it("finds the shared home again through a link above Buzz's data folder", async () => {
+    const fake = fakeHost({ codexHome: `/real${HOME}` });
+    fake.links.set(DATA, `/real${DATA}`);
+    fake.links.set(`/real${HOME}/config.toml`, "/elsewhere/config.toml");
+    fake.links.set(`${HOME}/config.toml`, "/elsewhere/config.toml");
+    const { stderr } = await output(new CodexLauncher(fake.host), "home");
+    expect(stderr).not.toContain("must differ");
+    expect(fake.folders).toContain("/elsewhere/skills");
   });
 
   it("adopts a thread from the shared home", async () => {

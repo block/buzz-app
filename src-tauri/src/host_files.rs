@@ -1160,13 +1160,15 @@ fn read_link(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// The names directly in the folder `dir`, which must not be a link: at
-/// most `MAX_LISTED` of them.
+/// more than `MAX_LISTED` is an error.
 fn entries(dir: &Path) -> Result<Vec<String>, String> {
     writes::refuse_links(dir)?;
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        // Never a partial listing: a caller cleaning a folder would miss
+        // the rest.
         if names.len() == MAX_LISTED {
-            break;
+            return Err(format!("{} has too many names to list", dir.display()));
         }
         let name = entry.map_err(|error| error.to_string())?.file_name();
         names.push(name.into_string().map_err(|_| "A name is not UTF-8")?);

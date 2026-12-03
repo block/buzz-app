@@ -38,6 +38,30 @@ it("discloses native file access in the shared installed/import review", async (
   );
 });
 
+it("discloses file writes and the private folders they manage", async () => {
+  const writes: PluginManifest = {
+    ...manifest(true),
+    host: { files: true, fileWrites: true, privateFolders: ["codex-home"] },
+  };
+  render(<PluginAccessReview manifest={writes} />);
+  fireEvent.click(screen.getByRole("button", { name: /Change your files/ }));
+  await waitFor(() =>
+    expect(screen.getByText(/never writes through a link/)).toBeVisible(),
+  );
+  expect(screen.getByText("codex-home")).toBeVisible();
+  expect(pluginAccessIncreases(writes, manifest(true))).toBe(true);
+  expect(
+    pluginAccessIncreases(
+      {
+        ...writes,
+        host: { ...writes.host, privateFolders: ["codex-home", "x"] },
+      },
+      writes,
+    ),
+  ).toBe(true);
+  expect(pluginAccessIncreases(writes, writes)).toBe(false);
+});
+
 it.each([
   [false, true, "Added"],
   [true, false, "Removed"],

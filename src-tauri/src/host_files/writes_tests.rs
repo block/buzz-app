@@ -405,9 +405,37 @@ fn a_refused_publish_leaves_no_temp_file() {
     let (_temp, base) = dir();
     let (_outside, outside) = dir();
     let to = base.join("home/auth.json");
-    let temp = temp_beside(&to, b"secret", None).unwrap();
+    let temp = temp_beside(&to, &b"secret"[..], None).unwrap();
     // A link planted at the target after the temp file was made beside it.
     symlink(&outside, &to);
     assert!(publish(temp, &to, false, false).is_err());
     only_temp_files_gone(&base.join("home"));
+}
+
+#[test]
+fn copy_streams_a_file_past_the_read_cap() {
+    let (_temp, base) = dir();
+    let big = vec![b'x'; super::super::MAX_READ_BYTES as usize + 1];
+    std::fs::write(base.join("from"), &big).unwrap();
+    let options = CopyOptions {
+        ensure_trailing_newline: true,
+        ..CopyOptions::default()
+    };
+    copy_file(&base.join("from"), &base.join("to"), &options).unwrap();
+    let copied = std::fs::read(base.join("to")).unwrap();
+    assert_eq!(copied.len(), big.len() + 1);
+    assert_eq!(copied.last(), Some(&b'\n'));
+}
+
+#[test]
+fn entries_refuse_a_folder_too_large_to_list_whole() {
+    let (_temp, base) = dir();
+    for index in 0..=super::super::MAX_LISTED {
+        std::fs::write(base.join(index.to_string()), "").unwrap();
+    }
+    assert!(entries(&base)
+        .unwrap_err()
+        .ends_with("has too many names to list"));
+    std::fs::remove_file(base.join("0")).unwrap();
+    assert_eq!(entries(&base).unwrap().len(), super::super::MAX_LISTED);
 }

@@ -4,16 +4,15 @@
 //! path, or at any folder above it, is refused, so a link someone planted
 //! can't send a write elsewhere. Only a copy's source with `follow_from` is
 //! read through links, as `readFile` reads. Every write goes to a new temp file beside
-//! its target, which then replaces or joins it whole.
-use super::{locate, timed};
+//! its target, which then replaces or joins it whole. Writes take no
+//! timeout: one that detached could land after its caller let go of a lock.
+use super::{bounded, locate, READS};
 use crate::managed::is_link;
 use crate::{with_manager, PluginManager};
 use buzzodz_plugins::HostGrants;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-/// The largest file a plugin copies, as for reads.
-const MAX_BYTES: u64 = super::MAX_READ_BYTES;
 /// The largest file a plugin writes: its bytes come over IPC as JSON, and
 /// Codex writes only small settings and markers.
 const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
@@ -131,7 +130,7 @@ impl Drop for Temp {
 /// readable by others.
 fn temp_beside(
     path: &Path,
-    bytes: &[u8],
+    mut bytes: impl std::io::Read,
     modified: Option<std::time::SystemTime>,
 ) -> Result<Temp, String> {
     let parent = folder_for(path)?;
@@ -143,7 +142,7 @@ fn temp_beside(
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     (|| {
         let mut file = options.open(&temp.0)?;
-        file.write_all(bytes)?;
+        std::io::copy(&mut bytes, &mut file)?;
         if let Some(modified) = modified {
             file.set_times(std::fs::FileTimes::new().set_modified(modified))?;
         }
@@ -242,18 +241,32 @@ fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, Stri
     if options.no_clobber && at_to.is_ok() {
         return Ok(false);
     }
-    let (mut bytes, modified) = read_plain(from)?;
-    if options.ensure_trailing_newline && bytes.last().is_some_and(|byte| *byte != b'\n') {
-        bytes.push(b'\n');
-    }
-    let temp = temp_beside(to, &bytes, options.keep_mtime.then_some(modified))?;
+    let (mut file, modified) = open_plain(from)?;
+    let newline =
+        options.ensure_trailing_newline && !ends_a_line(&mut file).map_err(|e| e.to_string())?;
+    let source = file.chain(if newline { &b"\n"[..] } else { &b""[..] });
+    let temp = temp_beside(to, source, options.keep_mtime.then_some(modified))?;
     publish(temp, to, options.no_clobber, options.replace_link)
 }
 
-/// The bytes and modification time of the regular file at `path`, opened
-/// without following a link or waiting on a FIFO, and checked on the open
-/// file, so nothing swapped in after a check is read instead.
-fn read_plain(path: &Path) -> Result<(Vec<u8>, std::time::SystemTime), String> {
+/// Whether `file` is empty or ends with a newline, left read from its start.
+fn ends_a_line(file: &mut std::fs::File) -> std::io::Result<bool> {
+    use std::io::{Seek as _, SeekFrom};
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    file.rewind()?;
+    Ok(last[0] == b'\n')
+}
+
+/// The regular file at `path` and its modification time, opened without
+/// following a link or waiting on a FIFO, and checked on the open file, so
+/// nothing swapped in after a check is read instead. Copies stream it, so a
+/// long rollout has no size cap.
+fn open_plain(path: &Path) -> Result<(std::fs::File, std::time::SystemTime), String> {
     let failed = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => format!("{}: No such file", path.display()),
         _ => error.to_string(),
@@ -280,20 +293,8 @@ fn read_plain(path: &Path) -> Result<(Vec<u8>, std::time::SystemTime), String> {
     if !metadata.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
-    let too_large = || "The file is too large".to_string();
-    if metadata.len() > MAX_BYTES {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    // One more byte than allowed tells a file that grew past it.
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(too_large());
-    }
     let modified = metadata.modified().map_err(|error| error.to_string())?;
-    Ok((bytes, modified))
+    Ok((file, modified))
 }
 
 /// Removes the regular file at `path`; nothing there is not an error.
@@ -395,7 +396,7 @@ pub(crate) async fn plugin_host_write_file(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let file = writable(&path)?;
-    timed(format!("Writing {path}"), move || write_file(&file, &bytes)).await
+    bounded(&READS, move || write_file(&file, &bytes)).await
 }
 
 /// Copies `from` to `to`, for a plugin granted file writes; `false` when
@@ -412,10 +413,7 @@ pub(crate) async fn plugin_host_copy_file(
     granted(manager, id, revision).await?;
     let (from, to) = (writable(&from)?, writable(&to)?);
     let options = options.unwrap_or_default();
-    timed(format!("Copying to {}", to.display()), move || {
-        copy_file(&from, &to, &options)
-    })
-    .await
+    bounded(&READS, move || copy_file(&from, &to, &options)).await
 }
 
 /// Removes a file, for a plugin granted file writes.
@@ -428,7 +426,7 @@ pub(crate) async fn plugin_host_remove_file(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let file = writable(&path)?;
-    timed(format!("Removing {path}"), move || remove(&file)).await
+    bounded(&READS, move || remove(&file)).await
 }
 
 /// Deletes anything inside the private folders a plugin granted file writes
@@ -443,10 +441,7 @@ pub(crate) async fn plugin_host_delete_private(
     let owned = granted(manager, id, revision).await?.private_folders;
     let target = writable(&path)?;
     let data = crate::managed::root("")?;
-    timed(format!("Deleting {path}"), move || {
-        delete_private(&data, &owned, &target)
-    })
-    .await
+    bounded(&READS, move || delete_private(&data, &owned, &target)).await
 }
 
 /// Links `path` to `target`, for a plugin granted file writes.
@@ -460,10 +455,7 @@ pub(crate) async fn plugin_host_link(
 ) -> Result<(), String> {
     granted(manager, id, revision).await?;
     let (target, path) = (writable(&target)?, writable(&path)?);
-    timed(format!("Linking {}", path.display()), move || {
-        link(&target, &path)
-    })
-    .await
+    bounded(&READS, move || link(&target, &path)).await
 }
 
 #[cfg(test)]

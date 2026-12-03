@@ -158,6 +158,10 @@ export class CodexLauncher {
   /** The user's Codex home, as Codex itself would find it. */
   private async shared(home: string) {
     const set = await this.host.envFolder("codex", "CODEX_HOME");
+    // Both canonical, so a link above Buzz's data folder can't hide a match.
+    home = await this.host
+      .resolveDirectory(home, { create: false })
+      .catch(() => home);
     let shared = await this.host.resolveDirectory(set ?? "~/.codex");
     // A Buzz started from a Buzz Codex agent inherits this home. Its shared
     // home is the one its settings came from.
@@ -522,9 +526,10 @@ export class CodexLauncher {
       }
       // As a sign-in made in Buzz's home, which the next launch hands to the
       // shared one.
-      await this.host.deletePrivate(join(home, "auth.json"));
+      // One step, replacing a link another launch may have made meanwhile.
       await this.files.copyFile(made, join(home, "auth.json"), {
         keepMtime: true,
+        replaceLink: true,
       });
       await this.host.deletePrivate(made);
       await this.host.link(join(shared, "auth.json"), made);

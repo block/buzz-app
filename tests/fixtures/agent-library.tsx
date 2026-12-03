@@ -505,7 +505,7 @@ Object.assign(window, {
     for (const listener of listeners) listener();
   },
 });
-// `?bitties` adds the bundled Bitties source, as the app does by default.
+// `?bitties` adds the bundled Bitties source, as the app does once it is on.
 const avatarSources: readonly RegisteredAgentAvatarSource[] =
   new URLSearchParams(location.search).has("bitties")
     ? [

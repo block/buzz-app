@@ -33,7 +33,7 @@ window.fetch = async (input, init) => {
   throw new Error(`Unexpected fixture request: ${url}`);
 };
 
-// `?bitties` adds the bundled Bitties source, as the app does by default.
+// `?bitties` adds the bundled Bitties source, as the app does once it is on.
 const sources: readonly RegisteredAgentAvatarSource[] = new URLSearchParams(
   location.search,
 ).has("bitties")

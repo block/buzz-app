@@ -245,9 +245,10 @@ if that desktop app is up and running.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
-  **Settings → Agent setup → Harness defaults**. For its avatar, the picker's
-  **Bitties** tab draws a pixel avatar from the agent's name; it is saved as an
-  ordinary image, so later renames don't change it.
+  **Settings → Agent setup → Harness defaults**. For a pixel avatar drawn from
+  the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
+  plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
+  The avatar is saved as an ordinary image, so later renames don't change it.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.

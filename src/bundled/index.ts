@@ -105,8 +105,8 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...bittiesManifest, apiVersion: 1 },
     module: bitties,
-    // The first avatar source: a Bitties tab in the avatar picker.
-    enabledByDefault: true,
+    // Opt-in: turning it on adds a Bitties tab to the avatar picker.
+    enabledByDefault: false,
   },
   {
     manifest: { ...huddlesManifest, apiVersion: 1 },

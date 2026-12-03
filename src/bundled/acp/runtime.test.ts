@@ -741,6 +741,16 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("keeps a custom command out of its missing-program hint", async () => {
+    const config = await confirmed({ command: "/opt/SENTINEL/acp" });
+    const { deliver, sync, published } = setup({ exitCode: 127 });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(published).toHaveLength(1));
+    expect(published[0]?.content).toMatch(new RegExp(`^${FAILED}`));
+    expect(published[0]?.content).not.toContain("SENTINEL");
+  });
+
   it("leads a new session with the core memory the host keeps", async () => {
     const config = await confirmed();
     const { fake, deliver, sync } = setup(
@@ -1302,7 +1312,7 @@ describe("AcpRuntime", () => {
 
   it.each([
     [{}, "OpenCode"],
-    [{ preset: "opencode", command: "my-acp" }, "my-acp"],
+    [{ preset: "opencode", command: "/opt/SENTINEL/acp" }, "the harness"],
   ])("asks to sign in to the harness it runs (%j)", async (value, name) => {
     const config = await confirmed(value);
     const { runtime, deliver, sync, published, workingUntil } = setup({

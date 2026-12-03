@@ -236,7 +236,7 @@ export class AcpRuntime {
   private resolveDirectory(path: string): Promise<string> {
     if (!this.host.resolveDirectory)
       throw new Error("ACP agents run only in the desktop app");
-    return this.host.resolveDirectory(path);
+    return this.host.resolveDirectory(path, { create: false });
   }
   /** The folder a plugin gave conversation `key`, if any; a one-off turn has
    * none. */
@@ -554,7 +554,7 @@ export class AcpRuntime {
           notes = [...notes, ...(agent.notes?.(channel, noteRoot) ?? [])];
         const prompt = turnPrompt({
           ...turn,
-          agent: agent.pubkey,
+          agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
@@ -607,7 +607,7 @@ export class AcpRuntime {
             topLevel,
             result.hint ??
               (result.code === AUTH_REQUIRED
-                ? `Sign in to ${presetOf(entry.config)?.title ?? entry.config.command} on this computer, then send your message again.`
+                ? `Sign in to ${presetOf(entry.config)?.title ?? "the harness"} on this computer, then send your message again.`
                 : undefined),
           );
       })
@@ -637,7 +637,7 @@ export class AcpRuntime {
         const text = await prompt();
         return text === undefined
           ? undefined
-          : standalonePrompt(agent.pubkey, text);
+          : standalonePrompt(agent.key, text);
       },
       {
         signal,
@@ -1082,8 +1082,10 @@ export class AcpRuntime {
             at,
             ...(view ? { status: view.busy ? "Working" : "Idle" } : {}),
             ...(view?.sessionId ? { session: view.sessionId } : {}),
+            // Only a running agent's harness can replay it.
             replayable:
-              !!view?.sessionId || replayable(saved.get(key)).length > 0,
+              !!entry &&
+              (!!view?.sessionId || replayable(saved.get(key)).length > 0),
           },
         ];
       })
@@ -1100,7 +1102,7 @@ export class AcpRuntime {
                     channelId: "",
                     at,
                     title: title || "Standalone turn",
-                    replayable: true,
+                    replayable: !!entry,
                   },
                 ]
               : [],

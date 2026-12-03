@@ -1573,15 +1573,14 @@ export class AgentSessions<S = unknown> {
     // Removed meanwhile: a process started now would outlive it.
     if (this.disposed) throw new Error(`${this.options.label} was stopped`);
     const asked = ++this.asked;
-    const [process, cwd] = await Promise.all([
-      claim && this.options.process.at
-        ? this.options.process.at(claim.pinned.generation)
-        : // Only this open is opening: no other can be in it.
-          this.options.process.get(
-            (process) => this.opens.size === 1 && !this.used(process),
-          ),
-      absolute(resolveDirectory, launch.workspace),
-    ]);
+    const process = await (claim && this.options.process.at
+      ? this.options.process.at(claim.pinned.generation)
+      : // Only this open is opening: no other can be in it.
+        this.options.process.get(
+          (process) => this.opens.size === 1 && !this.used(process),
+        ));
+    // Only once the launch has passed, so a refused one creates nothing.
+    const cwd = await absolute(resolveDirectory, launch.workspace);
     // A pinned session's process is its generation's, never the current one.
     if (claim) this.watch(process);
     else this.promote(process, asked);

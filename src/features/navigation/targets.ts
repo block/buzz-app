@@ -101,8 +101,10 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         threadRootId?: string;
         /** Offer an activated message link to pages after conversation admission. */
         messageLink?: true;
-        /** With threadRootId: the thread opens beside that root, revealed in the
-         * channel timeline even beyond its newest page, as Open in channel asks. */
+        /** The message is shown in the channel timeline, sought even beyond its
+         * newest page. With threadRootId the thread opens beside its root
+         * there. Without it, messageId is shown with its thread closed,
+         * whatever replies it has, as a thread's channel link asks. */
         context?: "channel";
         /** Presentation within this conversation; never mutation or confirmation state. */
         panel?: "members";
@@ -517,7 +519,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           throw invalid();
         if (
           value.context !== undefined &&
-          (value.context !== "channel" || value.threadRootId === undefined)
+          (value.context !== "channel" || value.messageId === undefined)
         )
           throw invalid();
         if (value.inlineMessage !== undefined && value.inline === undefined)

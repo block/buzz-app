@@ -189,6 +189,26 @@ export function linkedInline(
   };
 }
 
+/** A thread's channel link, on its tab or over the sheet it is read in: its
+ * conversation, at the thread's root in the timeline, with the thread closed.
+ * The reader sees where the thread lives and opens it there themselves. A
+ * plain visit to the root would open its thread, so `context` says the
+ * message is wanted in its channel. */
+export function threadInChannel(
+  scope: ConversationTarget["scope"],
+  channelId: string,
+  rootId: string,
+): ConversationTarget {
+  return {
+    version: 1,
+    kind: "conversation",
+    scope,
+    channelId,
+    messageId: rootId,
+    context: "channel",
+  };
+}
+
 /** The visit of `opening`'s tab, for `current`'s viewer: the conversation
  * the tab is beside, with the panel as its detail. The detail names the
  * conversation the panel was opened in when that is another one, so the

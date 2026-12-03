@@ -57,6 +57,7 @@ import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
 import { placeOpening } from "./placement";
+import { threadInChannel } from "./inline-address";
 import { focusDock } from "./useCoveredByDock";
 import {
   entryPane,
@@ -916,26 +917,29 @@ export function useConversationTabs({
     const text = threadTabLabelText(root?.content ?? "");
     return text || (name ? `Thread · ${name}` : "Thread");
   }
-  // The current conversation's own threads are already in its channel.
+  // The current conversation's own threads are already in its channel. A
+  // thread's channel opens at its root with the thread closed: nothing is
+  // read over the channel, and the tab stays beside the conversation it is
+  // in, where Back returns to it.
   function openInChannel(tab: Tab, target: ChannelSummary | undefined) {
-    return target && navigation && viewer && tab.channelId !== currentId
-      ? () =>
-          void navigation.open({
-            version: 1,
-            kind: "conversation",
-            scope: {
-              viewer,
-              communityOrigin: scope.slice(0, -(viewer.length + 1)),
+    if (!target || !navigation || !viewer || tab.channelId === currentId)
+      return;
+    const visitScope = {
+      viewer,
+      communityOrigin: scope.slice(0, -(viewer.length + 1)),
+    };
+    return () =>
+      void navigation.open(
+        tab.kind === "thread"
+          ? threadInChannel(visitScope, tab.channelId, rootOfTab(tab))
+          : {
+              version: 1,
+              kind: "conversation",
+              scope: visitScope,
+              channelId: tab.channelId,
+              ...(tab.messageId && { messageId: tab.messageId }),
             },
-            channelId: tab.channelId,
-            ...(tab.messageId && { messageId: tab.messageId }),
-            // The channel shows the thread's root beside it, for its context.
-            ...(tab.kind === "thread" && {
-              threadRootId: rootOfTab(tab),
-              context: "channel",
-            }),
-          })
-      : undefined;
+      );
   }
   // A thread names its conversation as Inbox rows do, bounding a group DM's
   // names where its tab lists them all; the name opens it there. A one-to-one

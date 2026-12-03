@@ -865,6 +865,14 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation"
       ? navigation.target.threadRootId
       : undefined;
+  // A thread's channel link names its root alone: the message is shown in
+  // the channel's timeline with its thread closed, whatever replies it has.
+  const requestedInChannel =
+    navigation?.target.kind === "conversation" &&
+    navigation.target.context === "channel" &&
+    !requestedThread
+      ? requestedMessage
+      : undefined;
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
@@ -1210,6 +1218,7 @@ function ChannelWorkspace({
       !navigation ||
       !requestedMessage ||
       requestedThread === requestedMessage ||
+      requestedInChannel ||
       !currentId ||
       navigation.signal.aborted
     )
@@ -1236,6 +1245,7 @@ function ChannelWorkspace({
     navigation,
     requestedMessage,
     requestedThread,
+    requestedInChannel,
     currentId,
     queries,
   ]);
@@ -1245,17 +1255,22 @@ function ChannelWorkspace({
     () =>
       cached || current?.cached
         ? undefined
-        : navigation && requestedMessage && requestedThread === requestedMessage
-          ? { request: navigation, inTimeline: false }
-          : exactOpening?.request === navigation
-            ? exactOpening
-            : undefined,
+        : navigation && requestedInChannel
+          ? { request: navigation, inTimeline: true }
+          : navigation &&
+              requestedMessage &&
+              requestedThread === requestedMessage
+            ? { request: navigation, inTimeline: false }
+            : exactOpening?.request === navigation
+              ? exactOpening
+              : undefined,
     [
       cached,
       current?.cached,
       navigation,
       requestedMessage,
       requestedThread,
+      requestedInChannel,
       exactOpening,
     ],
   );
@@ -1294,20 +1309,21 @@ function ChannelWorkspace({
       detailReply,
     ],
   );
-  // Open in channel also shows the thread's root in the timeline, reading
-  // older pages to find it. The thread keeps focus; Members covers both.
-  // The target alone decides, so the list is held from the visit's start.
-  // Like exact opening, it waits for a live session: cached rows decide
+  // A visit in the channel's context shows its root in the timeline, reading
+  // older pages to find it: the root alone, which the timeline reveals as any
+  // exact message, or beside its thread, which keeps focus. Members covers
+  // both. The target alone decides, so the list is held from the visit's
+  // start. Like exact opening, it waits for a live session: cached rows decide
   // nothing, so they stay shown, and the seek runs beside them on connecting.
   const contextRoot =
     !cached &&
     current &&
     !current.cached &&
     !membersRequested &&
-    !exact?.inTimeline &&
     navigation?.target.kind === "conversation" &&
     navigation.target.context === "channel"
-      ? requestedThread
+      ? (requestedInChannel ??
+        (exact?.inTimeline ? undefined : requestedThread))
       : undefined;
   // Each visit seeks again, Back and Forward included: the channel may have
   // dropped the older pages an earlier visit read.
@@ -1323,6 +1339,24 @@ function ChannelWorkspace({
     contextRoot,
     contextVisit.current.request,
   );
+  // A root its channel's history no longer holds has no place to show: the
+  // visit becomes the channel alone, which opens where the reader left it.
+  useLayoutEffect(() => {
+    if (
+      requestedInChannel &&
+      contextRoot === requestedInChannel &&
+      contextInTimeline === false &&
+      navigation?.target.kind === "conversation" &&
+      !navigation.signal.aborted
+    ) {
+      const {
+        messageId: _message,
+        context: _context,
+        ...target
+      } = navigation.target;
+      navigation.resolve(target);
+    }
+  }, [requestedInChannel, contextRoot, contextInTimeline, navigation]);
   const contextRouted = !!routedThread;
   const contextSignal = navigation?.signal;
   const contextTarget = useMemo(

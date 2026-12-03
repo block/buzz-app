@@ -80,8 +80,10 @@ if that desktop app is up and running.
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in; **In #channel** at its top takes you there. Calls,
-  canvases and apps always open as tabs on the right.
+  conversation you are in. **In #channel** at the top of a thread shown
+  outside its channel goes to that channel at the thread's first message,
+  with the thread closed. Calls, canvases and apps always open as tabs on the
+  right.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in

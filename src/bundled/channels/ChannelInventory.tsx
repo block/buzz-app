@@ -1239,11 +1239,7 @@ export function ChannelInventory({
   // Group drags land on the placement drop targets, so they need both writers.
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
-  const topLevelGroupIds = groupIds.filter(
-    (key) =>
-      !workspaceFrames.has(key) &&
-      !(key.startsWith("group:") && composedChatSections.has(key)),
-  );
+  const topLevelGroupIds = groupIds.filter((key) => !workspaceFrames.has(key));
   // Saved order uses the same section keys as collapse and drag.
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({

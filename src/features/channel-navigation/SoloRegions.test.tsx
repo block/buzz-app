@@ -4509,3 +4509,147 @@ it("renders the Solo fallback once when multiple sourceless recovery regions ren
   );
   expect(screen.getAllByText("Ordinary fallback")).toHaveLength(1);
 });
+
+it("keeps unembedded top-level workspace headings in Solo card move order when a composing plugin omits them", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const h = fixture();
+  let savedPrefs = {
+    sections: [
+      { id: "ws1", name: "Embedded WS", order: 0 },
+      { id: "ws2", name: "Top Level WS", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "channels",
+      "dms",
+    ],
+  };
+  let prefSnap = { status: "ready" as const, data: savedPrefs };
+  const prefListeners = new Set<() => void>();
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    writable: true,
+    starWritable: true,
+    sectionOrderWritable: true,
+    snapshot: () => prefSnap,
+    subscribe: (listener) => {
+      prefListeners.add(listener);
+      return () => prefListeners.delete(listener);
+    },
+    reorderSections: vi.fn(
+      async (_sectionId: string, sectionIds: readonly string[]) => {
+        savedPrefs = { ...savedPrefs, sectionOrder: [...sectionIds] };
+        prefSnap = { status: "ready", data: savedPrefs };
+        for (const listener of prefListeners) listener();
+        return savedPrefs;
+      },
+    ),
+  };
+  await h.register({
+    id: "host",
+    title: "Host",
+    order: 0,
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      const Chats = ui.Chats;
+      assert(Workspace && Chats);
+      return (
+        <div data-embedded-ws="">
+          <Workspace id="ws1" />
+          <Chats />
+        </div>
+      );
+    },
+  });
+  await h.register({
+    id: "indep",
+    title: "Indep",
+    order: 1,
+    component: () => <p>Indep region</p>,
+  });
+  h.roster(
+    [
+      {
+        id: "chat",
+        name: "Ordinary chat",
+        channelType: "solo",
+        creator: h.session.viewer,
+        labels: ["buzz.solo"],
+        cached: true,
+      },
+      {
+        id: "general",
+        name: "general",
+        channelType: "stream",
+        cached: true,
+      },
+    ],
+    "ready",
+  );
+  const hostKey = "solo-region:example/host";
+  const indepKey = "solo-region:example/indep";
+  writeView(h.scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "pages",
+      "starred",
+      hostKey,
+      "solo",
+      "group:ws2",
+      indepKey,
+      "channels",
+      "dms",
+    ],
+    scrollTop: 0,
+  });
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={{ version: 1, kind: "home" }}
+        >
+          {null}
+        </PrimarySidebar>
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await screen.findByLabelText("Top Level WS", { selector: "summary" });
+  expect(document.querySelector("[data-embedded-ws]")).not.toBeNull();
+  const topOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")]
+      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
+      .map((el) => el.getAttribute("data-sidebar-section"));
+  expect(topOrder()).toContain("group:ws2");
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf("group:ws2")).toBeLessThan(
+    topOrder().indexOf(indepKey),
+  );
+  const btn = screen.getByRole("button", { name: "More actions for Indep" });
+  btn.focus();
+  await user.keyboard("{Enter}");
+  const moveUp = await screen.findByRole("menuitem", { name: /^Move up$/ });
+  moveUp.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf("group:ws2"),
+  );
+});

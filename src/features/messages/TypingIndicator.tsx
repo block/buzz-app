@@ -2,6 +2,7 @@ import { useChannelActivitySubscription } from "../agents/use-channel-agent-acti
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
 import {
+  useNamedLatestMessage,
   usePresentedAgents,
   usePresentedRequests,
   useReplacedTypers,
@@ -197,12 +198,16 @@ export function useConversationAgents(
   includeThreads = true,
   latestMessageId?: string,
 ) {
-  const replaced = useReplacedTypers(session, channelId, threadRootId);
+  // The composer's status has no rows of its own: it follows the latest
+  // message its conversation's timeline names, so it says what the cue shows.
+  const named = useNamedLatestMessage(session, channelId, threadRootId);
+  const latest = latestMessageId ?? named;
+  const replaced = useReplacedTypers(session, channelId, threadRootId, latest);
   const presented = usePresentedAgents(
     session,
     channelId,
     threadRootId,
-    latestMessageId,
+    latest,
   );
   const presentedRequests = usePresentedRequests(session, channelId);
   const entries = useSyncExternalStore(

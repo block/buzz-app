@@ -3,6 +3,7 @@ import type { DetailsState } from "./DetailsMessage";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
 import { detailsSheetOverlap, useComposerScope } from "./composer-overlay";
 import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
+import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { relayedRuns } from "./activity-groups";
@@ -894,6 +895,8 @@ function Timeline({
       : undefined);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // The composer's working status follows the same latest message as the cue.
+  useLatestMessageName(queries, channelId, undefined, lastPublicMessage?.id);
   const liveAgents = useLiveConversationAgents(
     queries,
     channelId,

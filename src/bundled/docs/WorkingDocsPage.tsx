@@ -330,7 +330,7 @@ export function WorkingDocsCommunity({
         selected,
         title,
         query,
-        bodyMatches: bodyMatches.revisions,
+        bodyMatches: bodyMatches.keys,
         trash,
         searchRef,
         loaded,

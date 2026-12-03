@@ -102,7 +102,7 @@ export function DocsPage({
   const visible = entries
     .filter(
       (doc) =>
-        bodyMatches?.has(doc.revision) ||
+        bodyMatches?.has(docKey(doc)) ||
         `${title(doc)}\n${doc.markdown ?? ""}\n${doc.event.pubkey}`
           .toLowerCase()
           .includes(match),

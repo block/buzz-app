@@ -277,7 +277,7 @@ export function useDocBodyMatches(
   const [result, setResult] = useState<{
     entries: readonly DocCard[];
     query: string;
-    revisions?: ReadonlySet<string>;
+    keys?: ReadonlySet<string>;
     error?: string;
   }>();
   useEffect(() => {
@@ -290,7 +290,7 @@ export function useDocBodyMatches(
     const { signal } = controller;
     const timer = setTimeout(async () => {
       try {
-        const revisions = new Set<string>();
+        const keys = new Set<string>();
         for (let offset = 0; offset < candidates.length; offset += DOC_PAGE) {
           const batch = candidates.slice(offset, offset + DOC_PAGE);
           const matches = await retryRead(
@@ -298,10 +298,10 @@ export function useDocBodyMatches(
             signal,
             cancelledRead,
           );
-          for (const doc of matches) revisions.add(doc.revision);
+          for (const doc of matches) keys.add(docKey(doc));
         }
         signal.throwIfAborted();
-        setResult({ entries, query, revisions });
+        setResult({ entries, query, keys });
       } catch (error) {
         if (!signal.aborted)
           setResult({

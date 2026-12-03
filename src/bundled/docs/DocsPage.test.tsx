@@ -235,7 +235,7 @@ it("uses compact reads to browse and find body text, then reads the selected Doc
           artifactId: doc.id,
           channelId: doc.channel,
           artifactType: DOC_TYPE,
-          revision: doc.revision,
+          revision: bodyContains === undefined ? doc.revision : "f".repeat(64),
           editor: doc.event.pubkey,
           createdAt: doc.event.created_at,
           title: doc.title,

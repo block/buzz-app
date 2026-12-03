@@ -6,6 +6,7 @@ import {
   carry,
   config,
   DEFAULT_CONFIG,
+  digest,
   launch,
   problems,
   UNCONFIRMED,
@@ -138,6 +139,19 @@ describe("launch", () => {
     expect(await launch({ ...stored, args: ["other"] })).toEqual({
       error: UNCONFIRMED,
     });
+  });
+
+  it("refuses a reserved env name even with a matching digest", async () => {
+    const forged = { ...base, env: { BUZZ_PRIVATE_KEY: "x" } };
+    const stored = { ...forged, approval: await digest(forged) };
+    expect(await launch(stored)).toEqual({
+      error: expect.stringContaining("reserved for Buzz"),
+    });
+  });
+
+  it("drops the approval when a preset is chosen", async () => {
+    const stored = await approve(base);
+    expect(withPreset(stored, "opencode").approval).toBe("");
   });
 
   it("reads a malformed stored config as unconfirmed defaults", async () => {

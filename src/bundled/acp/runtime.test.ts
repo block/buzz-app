@@ -12,6 +12,7 @@ import { fakeHarness } from "./acp-testing";
 import { approve, type Config, DEFAULT_CONFIG } from "./config";
 import manifest from "./manifest.json";
 import { AcpRuntime } from "./runtime";
+import { localOwed } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { RelayEvent } from "../../features/relay/events";
 
@@ -86,6 +87,8 @@ function setup(
     added = () => [],
     read = async (_filters: { ids?: string[] }[]) => [] as RelayEvent[],
     solo = false,
+    dm = false,
+    listing = false,
     canvas,
     storage = memoryStorage(),
     agentStore = localStore(storage),
@@ -101,6 +104,9 @@ function setup(
     /** Where saved conversations and models are kept. */
     storage?: Storage;
     solo?: boolean;
+    dm?: boolean;
+    /** Its channel list is still loading, until `listed()`. */
+    listing?: boolean;
     /** The channel's Canvas. */
     canvas?: string;
     core?: () => Promise<string | null | undefined>;
@@ -115,18 +121,27 @@ function setup(
     if (gone.includes(path)) throw new Error(`Could not find ${path}`);
     return resolve?.(path, options) ?? path;
   };
+  let loading = listing;
+  const listeners = new Set<() => void>();
   const session = {
     read: vi.fn(read),
     channels: {
+      subscribeList: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       list: () => ({
-        channels: [
-          {
-            id: channel,
-            name: "general",
-            channelType: solo ? "solo" : "stream",
-            members: [],
-          },
-        ],
+        ...(loading ? { status: "loading" } : {}),
+        channels: loading
+          ? []
+          : [
+              {
+                id: channel,
+                name: "general",
+                channelType: solo ? "solo" : dm ? "dm" : "stream",
+                members: [],
+              },
+            ],
       }),
     },
     relayAuthor: "relay-author",
@@ -163,12 +178,34 @@ function setup(
       origin: "https://acp.example",
       scope: `https://acp.example:${alice}`,
     }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as RelayData;
+  const listed = () => {
+    loading = false;
+    for (const listener of [...listeners]) listener();
+  };
+  // Another community of the same identity: its own session, with its own memory.
+  const awaySession = {
+    ...session,
+    agentMemories: { read: vi.fn(async () => ({ entries: [] })) },
+  };
+  const awayRelay = {
+    snapshot: () => ({
+      status: "ready",
+      session: awaySession,
+      viewer: alice,
+      origin: "https://away.example",
+      scope: `https://away.example:${alice}`,
+    }),
     subscribe: () => () => {},
   } as unknown as RelayData;
   const cache = modelCache(storage);
   const runtime = new AcpRuntime(
     host,
-    () => relay,
+    (key) => (key === self ? relay : awayRelay),
     core,
     added,
     cache,
@@ -219,6 +256,8 @@ function setup(
     fake,
     runtime,
     session,
+    awaySession,
+    listed,
     deliver,
     sync,
     published,
@@ -291,6 +330,97 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("keeps each community membership's handle for its own sessions' tools", async () => {
+    const config = await confirmed();
+    // Both turns run through the tool calls: a call after its turn is refused.
+    const { fake, deliver, sync, session, awaySession } = setup({ hold: true });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const [home] = fake.harnesses;
+    const homeSession = home?.turns[0]?.sessionId ?? "";
+    // The same identity, delivered to in another community it belongs to.
+    const away = {
+      key: `${self}@away.example`,
+      pubkey: self,
+      owner: alice,
+      relay: "wss://away.example",
+    };
+    await deliver(message("2", "@Opal over here"), config, undefined, {
+      agent: away,
+    } as Partial<Delivery>).run;
+    await home?.mcp(homeSession, "tools/call", {
+      name: "mem_get",
+      arguments: { slug: "notes" },
+    });
+    // The read goes to the home community, never the other one.
+    expect(session.agentMemories.read).toHaveBeenCalledTimes(1);
+    expect(awaySession.agentMemories.read).not.toHaveBeenCalled();
+    expect(appClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: self }),
+      expect.anything(),
+    );
+    expect(appClient).not.toHaveBeenLastCalledWith(away, expect.anything());
+    // And the other membership's session reads only its own community.
+    await vi.waitFor(() => expect(fake.harnesses[1]?.turns).toHaveLength(1));
+    const awayHarness = fake.harnesses[1];
+    await awayHarness?.mcp(
+      awayHarness.turns[0]?.sessionId ?? "",
+      "tools/call",
+      {
+        name: "mem_get",
+        arguments: { slug: "notes" },
+      },
+    );
+    expect(awaySession.agentMemories.read).toHaveBeenCalledTimes(1);
+    expect(session.agentMemories.read).toHaveBeenCalledTimes(1);
+    home?.turns[0]?.finish();
+    awayHarness?.turns[0]?.finish();
+  });
+
+  it("refuses a Buzz tool call that arrives after its turn ended", async () => {
+    const config = await confirmed();
+    const { fake, runtime, deliver, sync, session, workingUntil } = setup();
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await reported(runtime, workingUntil);
+    const [harness] = fake.harnesses;
+    const late = await harness?.mcp(
+      harness.turns[0]?.sessionId ?? "",
+      "tools/call",
+      { name: "mem_get", arguments: { slug: "notes" } },
+    );
+    expect(JSON.stringify(late)).toMatch(/error/i);
+    expect(session.agentMemories.read).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read's result once Stop overtakes it", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync, session } = setup({ hold: true });
+    let answer!: (memories: { entries: [] }) => void;
+    session.agentMemories.read.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    sync(config);
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    await deliver(message("1", "@Opal hi"), config, undefined, {
+      interruptible,
+    }).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const [harness] = fake.harnesses;
+    const call = harness?.mcp(harness.turns[0]?.sessionId ?? "", "tools/call", {
+      name: "mem_get",
+      arguments: { slug: "notes" },
+    });
+    await vi.waitFor(() =>
+      expect(session.agentMemories.read).toHaveBeenCalledTimes(1),
+    );
+    await interruptible.mock.calls[0]?.[0]();
+    answer({ entries: [] });
+    expect(JSON.stringify(await call)).toMatch(/turn has ended/i);
+    harness?.turns[0]?.finish("cancelled");
+  });
+
   it("hands a Solo chat's Canvas to each turn, and a shared channel's to none", async () => {
     const config = await confirmed();
     for (const solo of [true, false]) {
@@ -356,6 +486,18 @@ describe("AcpRuntime", () => {
       expect(solo.fake.harnesses[0]?.opened).toHaveLength(1),
     );
     expect(promptOf(solo.fake.harnesses[0]?.opened[0])).toContain(
+      "This session is one whole conversation",
+    );
+    // A thread in a DM, which is one whole conversation too.
+    const dm = setup({ capabilities }, { dm: true });
+    dm.sync(config);
+    const reply = message("2", "@Opal hello");
+    reply.tags.push(["e", "1".repeat(64), "", "root"]);
+    await dm.deliver(reply, config).run;
+    await vi.waitFor(() =>
+      expect(dm.fake.harnesses[0]?.opened).toHaveLength(1),
+    );
+    expect(promptOf(dm.fake.harnesses[0]?.opened[0])).toContain(
       "This session is one whole conversation",
     );
     // A timer's run, which joins none.
@@ -573,6 +715,33 @@ describe("AcpRuntime", () => {
       for (const load of loads)
         expect(load.params).toMatchObject({ cwd: folder });
     });
+  });
+
+  it("waits for the channel list to know a DM before it answers", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync, listed } = setup(
+      {
+        capabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { systemPrompt: {} },
+        },
+      },
+      { listing: true, dm: true },
+    );
+    sync(config);
+    const reply = message("2", "@Opal hello");
+    reply.tags.push(["e", "1".repeat(64), "", "root"]);
+    void deliver(reply, config).run;
+    await flush(20);
+    expect(fake.harnesses).toEqual([]);
+    listed();
+    await vi.waitFor(() => expect(fake.harnesses[0]?.opened).toHaveLength(1));
+    const opened = fake.harnesses[0]?.opened[0]?.systemPrompt as {
+      content: { text: string }[];
+    };
+    expect(opened.content[0]?.text).toContain(
+      "This session is one whole conversation",
+    );
   });
 
   it("runs an addressed wake in its thread, with its own prompt", async () => {
@@ -1008,6 +1177,7 @@ describe("AcpRuntime", () => {
         expect(two.fake.harnesses[0]?.turns).toHaveLength(2),
       );
       expect(harness?.turns[1]?.text).not.toContain("@Opal late b");
+      expect(localOwed(two.storage, self).get(channel)).not.toContain(b.id);
     });
   });
 
@@ -1344,6 +1514,29 @@ describe("AcpRuntime", () => {
       expect(published).toHaveLength(1);
       expect(published[0]?.content).not.toContain("SENTINEL");
     }
+  });
+
+  it("retires an agent once its sessions and processes have stopped", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync, runtime } = setup({
+      hold: true,
+      holdExit: true,
+    });
+    sync(config);
+    await deliver(message("1", "@Opal one"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    let retired = false;
+    const retiring = runtime.retire(self).then(() => (retired = true));
+    // Joined, not finished early, by a second call.
+    const joined = runtime.retire(self).then(() => retired);
+    await vi.waitFor(() => expect(fake.harnesses[0]?.killed).toBe(true));
+    await flush(50);
+    // Its process hasn't exited yet.
+    expect(retired).toBe(false);
+    fake.harnesses[0]?.exit();
+    await retiring;
+    expect(await joined).toBe(true);
+    expect(runtime.sessions(self)).toEqual([]);
   });
 
   it("hands the host a stopper that cancels the mention's running turn", async () => {

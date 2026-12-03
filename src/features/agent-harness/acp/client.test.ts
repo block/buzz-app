@@ -1168,16 +1168,27 @@ describe("a pinned session's launch generation", () => {
     // A final Buzz send would settle early; the hold waits for the prompt.
     harness.turns[0]?.finish();
     await a;
+    require("node:fs").appendFileSync("/tmp/hayt_dbg.txt", "await a;" + "\n");
     await flush();
     expect(holds).toEqual([{ generation: 1, released: 1 }]);
     const b = sessions.deliver("chat", "b", 2);
     await until(() => harness.turns.length === 2);
     harness.turns[1]?.finish();
     await b;
+    require("node:fs").appendFileSync("/tmp/hayt_dbg.txt", "await b;" + "\n");
     expect(harness.started).toHaveLength(2);
     expect(holds[1]?.generation).toBe(2);
     sessions.dispose();
   });
+});
+
+it("releases the hold of an opening that fails", async () => {
+  const harness = fakeHarness({ silent: [], exitCode: 1 });
+  const { sessions, holds } = pinnedSessions(harness);
+  const result = await sessions.deliver("chat", "a", 1);
+  expect(result.ok).toBe(false);
+  expect(holds).toEqual([{ generation: 1, released: 1 }]);
+  sessions.dispose();
 });
 
 describe("shutdown after a pinned session is retired or not resumed", () => {
@@ -1285,6 +1296,21 @@ describe("routing a pinned message", () => {
     settings.localKey = "channel";
     await sessions.deliver("channel", "b", 2);
     // T1's session matches exactly; the channel's matches every thread.
+    const match = ({ scope }: { scope: string }) =>
+      scope === "a"
+        ? { key: "thread T1", exact: true }
+        : { key: "channel", exact: false };
+    expect(sessions.route(match)?.key).toBe("thread T1");
+    sessions.dispose();
+  });
+
+  it("prefers a thread's exact route over a channel route", async () => {
+    const harness = fakeHarness();
+    const { sessions, settings } = pinnedSessions(harness);
+    settings.localKey = "channel";
+    await sessions.deliver("channel", "a", 1);
+    settings.localKey = "a";
+    await sessions.deliver("thread T1", "b", 2);
     const match = ({ scope }: { scope: string }) =>
       scope === "a"
         ? { key: "thread T1", exact: true }
@@ -1421,6 +1447,35 @@ describe("a pinned session's queued default", () => {
     await all;
     expect(harness.sent("session/new")).toHaveLength(1);
     expect(harness.sent("session/set_config_option")).toHaveLength(0);
+    sessions.dispose();
+  });
+
+  it("keeps a message behind the one ahead when the one between leaves", async () => {
+    const harness = fakeHarness();
+    const { sessions } = pinnedSessions(harness);
+    await sessions.deliver("chat", "a", 1, { build: build(1) });
+    // The head of the line holds its place while its model is chosen.
+    let choose = () => {};
+    const route = () =>
+      new Promise<{ model: string }>(
+        (resolve) => (choose = () => resolve({ model: "m" })),
+      );
+    const leaving = new AbortController();
+    const b = sessions.deliver("chat", "b", 2, { build: build(2), route });
+    await flush();
+    const c = sessions.deliver("chat", "c", 3, {
+      build: build(3),
+      signal: leaving.signal,
+    });
+    const d = sessions.deliver("chat", "d", 4, { build: build(4) });
+    await flush();
+    leaving.abort();
+    await c;
+    await flush();
+    expect(harness.sent("session/prompt")).toHaveLength(1);
+    choose();
+    await Promise.all([b, d]);
+    expect(harness.sent("session/prompt")).toHaveLength(3);
     sessions.dispose();
   });
 

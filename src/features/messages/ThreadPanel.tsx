@@ -78,8 +78,9 @@ import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
+import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
-import { usePendingRequest } from "./use-pending-request";
+import { useInputSince, usePendingRequest } from "./use-pending-request";
 import {
   replyTarget,
   retireReplyTarget,
@@ -1452,10 +1453,26 @@ function ThreadMessages({
   }, [revealSelected, revealRequest]);
   const revealSignal =
     inlineReveal ?? (positionedVisit ? undefined : navigation?.signal);
+  // The reply composer, and the activity lane its TypingIndicator needs.
+  const composerRoot =
+    !preview &&
+    !soloConversation &&
+    (!requireReadyRoot ||
+      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
+      ? snapshot.root
+      : undefined;
+  // A composer-focused opening focuses the reply box; a thread without one
+  // (preview access, Solo, an unavailable root) keeps the reveal's focus.
+  // When the reply box takes focus, the message is read out instead.
+  const replyFocused = navigation?.focus === "composer" && !!composerRoot;
+  const replyTakesFocus = replyFocused && revealSignal === navigation?.signal;
+  const [announceArrival, arrivalAnnouncement] = useArrivalAnnouncement();
   const revealed = useMessageReveal({
     scroller,
+    arrived: replyTakesFocus ? announceArrival : undefined,
     focus:
       revealFocus !== false &&
+      !replyTakesFocus &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -1567,6 +1584,25 @@ function ThreadMessages({
   useEffect(() => {
     if (focusRequest) setReplyFocus((value) => value + 1);
   }, [focusRequest]);
+  // Input while the thread loads hands focus to the person instead.
+  const replyOpeningInterrupted = useInputSince(
+    navigation?.focus === "composer" ? navigation.entryId : undefined,
+  );
+  // Once per visit: a session rebinding the same visit is not a new opening.
+  const composerVisit = useRef<string>(undefined);
+  useEffect(() => {
+    if (
+      !navigation ||
+      !replyFocused ||
+      replyOpeningInterrupted ||
+      navigation.signal.aborted ||
+      !active ||
+      composerVisit.current === navigation.entryId
+    )
+      return;
+    composerVisit.current = navigation.entryId;
+    setReplyFocus((value) => value + 1);
+  }, [navigation, active, replyFocused, replyOpeningInterrupted]);
   const pendingReplyFocus = usePendingRequest(replyFocus);
   const [mediaSeek, setMediaSeek] = useState<{
     seconds: number;
@@ -2558,14 +2594,6 @@ function ThreadMessages({
     )
       history.focus({ preventScroll: true });
   }, [session.channels, channelId]);
-  // The reply composer, and the activity lane its TypingIndicator needs.
-  const composerRoot =
-    !preview &&
-    !soloConversation &&
-    (!requireReadyRoot ||
-      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
-      ? snapshot.root
-      : undefined;
   // Layers over this thread wait for its reply box only while one is coming:
   // it shows, or may once the thread's read settles. A preview, a Solo
   // thread, a settled read without a root, or a connection that can only
@@ -3067,6 +3095,7 @@ function ThreadMessages({
           }}
         />
       )}
+      {arrivalAnnouncement}
     </MessageEditScope>
   );
 }

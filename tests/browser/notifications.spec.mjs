@@ -403,7 +403,7 @@ test("a fully visible incoming row stays quiet without publishing read intent", 
 });
 
 for (const kind of ["mention", "thread reply"]) {
-  test(`live ${kind} notification focuses its exact row in the normal conversation, then ordinary dwell reads it`, async ({
+  test(`live ${kind} notification reveals its exact row and focuses the composer, then ordinary dwell reads it`, async ({
     page,
     app,
   }) => {
@@ -452,8 +452,18 @@ for (const kind of ["mention", "thread reply"]) {
       exact: true,
     });
     const row = surface.locator(`[data-message-id="${incoming.id}"]`);
-    await expect(row).toBeFocused();
     await expect(row).toBeVisible();
+    // The alert opens ready to reply: a thread reply in the thread's box.
+    await expect(
+      page.getByRole("textbox", {
+        name: root ? "Reply to thread" : "Message #Beta",
+        exact: true,
+      }),
+    ).toBeFocused();
+    // Focus no longer reads the message, so a status region does.
+    await expect(
+      page.getByRole("status").filter({ hasText: `Selected ${kind}` }),
+    ).toBeAttached();
     await expect(row.locator("strong").filter({ hasText: kind })).toHaveText(
       kind,
     );
@@ -535,6 +545,55 @@ for (const kind of ["mention", "thread reply"]) {
     }
   });
 }
+
+test("input while an alerted message loads keeps focus where the person put it", async ({
+  page,
+  app,
+}) => {
+  await ready(page, app);
+  const incoming = liveMessage(app, "Held mention", { mentioned: true });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  // Hold message reads so the opening cannot place its message yet.
+  app.relay.holdContent();
+  const composer = page.getByRole("textbox", {
+    name: "Message #Beta",
+    exact: true,
+  });
+  try {
+    await page.evaluate(() => window.notificationEvents[0].onclick());
+    const loading = page.getByRole("region", {
+      name: "Channel history",
+      exact: true,
+    });
+    await expect(loading.getByText("Loading messages…")).toBeVisible();
+    expect(
+      await page.evaluate(() => window.fixtureNavigation.snapshot().status),
+    ).toBe("opening");
+    await expect(composer).not.toBeFocused();
+    // The person clicks into the page while the message loads.
+    await loading.click();
+    await page.evaluate(() => {
+      document.activeElement?.setAttribute("data-chosen-focus", "");
+    });
+  } finally {
+    app.relay.releaseContent();
+  }
+  await expect(
+    page
+      .getByRole("region", { name: "Channel message history", exact: true })
+      .locator(`[data-message-id="${incoming.id}"]`),
+  ).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.fixtureNavigation.snapshot().status))
+    .toBe("opened");
+  await expect(composer).toBeVisible();
+  await expect(composer).not.toBeFocused();
+  expect(
+    await page.evaluate(() =>
+      document.activeElement?.hasAttribute("data-chosen-focus"),
+    ),
+  ).toBe(true);
+});
 
 test("an installed producer shares policy and OS click navigation, including after producer disable", async ({
   page,

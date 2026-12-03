@@ -26,6 +26,24 @@
           "--header",
           "Accept: application/vnd.github.diff"
         ]
+      },
+      {
+        "id": "rest",
+        "program": "gh",
+        "args": ["api", "--hostname", "github.com", "--method", "GET"]
+      },
+      {
+        "id": "comment",
+        "program": "gh",
+        "args": [
+          "api",
+          "--hostname",
+          "github.com",
+          "--method",
+          "POST",
+          "--input",
+          "-"
+        ]
       }
     ]
   }

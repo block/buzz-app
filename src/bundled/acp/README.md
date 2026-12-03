@@ -18,15 +18,24 @@ Create agents that run any harness speaking the Agent Client Protocol (ACP) and 
 | Buzz feature | ACP agents |
 |---|---|
 | Plugin tools | Supported: served with the Buzz tools to every session |
+| Plugin lifecycle hooks | Not supported: no hook runs around tools or turns |
 | Plugin notes and wakes | Supported: notes are added to each prompt, and wakes run turns |
 | Base and plugin prompt sections | Supported: sent as ACP's system prompt when the harness accepts one, otherwise ahead of the first message |
 | Protection policies | Not supported: an agent with one refuses to run (fails closed) |
 | Memory (`core`) | Supported: included in a new session's prompt |
-| Transcripts and resume | Only when the harness can load sessions |
+| Resume | Through `session/resume` or `session/load`, whichever the harness offers |
+| History transcripts | Only when the harness advertises `loadSession` |
+| Session compaction | Not supported: refused |
+| Messages during a turn | Queued for the next turn, not steered into the running one |
+| Session scope | Thread or channel; no community-wide session |
+| Conversation folders | Supported |
+| Harness MCP servers | Loaded from its own configuration, next to the Buzz tools |
 | Model and effort | The options the harness offers |
 | Auto models | Not supported |
 | Instructions changed mid-session | The next turn starts a new session |
+| Usage and cost | Not reported; only context size, when the harness sends it |
+| Gateway forwarding | Not supported |
 | Voice in huddles | Not supported |
 | Device-wide environment list | Not used: only the agent's own environment variables |
 | Sign-in | Done outside Buzz; a signed-out harness gets a fresh process on the next message |
-| Permission prompts | Answered "allow once" during a turn, refused otherwise |
+| Permission prompts | During a turn, "allow once", or "allow always" when that is all it offers; refused otherwise |

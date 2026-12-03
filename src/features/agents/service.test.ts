@@ -3814,7 +3814,20 @@ it("captures runner handoff with a pending publication and a background watch", 
       }),
     );
     await reply;
-    expect(f.activity.reader.work()[0]?.evidence).toBe(handoff);
+    const confirmed = f.activity.reader.work()[0];
+    expect(confirmed?.state).toBe("done");
+    expect(confirmed?.publishing).toBeUndefined();
+    expect(confirmed?.evidence).toMatchObject({
+      lifecycle: { id: handoff?.lifecycle.id, phase: "handoff" },
+      messages: [
+        handoff?.messages[0],
+        { ...handoff?.messages[1], delivery: "published" },
+      ],
+      omitted: handoff?.omitted,
+    });
+    expect(confirmed?.evidence?.lifecycle.revision).toBeGreaterThan(
+      handoff?.lifecycle.revision ?? 0,
+    );
   } finally {
     turn.resolve();
     publication.resolve(event("local-reply"));

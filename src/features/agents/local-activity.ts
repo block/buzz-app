@@ -653,14 +653,31 @@ export function createLocalAgentActivity() {
             const publishing = latest.publishing - 1;
             const { publishing: _publishing, ...rest } = latest;
             let evidence = latest.evidence;
-            if (afterHandoff && published && item && evidence) {
+            const captured =
+              published && item && evidence?.lifecycle.phase === "handoff"
+                ? evidence.messages.find((message) => message.id === item.id)
+                : undefined;
+            if (
+              published &&
+              item &&
+              evidence?.lifecycle.phase === "handoff" &&
+              (captured || afterHandoff)
+            ) {
               // Extend only this handoff's captured transcript. A newer turn
               // in the same conversation can have its own private evidence.
               const omitted = { ...evidence.omitted };
-              const messages = appendEvidence(evidence.messages, omitted, {
-                ...item,
-                delivery: "published",
-              });
+              const messages = captured
+                ? freezeArray(
+                    evidence.messages.map((message) =>
+                      message === captured
+                        ? Object.freeze({ ...message, delivery: "published" })
+                        : message,
+                    ),
+                  )
+                : appendEvidence(evidence.messages, omitted, {
+                    ...item,
+                    delivery: "published",
+                  });
               evidence = Object.freeze({
                 ...evidence,
                 lifecycle: Object.freeze({

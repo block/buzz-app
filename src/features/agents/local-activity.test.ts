@@ -98,8 +98,17 @@ it("captures accepted boundaries independently of steps and publication, rejecti
     { role: "assistant", text: "Please choose a scope", delivery: "pending" },
   ]);
   sent(true);
+  const confirmed = local.reader.work()[0]?.evidence;
+  expect(confirmed?.messages).toEqual([
+    handoff?.messages[0],
+    { ...handoff?.messages[1], delivery: "published" },
+  ]);
+  expect(confirmed?.lifecycle.revision).toBeGreaterThan(
+    handoff?.lifecycle.revision ?? 0,
+  );
+  sent(true);
   first.finish({ ok: true });
-  expect(local.reader.work()[0]?.evidence).toBe(handoff);
+  expect(local.reader.work()[0]?.evidence).toBe(confirmed);
   const next = local.begin({ ...input, messageId: reply }, undefined, {
     author: "owner",
     text: "Use staging",
@@ -115,7 +124,7 @@ it("captures accepted boundaries independently of steps and publication, rejecti
   expect(steer?.messages[1]?.delivery).toBe("published");
   first.sending("A late failed reply")(false);
   first.sending("A late unconfirmed reply")();
-  expect(local.reader.work()[0]?.evidence).toBe(handoff);
+  expect(local.reader.work()[0]?.evidence).toBe(confirmed);
   const earlier = first.sending("First late reply");
   first.sending("Second late reply")(true);
   earlier(true);
@@ -124,7 +133,7 @@ it("captures accepted boundaries independently of steps and publication, rejecti
     evidence: {
       lifecycle: { id: handoff?.lifecycle.id, phase: "handoff" },
       messages: [
-        ...(handoff?.messages ?? []),
+        ...(confirmed?.messages ?? []),
         expect.objectContaining({
           text: "First late reply",
           delivery: "published",

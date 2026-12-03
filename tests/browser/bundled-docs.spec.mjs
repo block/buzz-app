@@ -204,9 +204,23 @@ test("continues editing through creation and a background save", async ({
   await page.getByRole("button", { name: "New doc" }).click();
   const title = page.getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
+  await page.evaluate(() => window.docsFixture.holdSaveReceipt());
   await title.fill("Draft plan");
+  const draft = page.getByRole("article", { name: "New doc" });
+  await pageAction(page, draft, "Markdown source");
+  await draft
+    .getByRole("textbox", { name: "Markdown", exact: true })
+    .fill("![Draft image](https://images.example.test/draft.png)");
+  await pageAction(page, draft, "Formatted text");
+  await draft.getByRole("button", { name: "Show images", exact: true }).click();
+  await title.focus();
+  await expect(draft.getByRole("status")).toHaveText("Saving…");
+  await page.evaluate(() => window.docsFixture.releaseSaveReceipt());
   const created = page.getByRole("article", { name: "Draft plan" });
   await expect(created.getByRole("status")).toHaveText(/^Saved /);
+  await expect(
+    created.getByRole("button", { name: "Always show images" }),
+  ).toBeVisible();
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Draft plan");
   await page.evaluate(() => window.docsFixture.holdSaveReceipt());

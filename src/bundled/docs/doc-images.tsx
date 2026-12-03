@@ -45,18 +45,20 @@ export function useDocImages({
   markdown,
   channel,
   active = true,
+  initiallyShown = false,
 }: {
   session: RelaySession;
   markdown: string;
   channel?: string | undefined;
   active?: boolean;
+  initiallyShown?: boolean | undefined;
 }) {
   const { imagePreference } = useDocsUi();
   const { loadExternal } = useSyncExternalStore(
     imagePreference.subscribe,
     imagePreference.snapshot,
   );
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(initiallyShown);
   // The Docs list keeps inactive views mounted to preserve their drafts.
   // A saved opt-in also supersedes any existing temporary reveal.
   const temporarilyShown = shown && active && !loadExternal;
@@ -84,6 +86,7 @@ export function useDocImages({
   );
   return {
     images,
+    temporarilyShown,
     notice: showNotice
       ? { shown: temporarilyShown, onShow: () => setShown(true) }
       : undefined,

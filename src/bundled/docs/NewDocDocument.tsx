@@ -51,7 +51,7 @@ export function NewDocDocument({
     doc: Doc;
     editAtStart: number;
   }>();
-  const { images, notice } = useDocImages({
+  const { images, notice, temporarilyShown } = useDocImages({
     session: workspace.session,
     markdown,
     channel: accepted?.doc.channel,
@@ -116,7 +116,12 @@ export function NewDocDocument({
           : selection
             ? { target: "body", ...selection }
             : undefined;
-      callbacks.current.onCreated({ doc, focus, source });
+      callbacks.current.onCreated({
+        doc,
+        focus,
+        source,
+        imagesShown: temporarilyShown,
+      });
     };
     // Creation replaces this editor. Wait again if typing resumed in flight.
     const remaining = AUTO_SAVE_IDLE_MS - (Date.now() - lastEditAt.current);
@@ -131,6 +136,7 @@ export function NewDocDocument({
     title,
     markdown,
     source,
+    temporarilyShown,
     workspace,
   ]);
   useEffect(() => {

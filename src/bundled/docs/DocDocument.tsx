@@ -74,6 +74,7 @@ export type CreatedDoc = {
   doc: Doc;
   focus: DocFocus | undefined;
   source: boolean;
+  imagesShown: boolean;
 };
 
 const nothing = () => {};
@@ -130,6 +131,7 @@ export function DocDocument({
     markdown,
     channel: address.channel,
     active,
+    initiallyShown: created?.imagesShown,
   });
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const pendingFocus = useRef(created?.focus);

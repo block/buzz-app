@@ -84,7 +84,7 @@ it("continues editing a just-created doc while its first refresh is pending", as
   render(
     <DocDocument
       address={doc}
-      created={{ doc, focus: undefined, source: false }}
+      created={{ doc, focus: undefined, source: false, imagesShown: false }}
       workspace={f.workspace}
       onOpen={vi.fn()}
     />,

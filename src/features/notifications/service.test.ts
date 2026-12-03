@@ -953,13 +953,59 @@ it("chooses Dock badge ownership by order and falls back when the winner retires
   retirePreferred();
   expect(setBadgeCount).toHaveBeenLastCalledWith(9);
 });
-it("keeps the replacement when a Dock badge retires during subscription setup", async () => {
+it.each(["returns", "throws"] as const)(
+  "keeps the replacement when a Dock badge retires during subscription setup and %s",
+  async (outcome) => {
+    const t = setup();
+    const setBadgeCount = vi.spyOn(t.service.indicator, "setBadgeCount");
+    let addBadge: Notifications["dockBadge"] | undefined;
+    let retirePreferred = () => {};
+    let setups = 0;
+    let fallbackCount = 2;
+    let notifyFallback = () => {};
+    t.install({
+      inject: ["notifications"],
+      apply(ctx) {
+        addBadge = (badge) => ctx.notifications.dockBadge(badge);
+        retirePreferred = ctx.notifications.dockBadge({
+          id: "preferred",
+          order: -1,
+          count: () => 7,
+          subscribe() {
+            setups++;
+            if (setups === 2) {
+              retirePreferred();
+              if (outcome === "throws") throw new Error("retired badge failed");
+            }
+            return () => {};
+          },
+        });
+      },
+    });
+    await vi.waitFor(() => expect(setBadgeCount).toHaveBeenLastCalledWith(7));
+    addBadge?.({
+      id: "fallback",
+      count: () => fallbackCount,
+      subscribe(listener) {
+        notifyFallback = listener;
+        return () => {};
+      },
+    });
+    expect(setBadgeCount).toHaveBeenLastCalledWith(2);
+    fallbackCount = 3;
+    notifyFallback();
+    expect(setBadgeCount).toHaveBeenLastCalledWith(3);
+    fallbackCount = 0;
+    t.service.revalidateDockBadge();
+    expect(setBadgeCount).toHaveBeenLastCalledWith(0);
+  },
+);
+it("keeps one replacement subscription when Dock badge cleanup removes its badge", async () => {
   const t = setup();
   const setBadgeCount = vi.spyOn(t.service.indicator, "setBadgeCount");
   let addBadge: Notifications["dockBadge"] | undefined;
   let retirePreferred = () => {};
-  let setups = 0;
-  let fallbackCount = 2;
+  const cleanup = vi.fn(() => retirePreferred());
   t.install({
     inject: ["notifications"],
     apply(ctx) {
@@ -968,24 +1014,16 @@ it("keeps the replacement when a Dock badge retires during subscription setup", 
         id: "preferred",
         order: -1,
         count: () => 7,
-        subscribe() {
-          setups++;
-          if (setups === 2) retirePreferred();
-          return () => {};
-        },
+        subscribe: () => cleanup,
       });
     },
   });
   await vi.waitFor(() => expect(setBadgeCount).toHaveBeenLastCalledWith(7));
-  addBadge?.({
-    id: "fallback",
-    count: () => fallbackCount,
-    subscribe: () => () => {},
-  });
+  const subscribe = vi.fn(() => () => {});
+  addBadge?.({ id: "replacement", count: () => 2, subscribe });
+  expect(cleanup).toHaveBeenCalledTimes(1);
+  expect(subscribe).toHaveBeenCalledTimes(1);
   expect(setBadgeCount).toHaveBeenLastCalledWith(2);
-  fallbackCount = 0;
-  t.service.revalidateDockBadge();
-  expect(setBadgeCount).toHaveBeenLastCalledWith(0);
 });
 it.each(["returns", "throws"] as const)(
   "keeps the replacement when a Dock badge retires while counting and %s",

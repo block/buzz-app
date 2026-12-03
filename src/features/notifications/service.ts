@@ -48,8 +48,8 @@ export type NotificationDockBadge = Readonly<{
   /** Count for the current viewer and selected community session. */
   count(allows: (target: OpenTarget) => boolean): number;
   subscribe(listener: () => void): () => void;
-  /** A host-shipped owner wins; otherwise exactly one external owner is eligible.
-   * Within that owner, lower wins when it contributes more than one count. */
+  /** The lowest order wins among eligible badges. Host-shipped badges take
+   * precedence. Otherwise, badges are eligible only if one external plugin contributes. */
   order?: number;
 }>;
 export interface Notifications {
@@ -62,7 +62,7 @@ export interface Notifications {
   /** The owner's Notify while viewing choice, for an `eligible` check about
    * a conversation the owner may have on screen. Changing it re-asks. */
   notifyWhileViewing(): boolean;
-  /** A positive count replaces the Dock dot with 1…99+; zero restores the dot. */
+  /** A positive count displays 1…99+. Otherwise, unread activity displays a dot. */
   dockBadge(badge: NotificationDockBadge): () => void;
 }
 declare module "@deepseek-ai/cordis" {
@@ -200,6 +200,7 @@ export class NotificationsService extends Service implements Notifications {
     });
     ctx.effect(() => {
       let stopBadge = () => {};
+      let badgeGeneration = 0;
       const selectBadge = () => {
         const badges = this.dockBadges.snapshot();
         const bundled = badges.filter(isBundledContribution);
@@ -213,8 +214,12 @@ export class NotificationsService extends Service implements Notifications {
         )[0];
       };
       const sync = () => {
-        stopBadge();
+        // Plugin setup and cleanup can synchronously change contributions.
+        const generation = ++badgeGeneration;
+        const stopPrevious = stopBadge;
         stopBadge = () => {};
+        stopPrevious();
+        if (generation !== badgeGeneration) return;
         this.refreshDockBadge = () => this.indicator.setBadgeCount(undefined);
         const badge = selectBadge();
         if (!badge) {
@@ -222,8 +227,9 @@ export class NotificationsService extends Service implements Notifications {
           return;
         }
         let active = true;
+        const ownsBadge = () => active && generation === badgeGeneration;
         const update = () => {
-          if (!active || selectBadge() !== badge) return;
+          if (!ownsBadge()) return;
           const viewer = this.state.viewer;
           if (viewer === undefined) {
             this.indicator.setBadgeCount(undefined);
@@ -235,12 +241,7 @@ export class NotificationsService extends Service implements Notifications {
           } catch {
             count = undefined;
           }
-          if (
-            !active ||
-            selectBadge() !== badge ||
-            this.state.viewer !== viewer
-          )
-            return;
+          if (!ownsBadge() || this.state.viewer !== viewer) return;
           this.indicator.setBadgeCount(
             count !== undefined && Number.isSafeInteger(count) && count >= 0
               ? count
@@ -251,11 +252,12 @@ export class NotificationsService extends Service implements Notifications {
         try {
           stopContribution = badge.subscribe(update);
         } catch {
+          const shouldClear = ownsBadge();
           active = false;
-          this.indicator.setBadgeCount(undefined);
+          if (shouldClear) this.indicator.setBadgeCount(undefined);
           return;
         }
-        if (selectBadge() !== badge) {
+        if (!ownsBadge()) {
           active = false;
           try {
             stopContribution();
@@ -281,6 +283,7 @@ export class NotificationsService extends Service implements Notifications {
       sync();
       return () => {
         stopContributions();
+        badgeGeneration++;
         stopBadge();
         this.refreshDockBadge = () => this.indicator.setBadgeCount(undefined);
         this.indicator.setBadgeCount(undefined);

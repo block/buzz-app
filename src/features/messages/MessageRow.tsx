@@ -2652,19 +2652,20 @@ function PinnedLineMark({
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
   const mark = openPinned ? (
-    <button
-      type="button"
-      className={styles.pinnedMarker}
-      data-buzz-ui=""
-      aria-label="View pinned messages"
-      title="View pinned messages"
-      onClick={(event) => {
-        event.stopPropagation();
-        openPinned(row.channelId, event.currentTarget);
-      }}
-    >
-      <PinIcon size={12} aria-hidden="true" />
-    </button>
+    <span className={styles.pinnedMarker}>
+      <IconButton
+        size="xs"
+        variant="glyph"
+        data-message-pin=""
+        aria-label="View pinned messages"
+        title="View pinned messages"
+        icon={<PinIcon size={12} aria-hidden="true" />}
+        onClick={(event) => {
+          event.stopPropagation();
+          openPinned(row.channelId, event.currentTarget);
+        }}
+      />
+    </span>
   ) : (
     <span
       className={styles.pinnedMarker}

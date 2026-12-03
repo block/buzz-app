@@ -4658,17 +4658,8 @@ html[data-keyboard-navigation]
   align-self: center;
   color: var(--text-subtle);
 }
-button.pinnedMarker {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.relayedHeader > button.pinnedMarker {
+.relayedHeader > .pinnedMarker {
   position: relative;
-}
-button.pinnedMarker:hover {
-  color: var(--text-standard);
 }
 .message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
   margin-inline-start: auto;

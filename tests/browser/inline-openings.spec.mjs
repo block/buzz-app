@@ -413,6 +413,12 @@ test.describe("Inline", () => {
     page,
     app,
   }) => {
+    const own = app.append(
+      "primary",
+      "alpha",
+      "Pinned launch checklist",
+      false,
+    );
     // The relay's pin list names a reply from the seeded history.
     const reply = () =>
       app.histories
@@ -431,6 +437,7 @@ test.describe("Inline", () => {
               ["d", "alpha"],
               ["h", "alpha"],
               ["e", reply().id],
+              ["e", own.id],
             ],
             created_at: Math.floor(Date.now() / 1000),
           }),
@@ -438,9 +445,9 @@ test.describe("Inline", () => {
       });
     });
     await open(page, app);
-    await page
-      .getByRole("button", { name: "Pinned messages", exact: true })
-      .click();
+    const ownRow = page.locator(`[data-message-id="${own.id}"]`);
+    await ownRow.getByText("Pinned launch checklist").hover();
+    await ownRow.getByRole("button", { name: "View pinned messages" }).click();
     // The panel sits in the side pane, so the thread opens there.
     await page
       .getByRole("list", { name: "Pinned messages" })

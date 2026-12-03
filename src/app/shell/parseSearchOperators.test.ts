@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   isChannelUuid,
   isHexPubkey,
+  isPeopleFilter,
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
@@ -167,6 +168,10 @@ it("helpers recognize hex pubkeys and channel uuids", () => {
   assert.equal(normalizeInChannel("#general"), "general");
   assert.equal(normalizeInChannel("@alice"), "@alice");
   assert.equal(normalizeInChannel("@"), "");
+  assert.equal(isPeopleFilter("people"), true);
+  assert.equal(isPeopleFilter("PEOPLE"), true);
+  assert.equal(isPeopleFilter("@people"), false);
+  assert.equal(isPeopleFilter("me"), false);
 });
 
 it.each([

@@ -268,6 +268,11 @@ export function isViewerHandle(value: string): boolean {
   return normalizeFromHandle(value).toLowerCase() === "me";
 }
 
+/** True when `value` is the people-only author filter (`from:people`, without `@`). */
+export function isPeopleFilter(value: string): boolean {
+  return value.toLowerCase() === "people";
+}
+
 const HEX_PUBKEY_RE = /^[0-9a-f]{64}$/i;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

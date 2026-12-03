@@ -41,6 +41,8 @@ export type ReadFilter = Readonly<{
   search_mode?: "prefix" | "fulltext";
   /** Only for relays advertising `buzz-search-sort`. */
   search_sort?: "newest";
+  /** Only for relays advertising `buzz-search-from`, alongside non-empty `search`. */
+  search_from?: "people" | "agents";
   page?: number;
   feed_types?: readonly string[];
   thread_window?: boolean;

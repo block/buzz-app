@@ -318,6 +318,11 @@ export const TOOLS: readonly Tool[] = [
     {
       q: str,
       from: { type: "string", description: "me, a name, npub or hex pubkey." },
+      people_only: {
+        type: "boolean",
+        description:
+          "With q: only messages people wrote, leaving out agents and workflows.",
+      },
       in: {
         type: "string",
         description:
@@ -1109,6 +1114,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const sort = text(args.sort) ?? "relevance";
     if (sort !== "relevance" && sort !== "newest")
       throw new Error("sort must be relevance or newest.");
+    if (args.people_only !== undefined && typeof args.people_only !== "boolean")
+      throw new Error("people_only must be true or false.");
+    const peopleOnly = args.people_only === true;
+    if (peopleOnly && !q) throw new Error("people_only requires q.");
     const since = searchTime(args, "after");
     const before = searchTime(args, "before");
     // `before` excludes its time; the relay's `until` includes it.
@@ -1129,8 +1138,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         kinds: q ? SEARCH : MESSAGES,
         limit,
         ...(q ? { search: q } : {}),
-        // Bridge extensions: a newest-first search, and a later page.
+        // Bridge extensions: a newest-first search, people-only filter, and a later page.
         ...(q && newest ? { search_sort: "newest" } : {}),
+        ...(q && peopleOnly ? { search_from: "people" } : {}),
         ...(page > 1 ? { page } : {}),
         ...(from ? { authors: [from] } : {}),
         ...(place ? { "#h": [place.id] } : {}),
@@ -1176,6 +1186,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     };
     const asked = [
       q && JSON.stringify(q),
+      peopleOnly && "from people",
       from && `from ${who(from)}`,
       place && `in ${place.label}`,
       text(args.after) && `after ${text(args.after)}`,
@@ -1213,6 +1224,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     });
     const more = {
       ...(q ? { q } : {}),
+      ...(peopleOnly ? { people_only: true } : {}),
       ...(from ? { from } : {}),
       ...(place ? { in: place.id } : {}),
       // Resolved, so a span like 7d does not move between pages.

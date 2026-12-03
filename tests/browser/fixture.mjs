@@ -146,6 +146,8 @@ export const test = base.extend({
   autoJoinChannels: [[], { option: true }],
   sidebarIcons: [false, { option: true }],
   channelNames: [{}, { option: true }],
+  // Channel id -> its NIP-CL labels.
+  channelLabels: [{}, { option: true }],
   expectedPageFailure: [false, { option: true }],
   // Startup failure journeys inject one failure. An injected exception's
   // console and page errors contain this text.
@@ -268,6 +270,7 @@ export const test = base.extend({
       autoJoinChannels,
       sidebarIcons,
       channelNames,
+      channelLabels,
       expectedPageFailure,
       expectedStartupFailure,
       expectedStartupLoadFailure,
@@ -1657,6 +1660,7 @@ export const test = base.extend({
                     lifecycleRows.find((row) => row.id === id)?.type ??
                       (dmIds.includes(id) ? "dm" : "stream"),
                   ],
+                  ...(channelLabels[id] ?? []).map((label) => ["t", label]),
                   ...(id === guestChannelId ? [["join_role", "guest"]] : []),
                   ...(archivedIds.has(id) ? [["archived", "true"]] : []),
                   ...(autoJoinChannels.includes(id) ? [["auto_join"]] : []),

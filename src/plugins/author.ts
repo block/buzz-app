@@ -223,6 +223,8 @@ export type {
   ComposerDefault,
   DetailsPolicy,
   DetailsPolicyContext,
+  ChannelView,
+  ChannelViewProps,
   OutgoingMessage,
   SendGate,
   TargetOpener,

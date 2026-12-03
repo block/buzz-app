@@ -1247,10 +1247,22 @@ export function ChannelInventory({
     })),
     sidebar.contributionOrder,
   ).map(({ entry }) => entry);
-  // Plugin cards sit among the built-in sections, on their drag-index scale.
+  const soloCards = visibleSoloRegions(
+    regions.regions,
+    sidebar.contributionOrder,
+  );
+  // Plugin cards and Solo regions share the existing local placement owner.
   const cardIndex = placeContributedSidebarCards(
     groupIds,
-    orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
+    orderContributedSidebarSections(
+      [
+        ...orderedContributions.map(({ key }) => ({
+          key: contributedSidebarSectionKey(key),
+        })),
+        ...soloCards.map(({ key }) => ({ key: `solo-region:${key}` })),
+      ],
+      sidebar.contributionOrder,
+    ).map(({ key }) => key),
     sidebar.contributionOrder,
   );
   const indexOf = (key: string) => cardIndex.get(key) ?? groupIds.indexOf(key);
@@ -2102,7 +2114,11 @@ export function ChannelInventory({
               : orderedContributions.find(
                   ({ key }) => contributedSidebarSectionKey(key) === id,
                 );
-            const title = section?.title ?? contribution?.title;
+            const region = soloCards.find(
+              ({ key }) => `solo-region:${key}` === id,
+            );
+            const title =
+              section?.title ?? contribution?.title ?? region?.title;
             if (!title) return null;
             return (
               <>
@@ -2114,6 +2130,10 @@ export function ChannelInventory({
                     fallback={null}
                   >
                     {contribution.icon}
+                  </ContributionBoundary>
+                ) : region?.source?.icon ? (
+                  <ContributionBoundary fallback={null}>
+                    {region.source.icon}
                   </ContributionBoundary>
                 ) : null}
                 <span className={styles.sectionTitle}>{title}</span>
@@ -2132,6 +2152,11 @@ export function ChannelInventory({
         }}
       >
         <TeamSidebarSections
+          order={{
+            position: (key) => shownOrder.indexOf(key),
+            index: indexOf,
+            move: sectionMove,
+          }}
           value={[
             ...shownSections.map((section) => ({
               id: section.key,

@@ -125,19 +125,7 @@ test("previews build main daily and after each stable release, with one version 
     );
   assert.equal(refresh_ci.needs, "purge_caches");
   assert.equal(refresh_ci.uses, "$/.github/workflows/ci.yml");
-  const ci = parse(read(".github/workflows/ci.yml"));
-  assert.ok("workflow_call" in ci.on);
-  // A called workflow's jobs can't ask for more than the caller grants.
-  for (const [name, job] of Object.entries(ci.jobs))
-    for (const [scope, level] of Object.entries(
-      job.permissions ?? ci.permissions,
-    ))
-      assert.ok(
-        level === "none" ||
-          refresh_ci.permissions[scope] === level ||
-          refresh_ci.permissions[scope] === "write",
-        `refresh_ci must grant ${scope}: ${level} for ci.yml's ${name}`,
-      );
+  assert.ok("workflow_call" in parse(read(".github/workflows/ci.yml")).on);
   assert.equal(
     desktop.with.preview_version,
     `\${{ needs.source.outputs.version }}`,

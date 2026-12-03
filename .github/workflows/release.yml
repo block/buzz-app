@@ -110,10 +110,8 @@ jobs:
     needs: purge_caches
     if: ${{ !cancelled() && needs.purge_caches.result != 'skipped' }}
     uses: $/.github/workflows/ci.yml
-    # Must cover every permission a ci.yml job asks for, or the run fails.
     permissions:
       contents: read
-      pull-requests: read
 
   promote_preview:
     name: Promote verified preview

@@ -289,7 +289,7 @@ test("classic-scrollbar cases run exactly once, after the measurements, without 
     assert.ok(!spec.tags.includes("classic-scrollbars"), spec.title);
 });
 
-test("required gate executes its real shell and rejects every lane that ran unselected or failed selected", () => {
+test("required gate executes its real shell and rejects every unsuccessful lane", () => {
   const required = job("required");
   const { jobs } = parse(workflow);
   assert.equal(
@@ -303,7 +303,7 @@ test("required gate executes its real shell and rejects every lane that ran unse
   assert.doesNotMatch(required, /^ {8}if:/m);
   assert.match(
     required,
-    /^ {4}needs: \[changes, javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection\]$/m,
+    /^ {4}needs: \[javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection\]$/m,
   );
   assert.doesNotMatch(required, /continue-on-error/);
   const lanes = [
@@ -323,12 +323,7 @@ test("required gate executes its real shell and rejects every lane that ran unse
         `${lane}: \${{ needs.${lane === "FIXTURE" ? "browser_fixture" : lane.toLowerCase()}.result }}`,
       ),
     );
-  assert.match(required, /CHANGES: \$\{\{ needs\.changes\.result \}\}/);
-  assert.match(
-    required,
-    /SELECTED: \$\{\{ needs\.changes\.outputs\.runtime \}\}/,
-  );
-  const script = required.match(/^ {8}run: \|\n((?: {10}.*\n?)+)/m)?.[1];
+  const script = required.match(/^ {8}run: \|\n((?: {10}.+\n?)+)/m)?.[1];
   assert.ok(script, "required shell must exist");
   const execute = (results) =>
     spawnSync("bash", ["-e", "-c", script], {
@@ -336,37 +331,15 @@ test("required gate executes its real shell and rejects every lane that ran unse
       encoding: "utf8",
       timeout: 5000,
     });
-  const run = (selected) => ({
-    CHANGES: "success",
-    SELECTED: String(selected),
-    ...Object.fromEntries(
-      lanes.map((lane) => [lane, selected ? "success" : "skipped"]),
-    ),
-  });
-  for (const selected of [true, false]) {
-    const expected = run(selected);
-    assert.equal(execute(expected).status, 0, `selected=${selected}`);
-    for (const lane of lanes)
-      for (const result of [
-        "success",
-        "failure",
-        "skipped",
-        "cancelled",
-        "",
-        undefined,
-      ]) {
-        if (result === expected[lane]) continue;
-        const results = { ...expected, [lane]: result };
-        if (result === undefined) delete results[lane];
-        assert.equal(execute(results).status, 1, `${lane}=${result} must fail`);
-      }
-  }
-  for (const key of ["CHANGES", "SELECTED"])
-    for (const result of ["failure", "skipped", "", undefined]) {
-      const results = { ...run(true), [key]: result };
-      if (result === undefined) delete results[key];
-      assert.equal(execute(results).status, 1, `${key}=${result} must fail`);
+  const success = Object.fromEntries(lanes.map((lane) => [lane, "success"]));
+  assert.equal(execute(success).status, 0);
+  for (const lane of lanes) {
+    for (const result of ["failure", "skipped", "cancelled", "", undefined]) {
+      const results = { ...success, [lane]: result };
+      if (result === undefined) delete results[lane];
+      assert.equal(execute(results).status, 1, `${lane}=${result} must fail`);
     }
+  }
 });
 
 test("image verification rejects version/image mismatch and never silently omits an engine", () => {

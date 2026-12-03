@@ -30,43 +30,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Whether a pull request changes anything but documentation; every other
-  # event runs every lane. CI required rejects a lane that ran when it wasn't
-  # selected or skipped when it was, so a broken selection can't pass it.
-  changes:
-    if: github.event_name != 'workflow_dispatch'
-    name: Detect changed paths
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      runtime: ${{ steps.selection.outputs.runtime }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        # scripts/ci-runtime-selection.mjs runs everything from its listLimit on.
-        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 1000
-        id: filter
-        with:
-          # PR files come from GitHub's PR diff, not the merge commit, which can
-          # include newer, unrelated base changes.
-          token: ${{ github.token }}
-          list-files: json
-          filters: |
-            changed: '**'
-      - name: Select lanes
-        id: selection
-        env:
-          CHANGED_FILES: ${{ steps.filter.outputs.changed_files }}
-        run: node scripts/ci-runtime-selection.mjs
-
   javascript_checks:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: JavaScript checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -82,8 +47,7 @@ jobs:
         run: ./bin/pnpm exec vite build
 
   javascript:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: JavaScript (${{ matrix.shard }}/8)
     runs-on: ubuntu-24.04
     # Vitest shards by path hash and equal file count, not duration, so slow
@@ -114,8 +78,7 @@ jobs:
           retention-days: 7
 
   agent_protection:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Protected agents (macOS)
     runs-on: macos-15
     # Native pinned runtime builds add cold compilation to the kernel fixtures.
@@ -159,8 +122,7 @@ jobs:
           retention-days: 7
 
   native:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Rust and tool integration
     # Select one runner class, shared by native and browser jobs below.
     # Use the PR author so rerunning a bot PR keeps standard runners.
@@ -308,8 +270,7 @@ jobs:
         run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Browser measurements
     runs-on: ubuntu-24.04
     # Match package.json's Playwright version and pin immutable browser/OS layers.
@@ -370,8 +331,7 @@ jobs:
           retention-days: 7
 
   perf_smoke:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Perf suite smoke check
     runs-on: ubuntu-24.04
     # Keep the perf harness isolated from browser measurements and other work.
@@ -406,8 +366,7 @@ jobs:
           retention-days: 7
 
   browser_fixture:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Native browser fixture
     strategy:
       matrix:
@@ -452,11 +411,11 @@ jobs:
           retention-days: 7
 
   browser:
-    needs: [changes, browser_fixture]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: Browser journeys (${{ matrix.engine }}, ${{ matrix.shard }}/${{ matrix.shards }})
     # Measurements stay isolated on their own runner, not on our critical path.
     # CI required still requires their success independently of these jobs.
+    needs: [browser_fixture]
     runs-on: *linux_8core_or_standard
     # Match package.json's Playwright version and pin immutable browser/OS layers.
     container:
@@ -547,8 +506,7 @@ jobs:
           retention-days: 7
 
   media_recorder:
-    needs: [changes]
-    if: needs.changes.outputs.runtime == 'true'
+    if: github.event_name != 'workflow_dispatch'
     name: WebKit recording (macOS)
     # Playwright disables ENABLE_MEDIA_RECORDER in its GTK/WPE builds.
     # Keep the real recorder and every assertion on the supported WebKit host.
@@ -701,14 +659,12 @@ jobs:
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [changes, javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
+    needs: [javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every selected lane and shard, and no other
+      - name: Require every lane and every shard
         env:
-          CHANGES: ${{ needs.changes.result }}
-          SELECTED: ${{ needs.changes.outputs.runtime }}
           JAVASCRIPT_CHECKS: ${{ needs.javascript_checks.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           NATIVE: ${{ needs.native.result }}
@@ -719,12 +675,6 @@ jobs:
           MEDIA_RECORDER: ${{ needs.media_recorder.result }}
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
-          test "$CHANGES" = success
-          case "$SELECTED" in
-            true) want=success ;;
-            false) want=skipped ;;
-            *) exit 1 ;;
-          esac
           for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
-            test "$result" = "$want" || exit 1
+            test "$result" = success || exit 1
           done

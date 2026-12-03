@@ -268,9 +268,23 @@ export function isViewerHandle(value: string): boolean {
   return normalizeFromHandle(value).toLowerCase() === "me";
 }
 
+/**
+ * Author-kind filter (`from:people` or `from:agents`/`from:agent`, without `@`).
+ * Values starting with `@` stay user lookups so `from:@people` or `from:@agent`
+ * still matches a handle.
+ */
+export function parseAuthorKindFilter(
+  value: string,
+): "people" | "agents" | undefined {
+  const lower = value.toLowerCase();
+  if (lower === "people") return "people";
+  if (lower === "agents" || lower === "agent") return "agents";
+  return undefined;
+}
+
 /** True when `value` is the people-only author filter (`from:people`, without `@`). */
 export function isPeopleFilter(value: string): boolean {
-  return value.toLowerCase() === "people";
+  return parseAuthorKindFilter(value) === "people";
 }
 
 const HEX_PUBKEY_RE = /^[0-9a-f]{64}$/i;

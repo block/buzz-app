@@ -57,7 +57,10 @@ export function guideFilters({
       syntax: "from:people",
       about:
         "Messages people wrote, leaving out agent and workflow output. Add words to search for alongside it.",
-      examples: [["from:people", "Exclude agents and workflows"]],
+      examples: [
+        ["from:people", "Exclude agents and workflows"],
+        ["from:agents", "Agents and workflows only"],
+      ],
       icon: UsersIcon,
     },
     {

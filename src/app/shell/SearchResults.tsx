@@ -148,10 +148,10 @@ import { usePersonDirectory } from "./usePersonDirectory";
 import {
   isChannelUuid,
   isHexPubkey,
-  isPeopleFilter,
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
+  parseAuthorKindFilter,
   operatorMatches,
   parseSearchOperators,
   searchTextSyntax,
@@ -361,14 +361,23 @@ export function SearchResults({
           edit: operand,
           label: "Remove author me",
         });
-      else if (kind === "from" && session.searchFrom && isPeopleFilter(value))
+      else if (
+        kind === "from" &&
+        session.searchFrom &&
+        parseAuthorKindFilter(value)
+      ) {
+        const authorKind = parseAuthorKindFilter(value);
+        const canonical = `from:${authorKind}`;
         restored.push({
-          operand,
-          text: operand,
-          edit: operand,
-          label: "Remove people-only filter",
+          operand: canonical,
+          text: canonical,
+          edit: canonical,
+          label:
+            authorKind === "agents"
+              ? "Remove agents-only filter"
+              : "Remove people-only filter",
         });
-      else if (person) {
+      } else if (person) {
         const name = resolveName(
           pubkey,
           profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
@@ -443,7 +452,7 @@ export function SearchResults({
   const authorPrompt = asking
     ? undefined
     : operatorMatches(query, /(?:^|\s)(from:@?|in:@)([^\s]*)$/gi).at(-1);
-  // `me` is the viewer and `people` is the author-kind filter, never a name to pick.
+  // `me` is the viewer and `people`/`agents` are author-kind filters, never names to pick.
   const pickerPrompt =
     !!authorPrompt &&
     !isHexPubkey(authorPrompt[2] ?? "") &&
@@ -451,7 +460,7 @@ export function SearchResults({
     !(
       authorPrompt[1]?.toLowerCase() === "from:" &&
       session.searchFrom &&
-      isPeopleFilter(authorPrompt[2] ?? "")
+      parseAuthorKindFilter(authorPrompt[2] ?? "")
     );
   const channels = useMemo(
     () =>
@@ -2118,13 +2127,15 @@ export function SearchResults({
       : name;
   };
   const terms = useMemo(() => searchTerms(parsed.text), [parsed.text]);
-  const peopleOnly =
-    !!parsed.from && session.searchFrom && isPeopleFilter(parsed.from);
+  const authorKind =
+    parsed.from && session.searchFrom
+      ? parseAuthorKindFilter(parsed.from)
+      : undefined;
   const rerank = useMessageRerank({
     decisions,
     community,
     query: parsed.text,
-    peopleOnly,
+    authorKind,
     messages: messageHits,
     enabled:
       rerankable && !!parsed.text && !search.newestFirst && !search.loading,
@@ -2321,9 +2332,10 @@ export function SearchResults({
     label: "Filters",
     why: "Type one, or press ↵ to add it",
     destinations: filters.map((filter) => {
-      const examples = filter.examples.filter(
-        ([example]) => example !== filter.syntax,
-      );
+      const examples =
+        filter.key === "people"
+          ? []
+          : filter.examples.filter(([example]) => example !== filter.syntax);
       return {
         key: `guide:${filter.key}`,
         label: filter.label,
@@ -2428,7 +2440,9 @@ export function SearchResults({
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
                   : search.needsText
-                    ? "Type words to search messages from people."
+                    ? authorKind === "agents"
+                      ? "Type words to search messages from agents."
+                      : "Type words to search messages from people."
                     : "No matching messages in accessible conversations."
             : scopedChannelId
               ? "Type to search messages in this conversation."

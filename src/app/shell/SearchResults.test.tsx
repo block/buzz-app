@@ -7224,6 +7224,17 @@ it("offers People only first in the filter guide when the relay advertises buzz-
     expect(
       screen.getByRole("button", { name: "Remove people-only filter" }),
     ).toHaveTextContent("from:people");
+
+    // Clicking Try `from:agents` in the People only preview applies the agents chip.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /from:agents.*Agents and workflows/i,
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
   } finally {
     vi.useRealTimers();
     cleanup();

@@ -459,6 +459,16 @@ it("sends search_from: people across pages only when the relay advertises buzz-s
       page: 2,
     });
     await act(async () => page2.respond([]));
+
+    // `from:agents` and `from:agent` both send `search_from: "agents"`.
+    rerender({ query: "from:agent deploy" });
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const agentSearch = wire.next();
+    expect(agentSearch.filters[0]).toMatchObject({
+      search: "deploy",
+      search_from: "agents",
+    });
+    await act(async () => agentSearch.respond([]));
   } finally {
     cleanup();
     supported.dispose();

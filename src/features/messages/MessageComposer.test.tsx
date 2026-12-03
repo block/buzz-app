@@ -12586,7 +12586,27 @@ it("reads a tagged name's profile before deciding it is an agent the DM adds", a
   expect(h.session.profiles.ensure).toHaveBeenCalledWith([first.pubkey]);
 });
 
-it("keeps the draft when a DM send cannot read who its tags are", async () => {
+it("keeps the draft when a DM send cannot read whether a tagged agent is one", async () => {
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  vi.mocked(h.session.profiles.ensure).mockImplementation(
+    async (_ids, priority) => {
+      if (!priority) throw new Error("offline");
+    },
+  );
+  // The chooser offered Honey as an agent.
+  const offered: MentionRecipient = { ...first, agent: true };
+  act(() => h.commands().insertMention(offered));
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not check who you mentioned.",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
+it("sends a person tagged in a DM as a reference when their profile read fails", async () => {
   const add = vi.fn(async () => "channel");
   const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
   vi.mocked(h.session.profiles.ensure).mockImplementation(
@@ -12596,12 +12616,12 @@ it("keeps the draft when a DM send cannot read who its tags are", async () => {
   );
   act(() => h.commands().insertMention(first));
   fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Could not check who you mentioned.",
-  );
-  expect(h.messages.send).not.toHaveBeenCalled();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(add).not.toHaveBeenCalled();
-  expect(h.input()).toHaveValue("@Honey ");
+  expect(h.messages.send.mock.calls[0]?.[2]).not.toContain(first.pubkey);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
 });
 
 it("reads a tagged name's profile even when only its verified name is known", async () => {
@@ -12641,12 +12661,13 @@ it.each([
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     act(() => h.commands().insertMention(first));
     fireEvent.submit(screen.getByRole("form"));
-    // Bestie's Access still adds; the relay's moderation DM adds no one.
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      kind === "moderation"
-        ? "Honey is not in this DM. You cannot add people to this DM. You can still send without inviting them."
-        : "Honey is not in this DM. Tagging can't add it here. Add it from the DM's Access, or send without inviting it.",
+    // Neither points to Access: the moderation DM adds no one, and an add in
+    // Bestie's would move the chat out of Bestie.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Honey is not in this DM. You cannot add people to this DM. You can still send without inviting them.",
     );
+    expect(dialog).not.toHaveTextContent("Access");
     expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());

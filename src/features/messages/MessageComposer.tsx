@@ -2662,6 +2662,7 @@ function Composer({
             pubkey: recipient.pubkey,
             name: recipient.name,
             ...(entry.explicit ? { explicit: true as const } : {}),
+            ...(recipient.agent === true ? { agent: true as const } : {}),
           }
         : null;
     const name = valueRef.current.pending?.find((chip) => chip.id === id)?.name;

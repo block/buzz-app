@@ -286,7 +286,10 @@ export function MentionCompletion({
                 shape={agent ? "squircle" : "circle"}
               />
             ),
-            edit: { mention: recipient },
+            // An agent tag stops a DM send whose profile check fails.
+            edit: {
+              mention: agent ? { ...recipient, agent: true } : recipient,
+            },
           };
         },
       ),

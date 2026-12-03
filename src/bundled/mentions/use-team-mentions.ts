@@ -216,8 +216,16 @@ export function useTeamMentions(
     const choices = (open ? (rows ?? []) : []).map(
       ({ value, current, members }) => {
         const recipients = value.agents.flatMap((key) => {
-          const person = eligible.get(key)?.recipient;
-          return person ? [{ pubkey: person.pubkey, name: person.name }] : [];
+          const choice = eligible.get(key);
+          return choice
+            ? [
+                {
+                  pubkey: choice.recipient.pubkey,
+                  name: choice.recipient.name,
+                  ...(choice.agent ? { agent: true as const } : {}),
+                },
+              ]
+            : [];
         });
         const disabled = !current()
           ? "Team changed or unavailable. Reopen to refresh."

@@ -205,7 +205,9 @@ async function resolve(
         )
       )
         return null;
-      return choice.recipient;
+      return choice.agent
+        ? { ...choice.recipient, agent: true }
+        : choice.recipient;
     }
     if (!complete) return null;
     // Over the complete set a longer name is the first thing the rule checks,

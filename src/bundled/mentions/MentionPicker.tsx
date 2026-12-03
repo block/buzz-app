@@ -149,7 +149,11 @@ export function MentionPicker({
       audience.toggle(recipient);
       return;
     }
-    if (select(recipient)) {
+    // An agent tag stops a DM send whose profile check fails.
+    const agent = candidates.some(
+      (choice) => choice.recipient.pubkey === recipient.pubkey && choice.agent,
+    );
+    if (select(agent ? { ...recipient, agent: true } : recipient)) {
       accepted.current = true;
       setOpen(false);
     }

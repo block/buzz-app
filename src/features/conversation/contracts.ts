@@ -56,8 +56,11 @@ export type ComposerToolProps = Readonly<{
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
    * Prose never resolves to identities. Membership is checked by session delivery.
-   * Like insertText, this command is revoked with the tool/destination lifetime. */
-  insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
+   * Like insertText, this command is revoked with the tool/destination lifetime.
+   * `agent` says the chooser offered the recipient as an agent. */
+  insertMention(
+    recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
+  ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
     recipients: readonly Readonly<{ pubkey: string; name: string }>[],

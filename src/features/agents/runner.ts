@@ -44,6 +44,7 @@ import type {
 import type { MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
 import { threadReference } from "../relay/thread-reference";
+import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
 import { agentAudience } from "../relay/audience";
 import {
   hasEventProof,
@@ -4140,7 +4141,8 @@ export class AgentRunners {
           const route = work?.invocationRoute;
           const inSource = route
             ? reference?.rootId === route.root &&
-              reference.parentId === route.parent
+              (reference.parentId === route.parent ||
+                verifiedSubthreadReplyAnchors.get(event) === route.parent)
             : work &&
               (reference
                 ? reference.rootId === work.threadRootId

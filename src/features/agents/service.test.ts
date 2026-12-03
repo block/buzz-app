@@ -17125,6 +17125,37 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
   const first = request("First task", root, true);
   const sibling = request("Sibling task", root, true);
   const followUp = request("Follow-up", first.id);
+  const taskReply = eventDto(
+    message(owner, channel, "Task message", nowSeconds(), ancestry(first.id)),
+  );
+  const nestedReply = eventDto(
+    message(
+      owner,
+      channel,
+      "Nested task message",
+      nowSeconds(),
+      ancestry(taskReply.id),
+    ),
+  );
+  const siblingReply = eventDto(
+    message(
+      owner,
+      channel,
+      "Sibling message",
+      nowSeconds(),
+      ancestry(sibling.id),
+    ),
+  );
+  f.native.query.mockImplementation(async (_agent, filters) =>
+    [taskReply, nestedReply, siblingReply, sibling].filter((event) =>
+      filters.some(
+        (filter) =>
+          "ids" in filter &&
+          Array.isArray(filter.ids) &&
+          filter.ids.includes(event.id),
+      ),
+    ),
+  );
   const send = (event: RelayEvent) =>
     f.emit({ channelId: channel, events: [event] });
   const work = (event: RelayEvent) =>
@@ -17169,12 +17200,22 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
       delivery.accepted?.();
       acknowledged?.();
       if (trigger.type === "mention" && trigger.event.id === first.id) {
-        await agent.publish({
-          kind: 9,
-          content: "Reply outside this task",
-          tags: [["h", channel], ...ancestry(root)],
-        });
         delivery.workingUntil(hold.promise);
+        const client = appClient(agent, {
+          read: vi.fn(),
+          memories: async () => ({ entries: [], partial: false }),
+        });
+        const context = { channel, root: first.id, sourceRoot: root };
+        await callTool(client, context, "reply_in_subthread", {
+          parent: nestedReply.id,
+          text: "Reply under a task descendant",
+          audience: "everyone",
+        });
+        await callTool(client, context, "reply_in_subthread", {
+          parent: siblingReply.id,
+          text: "Reply under a sibling task",
+          audience: "everyone",
+        });
       }
       await agent.publish({
         kind: 9,
@@ -17198,7 +17239,11 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
     );
     hold.resolve();
     await vi.waitFor(() => expect(work(first)?.state).toBe("done"));
-    expect(visible(work(first))).toEqual(["First task", "Task reply"]);
+    expect(visible(work(first))).toEqual([
+      "First task",
+      "Reply under a task descendant",
+      "Task reply",
+    ]);
 
     send(sibling);
     await vi.waitFor(() =>
@@ -17218,6 +17263,7 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
     );
     expect(visible(work(followUp))).toEqual([
       "First task",
+      "Reply under a task descendant",
       "Task reply",
       "Follow-up",
       "Task reply",

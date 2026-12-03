@@ -8,6 +8,7 @@ import { generateSecretKey, finalizeEvent, getPublicKey } from "nostr-tools";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test.use({
+  video: "on",
   productionBroker: true,
   readState: true,
   threadUnread: true,
@@ -418,8 +419,13 @@ test("message activity opens a grouped preview and the agent's profile without l
   const summary = row.getByRole("button", { name: /^View thread:/ });
   await expect(summary.locator("[data-avatar-shape][title]")).toHaveCount(3);
   await expect(summary).toContainText("26 replies");
-  await page.clock.install();
-  await page.clock.fastForward(5000);
+  // Only activity age changes. Fast-forwarding timers also expires the real
+  // broker verifier's HTTP deadline, fencing the stream if a read is in flight.
+  const advanceActivityTime = async (ms) => {
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.setFixedTime(now + ms);
+  };
+  await advanceActivityTime(5000);
   const resumedAt = await page.evaluate(() => Math.floor(Date.now() / 1000));
   publish(keys[0], 20002, "", typingTags, resumedAt);
   publish(keys[1], 20002, "", typingTags, resumedAt);
@@ -435,11 +441,37 @@ test("message activity opens a grouped preview and the agent's profile without l
     .locator("..")
     .getByRole("button", { name: /^Close .+ tab$/ })
     .click();
-  publish(human, 9, "Unread reply while agents work", typingTags, resumedAt);
-  await expect(summary).toHaveAccessibleName(/Observed unread replies/);
+  // Keep the unread reply's real signature read in flight across the expiry
+  // jump: advancing network deadlines here must not tear down the owner route.
+  const verifying = Promise.withResolvers();
+  const unreadReply = finalizeEvent(
+    {
+      kind: 9,
+      content: "Unread reply while agents work",
+      tags: typingTags,
+      created_at: resumedAt,
+    },
+    human,
+  );
+  const holdVerification = (route) => {
+    if (
+      !route
+        .request()
+        .postDataJSON()
+        .claims.some((claim) => claim.id === unreadReply.id)
+    )
+      return route.fallback();
+    verifying.resolve(route);
+  };
+  await page.route("**/api/relay/verify-signatures", holdVerification);
+  app.relay.publish("primary", unreadReply);
+  const verification = await verifying.promise;
   // Passive uncertainty stays quiet while the other agent keeps working.
   // Control expiry so this transition does not depend on runner speed.
-  await page.clock.fastForward(31_000);
+  await advanceActivityTime(31_000);
+  await verification.continue();
+  await page.unroute("**/api/relay/verify-signatures", holdVerification);
+  await expect(summary).toHaveAccessibleName(/Observed unread replies/);
   telemetryTime = await page.evaluate(() => new Date().toISOString());
   send(1, "turn_liveness", ++livenessSeq);
   const channelActivity = row.getByRole("region", {

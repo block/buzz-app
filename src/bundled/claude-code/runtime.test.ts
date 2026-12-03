@@ -2814,6 +2814,57 @@ it("publishes through the accepted handle for each overlapping task", async () =
   }
 });
 
+it("keeps an ordinary Claude reply with its publisher during a routed task", async () => {
+  const f = setup([], { hold: true });
+  const root = "1".repeat(64);
+  const parent = "2".repeat(64);
+  const publisher = () =>
+    vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+      f.agent.publish(event),
+    );
+  const ordinaryPublish = publisher();
+  const routedPublish = publisher();
+  try {
+    await f.deliver(pluginWake(root), {
+      agent: { ...f.agent, publish: ordinaryPublish } as unknown as AgentHandle,
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(1),
+    );
+    const ordinary = f.claudes().find((worker) => worker.prompts.length);
+    await f.deliver(pluginWake(parent), {
+      agent: { ...f.agent, publish: routedPublish } as unknown as AgentHandle,
+      routeConversation: async () => ({ root, parent }),
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(2),
+    );
+    const routed = f
+      .claudes()
+      .find((worker) => worker !== ordinary && worker.prompts.length);
+    await send(ordinary, "ordinary", { text: "Ordinary reply" });
+    await send(routed, "routed", { text: "Routed reply" });
+    expect(ordinaryPublish.mock.calls.map(([event]) => event.content)).toEqual([
+      "Ordinary reply",
+    ]);
+    expect(routedPublish.mock.calls.map(([event]) => event.content)).toEqual([
+      "Routed reply",
+    ]);
+    expect(
+      f.published.find((event) => event.content === "Ordinary reply")?.tags,
+    ).toContainEqual(["e", root, "", "reply"]);
+    expect(
+      f.published.find((event) => event.content === "Routed reply")?.tags,
+    ).toContainEqual(["e", parent, "", "reply"]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("stops a routed community wake before Claude receives its prompt", async () => {
   const f = setup();
   const root = "1".repeat(64);

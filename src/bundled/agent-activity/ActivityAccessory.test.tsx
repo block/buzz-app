@@ -2215,12 +2215,14 @@ it("shows live subthread work in both views with settled work at the thread root
   work.step("Read", "notes.txt");
   const stop = vi.fn(async () => {});
   work.interruptible(stop);
-  const tail = (threadRootId?: string) => (
+  const tail = (threadRootId: string, canOpen = true) => (
     <TypingIndicator
       key={threadRootId}
       session={session}
       channelId="c"
       threadRootId={threadRootId}
+      canOpenActivity={() => canOpen}
+      openActivity={f.props.open}
       inFlow
     />
   );
@@ -2234,7 +2236,23 @@ it("shows live subthread work in both views with settled work at the thread root
       expect(
         screen.getByRole("button", { name: "Stop Blossom" }),
       ).toBeEnabled();
+      fireEvent.click(
+        screen.getByRole("button", { name: "View Blossom activity" }),
+      );
+      expect(f.props.open).toHaveBeenLastCalledWith(
+        `buzz:profile?agent=${A}&tab=activity`,
+        { rootId: task.id },
+      );
     }
+    view.rerender(tail(task.id, false));
+    fireEvent.click(screen.getByRole("button", { name: "Reading notes.txt" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open thread for Blossom" }),
+    );
+    expect(f.props.open).toHaveBeenLastCalledWith(
+      `buzz://message?channel=c&id=${root}&thread=${root}`,
+      undefined,
+    );
     view.rerender(tail("3".repeat(64)));
     expect(
       screen.queryByRole("button", { name: "Reading notes.txt" }),
@@ -2249,6 +2267,56 @@ it("shows live subthread work in both views with settled work at the thread root
     fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
     await settle();
     expect(stop).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
+it("keeps Stop for a routed sibling when the first request's bubble is mounted", async () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const { accessory, tail, dispose } = threadParts(f);
+  const first = { ...f.props.message, id: next, threadRootId: root };
+  const siblingId = "3".repeat(64);
+  const stops = [vi.fn(async () => {}), vi.fn(async () => {})];
+  for (const [messageId, file, stop] of [
+    [first.id, "first.txt", stops[0]],
+    [siblingId, "sibling.txt", stops[1]],
+  ] as const) {
+    const work = local.begin({
+      scope: "test",
+      agent: A,
+      channelId: "c",
+      messageId,
+      threadRootId: root,
+      thread: true,
+    });
+    work.routed({ root, parent: messageId });
+    work.step("Read", file);
+    if (stop) work.interruptible(stop);
+  }
+  const view = render(
+    <ActivityIndicatorPresentation>
+      <TypingPresentation active>
+        {accessory(first)}
+        {tail}
+      </TypingPresentation>
+    </ActivityIndicatorPresentation>,
+  );
+  try {
+    expect(
+      screen.getByRole("button", {
+        name: "View agent activity: Blossom, Reading first.txt",
+      }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reading sibling.txt" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+    await settle();
+    expect(stops[0]).not.toHaveBeenCalled();
+    expect(stops[1]).toHaveBeenCalledOnce();
   } finally {
     view.unmount();
     dispose();

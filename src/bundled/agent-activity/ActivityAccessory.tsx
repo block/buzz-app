@@ -382,6 +382,14 @@ function MessageWork(
           <TypingReplacement
             // A settled outcome is not working, so it leaves the cue alone.
             shared={entry.working || entry.state === "waiting"}
+            requestId={
+              entry.lifecycle ||
+              entry.turns.some((turn) =>
+                turn.triggeringEventIds?.includes(messageId ?? ""),
+              )
+                ? messageId
+                : undefined
+            }
             key={entry.agent}
             {...props}
             agent={entry.agent}
@@ -957,9 +965,11 @@ function TypingReplacement({
   message,
   messageLayout,
   agent,
+  requestId,
   shared = false,
 }: ComposerAccessoryProps & {
   agent: string;
+  requestId?: string | undefined;
   /** Only the live bubble shares its registration. It shows the agent working,
    * so the conversation shows no second cue (presence). */
   shared?: boolean;
@@ -975,6 +985,8 @@ function TypingReplacement({
       threadRootId: shownIn,
       pubkey: agent,
       presence: shared,
+      requestId,
+      liveBubble: true,
     },
     shared,
   );

@@ -29,6 +29,7 @@ import {
   type CurrentActivity,
 } from "../agents/current-activity";
 import {
+  localActivity,
   localWorkLabel,
   localWorkRoot,
   type LocalWork,
@@ -280,6 +281,7 @@ export function useConversationAgents(
     activity,
     details,
     entries,
+    presentedRequests,
     replaced,
     agents,
     knownAgents,
@@ -319,6 +321,7 @@ export function TypingIndicator({
     activity,
     details,
     entries,
+    presentedRequests,
     replaced,
     agents: activeAgents,
     knownAgents,
@@ -357,6 +360,9 @@ export function TypingIndicator({
         threadRootId,
         session.agentActivity,
         hostedAgents,
+      ).filter(
+        ({ work }) =>
+          !work || !presentedRequests.has(`${agent}\n${work.messageId}`),
       ),
     ]),
   );
@@ -491,7 +497,11 @@ export function TypingIndicator({
           onOpen={() =>
             navigate(
               target,
-              workRoot ? { rootId: workRoot } : activityOrigin(pubkey),
+              work?.physicalThreadRootId
+                ? { rootId: work.threadRootId }
+                : workRoot
+                  ? { rootId: workRoot }
+                  : activityOrigin(pubkey),
             )
           }
         />
@@ -518,9 +528,30 @@ export function TypingIndicator({
           ", ",
         )}${humans.length > 2 ? ` and ${humans.length - 2} others` : ""}${humans.length === 1 ? " is typing" : " are typing"}`
     : "";
-  const firstStep = firstAgent ? details.get(firstAgent)?.label : undefined;
+  const uncovered =
+    firstAgent && presentedRequests.size
+      ? localActivity(
+          {
+            local:
+              activity?.local?.filter(
+                (work) =>
+                  (threadRootId || !inFlow || !work.thread) &&
+                  !presentedRequests.has(`${work.agent}\n${work.messageId}`),
+              ) ?? noRows,
+          },
+          channelId,
+          threadRootId,
+        ).get(firstAgent)
+      : undefined;
+  const uncoveredStep =
+    uncovered &&
+    (uncovered.state === "working" || uncovered.state === "waiting")
+      ? localWorkLabel(uncovered)
+      : undefined;
+  const firstStep =
+    uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
   const previewText =
-    (firstAgent && replaced.has(firstAgent)) ||
+    (firstAgent && replaced.has(firstAgent) && !uncoveredStep) ||
     firstStep === "Working" ||
     firstStep === "Received · waiting to start" ||
     firstStep === "Starting"
@@ -591,9 +622,8 @@ export function TypingIndicator({
                       )
                     }
                     state={
-                      details.get(firstAgent)?.label ===
-                        "Received · waiting to start" ||
-                      details.get(firstAgent)?.label === "Starting"
+                      firstStep === "Received · waiting to start" ||
+                      firstStep === "Starting"
                         ? "waiting"
                         : "working"
                     }

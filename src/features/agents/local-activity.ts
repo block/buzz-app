@@ -124,6 +124,40 @@ export type LocalDecline = Readonly<{
 /** How much of an error a row shows, and keeps as its detail. */
 const ERROR_LIMIT = 500;
 export const DETAIL_LIMIT = 8_000;
+const EVIDENCE_MESSAGES = 64;
+const EVIDENCE_CHARACTERS = 65_536;
+
+function trimEvidence(
+  messages: LocalVisibleMessage[],
+  omitted: { messages: number; characters: number },
+) {
+  let characters = messages.reduce((n, message) => n + message.text.length, 0);
+  while (
+    messages.length > EVIDENCE_MESSAGES ||
+    characters > EVIDENCE_CHARACTERS
+  ) {
+    const first = messages.shift();
+    if (!first) break;
+    characters -= first.text.length;
+    omitted.messages++;
+    omitted.characters += first.text.length;
+  }
+}
+
+function appendEvidence(
+  messages: readonly LocalVisibleMessage[],
+  omitted: { messages: number; characters: number },
+  item: LocalVisibleMessage,
+) {
+  omitted.characters += Math.max(0, item.text.length - EVIDENCE_CHARACTERS);
+  const next = [
+    ...messages,
+    Object.freeze({ ...item, text: item.text.slice(-EVIDENCE_CHARACTERS) }),
+  ].sort((a, b) => a.order - b.order);
+  trimEvidence(next, omitted);
+  return freezeArray(next);
+}
+
 const settled = (state: LocalWorkState) =>
   state === "done" ||
   state === "error" ||
@@ -313,25 +347,8 @@ export function createLocalAgentActivity() {
       let invocationRoute: InvocationSubthread | undefined;
       const retain = (item: LocalVisibleMessage) => {
         const omitted = omissions.get(id) ?? { messages: 0, characters: 0 };
-        omitted.characters += Math.max(0, item.text.length - 65_536);
-        const messages = [
-          ...(visible.get(id) ?? []),
-          Object.freeze({ ...item, text: item.text.slice(-65_536) }),
-        ];
         // Each work entry and each emitted conversation have the same bounds.
-        let characters = messages.reduce(
-          (n, message) => n + message.text.length,
-          0,
-        );
-        while (messages.length > 64 || characters > 65_536) {
-          const first = messages.shift();
-          if (first) {
-            characters -= first.text.length;
-            omitted.messages++;
-            omitted.characters += first.text.length;
-          }
-        }
-        visible.set(id, freezeArray(messages));
+        visible.set(id, appendEvidence(visible.get(id) ?? [], omitted, item));
         omissions.set(id, omitted);
       };
       const capture = (
@@ -350,23 +367,12 @@ export function createLocalAgentActivity() {
         const all = matching
           .flatMap(([key]) => visible.get(key) ?? [])
           .sort((a, b) => a.order - b.order);
-        let characters = all.reduce((n, message) => n + message.text.length, 0);
-        let omittedMessages = matching.reduce(
-          (n, [key]) => n + (omissions.get(key)?.messages ?? 0),
-          0,
-        );
-        let omittedCharacters = matching.reduce(
-          (n, [key]) => n + (omissions.get(key)?.characters ?? 0),
-          0,
-        );
-        while (all.length > 64 || characters > 65_536) {
-          const first = all.shift();
-          if (first) {
-            omittedMessages++;
-            omittedCharacters += first.text.length;
-            characters -= first.text.length;
-          }
+        const omitted = { messages: 0, characters: 0 };
+        for (const [key] of matching) {
+          omitted.messages += omissions.get(key)?.messages ?? 0;
+          omitted.characters += omissions.get(key)?.characters ?? 0;
         }
+        trimEvidence(all, omitted);
         entries.set(
           id,
           Object.freeze({
@@ -379,10 +385,7 @@ export function createLocalAgentActivity() {
                 observedAt: Date.now(),
               }),
               messages: freezeArray(all),
-              omitted: Object.freeze({
-                messages: omittedMessages,
-                characters: omittedCharacters,
-              }),
+              omitted: Object.freeze(omitted),
               history: "local",
             }),
           }),
@@ -599,17 +602,20 @@ export function createLocalAgentActivity() {
         sending: (text?: string) => {
           const current = entries.get(id);
           if (!current) return () => {};
-          const messageId = crypto.randomUUID();
-          if (text !== undefined)
-            retain({
-              id: messageId,
-              author: current.agent,
-              role: "assistant",
-              text,
-              order: ++order,
-              observedAt: Date.now(),
-              delivery: "pending",
-            });
+          const afterHandoff = current.evidence?.lifecycle.phase === "handoff";
+          const item: LocalVisibleMessage | undefined =
+            text === undefined
+              ? undefined
+              : {
+                  id: crypto.randomUUID(),
+                  author: current.agent,
+                  role: "assistant",
+                  text,
+                  order: ++order,
+                  observedAt: Date.now(),
+                  delivery: "pending",
+                };
+          if (item) retain(item);
           entries.set(
             id,
             Object.freeze({
@@ -623,12 +629,12 @@ export function createLocalAgentActivity() {
             if (!active) return;
             active = false;
             const messages = visible.get(id);
-            if (messages)
+            if (item && messages)
               visible.set(
                 id,
                 freezeArray(
                   messages.map((message) =>
-                    message.id === messageId
+                    message.id === item.id
                       ? Object.freeze({
                           ...message,
                           delivery:
@@ -646,9 +652,33 @@ export function createLocalAgentActivity() {
             if (!latest?.publishing) return;
             const publishing = latest.publishing - 1;
             const { publishing: _publishing, ...rest } = latest;
+            let evidence = latest.evidence;
+            if (afterHandoff && published && item && evidence) {
+              // Extend only this handoff's captured transcript. A newer turn
+              // in the same conversation can have its own private evidence.
+              const omitted = { ...evidence.omitted };
+              const messages = appendEvidence(evidence.messages, omitted, {
+                ...item,
+                delivery: "published",
+              });
+              evidence = Object.freeze({
+                ...evidence,
+                lifecycle: Object.freeze({
+                  ...evidence.lifecycle,
+                  revision: ++revision,
+                  observedAt: Date.now(),
+                }),
+                messages,
+                omitted: Object.freeze(omitted),
+              });
+            }
             entries.set(
               id,
-              Object.freeze({ ...rest, ...(publishing ? { publishing } : {}) }),
+              Object.freeze({
+                ...rest,
+                ...(evidence ? { evidence } : {}),
+                ...(publishing ? { publishing } : {}),
+              }),
             );
             publish();
           };

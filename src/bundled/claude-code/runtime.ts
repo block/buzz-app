@@ -237,7 +237,7 @@ type Entry = {
   /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
   /** Where tools default to, with the active invocation's work handle. */
-  contexts: Map<string, { context: Context; handle?: AgentHandle }>;
+  contexts: Map<string, { context: Context; handle: AgentHandle }>;
   /** Records confirmed final publication by the admitted community wake. */
   wakePublished?: () => void;
   /** The folders each conversation's process may use: its Solo chat's
@@ -1657,11 +1657,8 @@ export class ClaudeRuntime {
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             // A background continuation can use the tools after the prompt
-            // settles. Keep its routed handle with the live conversation.
-            entry.contexts.set(key, {
-              context,
-              ...(route ? { handle: agent } : {}),
-            });
+            // settles. Keep its publishing handle with the live conversation.
+            entry.contexts.set(key, { context, handle: agent });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1883,7 +1880,6 @@ export class ClaudeRuntime {
               entry.handle = agent;
               entry.team = team ?? "";
               entry.directories.delete(COMMUNITY_SESSION);
-              entry.contexts.set(COMMUNITY_SESSION, { context: {} });
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 stopping = entry.sessions
@@ -1906,6 +1902,11 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    accepted: () =>
+                      entry.contexts.set(COMMUNITY_SESSION, {
+                        context: {},
+                        handle: agent,
+                      }),
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     ...this.turnAttribution(
@@ -2456,7 +2457,7 @@ export class ClaudeRuntime {
       },
       onChange: () => this.notify(),
       onClose: (key) => {
-        if (entry.contexts.get(key)?.handle) entry.contexts.delete(key);
+        entry.contexts.delete(key);
       },
       fingerprint: (key) =>
         JSON.stringify([

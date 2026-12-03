@@ -17110,6 +17110,7 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
   });
   const root = message(owner, channel, "Discussion", nowSeconds()).id;
   const hold = runnerGate();
+  const firstHandle = runnerGate<AgentHandle>();
   const ancestry = (parent: string) => [
     ["e", root, "", "root"],
     ["e", parent, "", "reply"],
@@ -17200,6 +17201,7 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
       delivery.accepted?.();
       acknowledged?.();
       if (trigger.type === "mention" && trigger.event.id === first.id) {
+        firstHandle.resolve(agent);
         delivery.workingUntil(hold.promise);
         const client = appClient(agent, {
           read: vi.fn(),
@@ -17254,6 +17256,40 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
     );
     expect(visible(work(sibling))).toEqual(["Sibling task", "Task reply"]);
 
+    const beforeLate = work(first)?.evidence;
+    if (!beforeLate) throw new Error("Expected captured handoff evidence");
+    const lateClient = appClient(await firstHandle.promise, {
+      read: vi.fn(),
+      memories: async () => ({ entries: [], partial: false }),
+    });
+    await callTool(
+      lateClient,
+      { channel, root: first.id, sourceRoot: root },
+      "reply_in_subthread",
+      {
+        parent: nestedReply.id,
+        text: "Late background result",
+        audience: "everyone",
+      },
+    );
+    expect(work(first)).toMatchObject({
+      state: "done",
+      evidence: {
+        lifecycle: { id: beforeLate.lifecycle.id, phase: "handoff" },
+        messages: [
+          ...beforeLate.messages,
+          expect.objectContaining({
+            text: "Late background result",
+            delivery: "published",
+          }),
+        ],
+      },
+    });
+    expect(work(first)?.evidence?.lifecycle.revision).toBeGreaterThan(
+      beforeLate.lifecycle.revision,
+    );
+    expect(visible(work(sibling))).toEqual(["Sibling task", "Task reply"]);
+
     send(followUp);
     await vi.waitFor(() =>
       expect(work(followUp)).toMatchObject({
@@ -17265,6 +17301,7 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
       "First task",
       "Reply under a task descendant",
       "Task reply",
+      "Late background result",
       "Follow-up",
       "Task reply",
     ]);

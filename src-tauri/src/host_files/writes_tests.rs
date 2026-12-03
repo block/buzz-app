@@ -439,3 +439,22 @@ fn entries_refuse_a_folder_too_large_to_list_whole() {
     std::fs::remove_file(base.join("0")).unwrap();
     assert_eq!(entries(&base).unwrap().len(), super::super::MAX_LISTED);
 }
+
+#[test]
+fn copy_finishes_only_an_unfinished_last_line() {
+    let (_temp, base) = dir();
+    let options = CopyOptions {
+        ensure_trailing_newline: true,
+        ..CopyOptions::default()
+    };
+    for (from, expected) in [("a", "a\n"), ("a\n", "a\n"), ("", "")] {
+        std::fs::write(base.join("from"), from).unwrap();
+        std::fs::remove_file(base.join("to")).ok();
+        copy_file(&base.join("from"), &base.join("to"), &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(base.join("to")).unwrap(),
+            expected,
+            "{from:?}"
+        );
+    }
+}

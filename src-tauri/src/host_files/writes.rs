@@ -10,7 +10,6 @@ use super::{bounded, locate, READS};
 use crate::managed::is_link;
 use crate::{with_manager, PluginManager};
 use buzzodz_plugins::HostGrants;
-use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 /// The largest file a plugin writes: its bytes come over IPC as JSON, and
@@ -241,25 +240,38 @@ fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, Stri
     if options.no_clobber && at_to.is_ok() {
         return Ok(false);
     }
-    let (mut file, modified) = open_plain(from)?;
-    let newline =
-        options.ensure_trailing_newline && !ends_a_line(&mut file).map_err(|e| e.to_string())?;
-    let source = file.chain(if newline { &b"\n"[..] } else { &b""[..] });
+    let (file, modified) = open_plain(from)?;
+    let source = FinishLine {
+        file,
+        finish: options.ensure_trailing_newline,
+        last: None,
+    };
     let temp = temp_beside(to, source, options.keep_mtime.then_some(modified))?;
     publish(temp, to, options.no_clobber, options.replace_link)
 }
 
-/// Whether `file` is empty or ends with a newline, left read from its start.
-fn ends_a_line(file: &mut std::fs::File) -> std::io::Result<bool> {
-    use std::io::{Seek as _, SeekFrom};
-    if file.seek(SeekFrom::End(0))? == 0 {
-        return Ok(true);
+/// `file`'s bytes, then with `finish` a newline when the last byte read
+/// ended an unfinished line, so the choice follows what was actually copied.
+struct FinishLine {
+    file: std::fs::File,
+    finish: bool,
+    last: Option<u8>,
+}
+
+impl std::io::Read for FinishLine {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.file.read(buf)?;
+        if read > 0 {
+            self.last = Some(buf[read - 1]);
+            return Ok(read);
+        }
+        if buf.is_empty() || !(self.finish && self.last.is_some_and(|byte| byte != b'\n')) {
+            return Ok(0);
+        }
+        self.finish = false;
+        buf[0] = b'\n';
+        Ok(1)
     }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0];
-    file.read_exact(&mut last)?;
-    file.rewind()?;
-    Ok(last[0] == b'\n')
 }
 
 /// The regular file at `path` and its modification time, opened without

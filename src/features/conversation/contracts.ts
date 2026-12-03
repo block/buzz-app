@@ -2,7 +2,11 @@
 import type { ComponentType, ReactElement, ReactNode, Ref } from "react";
 import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { VoiceRecording } from "../relay/voice-media";
-import type { Attachment, ChannelMessage } from "../relay/contracts";
+import type {
+  Attachment,
+  ChannelMessage,
+  ChannelSummary,
+} from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
@@ -345,6 +349,18 @@ export type IdentityMark = Readonly<{
   title: string;
   component: ComponentType<IdentityMarkProps>;
 }>;
+/** Draws a channel carrying `label` in place of its timeline and composer.
+ * The host keeps the row, header, tabs, access and navigation, and shows the
+ * timeline instead for exact message destinations or when the view fails. */
+export type ChannelView = Readonly<{
+  id: string;
+  title: string;
+  /** A NIP-CL channel label. Labels group channels; they never grant access. */
+  label: string;
+  component: ComponentType<ChannelViewProps>;
+}>;
+/** Read the channel's data through `ctx.relay`; its session is the one shown. */
+export type ChannelViewProps = Readonly<{ channel: ChannelSummary }>;
 /** `profiles` is the session's shared profile directory, whose entries carry
  * community verification (`verified`) when the community provides it. */
 export type IdentityMarkProps = Readonly<{
@@ -358,6 +374,7 @@ export type LinkPreviewSettings = Readonly<{
   open(section: string): void;
 }>;
 export type ConversationExtensions = Readonly<{
+  channelViews?: ContributionReader<ChannelView>;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;

@@ -8,7 +8,6 @@ import { generateSecretKey, finalizeEvent, getPublicKey } from "nostr-tools";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test.use({
-  video: "on",
   productionBroker: true,
   readState: true,
   threadUnread: true,
@@ -465,7 +464,23 @@ test("message activity opens a grouped preview and the agent's profile without l
   };
   await page.route("**/api/relay/verify-signatures", holdVerification);
   app.relay.publish("primary", unreadReply);
-  const verification = await verifying.promise;
+  // Fail here, not at the test timeout, if the claim never reaches
+  // verification. Node keeps the deadline because the page's clock is fixed.
+  let verificationDeadline;
+  const verification = await Promise.race([
+    verifying.promise,
+    new Promise((_, reject) => {
+      verificationDeadline = setTimeout(
+        () =>
+          reject(
+            new Error(
+              "Unread reply never reached /api/relay/verify-signatures within 10 s",
+            ),
+          ),
+        10_000,
+      );
+    }),
+  ]).finally(() => clearTimeout(verificationDeadline));
   // Passive uncertainty stays quiet while the other agent keeps working.
   // Control expiry so this transition does not depend on runner speed.
   await advanceActivityTime(31_000);

@@ -1,10 +1,10 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import type { Agents } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import { useAgents } from "../../features/agents/react";
 import { useNamesRevision } from "../../features/identity-names/react";
 import { matchPerson, peopleSearch } from "../../features/search/person-match";
-import { avatarMedia, identityPicture } from "../../shared/avatar-source";
+import { avatarMedia } from "../../shared/avatar-source";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import type { RelaySession } from "../../features/relay/session";
 import { chooseDefaultAgent } from "../../features/solo/default-agent";
@@ -41,10 +41,6 @@ export function BestieChooser({
 }) {
   const choices = useAgentChoices(session, true, true);
   useNamesRevision(session.names, true);
-  const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
-  );
   const { types } = useAgents(agents);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
@@ -211,13 +207,7 @@ export function BestieChooser({
                             <Avatar
                               alt=""
                               fallback={agent.label}
-                              src={avatarMedia(
-                                identityPicture(
-                                  profiles.get(agent.pubkey),
-                                  agent.avatar,
-                                ),
-                                session.media,
-                              )}
+                              src={avatarMedia(agent.avatar, session.media)}
                               size="large"
                               shape="squircle"
                             />

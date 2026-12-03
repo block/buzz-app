@@ -2581,13 +2581,14 @@ it.each([undefined, "canonical-root"])(
 );
 
 it("shows unbadged working-agent avatars and shared dots only while a known agent types in this thread", () => {
-  // The viewer's own agents come from the library; no loaded row names them.
-  // Another person's agent only declares itself in its profile.
+  // The viewer's own agents come from the library. Another person's agent only
+  // declares itself in its profile.
   const agent = "a".repeat(64);
   const other = "b".repeat(64);
   const foreign = "c".repeat(64);
   const cached = new Map([[foreign, { name: "Stranger", isAgent: true }]]);
-  // Its profile's picture, the one its replies show, when the library has none.
+  // Brain already replied in this thread, so the row profiles carry its
+  // picture; the working cue shows it although the library lists none.
   const participantProfiles = new Map([
     [agent, { name: "Brain", picture: "https://safe/brain" }],
   ]);
@@ -2638,6 +2639,7 @@ it("shows unbadged working-agent avatars and shared dots only while a known agen
   let view = renderMessage({
     session,
     media,
+    row: { ...row, participants: [agent] },
     participantProfiles,
     onOpenThread: () => {},
     extensions: {

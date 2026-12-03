@@ -72,12 +72,13 @@ export function avatarMedia(
     : source && media?.(source, "small");
 }
 
-/** The one source rule for an identity's picture, wherever it is drawn: its
- * profile's, the picture every other surface shows, then one a record lists
- * for it, such as an agent's library entry. Pass the result to avatarMedia. */
+/** The one source rule for an identity's picture, wherever it is drawn: a
+ * loaded profile wins, including one without a picture (initials). A picture a
+ * record lists, such as an agent's library entry, covers only the wait for that
+ * profile, or an identity that never published one. Pass it to avatarMedia. */
 export function identityPicture(
-  profile: { picture?: unknown } | undefined,
-  listed?: unknown,
+  profile: { picture?: string } | undefined,
+  listed?: string,
 ) {
-  return avatarSource(profile?.picture) ? profile?.picture : listed;
+  return profile ? profile.picture : listed;
 }

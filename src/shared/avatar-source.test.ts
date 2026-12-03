@@ -44,11 +44,11 @@ it.each(["\ud83d", "\udef9", "🛹\ud83d"])(
   },
 );
 
-it("prefers an identity's profile picture to one a record lists for it", () => {
+it("uses a loaded profile's picture, and a listed one only without a profile", () => {
   const listed = "https://relay.example/media/listed.png";
   const picture = "https://relay.example/media/profile.png";
   expect(identityPicture({ picture }, listed)).toBe(picture);
-  // No profile yet, or one whose picture cannot be shown.
   expect(identityPicture(undefined, listed)).toBe(listed);
-  expect(identityPicture({ picture: "file:///a.png" }, listed)).toBe(listed);
+  // A loaded profile without a picture shows initials, as its replies do.
+  expect(identityPicture({}, listed)).toBeUndefined();
 });

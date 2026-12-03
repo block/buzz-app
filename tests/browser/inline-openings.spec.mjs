@@ -273,6 +273,10 @@ test.describe("Inline", () => {
     await expect(tabChannel).toBeVisible();
     await expect(threadTab).toHaveAttribute("aria-selected", "true");
     await expect(sheets(page)).toHaveCount(0);
+    // The channel's message box takes focus, as on any return to a channel.
+    // The tab is as it was left: it reveals nothing again, so it asks for no
+    // focus.
+    await expect(beta).toBeFocused();
   });
 
   test("a bare link here to a reply opens its thread inline at that reply, from a click or Open link", async ({

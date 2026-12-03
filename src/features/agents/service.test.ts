@@ -18484,7 +18484,10 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     });
   const discovery = [
     metadata(channel, "stream", ["private"], ["t", "buzz.solo"]),
-    metadata("public", "stream", ["public"]),
+    {
+      ...metadata("public", "stream", ["public"]),
+      content: JSON.stringify({ name: "Public display name" }),
+    },
     metadata("private", "stream", ["private"]),
     metadata("dm", "dm", ["private"]),
     metadata("other-dm", "dm", ["private"]),
@@ -18581,7 +18584,7 @@ it("lets a local agent find filing while keeping workspace assignments off the w
         },
         {
           id: "public",
-          name: "public",
+          name: "Public display name",
           type: "stream",
           archived: false,
           url: "buzz://channel/public",

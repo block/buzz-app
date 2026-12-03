@@ -1,4 +1,8 @@
-import { openMetadata, soloChannelMetadata } from "../relay/discovery";
+import {
+  metadataName,
+  openMetadata,
+  soloChannelMetadata,
+} from "../relay/discovery";
 import { type RelayEvent, hasTag, tag } from "../relay/events";
 import { scanRelayEvents } from "../relay/scan-events";
 import type { SidebarGroups } from "../relay/sidebar-preferences";
@@ -86,7 +90,7 @@ export function workspaceLookups(
         if (archived && !includeArchived) continue;
         conversations.push({
           id: channel,
-          name: tag(event, "name") ?? "",
+          name: metadataName(event) ?? "",
           type: soloChannelMetadata(event)
             ? "solo"
             : (tag(event, "t") ?? "stream"),

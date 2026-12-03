@@ -33,12 +33,10 @@ import {
   ArrowRightIcon,
   PinIcon,
   PinOffIcon,
-  XIcon,
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
 import styles from "./PinsPanel.module.css";
 
@@ -61,14 +59,7 @@ function Launcher({
       ? context.channelId
       : undefined,
   );
-  // Where this host sends pin commands, or still lists some pins.
-  // A Solo chat offers no pins.
-  if (
-    !current ||
-    solo ||
-    (!connection.session.outbox?.supports(PIN_KIND) && !pins.ids.length)
-  )
-    return null;
+  if (!current || solo || (!pressed && !pins.ids.length)) return null;
   return (
     <IconButton
       size="toolbar"
@@ -298,17 +289,6 @@ export function registerPins(ctx: Context) {
       state.scope === channelContext.scope;
     return (
       <div className={styles.panel}>
-        <PanelHeader
-          title="Pinned"
-          actions={
-            <IconButton
-              size="toolbar"
-              aria-label="Close pinned messages"
-              onClick={close}
-              icon={<XIcon size={18} aria-hidden="true" />}
-            />
-          }
-        />
         <div className={styles.body}>
           {ready && state.origin && state.viewer ? (
             <PinnedList
@@ -362,7 +342,13 @@ export function registerPins(ctx: Context) {
     title: "Pinned",
     matches: () => false,
     channelLauncher: (props) => <Launcher {...props} relay={ctx.relay} />,
-    channelPlacement: "side",
+    channelPlacement: "tab",
+    tabIcon: () => <PinIcon size="1rem" />,
+    channelMenu: {
+      label: "View pinned messages",
+      eligible: (channel, session) =>
+        channel.channelType !== "solo" && !!session.outbox?.supports(PIN_KIND),
+    },
     component: Panel,
   });
 }

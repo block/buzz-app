@@ -128,7 +128,7 @@ import {
   PinIcon,
   ThreadIcon,
 } from "../../shared/design-system/icons";
-import { usePinnedMessages } from "./use-pins";
+import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
   MenuIcon,
   MenuItem,
@@ -1606,6 +1606,10 @@ function MessageRowContent({
                     visible={showTime}
                   />
                 )}
+                {!stackPrevious &&
+                  session?.relayAuthor &&
+                  !row.membership &&
+                  !row.huddle && <PinnedLineMark session={session} row={row} />}
                 {!stackPrevious && canViewTranscript && taskCompleted && (
                   <span className="text-caption">
                     <button
@@ -1636,10 +1640,13 @@ function MessageRowContent({
                   />
                 )}
               </div>
+              {stackPrevious &&
+                session?.relayAuthor &&
+                !row.membership &&
+                !row.huddle && (
+                  <PinnedLineMark session={session} row={row} continuation />
+                )}
             </div>
-            {session?.relayAuthor && !row.membership && !row.huddle && (
-              <PinnedMarker session={session} row={row} />
-            )}
             {row.sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
@@ -2439,9 +2446,6 @@ function ThreadTitleRow(props: MessageRowProps) {
                   <EditedMarker />
                 </span>
               )}
-              {session?.relayAuthor && (
-                <PinnedLineMark session={session} row={row} />
-              )}
               {summary && (
                 <span className={styles.threadTitleSummary}>{summary}</span>
               )}
@@ -2451,6 +2455,9 @@ function ThreadTitleRow(props: MessageRowProps) {
                   visible={showTime}
                 />
               </span>
+              {session?.relayAuthor && (
+                <PinnedLineMark session={session} row={row} />
+              )}
               {toolbar}
             </div>
             {(reactions || response) && (
@@ -2632,40 +2639,41 @@ function useThreadAgents(
   };
 }
 
-/** A thread title's line has no body for the pinned line, so a pin shows
- * beside its title. */
 function PinnedLineMark({
   session,
   row,
+  continuation,
 }: {
   session: RelaySession;
   row: ChannelMessage;
+  continuation?: boolean;
 }) {
+  const openPinned = useContext(OpenPinnedMessagesContext);
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
-  return (
-    <span className={styles.relayedSubtle} role="img" aria-label="Pinned">
+  const mark = openPinned ? (
+    <button
+      type="button"
+      className={styles.pinnedMarker}
+      data-buzz-ui=""
+      aria-label="View pinned messages"
+      title="View pinned messages"
+      onClick={(event) => {
+        event.stopPropagation();
+        openPinned(row.channelId, event.currentTarget);
+      }}
+    >
+      <PinIcon size={12} aria-hidden="true" />
+    </button>
+  ) : (
+    <span
+      className={styles.pinnedMarker}
+      role="img"
+      aria-label="Pinned"
+      title="Pinned"
+    >
       <PinIcon size={12} aria-hidden="true" />
     </span>
   );
-}
-
-/** A quiet line on a message that is pinned in its channel. */
-function PinnedMarker({
-  session,
-  row,
-}: {
-  session: RelaySession;
-  row: ChannelMessage;
-}) {
-  const pins = usePinnedMessages(session, row.channelId);
-  if (!pins.set.has(row.id)) return null;
-  return (
-    <div className={styles.pinnedMarker}>
-      <span>
-        <PinIcon size={12} aria-hidden="true" />
-        Pinned
-      </span>
-    </div>
-  );
+  return continuation ? <div className={styles.byline}>{mark}</div> : mark;
 }

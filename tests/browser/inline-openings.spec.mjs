@@ -385,6 +385,30 @@ test.describe("Inline", () => {
     });
   });
 
+  test("an empty Pinned panel opens from channel actions", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const pin = page.getByRole("button", {
+      name: "Pinned messages",
+      exact: true,
+    });
+    await expect(pin).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Channel actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "View pinned messages", exact: true })
+      .click();
+    await expect(pin).toHaveAttribute("aria-expanded", "true");
+    const tab = side(page).getByRole("tab", { name: "Pinned", exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await tab.hover();
+    await side(page).getByRole("button", { name: "Close Pinned tab" }).click();
+    await expect(pin).toHaveCount(0);
+  });
+
   test("a pinned reply opens its thread as a tab from the Pinned panel", async ({
     page,
     app,
@@ -427,6 +451,12 @@ test.describe("Inline", () => {
       side(page).getByRole("tab", { selected: true }),
     ).toHaveAttribute("data-tab-value", /^thread:alpha:/);
     await expect(side(page).getByText("Broadcast reply")).toBeVisible();
+    await side(page)
+      .getByRole("button", { name: "View pinned messages", exact: true })
+      .click();
+    await expect(
+      side(page).getByRole("tab", { name: "Pinned", selected: true }),
+    ).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
   });
 

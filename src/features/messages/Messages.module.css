@@ -4653,12 +4653,25 @@ html[data-keyboard-navigation]
 }
 
 .pinnedMarker {
-  composes: sentFromThread;
-}
-.pinnedMarker > span {
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  flex: none;
+  align-self: center;
+  color: var(--text-subtle);
+}
+button.pinnedMarker {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.relayedHeader > button.pinnedMarker {
+  position: relative;
+}
+button.pinnedMarker:hover {
+  color: var(--text-standard);
+}
+.message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
+  margin-inline-start: auto;
 }
 
 /* A thread sheet's own reply box has taken the composer's place. */

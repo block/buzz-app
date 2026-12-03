@@ -679,7 +679,7 @@ export class AcpProcess {
     this.listeners.get(id)?.(update);
   }
   /** Answers what the harness asks its client: since tools run without
-   * asking, any permission prompt with allow. */
+   * asking, any permission prompt with allow, unless it only inspects. */
   private async answer(
     id: number | string,
     method: string,
@@ -690,7 +690,11 @@ export class AcpProcess {
       reply = {
         jsonrpc: "2.0",
         id,
-        result: { outcome: allow(params, this.hooks.allowOnce) },
+        result: {
+          outcome: this.hooks.readOnly
+            ? { outcome: "cancelled" }
+            : allow(params, this.hooks.allowOnce),
+        },
       };
     else
       reply = {

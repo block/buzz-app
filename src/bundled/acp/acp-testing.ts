@@ -56,6 +56,8 @@ export function fakeHarness(
     exitCode?: number;
     /** Turns stay open until finished. */
     hold?: boolean;
+    /** Asks permission as it initializes; the answer has id `asked`. */
+    asks?: boolean;
     /** `session/new` is answered only once this settles. */
     opening?: Promise<void>;
     /** Kill asks it to stop, and it never exits. */
@@ -169,7 +171,13 @@ export function fakeHarness(
               ? { code: -32002, message: "Session not found" }
               : undefined);
           if (error) send({ id, error });
-          else if (method === "initialize")
+          else if (method === "initialize") {
+            if (options.asks)
+              send({
+                id: "asked",
+                method: "session/request_permission",
+                params: { options: [{ optionId: "ok", kind: "allow_always" }] },
+              });
             send({
               id,
               result: {
@@ -179,7 +187,7 @@ export function fakeHarness(
                 },
               },
             });
-          else if (method === "session/new") {
+          } else if (method === "session/new") {
             fake.opened.push(params);
             const sessionId = `session-${++sessions}`;
             const [buzz] = (params.mcpServers ?? []) as { url: string }[];

@@ -209,6 +209,9 @@ export type AcpHooks = Readonly<{
   /** Answers a permission prompt with `allow_once` when offered, so the
    * harness remembers no grant for its runs outside Buzz. */
   allowOnce?: boolean;
+  /** Refuses every permission prompt: the process only inspects, with no
+   * turn to ask for. */
+  readOnly?: boolean;
   /** Its environment, under the launch's own. The Buzz identity is always
    * removed, whatever either says. */
   env: Readonly<Record<string, string | null>>;

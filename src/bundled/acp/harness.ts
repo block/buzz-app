@@ -59,6 +59,8 @@ export async function start(
     serve?: ServeMcp;
     signal?: AbortSignal;
     onProcess?: (acp: AcpProcess) => void;
+    /** Only inspects: it refuses every permission prompt. */
+    readOnly?: boolean;
   }> = {},
 ) {
   const snapshot = config(stored);
@@ -70,12 +72,12 @@ export async function start(
       ? new HintedError(UNCONFIRMED, UNCONFIRMED)
       : new Error(found.error);
   const { command, args, env, workspace } = found.launch;
-  return AcpProcess.start(spawn, hooks(snapshot), {
-    cwd: workspace,
-    args: [command, ...args],
-    env,
-    ...options,
-  });
+  const { readOnly, ...rest } = options;
+  return AcpProcess.start(
+    spawn,
+    { ...hooks(snapshot), ...(readOnly && { readOnly }) },
+    { cwd: workspace, args: [command, ...args], env, ...rest },
+  );
 }
 
 /** One launch generation's process: started when first needed, and again
@@ -215,7 +217,7 @@ export async function check(
   }>,
 ): Promise<string> {
   try {
-    const acp = await start(spawn, stored);
+    const acp = await start(spawn, stored, { readOnly: true });
     await acp.stop(CHECK_STOP_MS);
   } catch (error) {
     return errorMessage(error);
@@ -225,7 +227,7 @@ export async function check(
     try {
       const cwd = await probe.resolveDirectory(config(stored).workspace);
       const state = await probeOptions(
-        (o) => start(spawn, stored, o),
+        (o) => start(spawn, stored, { ...o, readOnly: true }),
         cwd,
         AbortSignal.timeout(PROBE_MS),
       );

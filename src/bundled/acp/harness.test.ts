@@ -68,6 +68,13 @@ describe("check", () => {
     );
   });
 
+  it("refuses the permission a harness asks for while it is checked", async () => {
+    const fake = fakeHarness({ asks: true });
+    expect(await check(fake.spawn, await confirmed())).toBe(READY);
+    const answer = fake.harnesses[0]?.received.find((m) => m.id === "asked");
+    expect(answer?.result).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
   it("refuses a harness without HTTP MCP", async () => {
     const fake = fakeHarness({
       capabilities: { mcpCapabilities: { http: false } },

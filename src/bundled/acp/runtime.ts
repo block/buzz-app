@@ -1163,7 +1163,7 @@ export class AcpRuntime {
       let read: Transcript | undefined;
       try {
         read = await readTranscript({
-          start: (o) => start(this.spawn, launch, o),
+          start: (o) => start(this.spawn, launch, { ...o, readOnly: true }),
           cwd,
           sessionId,
           signal,

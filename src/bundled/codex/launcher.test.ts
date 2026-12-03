@@ -588,6 +588,43 @@ describe("on Windows", () => {
     }
   });
 
+  it("runs one loop through an exit and restart mid-sync, and none after dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeHost({ windows: true });
+      let exit = (_code: number) => {};
+      fake.state.exited = new Promise((resolve) => {
+        exit = resolve;
+      });
+      fake.put(`${SHARED}/auth.json`, "old", 10);
+      const launcher = new CodexLauncher(fake.host);
+      await launcher.spawn("app-server");
+      fake.state.exited = new Promise(() => {});
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const stat = fake.host.stat;
+      let gated = true;
+      (fake.host as { stat: typeof stat }).stat = async (path: string) => {
+        if (gated && path.endsWith(".synced")) await gate;
+        return stat(path);
+      };
+      await vi.advanceTimersByTimeAsync(3_000);
+      exit(0);
+      const restarted = launcher.spawn("app-server");
+      gated = false;
+      release();
+      await restarted;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await launcher.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops the sync on dispose after one last one", async () => {
     vi.useFakeTimers();
     try {

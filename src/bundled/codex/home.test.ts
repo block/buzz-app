@@ -168,6 +168,55 @@ describe("syncSignIn", () => {
     expect(fs.text(theirs)).toBe("buzz refresh");
   });
 
+  it("copies a refresh landing right after the copy on the next sync", async () => {
+    const fs = fakeFiles();
+    fs.put(theirs, "old", 10);
+    await syncSignIn(fs.files, HOME, SHARED);
+    fs.put(theirs, "user refresh", 20);
+    const files = {
+      ...fs.files,
+      copyFile: async (
+        ...args: Parameters<typeof fs.files.copyFile>
+      ): Promise<boolean> => {
+        const made = await fs.files.copyFile(...args);
+        fs.put(ours, "buzz refresh", 30);
+        return made;
+      },
+    };
+    await syncSignIn(files, HOME, SHARED);
+    expect(await signInChanged(fs.files, HOME, SHARED)).toBe(true);
+    await syncSignIn(fs.files, HOME, SHARED);
+    expect(fs.text(theirs)).toBe("buzz refresh");
+  });
+
+  it("never removes a refresh written before a sign-out is followed", async () => {
+    const fs = fakeFiles();
+    fs.put(theirs, "shared", 10);
+    await syncSignIn(fs.files, HOME, SHARED);
+    fs.store.delete(theirs);
+    const stat = fs.files.stat;
+    let calls = 0;
+    const files = {
+      ...fs.files,
+      stat: async (path: string) => {
+        if (path === ours && ++calls === 2) fs.put(ours, "refreshed", 20);
+        return stat(path);
+      },
+    };
+    await syncSignIn(files, HOME, SHARED);
+    expect(fs.text(ours)).toBe("refreshed");
+  });
+
+  it("falls back to the file time when both last_refresh values match", async () => {
+    const fs = fakeFiles();
+    fs.put(theirs, auth("2026-12-01T00:00:00Z"), 10);
+    await syncSignIn(fs.files, HOME, SHARED);
+    fs.put(ours, `${auth("2026-12-01T00:00:00Z")} `, 40);
+    fs.put(theirs, `${auth("2026-12-01T00:00:00Z")}  `, 30);
+    await syncSignIn(fs.files, HOME, SHARED);
+    expect(fs.text(theirs)).toBe(`${auth("2026-12-01T00:00:00Z")} `);
+  });
+
   it("keeps the later last_refresh when both changed", async () => {
     const fs = fakeFiles();
     fs.put(theirs, auth("2026-12-01T00:00:00Z"), 10);

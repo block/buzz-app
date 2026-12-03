@@ -171,7 +171,7 @@ export async function syncSignIn(
       await refreshed(files, theirsPath),
     ];
     handBack =
-      mine !== undefined && other !== undefined
+      mine !== undefined && other !== undefined && mine !== other
         ? mine > other
         : ours.mtimeMs > theirs.mtimeMs;
   }
@@ -185,13 +185,13 @@ export async function syncSignIn(
   else if (theirs)
     await files.copyFile(from, to, { keepMtime: true, followFrom: true });
   else await files.remove(to);
-  const mark = {
-    ours: seen(await files.stat(oursPath)),
-    theirs: seen(await files.stat(theirsPath)),
-  };
+  // A refresh written since the copy leaves them apart: the next sync
+  // copies it.
+  const after = await files.stat(oursPath);
+  if (!same(after, seen(await files.stat(theirsPath)))) return;
   await files.writeFile(
     join(home, SYNCED),
-    encoder.encode(JSON.stringify(mark)),
+    encoder.encode(JSON.stringify({ ours: seen(after), theirs: seen(after) })),
   );
 }
 

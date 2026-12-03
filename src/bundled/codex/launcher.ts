@@ -157,6 +157,7 @@ export class CodexLauncher {
   private homes: { home: string; shared: string } | undefined;
   private running = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private tick: Promise<void> | undefined;
   private disposed = false;
 
   constructor(private readonly host: LauncherHost) {
@@ -175,18 +176,26 @@ export class CodexLauncher {
         clearTimeout(this.timer);
         this.timer = undefined;
       }
-      void this.syncNow();
+      void this.finalSync();
     });
     return process;
   }
 
+  /** One loop at a time: the next check waits for the one in flight. */
   private schedule() {
-    if (this.timer || this.disposed) return;
-    this.timer = setTimeout(async () => {
-      await this.syncNow();
+    if (this.timer || this.tick || this.disposed || !this.running) return;
+    this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.running) this.schedule();
+      this.tick = this.syncNow().finally(() => {
+        this.tick = undefined;
+        this.schedule();
+      });
     }, SIGN_IN_SYNC_MS);
+  }
+
+  private async finalSync() {
+    await this.tick;
+    await this.syncNow();
   }
 
   /** A best-effort sign-in sync, taking the lock only when one changed. */
@@ -212,7 +221,7 @@ export class CodexLauncher {
     this.disposed = true;
     clearTimeout(this.timer);
     this.timer = undefined;
-    await this.syncNow();
+    await this.finalSync();
   }
 
   private async lock() {

@@ -935,6 +935,10 @@ the master notifications/Sound switches or a category set to Silent. Plugins own
 any sound-choice controls and personal storage; global Notifications settings stay
 unchanged.
 
+A plugin can show some channels its own way, such as a board with columns. The
+channel keeps its row, sections and settings, and links to a message still open
+the conversation. Turn the plugin off to see the channel's messages again.
+
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
 [plugin trust file](plugin-trust.md) restricts external plugins to trusted

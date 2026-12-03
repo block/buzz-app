@@ -164,18 +164,15 @@ test.describe("workspace heading resize", () => {
       for (const width of ["Home", "End"]) {
         await handle.press(width);
         const label = heading.getByText(title, { exact: true });
-        // Locator hover may scroll and retry even after scrollIntoViewIfNeeded.
-        // Finish that positioning before measuring, then reveal with a raw
-        // pointer move so no auto-scroll can invalidate the resting coordinates.
+        // Locator hover may scroll and retry even after scrollIntoViewIfNeeded,
+        // so let it finish before either measurement. It also picks a point
+        // that reaches the heading: the floating New button can cover the
+        // start of a label resting at the bottom of the sidebar.
         await heading.hover();
-        await page.mouse.move(800, 600);
-        await expect(actions).toHaveCSS("opacity", "0");
-        const resting = await label.boundingBox();
-        expect(resting).not.toBeNull();
-        await page.mouse.move(resting.x + 4, resting.y + 4);
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(arrow).toBeVisible();
-        expect(await label.boundingBox()).toEqual(resting);
+        const revealed = await label.boundingBox();
+        expect(revealed).not.toBeNull();
         await expect
           .poll(async () =>
             heading.evaluate((row) => {
@@ -190,6 +187,11 @@ test.describe("workspace heading resize", () => {
             }),
           )
           .toBe(true);
+        // Leaving with a raw pointer move cannot scroll, so the resting label
+        // is comparable with the revealed one.
+        await page.mouse.move(800, 600);
+        await expect(actions).toHaveCSS("opacity", "0");
+        expect(await label.boundingBox()).toEqual(revealed);
       }
     }
     await handle.press("Home");

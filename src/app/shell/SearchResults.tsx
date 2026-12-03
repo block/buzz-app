@@ -2580,6 +2580,8 @@ export function SearchResults({
         label,
         tone: "plugin" as const,
         icon: GearIcon,
+        exactName: undefined,
+        nameTier: undefined,
         ...(answer.status
           ? {
               notice: (

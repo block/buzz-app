@@ -12194,7 +12194,14 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
-    expect(open).toHaveBeenCalledExactlyOnceWith(entry, target("b"));
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      entry,
+      expect.objectContaining({
+        pluginId: "example.tasks",
+        pageId: "task",
+        route: { version: 1, params: { taskId: "b" } },
+      }),
+    );
     // A question for an agent asks no plugin.
     rerender(results("ask: release"));
     await waitFor(() =>

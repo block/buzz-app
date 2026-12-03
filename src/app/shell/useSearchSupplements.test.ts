@@ -19,8 +19,8 @@ afterEach(() => {
 
 const scope = { viewer: "a".repeat(64), communityOrigin: "wss://relay.test" };
 const target = (overrides: object = {}) => ({
-  version: 1,
-  kind: "page",
+  version: 1 as const,
+  kind: "page" as const,
   pluginId: "example.tasks",
   pageId: "task",
   scope,
@@ -149,8 +149,9 @@ it("asks again once when the supplement reports a change, and shows a failure", 
     changed = listener;
     return stop;
   });
+  const entries = [entry];
   const { result, unmount } = renderHook(() =>
-    useSearchSupplements({ entries: [entry], query: "rel", scope, hasPage }),
+    useSearchSupplements({ entries, query: "rel", scope, hasPage }),
   );
   await waitFor(() => expect(result.current[0]?.state).toBe("ready"));
   expect(search).toHaveBeenCalledOnce();

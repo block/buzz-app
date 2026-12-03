@@ -382,6 +382,19 @@ export function PanelWorkspace({
       closingTab.current = undefined;
     }
   });
+  // Content names its tab after the tab is scrolled into view; a longer name
+  // would push the selected tab's close button past the strip's edge.
+  const shownLabel = useRef(active?.label);
+  useLayoutEffect(() => {
+    if (shownLabel.current === active?.label) return;
+    shownLabel.current = active?.label;
+    root.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.parentElement?.scrollIntoView?.({
+        block: "nearest",
+        inline: "nearest",
+      });
+  });
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (
     <div data-workspace-identity="" className={styles.workspaceIdentity}>

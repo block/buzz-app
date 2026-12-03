@@ -136,6 +136,31 @@ test("a plugin panel names its tab with panels.useTabTitle, and renders without 
   render(<Build id="3" />);
   expect(screen.getByText("Build 3")).toBeInTheDocument();
 });
+test("a tab its content renames after opening is scrolled back into view", () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  function Named({ label }: { label: string }) {
+    usePanelTabTitle(label);
+    return null;
+  }
+  const workspace = (label: string) => (
+    <PanelWorkspace
+      value="thread"
+      select={() => {}}
+      items={[
+        { id: "thread", label: "Thread", content: <Named label={label} /> },
+      ]}
+    />
+  );
+  const { rerender } = render(workspace("Thread"));
+  scroll.mockClear();
+  rerender(workspace("A much longer thread title"));
+  // @ts-expect-error jsdom has no scrollIntoView to restore.
+  delete Element.prototype.scrollIntoView;
+  expect(scroll.mock.contexts.at(-1)).toBe(
+    tab("A much longer thread title").parentElement,
+  );
+});
 test("switches retained panels, associates their tabs, and closes inactive or active tabs with focus recovery", async () => {
   const user = userEvent.setup();
   render(

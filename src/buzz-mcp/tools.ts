@@ -54,6 +54,10 @@ import {
 } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
+import {
+  RELAY_SCAN_PAGE as PAGE,
+  scanRelayEvents,
+} from "../features/relay/scan-events";
 import { channelLabelTags } from "../features/relay/channel-labels";
 import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../features/solo/labels";
 import type { RelayEvent } from "../features/relay/events";
@@ -363,6 +367,26 @@ export const TOOLS: readonly Tool[] = [
     {},
   ),
   tool(
+    "workspace_conversations",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete field means the relay scan was partial.",
+    {
+      workspace: { ...str, description: "Exact ID from workspace_list." },
+      include_archived: {
+        type: "boolean",
+        description: "Include archived conversations. Default false.",
+      },
+    },
+    ["workspace"],
+    { readOnlyHint: true },
+  ),
+  tool(
+    "conversation_workspace",
+    "Find where your owner filed a conversation you can read. Returns null when no filing is visible to you. Local host only.",
+    { channel: { ...str, description: "Default: current conversation." } },
+    [],
+    { readOnlyHint: true },
+  ),
+  tool(
     "channel_create",
     "Create a channel. template: one of your owner's, by name. solo: a private Solo chat, with members added in the create.",
     {
@@ -560,9 +584,6 @@ const REPO_PAGES = 5;
 /** Each agent's repository creation in progress, so its turns start one at a
  * time: a second could otherwise pass the same checks and rebind the first. */
 const creating = new Map<string, Promise<unknown>>();
-/** A read's page size and scan budget. */
-const PAGE = 500;
-const MAX_EVENTS = 10_000;
 const CHANNEL_BYTES = 16_384;
 const CHANNEL_PARTIAL =
   "Partial channel list: scan or output limit reached. Narrow with q or use a known channel ID.";
@@ -1314,6 +1335,21 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!client.workspaces)
       throw new Error("Workspaces are unavailable on this host");
     return JSON.stringify(await client.workspaces.list());
+  },
+  workspace_conversations: async ({ client }, args) => {
+    if (!client.workspaces)
+      throw new Error("Workspaces are unavailable on this host");
+    return JSON.stringify(
+      await client.workspaces.conversations(
+        required(args, "workspace"),
+        args.include_archived === true,
+      ),
+    );
+  },
+  conversation_workspace: async (tools, args) => {
+    const { workspaces } = tools.client;
+    if (!workspaces) throw new Error("Workspaces are unavailable on this host");
+    return JSON.stringify(await workspaces.locate(target(tools, args)));
   },
   channel_create: (tools, args) => tools.create(args),
   channel_move: async (tools, args) => {
@@ -2230,19 +2266,12 @@ class Tools {
 
   /** Visit matching events in relay order, retaining only what the caller needs.
    * False means the scan or caller's output budget stopped the listing. */
-  async scan(filter: Filter, visit: (event: BuzzEvent) => boolean) {
-    let count = 0;
-    for (let cursor = {}; ; ) {
-      const limit = Math.min(PAGE, MAX_EVENTS - count + 1);
-      const page = await this.client.query([{ ...filter, ...cursor, limit }]);
-      for (const event of page) {
-        if (++count > MAX_EVENTS || !visit(event)) return false;
-      }
-      const last = page.at(-1);
-      if (!last || page.length < limit) return true;
-      // The relay reads newest first, then by id.
-      cursor = { until: last.created_at, before_id: last.id };
-    }
+  scan(filter: Filter, visit: (event: BuzzEvent) => boolean) {
+    return scanRelayEvents(
+      (filters) => this.client.query(filters),
+      filter,
+      visit,
+    );
   }
 
   members(channel: string) {

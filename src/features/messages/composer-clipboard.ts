@@ -7,6 +7,7 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
 import { foldName } from "../search/person-match";
+import { pastedHandles } from "./pasted-handles";
 import {
   composerSchema,
   projectComposerDocument,
@@ -340,32 +341,50 @@ const hiddenStylePattern =
 const blockElementTag =
   /^(DIV|P|LI|OL|UL|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|BR|DT|DD|DL|FIGCAPTION)$/;
 
-/** Clipboard flavors can disagree on line and word boundaries. Compare the
- * candidate handles without relying on either flavor's spacing. */
+/** Align the flavors without whitespace, retaining protected character
+ * positions. A partial overlap protects the whole handle; an email substring
+ * in a separate quote has no bearing on a standalone prose handle. */
 export function hasProtectedClipboardMentions(
   html: string,
   plain: string,
   names: readonly string[],
 ) {
   if (!html || !names.length) return false;
-  const body = new DOMParser().parseFromString(html, "text/html").body;
-  const protectedNodes = body.querySelectorAll("pre, code, blockquote, q, a");
-  if (!protectedNodes.length) return false;
-  const compact = (text: string) => foldName(text).replace(/\s+/gu, "");
-  const copied = compact(plain);
-  if (
-    copied !== compact(body.textContent ?? "") &&
-    copied !== compact(serializeNode(body, "text"))
-  )
-    return true;
-  const handles = new Set(names.map((name) => `@${compact(name)}`));
-  for (const node of protectedNodes) {
-    const text = compact(node.textContent ?? "");
-    const projected = compact(serializeNode(node, "text"));
-    for (const handle of handles)
-      if (text.includes(handle) || projected.includes(handle)) return true;
-  }
-  return false;
+  const body = externalClipboardBody(html, plain);
+  const selector = "pre, code, blockquote, q, a";
+  if (!body.querySelector(selector)) return false;
+  const compact = (text: string) => text.replace(/\s+/gu, "");
+  let copied = "";
+  // Prefix counts make overlap checks constant-time, even for nested markup.
+  const protectedCount = [0];
+  const walk = (node: Node, protectedText = false) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = compact(node.textContent ?? "");
+      copied += text;
+      for (let i = 0; i < text.length; i++)
+        protectedCount.push(
+          (protectedCount.at(-1) ?? 0) + Number(protectedText),
+        );
+      return;
+    }
+    const blocked =
+      protectedText || (node instanceof Element && node.matches(selector));
+    for (const child of node.childNodes) walk(child, blocked);
+  };
+  walk(body);
+  if (copied !== compact(plain)) return true;
+  const positions = [0];
+  for (let i = 0; i < plain.length; i++)
+    positions.push(
+      (positions.at(-1) ?? 0) + Number(!/\s/u.test(plain[i] ?? "")),
+    );
+  const handles = new Set(names.map(foldName));
+  return pastedHandles(plain).some(
+    ({ start, end, name }) =>
+      handles.has(foldName(name)) &&
+      protectedCount[positions[end] ?? 0] !==
+        protectedCount[positions[start] ?? 0],
+  );
 }
 
 const tokenPattern =
@@ -744,12 +763,8 @@ function boundaryIsBlock(
   return false;
 }
 
-/** External HTML contributes web links, never Buzz identity metadata or styling. */
-export function externalLinkMarkdown(
-  html: string,
-  plain?: string,
-): string | undefined {
-  if (!html) return;
+/** Shared text normalization for external links and mention protection. */
+function externalClipboardBody(html: string, plain?: string) {
   const body = new DOMParser().parseFromString(
     /<(?:html|head|body)\b/i.test(html) ? html : `<body>${html}</body>`,
     "text/html",
@@ -789,6 +804,16 @@ export function externalLinkMarkdown(
         emojiNode.replaceWith(body.ownerDocument.createTextNode(emoji));
     }
   }
+  return body;
+}
+
+/** External HTML contributes web links, never Buzz identity metadata or styling. */
+export function externalLinkMarkdown(
+  html: string,
+  plain?: string,
+): string | undefined {
+  if (!html) return;
+  const body = externalClipboardBody(html, plain);
   const rawHrefs = new WeakMap<Element, string>();
   let linked = false;
   for (const element of body.querySelectorAll("*")) {

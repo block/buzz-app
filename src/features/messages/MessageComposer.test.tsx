@@ -11855,11 +11855,15 @@ it.each([
   "definition list",
   "figure",
   "unaligned flavors",
+  "partial handle",
 ])("keeps external clipboard %s handles literal", async (tag) => {
   const h = mount();
   h.setProfiles(
     new Map([
-      [first.pubkey, { name: "Honey" }],
+      [
+        first.pubkey,
+        { name: tag === "partial handle" ? "release-owner" : "Honey" },
+      ],
       [second.pubkey, { name: "Robin" }],
     ]),
   );
@@ -11879,6 +11883,7 @@ it.each([
     ],
     "unaligned flavors": ["Label\n@Honey", "<blockquote>Label</blockquote>"],
     encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
+    "partial handle": ["Ask @release-owner", "Ask <code>@release</code>-owner"],
   };
   const [plain, html] = examples[tag] ?? [
     "Hi @Honey",
@@ -11892,24 +11897,45 @@ it.each([
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
 });
 
-it("resolves a pasted prose handle beside an aligned quote with an email", async () => {
-  const h = mount();
-  h.setProfiles(
-    new Map([
-      [first.pubkey, { name: "Honey" }],
-      [second.pubkey, { name: "Robin" }],
-    ]),
-  );
-  const plain = "support@example.com\n\nAsk @Honey";
-  pasteText(
-    h.input(),
-    plain,
-    "<blockquote>support@example.com</blockquote><p>Ask @Honey</p>",
-  );
-  h.submit();
-  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
-});
+it.each([
+  [
+    "a quote containing a matching email fragment",
+    "support@example.com\n\nAsk @Example",
+    "<blockquote>support@example.com</blockquote><p>Ask @Example</p>",
+    "Example",
+    "support@example.com\n\nAsk @Example",
+  ],
+  [
+    "an emoji image and a link",
+    "Ship 🚀 guide Ask @Honey",
+    'Ship <img data-stringify-type="emoji" alt="🚀"> <a href="https://example.com">guide</a> Ask @Honey',
+    "Honey",
+    "Ship 🚀 [guide](https://example.com/) Ask @Honey",
+  ],
+  [
+    "a Slack emoji shortcode and a link",
+    "Ship :rocket: guide Ask @Honey",
+    'Ship <img alt="🚀" data-stringify-emoji=":rocket:"> <a href="https://example.com">guide</a> Ask @Honey',
+    "Honey",
+    "Ship :rocket: [guide](https://example.com/) Ask @Honey",
+  ],
+])(
+  "resolves a pasted prose handle beside %s",
+  async (_context, plain, html, name, sent) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    pasteText(h.input(), plain, html);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[1]).toBe(sent);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  },
+);
 
 it.each(["@Robin @unknown", "@unknown @Robin @Honey"])(
   "applies the pasted recipient cap after resolving %s",

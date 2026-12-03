@@ -10,6 +10,7 @@ import type { ComposerSession } from "./composer-session";
 import type { MentionRecipient } from "./mention-draft";
 import { mentionAdmission, mentionChannel } from "./mention-admission";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
+import { pastedHandles } from "./pasted-handles";
 
 /** Only standalone handles in pasted prose, never existing chips, links, code,
  * quoted text or a partial handle joined to text outside the paste. */
@@ -64,22 +65,12 @@ export function pastedMentionRanges(
     });
     return false;
   });
-  return [
-    ...context.text.matchAll(
-      /(?:^|[\s([{])@([\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*)/gu,
-    ),
-  ].flatMap((match) => {
-    const name = match[1];
-    if (!name) return [];
-    const to = match.index + match[0].length;
-    const from = to - name.length - 1;
-    return from >= start &&
+  return pastedHandles(context.text).filter(
+    ({ start: from, end: to }) =>
+      from >= start &&
       to <= end &&
-      !/[\p{L}\p{M}\p{N}_@/[-]/u.test(context.text[to] ?? "") &&
-      !blocked.some((range) => from < range.end && to > range.start)
-      ? [{ start: from, end: to, name }]
-      : [];
-  });
+      !blocked.some((range) => from < range.end && to > range.start),
+  );
 }
 
 /** One budgeted roster read per paste, shared by every pending handle. No

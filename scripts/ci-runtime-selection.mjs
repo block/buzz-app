@@ -17,10 +17,7 @@ const runtimeDocs = new Set([
   "docs/plugin-authoring-guide.md",
   "docs/plugins.md",
 ]);
-const repoDocs = new Set([
-  ".github/CODEOWNERS",
-  ".github/PULL_REQUEST_TEMPLATE.md",
-]);
+const repoDocs = new Set(["CODEOWNERS", ".github/PULL_REQUEST_TEMPLATE.md"]);
 
 const isDoc = (file) =>
   (/^[^/]+\.md$/.test(file) && file !== "NOTICE.md") ||

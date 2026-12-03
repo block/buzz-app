@@ -159,7 +159,7 @@ Buzz's open-source code is split across these repositories:
 - [Contextual identity names: cross-client spec and fixtures](src/bundled/identity-naming/README.md)
 - [Mention rules: cross-client spec and fixtures](src/bundled/mentions/README.md)
 - [@buzzdotxyz on X](https://x.com/buzzdotxyz)
-- [Project leads](.github/CODEOWNERS)
+- [Project leads](CODEOWNERS)
 - [Security policy](SECURITY.md)
 - [Governance](GOVERNANCE.md)
 - [Apache-2.0 license](LICENSE)

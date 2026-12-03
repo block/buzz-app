@@ -18,7 +18,7 @@ it.each([
   ],
   [
     "repository templates",
-    [".github/ISSUE_TEMPLATE/bug-report.md", ".github/CODEOWNERS"],
+    [".github/ISSUE_TEMPLATE/bug-report.md", "CODEOWNERS"],
     false,
   ],
   ["frontend", ["src/features/messages/ui/Message.tsx"], true],

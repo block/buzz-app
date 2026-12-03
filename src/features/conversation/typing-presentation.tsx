@@ -19,6 +19,10 @@ type Replacement = Readonly<{
   /** This mounted row is the agent's live working indicator, not only its
    * step details: the conversation must not show a second one. */
   presence?: boolean | undefined;
+  /** The message whose row is that indicator. A conversation that names its
+   * latest message skips its own cue only for an indicator on that message: a
+   * row above newer messages can be mounted far out of view. */
+  messageId?: string | undefined;
 }>;
 function createPresentation() {
   const entries = new Map<symbol, Replacement>();
@@ -120,8 +124,15 @@ function useReplacement(
 ) {
   const store = context?.store;
   const active = context?.active;
-  const { session, channelId, threadRootId, pubkey, requestId, presence } =
-    value ?? {};
+  const {
+    session,
+    channelId,
+    threadRootId,
+    pubkey,
+    requestId,
+    presence,
+    messageId,
+  } = value ?? {};
   const participantKeys = (participants ?? (pubkey ? [pubkey] : [])).join(":");
   useLayoutEffect(() => {
     if (!active || !enabled || !session || !channelId || !participantKeys)
@@ -134,6 +145,7 @@ function useReplacement(
         pubkey,
         requestId,
         presence,
+        messageId,
       })),
     );
   }, [
@@ -146,6 +158,7 @@ function useReplacement(
     participantKeys,
     requestId,
     presence,
+    messageId,
   ]);
 }
 /** Agents whose step details a mounted row shows in this conversation. */
@@ -156,19 +169,29 @@ export function useReplacedTypers(
 ) {
   return useScopedReplacements(session, channelId, threadRootId, false);
 }
-/** Agents whose live working indicator a mounted row shows in this conversation. */
+/** Agents whose live working indicator a mounted row shows in this
+ * conversation. With `latestMessageId`, an indicator on any other message
+ * does not count. */
 export function usePresentedAgents(
   session: object | undefined,
   channelId: string,
   threadRootId: string | undefined,
+  latestMessageId?: string,
 ) {
-  return useScopedReplacements(session, channelId, threadRootId, true);
+  return useScopedReplacements(
+    session,
+    channelId,
+    threadRootId,
+    true,
+    latestMessageId,
+  );
 }
 function useScopedReplacements(
   session: object | undefined,
   channelId: string,
   threadRootId: string | undefined,
   presenceOnly: boolean,
+  latestMessageId?: string,
 ) {
   const context = useContext(Presentation);
   const activityStore = useContext(ActivityPresentation);
@@ -197,6 +220,9 @@ function useScopedReplacements(
       (entry) =>
         !entry.requestId &&
         (!presenceOnly || !!entry.presence) &&
+        (!latestMessageId ||
+          !entry.messageId ||
+          entry.messageId === latestMessageId) &&
         entry.session === session &&
         entry.channelId === channelId &&
         entry.threadRootId === threadRootId,

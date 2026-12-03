@@ -948,7 +948,8 @@ function TypingReplacement({
 }: ComposerAccessoryProps & {
   agent: string;
   /** Only the live bubble shares its registration. It shows the agent working,
-   * so the conversation shows no second cue (presence). */
+   * so the conversation shows no second cue (presence) while this message is
+   * its latest. */
   shared?: boolean;
 }) {
   // A thread's root row has no thread root of its own, but its bubble shows in
@@ -962,6 +963,7 @@ function TypingReplacement({
       threadRootId: shownIn,
       pubkey: agent,
       presence: shared,
+      messageId: message?.id,
     },
     shared,
   );

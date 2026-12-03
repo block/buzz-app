@@ -834,6 +834,12 @@ export type RunnerHost = {
   /** Whether the channel's turns are at its top level (a Solo chat), when
    * its community knows the channel's kind now; undefined when it doesn't. */
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
+  /** Whether only the agent's owner and their agents can post in `channel`:
+   * the people rule, read now. */
+  ownerAndAgentsOnly?(
+    agent: Agent,
+    channel: ChannelSummary | undefined,
+  ): boolean;
   /** The agent wrote this memory through its handle. */
   remembered(key: AgentKey, slug: string, body: string | null): void;
   woke?(
@@ -3320,16 +3326,18 @@ export class AgentRunners {
       event.tags.find(([key]) => key === "h")?.[1];
     if (!scope || !channelId) return;
     const channel = this.host.channel(agent, event);
-    // A mention's work is where its turn will be, by the turn's own rule:
-    // a thread on a top-level mention, from the start, or where a resumed
-    // turn was placed. `placed` moves it if a plugin places the turn
-    // elsewhere. A DM is answered at its top level, so its work stays there.
+    // The work is where its turn will be, by the turn's own rule: for a
+    // mention, a thread on a top-level one, from the start, or where a
+    // resumed turn was placed; a wake in a chat at its top level. `placed`
+    // moves it if a plugin places the turn elsewhere. A DM is answered at its
+    // top level, so its work stays there.
+    const routed = trigger.type === "mention" ? trigger : wake;
     const place =
-      trigger.type === "mention" && channel?.channelType !== "dm"
+      routed && channel?.channelType !== "dm"
         ? placeOf(
-            trigger,
+            routed,
             channelId,
-            channel?.channelType === "solo",
+            !!channel && !!this.host.ownerAndAgentsOnly?.(agent, channel),
             job.placed?.placement,
           )
         : undefined;
@@ -3337,14 +3345,13 @@ export class AgentRunners {
       place && "root" in place ? place.root : threadReference(event)?.rootId;
     const thread = place
       ? "root" in place
-      : threadRootId &&
-        channel?.channelType !== "solo" &&
-        channel?.channelType !== "dm";
+      : threadRootId && channel?.channelType !== "dm";
     const soloChat =
-      channel?.channelType === "solo" &&
+      !!channel &&
       !channel.cached &&
       !channel.pending &&
-      !channel.metadataPending;
+      !channel.metadataPending &&
+      !!this.host.ownerAndAgentsOnly?.(agent, channel);
     const conversationName = channel?.name?.trim();
     job.work = this.host.activity.begin(
       {
@@ -3363,9 +3370,7 @@ export class AgentRunners {
           : {}),
         threadRootId: threadRootId ?? event.id,
         sourceRootId:
-          channel?.channelType === "solo" ||
-          channel?.channelType === "dm" ||
-          (wake && !wake.root)
+          channel?.channelType === "dm" || (wake && !(place && "root" in place))
             ? null
             : (threadRootId ?? event.id),
         ...(thread ? { thread: true } : {}),
@@ -3392,8 +3397,7 @@ export class AgentRunners {
     );
     if (
       !soloChat &&
-      channel?.channelType === "solo" &&
-      channel.pending &&
+      channel?.pending &&
       !channel.cached &&
       !channel.metadataPending
     ) {
@@ -3403,9 +3407,10 @@ export class AgentRunners {
           () => {
             const confirmed = this.host.channel(agent, event);
             if (
-              confirmed?.channelType === "solo" &&
+              confirmed &&
               !confirmed.cached &&
-              !confirmed.metadataPending
+              !confirmed.metadataPending &&
+              this.host.ownerAndAgentsOnly?.(agent, confirmed)
             )
               job.work?.confirmSolo(confirmed.name ?? undefined);
           },
@@ -4161,10 +4166,11 @@ export class AgentRunners {
             if (ownReply) {
               const channel = this.host.channel(agent, published);
               if (
-                channel?.channelType === "solo" &&
+                channel &&
                 !channel.cached &&
                 !channel.pending &&
-                !channel.metadataPending
+                !channel.metadataPending &&
+                this.host.ownerAndAgentsOnly?.(agent, channel)
               )
                 work.confirmSolo(channel.name ?? undefined);
               work.reply(published.id, !agentAudience(published));

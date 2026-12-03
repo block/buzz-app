@@ -16,19 +16,28 @@ export function SoloDraftView({
   children,
   actions,
   header,
+  embedded = false,
 }: {
   actions?: ReactNode;
   header?: ReactNode;
   children: ReactNode;
+  /** Inside New message, which owns the page; it shows no actions. */
+  embedded?: boolean;
 }) {
+  if (embedded)
+    return (
+      <div className={styles.start}>
+        <div className={styles.startContent}>{children}</div>
+      </div>
+    );
   return (
     <section
       className={styles.work}
       data-attachment-drop-zone=""
-      aria-label="New chat"
+      aria-label="New message"
     >
       {header ?? (
-        <SoloTitle channel={{ name: "New chat" }}>{actions}</SoloTitle>
+        <SoloTitle channel={{ name: "New message" }}>{actions}</SoloTitle>
       )}
       <div className={styles.start}>
         <div className={styles.startContent}>{children}</div>
@@ -65,7 +74,7 @@ export function readSoloDraftHeader(
   } catch {
     failed = true;
   }
-  return { title: location ?? "New chat", location, failed };
+  return { title: location ?? "New message", location, failed };
 }
 
 /** A broken optional title must not take away the standard composer or settings. */

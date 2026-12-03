@@ -307,7 +307,7 @@ import {
   type Unfinished,
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
-import { soloChat } from "./solo-chat";
+import { ownerAndAgentsOnly, soloChat } from "./solo-chat";
 import { localSkills } from "./local-skills";
 import { COMMUNITY_SESSION } from "../agent-harness/session-scope";
 import {
@@ -3175,9 +3175,16 @@ export class AgentsService extends Service implements Agents {
         );
       },
       flat: (agent, channelId) => {
-        const { channelType } =
-          this.channelOf(agent, { tags: [["h", channelId]] }) ?? {};
-        return channelType === "dm" || channelType === "solo";
+        const channel = this.channelOf(agent, { tags: [["h", channelId]] });
+        return (
+          channel?.channelType === "dm" ||
+          ownerAndAgentsOnly(
+            () => this.relay(agent.key),
+            agent.owner,
+            channel,
+            this.ownAgents(agent),
+          )
+        );
       },
       starting: (agent, channelId) =>
         this.bindingOf(agent)?.session.channelWrites.starting(channelId),
@@ -3784,7 +3791,13 @@ export class AgentsService extends Service implements Agents {
       activity: this.localActivity,
       channel: (agent, event) => this.channelOf(agent, event),
       soloChat: (agent, channel, signal) =>
-        soloChat(() => this.relay(agent.key), agent.owner, channel, signal),
+        soloChat(
+          () => this.relay(agent.key),
+          agent.owner,
+          channel,
+          signal,
+          this.ownAgents(agent),
+        ),
       flatChannel: (agent, channel) => {
         // Only a community that knows the channel's kind now: one
         // reconnecting, or still listing its channels, leaves the turn's
@@ -3797,12 +3810,26 @@ export class AgentsService extends Service implements Agents {
         )
           return undefined;
         const { channels } = snapshot.session;
-        const kind = (
+        const found =
           channels.get?.(channel) ??
-          channels.list().channels.find(({ id }) => id === channel)
-        )?.channelType;
-        return kind ? kind === "solo" : undefined;
+          channels.list().channels.find(({ id }) => id === channel);
+        // The people rule: only the owner and their agents post here.
+        return found
+          ? ownerAndAgentsOnly(
+              () => this.relay(agent.key),
+              agent.owner,
+              found,
+              this.ownAgents(agent),
+            )
+          : undefined;
       },
+      ownerAndAgentsOnly: (agent, channel) =>
+        ownerAndAgentsOnly(
+          () => this.relay(agent.key),
+          agent.owner,
+          channel,
+          this.ownAgents(agent),
+        ),
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       woke: (key, object, events) => {
         const at = Math.floor(Date.now() / 1000);
@@ -4836,6 +4863,7 @@ export class AgentsService extends Service implements Agents {
           handle.owner,
           options.channel,
           options.signal,
+          [pubkeyOf(key)],
         ));
       return connectMcp(
         host.serveMcp.bind(host),
@@ -5244,6 +5272,16 @@ export class AgentsService extends Service implements Agents {
     };
   }
   snapshot = () => this.state;
+  /** The agents this device runs for `agent`'s owner, itself included: never
+   * people in their conversations, even before their profiles load. */
+  private ownAgents(agent: Pick<Agent, "pubkey" | "owner">) {
+    return [
+      agent.pubkey,
+      ...this.state.running
+        .filter((other) => other.owner === agent.owner)
+        .map((other) => other.pubkey),
+    ];
+  }
   subscribeSteps = (agent: AgentKey, listener: () => void) => {
     const pubkey = pubkeyOf(agent);
     const { reader } = this.localActivity;
@@ -6796,7 +6834,12 @@ export class AgentsService extends Service implements Agents {
     if (!summary) return undefined;
     return (
       summary.channelType !== "dm" &&
-      summary.channelType !== "solo" &&
+      !ownerAndAgentsOnly(
+        () => this.relay(agent.key),
+        agent.owner,
+        summary,
+        this.ownAgents(agent),
+      ) &&
       !isHuddleRoom(summary.description)
     );
   }
@@ -6813,7 +6856,12 @@ export class AgentsService extends Service implements Agents {
       source,
     );
     const whole =
-      summary?.channelType === "solo" ||
+      ownerAndAgentsOnly(
+        () => this.relay(agent.key),
+        agent.owner,
+        summary,
+        this.ownAgents(agent),
+      ) ||
       summary?.channelType === "dm" ||
       (!isolated && (scope === "channel" || scope === "community"));
     return {
@@ -7165,7 +7213,8 @@ export class AgentsService extends Service implements Agents {
       ? { ...saved, text: "" }
       : saved;
   }
-  /** Whether `place` has a root in a DM or Solo chat. Harnesses run each as
+  /** Whether `place` has a root in a DM or a conversation only the owner
+   * and their agents post in. Harnesses run each as
    * one conversation, so the root would name one that never runs. */
   private async rootInWhole(key: AgentKey, owner: string, place: SessionPlace) {
     if (!place.root) return false;

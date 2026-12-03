@@ -350,7 +350,8 @@ export function useSearchSupplements({
 
   // The rows each supplement last showed from a current answer. An answer
   // retired before it was ever shown never replaces them: its plugin is
-  // already answering again.
+  // already answering again. Rows from a search that ended are forgotten, so
+  // asking the same text again never brings them back.
   const displayed = useRef(new Map<string, Answer>());
   const shown = !request
     ? []
@@ -374,8 +375,13 @@ export function useSearchSupplements({
         return [{ answer, kept, retired }];
       });
   useLayoutEffect(() => {
-    for (const { answer, retired } of shown)
+    const showing = new Set<string>();
+    for (const { answer, retired } of shown) {
+      showing.add(answer.entry.key);
       if (!retired) displayed.current.set(answer.entry.key, answer);
+    }
+    for (const key of displayed.current.keys())
+      if (!showing.has(key)) displayed.current.delete(key);
   });
   return shown.map(({ answer, kept, retired }) => {
     const { entry, generation, request: asked } = answer;

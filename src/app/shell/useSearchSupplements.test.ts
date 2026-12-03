@@ -256,6 +256,43 @@ it("watches and keeps answers only while search asks", async () => {
   ]);
 });
 
+it("never brings back rows from an ended search when the data changes as search asks again", async () => {
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = supplement(
+    () => {
+      if (++calls === 1)
+        return { items: [{ id: "one", label: "Release", target: target() }] };
+      if (calls === 2) changed();
+      return new Promise((resolve) => (answer = resolve));
+    },
+    (listener) => {
+      changed = listener;
+      return () => {};
+    },
+  );
+  const entries = [entry];
+  const { result, rerender } = renderHook(
+    ({ query }) => useSearchSupplements({ entries, query, scope, hasPage }),
+    { initialProps: { query: "rel" } },
+  );
+  await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
+  rerender({ query: "" });
+  rerender({ query: "rel" });
+  expect(result.current[0]?.rows ?? []).toEqual([]);
+  expect(result.current[0]?.current() ?? false).toBe(false);
+  await act(async () => {});
+  expect(result.current[0]?.rows ?? []).toEqual([]);
+  await act(async () =>
+    answer({ items: [{ id: "two", label: "Released", target: target() }] }),
+  );
+  expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+    "Released",
+  ]);
+  expect(result.current[0]?.current()).toBe(true);
+});
+
 it("keeps rows in place but stops them opening as soon as the data changes", async () => {
   let changed = () => {};
   let answer = (_: SearchSupplementResult) => {};

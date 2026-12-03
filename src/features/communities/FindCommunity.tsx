@@ -189,10 +189,10 @@ export function FindCommunity({
         {heading("Couldn’t find community")}
         <p role="alert" className="text-body text-danger">
           {message}
-        </p>
-        {/* A reference to quote to support; the copy above stays classified. */}
-        <p className="m-0 break-words font-mono text-caption text-subtle">
-          {state.detail}
+          {/* A reference to quote to support; the copy above stays classified. */}
+          <span className="mt-1 block break-words font-mono text-caption text-subtle">
+            {state.detail}
+          </span>
         </p>
         <div
           className="flex gap-3"

@@ -2345,6 +2345,51 @@ it("keeps Stop for a routed sibling when the first request's bubble is mounted",
   }
 });
 
+it("shows the conversation's working indicator again once a newer message follows the live bubble", () => {
+  const f = fixture();
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    // The channel's indicator names threads from the loaded window, if any.
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  const ui = (latestMessageId: string) => (
+    <ActivityIndicatorPresentation>
+      <ActivityAccessory {...props} messageLayout="timeline" />
+      <TypingIndicator
+        session={session}
+        channelId="c"
+        latestMessageId={latestMessageId}
+        audience="agents"
+        inFlow
+      />
+    </ActivityIndicatorPresentation>
+  );
+  const view = render(ui(root));
+  try {
+    f.send(A, "here", 1, "turn_started", { triggeringEventIds: [root] });
+    const bubble = () =>
+      screen.getByRole("button", {
+        name: "View agent activity: Blossom, working",
+      });
+    const indicator = () =>
+      screen.queryByRole("button", { name: "Activity: Blossom working" });
+    // The request is the latest message: its bubble is the one indicator.
+    expect(bubble()).toBeVisible();
+    expect(indicator()).toBeNull();
+    // Newer messages can push the still-mounted bubble out of view, so the
+    // end of the conversation shows the agent working.
+    view.rerender(ui(next));
+    expect(bubble()).toBeVisible();
+    expect(indicator()).toBeVisible();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {
   const owner = createRelaySession(null);

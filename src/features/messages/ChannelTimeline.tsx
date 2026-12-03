@@ -887,12 +887,6 @@ function Timeline({
     const request = presentation.replyRequests.get(id);
     return request ? rowById(request) : undefined;
   };
-  const liveAgents = useLiveConversationAgents(
-    queries,
-    channelId,
-    undefined,
-    false,
-  );
   // Back/Forward to a link's visit returns to where the reader left it instead
   // of replaying the link, unless that place can no longer be shown.
   const [lostPlace, setLostPlace] = useState<AbortSignal>();
@@ -908,6 +902,13 @@ function Timeline({
       : undefined);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  const liveAgents = useLiveConversationAgents(
+    queries,
+    channelId,
+    undefined,
+    false,
+    lastPublicMessage?.id,
+  );
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
   // Any newer reader intent cancels both, even before the next history update.
@@ -2993,6 +2994,7 @@ function Timeline({
           inFlow
           session={queries}
           channelId={channelId}
+          latestMessageId={lastPublicMessage?.id}
           previousAuthor={
             lastPublicMessage && !lastPublicMessage.membership
               ? lastPublicMessage.authorId

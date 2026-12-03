@@ -35,7 +35,13 @@ function RecordedTyping({ session }: { session: RelaySession }) {
   return null;
 }
 /** A message's live bubble registers presence in the conversation's store. */
-function LiveBubble({ session }: { session: RelaySession }) {
+function LiveBubble({
+  session,
+  messageId,
+}: {
+  session: RelaySession;
+  messageId: string;
+}) {
   useActivityTypingReplacement(
     {
       session,
@@ -43,6 +49,7 @@ function LiveBubble({ session }: { session: RelaySession }) {
       threadRootId: undefined,
       pubkey: "agent",
       presence: true,
+      messageId,
     },
     true,
   );
@@ -355,11 +362,12 @@ it.each([1, 4])(
 );
 
 it.each([
-  [false, false],
-  [true, false],
-  [true, true],
+  [false, undefined],
+  [true, undefined],
+  [true, "request"],
+  [true, "reply"],
 ])(
-  "keeps ongoing typing in the reply group after completed history (replaced=%s, presented=%s)",
+  "keeps ongoing typing in the reply group after completed history (replaced=%s, live bubble on %s)",
   (replaced, presented) => {
     const { owner, updates, content } = activityFixture();
     try {
@@ -393,7 +401,9 @@ it.each([
         <ActivityIndicatorPresentation>
           <TypingPresentation active>
             {replaced && !presented && <RecordedTyping session={queries} />}
-            {presented && <LiveBubble session={queries} />}
+            {presented && (
+              <LiveBubble session={queries} messageId={presented} />
+            )}
             {content(
               [...history, { ...reply, id: "reply", content: "Main reply" }],
               undefined,
@@ -404,9 +414,10 @@ it.each([
         </ActivityIndicatorPresentation>,
       );
       expect(screen.queryByText("2 completed steps")).toBeNull();
-      if (presented) {
-        // A live bubble elsewhere shows the agent: no conversation cue, and
-        // the reply does not join one.
+      if (presented === "reply") {
+        // The latest message's live bubble shows the agent: no conversation
+        // cue, and the reply does not join one. A bubble on an earlier
+        // message leaves the cue at the end, like no bubble at all.
         expect(
           screen.queryByRole("button", { name: /Activity: .*working/ }),
         ).toBeNull();

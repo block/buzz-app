@@ -1251,6 +1251,18 @@ export function ChannelInventory({
     regions.regions,
     sidebar.contributionOrder,
   );
+  // Keep hidden Solo regions in the reorderable order so moving a built-in
+  // card past a sibling Solo card preserves which Solo plugin comes first.
+  const allSoloCardKeys = orderContributedSidebarSections(
+    regions.regions
+      .filter((region) => region.reason !== "disabled")
+      .map((region) => ({ key: `solo-region:${region.key}` })),
+    sidebar.contributionOrder,
+  ).map(({ key }) => key);
+  const visibleCardKeys = new Set([
+    ...orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
+    ...soloCards.map(({ key }) => `solo-region:${key}`),
+  ]);
   // Plugin cards and Solo regions share the existing local placement owner.
   const cardIndex = placeContributedSidebarCards(
     groupIds,
@@ -1259,7 +1271,7 @@ export function ChannelInventory({
         ...orderedContributions.map(({ key }) => ({
           key: contributedSidebarSectionKey(key),
         })),
-        ...soloCards.map(({ key }) => ({ key: `solo-region:${key}` })),
+        ...allSoloCardKeys.map((key) => ({ key })),
       ],
       sidebar.contributionOrder,
     ).map(({ key }) => key),
@@ -1271,7 +1283,9 @@ export function ChannelInventory({
   const sidebarOrder = [...groupIds, ...cardIndex.keys()].sort(byIndex);
   // The cards as shown: each built-in section keeps its place, and each plugin
   // card goes in ahead of the first built-in section it sorts before.
-  const pendingCards = [...cardIndex.keys()].sort(byIndex);
+  const pendingCards = [...cardIndex.keys()]
+    .filter((key) => visibleCardKeys.has(key))
+    .sort(byIndex);
   const shownOrder: string[] = [];
   for (const { key } of shownSections) {
     const at = groupIds.indexOf(key);
@@ -1300,7 +1314,7 @@ export function ChannelInventory({
     order.splice(to, 0, sectionKey);
     const previous = sidebar.contributionOrder;
     const next = cardIndex.size
-      ? mergeSidebarOrder(previous, order, groupIds)
+      ? mergeSidebarOrder(previous, order, groupIds, sectionKey)
       : undefined;
     if (next) sidebar.setContributionOrder(next);
     if (card) return;

@@ -97,6 +97,30 @@ it("saves a moved card into the local order without losing hidden keys", () => {
   ).toEqual(["plugin:b", "plugin:a", "plugin:off"]);
 });
 
+it("keeps a hidden Solo card ahead of its sibling when a built-in card moves past", () => {
+  const builtIns = ["starred", "solo", "channels"];
+  const saved = [
+    "starred",
+    "solo-region:host",
+    "solo-region:indep",
+    "solo",
+    "channels",
+  ];
+  const next = mergeSidebarOrder(
+    saved,
+    ["solo-region:indep", "starred", "solo", "channels"],
+    builtIns,
+    "starred",
+  );
+  expect(next).toEqual([
+    "solo-region:host",
+    "solo-region:indep",
+    "starred",
+    "solo",
+    "channels",
+  ]);
+});
+
 const row = (
   id: string,
   extra: Partial<ChannelSummary> = {},

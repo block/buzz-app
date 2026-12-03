@@ -737,6 +737,7 @@ export function SoloWorkspaces({
               sectionKey={projectKey}
               groupIndex={groupIndex}
               reorderable={reorderable}
+              groupScope={sharedFrame ? "workspace" : undefined}
             >
               {primary}
             </WorkspaceDragHandle>
@@ -1359,6 +1360,7 @@ function DropProject({
     data: {
       group: reorderable,
       groupIndex,
+      groupScope: shared ? "workspace" : undefined,
       accepts: shared ? sidebarDropRowKinds(projectKey) : undefined,
     },
     disabled,
@@ -1394,6 +1396,7 @@ function WorkspaceDragHandle({
   sectionKey: string;
   groupIndex: number;
   reorderable: boolean;
+  groupScope?: string | undefined;
 }) {
   const drag = useSidebarSectionDrag(options);
   // Preserve the heading recipe's direct trigger and the composed workspace's

@@ -3,6 +3,29 @@ import { createServer } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
+import { fixtureMediaPlugin } from "./fixture-media.mjs";
+
+test.use({ video: "retain-on-failure" });
+
+// Keep the initial reader small enough that the decoded 640×360 root images
+// and newest replies leave a full screen of scrollback. Reopen sizes the reader
+// from that stable content to exercise automatic first-window filling instead.
+async function openThread(page, url) {
+  await page.goto(url);
+  const images = page
+    .getByRole("region", { name: "Thread messages" })
+    .locator("[data-media-preview]");
+  await expect(images).toHaveCount(2);
+  // Setup may put the root above native lazy-loading distance in WebKit. Decode
+  // it without scrolling the reader whose opening position we are testing.
+  await images.locator("img").evaluateAll((images) => {
+    for (const image of images) image.loading = "eager";
+  });
+  await expect(images.first()).toHaveAttribute("data-image-ready");
+  await expect(images.nth(1)).toHaveAttribute("data-image-ready");
+  await page.evaluate(() => document.fonts.ready);
+  await settled(page);
+}
 
 // Opens the fixture's thread again at the height that leaves its newest
 // replies overflowing their reader by `overflow` px, in a window that holds it.
@@ -20,7 +43,9 @@ async function reopen(page, overflow) {
     width: page.viewportSize().width,
     height: Math.ceil(top + height - overflow),
   });
-  await page.goto(`${page.url()}&threadHeight=${height - overflow}`);
+  const url = new URL(page.url());
+  url.searchParams.set("threadHeight", String(height - overflow));
+  await openThread(page, url.href);
 }
 // Scroll events and resize observations of the last change have run.
 const settled = (page) =>
@@ -38,14 +63,15 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    await openThread(
+      page,
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&threadHeight=420`,
     );
     const history = page.getByRole("region", { name: "Thread messages" });
     const replies = history.locator("ol [data-message-id]");
@@ -107,14 +133,15 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    await openThread(
+      page,
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&threadHeight=420`,
     );
     const history = page.getByRole("region", { name: "Thread messages" });
     const replies = history.locator("ol [data-message-id]");
@@ -188,7 +215,7 @@ test("legacy continuation failure exposes recovery after retained replies", asyn
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -222,15 +249,15 @@ test("older-page loading adds no row or layout shift while the request is held, 
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();
   try {
-    const url = `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`;
+    const url = `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&threadHeight=420`;
     const viewport = page.viewportSize();
-    await page.goto(url);
+    await openThread(page, url);
     const history = page.getByRole("region", { name: "Thread messages" });
     const replies = history.locator("ol [data-message-id]");
     await expect(replies).toHaveCount(10);
@@ -289,7 +316,7 @@ test("older-page loading adds no row or layout shift while the request is held, 
     // At the first viewport the newest replies overflow it, so it opens on
     // them alone.
     await page.setViewportSize(viewport);
-    await page.goto(url);
+    await openThread(page, url);
     await expect(replies).toHaveCount(10);
     await reopen(page, 40);
     await expect(replies).toHaveCount(60);
@@ -339,15 +366,16 @@ test("newest window positions immediately; scrollback holds the visible reply in
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();
   const errors = watchPageErrors(page);
   try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    await openThread(
+      page,
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&threadHeight=420`,
     );
     const panel = page.getByRole("complementary", {
       name: "Thread",
@@ -478,7 +506,7 @@ test("older-page retry reparents a visible reply under its late parent", async (
     root: fileURLToPath(new URL("../../", import.meta.url)),
     configFile: false,
     envFile: false,
-    plugins: [react()],
+    plugins: [fixtureMediaPlugin(), react()],
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -547,7 +575,7 @@ for (const reading of [false, true, "exact"])
       root: fileURLToPath(new URL("../../", import.meta.url)),
       configFile: false,
       envFile: false,
-      plugins: [react()],
+      plugins: [fixtureMediaPlugin(), react()],
       logLevel: "error",
       server: { host: "127.0.0.1", port: 0, strictPort: false },
     });

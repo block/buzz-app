@@ -187,13 +187,15 @@ export function FindCommunity({
     return (
       <>
         {heading("Couldn’t find community")}
-        <p role="alert" className="text-body text-danger">
-          {message}
-          {/* A reference to quote to support; the copy above stays classified. */}
-          <span className="mt-1 block break-words font-mono text-caption text-subtle">
+        <div className="flex flex-col gap-1">
+          <p role="alert" className="text-body text-danger">
+            {message}
+          </p>
+          {/* A reference to quote to support; kept out of the alert so screen readers announce only the copy. */}
+          <p className="break-words font-mono text-caption text-subtle">
             {state.detail}
-          </span>
-        </p>
+          </p>
+        </div>
         <div
           className="flex gap-3"
           data-onboarding-actions={onboarding ? "" : undefined}

@@ -492,10 +492,13 @@ it("shows and logs which read failed, under the unchanged copy", async () => {
         }))}
       />,
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
       "Could not reach the relay. Check your connection and try again.",
     );
     const detail = "GET /api/join-policy returned non-JSON";
+    // Assistive technology announces only the classified copy.
+    expect(alert).not.toHaveTextContent(detail);
     expect(screen.getByText(detail)).toBeVisible();
     expect(warn).toHaveBeenCalledWith(
       "[find-community] lookup failed",

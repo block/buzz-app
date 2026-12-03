@@ -1595,6 +1595,9 @@
     scrollbar-width: none;
     padding: var(--space-1);
     margin: calc(var(--space-1) * -1);
+    /* The negative margin widens the box; the inset stays outside the tabs,
+       so tabs that fit never scroll. */
+    width: calc(100% + var(--space-1) * 2);
     scroll-padding-inline: var(--space-1);
   }
   /* The pill spans its tab, the hover shape, not the list's block inset. */

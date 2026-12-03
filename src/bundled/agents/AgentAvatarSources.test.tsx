@@ -2,7 +2,14 @@
 import "@testing-library/jest-dom/vitest";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { type ComponentProps, createRef, lazy, useState } from "react";
@@ -107,6 +114,10 @@ function setup() {
       sources = next;
       for (const listener of listeners) listener();
     });
+  /** The registry changes; its listeners hear of it later. */
+  const unannounced = (next: readonly RegisteredAgentAvatarSource[]) => {
+    sources = next;
+  };
   const agents = {
     save: vi.fn(async () => {}),
     subscribe: (listener: () => void) => {
@@ -139,6 +150,7 @@ function setup() {
     agents,
     onClose,
     setSources,
+    unannounced,
     user: userEvent.setup(),
     save: () => screen.getByRole("button", { name: "Save changes" }),
   };
@@ -264,6 +276,71 @@ it("clears a failed pick's alert when its source goes", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
   );
+});
+
+it("keeps a failed upload's alert when a source's render lands after it", async () => {
+  const { user, setDraw } = setup();
+  const held = later();
+  setDraw(() => held.promise);
+  vi.mocked(uploadAvatar).mockRejectedValueOnce(new Error("Upload failed"));
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  // A photo uploads while the face still renders, and fails.
+  await user.upload(
+    screen.getByLabelText("Upload an image"),
+    new File(["image"], "image.png", { type: "image/png" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
+  await act(async () => held.resolve(png("red")));
+  await waitFor(() => expect(showing("red")).not.toBeNull());
+  expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
+});
+
+it("shows a failed pick's alert only while that pick is selected", async () => {
+  const { user, setDraw } = setup();
+  setDraw(async () => {
+    throw new Error("Couldn't draw this face.");
+  });
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: "Blue face" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't draw this face.",
+  );
+  await user.click(screen.getByRole("tab", { name: "Gloopies" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  // Back on its tab, the failed pick is selected again and says why.
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't draw this face.",
+  );
+  // Remove avatar replaces the draft from outside the picker.
+  await user.click(screen.getByRole("button", { name: "Remove avatar" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
+});
+
+it("uploads nothing when the registry drops the source before the picker hears of it", async () => {
+  const { user, save, agents, setSources, unannounced } = setup();
+  vi.mocked(uploadAvatar).mockResolvedValue("https://images.example/face");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(showing("red")).not.toBeNull());
+  fireEvent.click(save());
+  // While Save reads the landed render, the registry lets go of its source;
+  // React hears of it only after Save settles.
+  unannounced([]);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("alert") ?? vi.mocked(uploadAvatar).mock.calls[0],
+    ).toBeTruthy(),
+  );
+  setSources([]);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This avatar's source is off. Choose another avatar.",
+  );
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(agents.save).not.toHaveBeenCalled();
 });
 
 it("ignores an invalid, late or locked pick", async () => {
@@ -473,6 +550,29 @@ it("refuses Save when the newest pick fails, then saves the next pick", async ()
   await waitFor(() => expect(agents.save).toHaveBeenCalled());
   const [file] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
   expect(await file?.text()).toBe("blue");
+});
+
+it("drops a failed Save's alert when its source goes and the avatar before returns", async () => {
+  const { user, save, agents, choose, setDraw, setSources } = setup();
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(showing("red")).not.toBeNull());
+  const broken = later();
+  setDraw(async (seed) => (seed === "broken" ? broken.promise : png(seed)));
+  choose("broken");
+  await user.click(save());
+  await act(async () => broken.reject(new Error("Couldn't draw this face.")));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't draw this face.",
+    ),
+  );
+  setSources([]);
+  await waitFor(() => expect(save()).toBeDisabled());
+  // The face is gone with its source; its failure no longer applies.
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(agents.save).not.toHaveBeenCalled();
 });
 
 it("refuses every Save after the newest pick fails, rather than saving the face from before", async () => {

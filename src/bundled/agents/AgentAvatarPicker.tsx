@@ -123,8 +123,9 @@ export type AvatarSelection =
       attempt?: AvatarAttempt;
       /** Why the newest render failed or stalled. Save refuses with it until
        * that render lands or another avatar is chosen. Present means failed,
-       * whatever its text. */
-      failed?: { message: string };
+       * whatever its text. The picker shows it while this pick is selected,
+       * unless `reported`: a Save that refused with it shows it instead. */
+      failed?: { message: string; reported?: true };
     };
 /** One call of a source's `image` for one pick. Its promise never rejects:
  * it settles with the validated picture, or with why it can't be used. */
@@ -151,6 +152,11 @@ export type AvatarPrepare = {
     beforeUpload?: () => void,
   ): Promise<string>;
 };
+
+/** Why a Save stops when its source's registration went before its file
+ * was frozen. */
+export const sourceOffMessage =
+  "This avatar's source is off. Choose another avatar.";
 
 /** The selection to show and save: a registration that is gone gives way to
  * the choice beneath it; a Save that started shows and keeps its attempt. */
@@ -245,16 +251,22 @@ export function AgentAvatarPicker({
   onChange,
   onBusyChange,
   avatarRef,
+  emptySource = "refuse",
 }: {
   name: string;
   selection: AvatarSelection;
   disabled: boolean;
+  /** What a Save does on a source's tab with no pick yet: ask for one, as
+   * Create does, or save the choice beneath it, as Change avatar does. */
+  emptySource?: "refuse" | "beneath";
   community?: string | undefined;
   /** Plugins' avatar sources, shown as tabs after the built-in ones. */
   sources?: readonly RegisteredAgentAvatarSource[];
   /** The registry's live snapshot, read when a source calls back. */
   liveSources?: () => readonly RegisteredAgentAvatarSource[];
-  onChange(selection: AvatarSelection): void;
+  /** `restored` marks the choice beneath a source that went: no one chose
+   * it, so a Save's alert about that source should stay. */
+  onChange(selection: AvatarSelection, change?: { restored: true }): void;
   onBusyChange(busy: boolean): void;
   /** `prepare` uploads to the community Save captured, never the one shown
    * now, so the avatar and the agent can't land in different communities. */
@@ -285,11 +297,15 @@ export function AgentAvatarPicker({
     entry: RegisteredAgentAvatarSource,
     render: SourceRender | undefined,
     message: string,
+    reported?: true,
   ) => {
     const now = latest.current;
     if (now.kind !== "source" || now.entry !== entry || now.render !== render)
       return;
-    const next = { ...now, failed: { message } };
+    const next = {
+      ...now,
+      failed: reported ? { message, reported } : { message },
+    };
     keepPick(next);
     latest.current = next;
     onChange(next);
@@ -322,9 +338,7 @@ export function AgentAvatarPicker({
     const waiting = saveWait.current;
     if (!waiting || live().includes(waiting.entry)) return;
     saveWait.current = undefined;
-    waiting.stop(
-      new Error("This avatar's source is off. Choose another avatar."),
-    );
+    waiting.stop(new Error(sourceOffMessage));
   }, [sources]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a sources change may remove the focused tab or control.
   useEffect(() => {
@@ -405,9 +419,16 @@ export function AgentAvatarPicker({
     },
     [localUrl],
   );
+  // Upload errors and the FFmpeg retry stay until the next upload or choice;
+  // a source's failure belongs to its pick and shows only while it is
+  // selected.
   const [error, setError] = useState<string | { file: File; retry(): void }>(
     "",
   );
+  const sourceAlert =
+    selection.kind === "source" && !selection.failed?.reported
+      ? (selection.failed?.message ?? "")
+      : "";
   const input = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | null>(null);
   const selected =
@@ -421,10 +442,7 @@ export function AgentAvatarPicker({
   // unchanged avatar stays unchanged.
   const fallback = draft !== selection ? selection : undefined;
   useEffect(() => {
-    if (!fallback) return;
-    onChange(fallback);
-    // A gone source's alert would sit under the choice that replaced it.
-    setError("");
+    if (fallback) onChange(fallback, { restored: true });
   }, [fallback, onChange]);
   const [slots, setSlots] = useState(() =>
     agentAvatars
@@ -577,9 +595,13 @@ export function AgentAvatarPicker({
     const { entry, render } = selection;
     if (selection.attempt) return selection.attempt.file;
     if (!render) throw new Error(`Choose an avatar in ${entry.title}.`);
-    // A render that failed or stalled refuses at once, every time.
-    if (selection.failed !== undefined)
-      throw new Error(selection.failed.message);
+    // A render that failed or stalled refuses at once, every time; Save's
+    // alert says why, so the picker's own copy steps aside.
+    if (selection.failed !== undefined) {
+      const { message } = selection.failed;
+      markFailed(entry, render, message, true);
+      throw new Error(message);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
       render.done,
@@ -594,9 +616,12 @@ export function AgentAvatarPicker({
       saveWait.current = undefined;
     });
     signal.throwIfAborted();
+    // The registry can drop the source before React shows it gone, so the
+    // live registration decides, not the pick still on screen.
+    if (!live().includes(entry)) throw new Error(sourceOffMessage);
     if (outcome === "late") {
       const message = `${entry.title} didn't finish this avatar. Choose it again, then save.`;
-      markFailed(entry, render, message);
+      markFailed(entry, render, message, true);
       throw new Error(message);
     }
     if (outcome instanceof Error) throw outcome;
@@ -618,11 +643,13 @@ export function AgentAvatarPicker({
   };
   useImperativeHandle(avatarRef, () => ({
     async prepare(destination, beforeUpload) {
-      const image = cropImage.current;
       const request = new AbortController();
       pending.current = request;
       try {
-        const selection = latest.current;
+        const selection =
+          emptySource === "beneath"
+            ? avatarChoice(latest.current)
+            : latest.current;
         // A source's pick uploads the file its render made, the picture
         // shown, to this Save's community; a Save elsewhere uploads again.
         if (selection.kind === "source") {
@@ -644,30 +671,42 @@ export function AgentAvatarPicker({
           throw new Error(
             "This image was uploaded in another community. Upload it again to use it here.",
           );
+        // The framing is the saved selection's own, not the tab's: a source
+        // tab browsed since unmounts the frame, so its image loads again.
+        const frame =
+          (selection.kind !== "gloopie" && selection.crop) || uncropped;
+        const saved = selection.kind === "emoji" ? "" : selection.picture;
+        const framing =
+          local?.picture === saved && !local.fixed ? local.url : undefined;
+        const mounted = cropImage.current;
+        const image = framing
+          ? mounted?.getAttribute("src") === framing
+            ? mounted
+            : Object.assign(new Image(), { src: framing })
+          : null;
         // Default framing keeps the original upload.
-        if (cropping)
-          await image?.decode().catch(() => {
+        if (image)
+          await image.decode().catch(() => {
             // Saving the original would silently drop the framing.
-            if (crop.zoom !== 1 || crop.x || crop.y)
+            if (frame.zoom !== 1 || frame.x || frame.y)
               throw new Error("Couldn't frame the image. Try again.");
           });
         request.signal.throwIfAborted();
-        const framed =
-          cropping && image?.naturalWidth
-            ? avatarCropBox(image.naturalWidth / image.naturalHeight, crop).crop
-            : uncropped;
+        const framed = image?.naturalWidth
+          ? avatarCropBox(image.naturalWidth / image.naturalHeight, frame).crop
+          : uncropped;
         const paint =
           selection.kind === "emoji"
             ? () =>
                 emojiAvatar(
                   selection.emoji,
                   selection.color,
-                  emojiAvatarScale * crop.zoom,
-                  crop.y,
-                  crop.x,
+                  emojiAvatarScale * frame.zoom,
+                  frame.y,
+                  frame.x,
                 )
             : image && (framed.zoom !== 1 || framed.x || framed.y)
-              ? () => croppedAvatar(image, crop)
+              ? () => croppedAvatar(image, frame)
               : undefined;
         if (!paint) return selection.kind === "emoji" ? "" : selection.picture;
         if (!destination)
@@ -763,12 +802,12 @@ export function AgentAvatarPicker({
     if (kept?.render === render) keepPick(settle(kept));
     const now = latest.current;
     if (now.kind !== "source" || now.render !== render) return;
+    // A Save waiting on this render shows its failure itself.
     const next = settle(now);
+    if (next.failed && saveWait.current?.entry === entry)
+      next.failed = { ...next.failed, reported: true };
     latest.current = next;
     onChange(next);
-    // A Save waiting on this render shows its failure itself.
-    if (!(outcome instanceof Error)) setError("");
-    else if (saveWait.current?.entry !== entry) setError(outcome.message);
   };
   const chooseFrom =
     (entry: RegisteredAgentAvatarSource, active: () => boolean) =>
@@ -796,7 +835,6 @@ export function AgentAvatarPicker({
         keepPick(next);
         latest.current = next;
         onChange(next);
-        setError(message);
         return;
       }
       // One render per pick: the same seed again keeps it, unless it failed.
@@ -914,14 +952,19 @@ export function AgentAvatarPicker({
               );
               const previous =
                 selection.kind === "source" ? selection.previous : selection;
+              const kept = picked && sourcePicks.current.get(picked);
               onChange(
                 picked
                   ? {
-                      ...(sourcePicks.current.get(picked) ?? {
-                        kind: "source",
-                        entry: picked,
-                        picture: "",
-                      }),
+                      ...(kept
+                        ? kept.failed
+                          ? // Back on its tab, a failed pick says why again.
+                            {
+                              ...kept,
+                              failed: { message: kept.failed.message },
+                            }
+                          : kept
+                        : { kind: "source", entry: picked, picture: "" }),
                       previous,
                     }
                   : next === "gloopie"
@@ -1275,6 +1318,11 @@ export function AgentAvatarPicker({
               {error}
             </p>
           )
+        )}
+        {sourceAlert && (
+          <p role="alert" className="m-0 text-body-sm text-danger">
+            {sourceAlert}
+          </p>
         )}
       </div>
       {/* Reserve help outside the card so mode changes keep its size and inset. */}

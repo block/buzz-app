@@ -1281,6 +1281,223 @@ it("asks for a source's pick, then introduces and creates with it as an upload",
   );
 });
 
+it.each([
+  ["goes", () => []],
+  ["is replaced", (old: RegisteredAgentAvatarSource) => [{ ...old }]],
+] as const)(
+  "creates nothing when the picked source %s while Create checks admission",
+  async (_, next) => {
+    motion.reduced = true;
+    HTMLImageElement.prototype.decode = () => Promise.resolve();
+    const faces: RegisteredAgentAvatarSource = Object.freeze({
+      id: "faces",
+      key: "buzz.faces/faces",
+      pluginId: "buzz.faces",
+      revision: "bundled",
+      title: "Faces",
+      icon: <svg />,
+      image: async () => new Blob(["png"], { type: "image/png" }),
+      component: ({ choose }) => (
+        <button type="button" onClick={() => choose("red")}>
+          Red face
+        </button>
+      ),
+    });
+    let sources: readonly RegisteredAgentAvatarSource[] = [faces];
+    const listeners = new Set<() => void>();
+    const agents = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      avatarSources: () => sources,
+      create: vi.fn(async () => made),
+    } as unknown as Agents & { create: ReturnType<typeof vi.fn> };
+    let holdNext = false;
+    let release: ((reason: string | undefined) => void) | undefined;
+    const gated = {
+      ...echo,
+      admitsCreation: {
+        check: () => {
+          if (!holdNext) return Promise.resolve(undefined);
+          holdNext = false;
+          return new Promise<string | undefined>(
+            (resolve) => (release = resolve),
+          );
+        },
+        subscribe: () => () => {},
+      },
+    } as unknown as RegisteredAgentType;
+    render(
+      <AgentCreateDialog
+        agents={agents}
+        types={[gated]}
+        community="https://a.example"
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const form = screen.getByRole("dialog", { name: "Create agent" });
+    const user = userEvent.setup();
+    await user.type(within(form).getByLabelText("Name"), "Nova");
+    await user.click(within(form).getByRole("tab", { name: "Faces" }));
+    await user.click(
+      await within(form).findByRole("button", { name: "Red face" }),
+    );
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    holdNext = true;
+    await user.click(createButton());
+    await waitFor(() => expect(release).toBeDefined());
+    // The plugin goes, or registers a new source, while admission is open.
+    act(() => {
+      sources = next(faces);
+      for (const listener of listeners) listener();
+    });
+    await act(async () => release?.(undefined));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This avatar's source is off. Choose another avatar.",
+    );
+    expect(uploadAvatar).not.toHaveBeenCalled();
+    expect(agents.create).not.toHaveBeenCalled();
+  },
+);
+
+it("creates nothing when the registry drops the source as Create reads its render", async () => {
+  motion.reduced = true;
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  const faces: RegisteredAgentAvatarSource = Object.freeze({
+    id: "faces",
+    key: "buzz.faces/faces",
+    pluginId: "buzz.faces",
+    revision: "bundled",
+    title: "Faces",
+    icon: <svg />,
+    image: async () => new Blob(["png"], { type: "image/png" }),
+    component: ({ choose }) => (
+      <button type="button" onClick={() => choose("red")}>
+        Red face
+      </button>
+    ),
+  });
+  let sources: readonly RegisteredAgentAvatarSource[] = [faces];
+  const listeners = new Set<() => void>();
+  const agents = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    avatarSources: () => sources,
+    create: vi.fn(async () => made),
+  } as unknown as Agents & { create: ReturnType<typeof vi.fn> };
+  vi.mocked(uploadAvatar).mockResolvedValue("https://images.example/face");
+  render(
+    <AgentCreateDialog
+      agents={agents}
+      types={[echo]}
+      community="https://a.example"
+      onCreated={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const form = screen.getByRole("dialog", { name: "Create agent" });
+  const user = userEvent.setup();
+  await user.type(within(form).getByLabelText("Name"), "Nova");
+  await user.click(within(form).getByRole("tab", { name: "Faces" }));
+  await user.click(
+    await within(form).findByRole("button", { name: "Red face" }),
+  );
+  await waitFor(() =>
+    expect(
+      form.querySelector('img[src^="data:image/png;base64,"]'),
+    ).not.toBeNull(),
+  );
+  await waitFor(() => expect(createButton()).toBeEnabled());
+  fireEvent.click(createButton());
+  // While the picker reads the landed render, the registry lets go of its
+  // source; React hears of it only after Create settles.
+  sources = [];
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("alert") ?? vi.mocked(uploadAvatar).mock.calls[0],
+    ).toBeTruthy(),
+  );
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This avatar's source is off. Choose another avatar.",
+  );
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(agents.create).not.toHaveBeenCalled();
+});
+
+it("drops a refused Create's alert when the failed pick's source goes", async () => {
+  motion.reduced = true;
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  const faces: RegisteredAgentAvatarSource = Object.freeze({
+    id: "faces",
+    key: "buzz.faces/faces",
+    pluginId: "buzz.faces",
+    revision: "bundled",
+    title: "Faces",
+    icon: <svg />,
+    image: async () => {
+      throw new Error("Couldn't draw this face.");
+    },
+    component: ({ choose }) => (
+      <button type="button" onClick={() => choose("red")}>
+        Red face
+      </button>
+    ),
+  });
+  let sources: readonly RegisteredAgentAvatarSource[] = [faces];
+  const listeners = new Set<() => void>();
+  const agents = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    avatarSources: () => sources,
+    create: vi.fn(async () => made),
+  } as unknown as Agents & { create: ReturnType<typeof vi.fn> };
+  render(
+    <AgentCreateDialog
+      agents={agents}
+      types={[echo]}
+      community="https://a.example"
+      onCreated={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const form = screen.getByRole("dialog", { name: "Create agent" });
+  const user = userEvent.setup();
+  await user.type(within(form).getByLabelText("Name"), "Nova");
+  await user.click(within(form).getByRole("tab", { name: "Faces" }));
+  await user.click(
+    await within(form).findByRole("button", { name: "Red face" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't draw this face.",
+    ),
+  );
+  await user.click(createButton());
+  await waitFor(() => expect(createButton()).toBeEnabled());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn't draw this face.",
+  );
+  act(() => {
+    sources = [];
+    for (const listener of listeners) listener();
+  });
+  // The face is gone with its source; its failure no longer applies.
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(agents.create).not.toHaveBeenCalled();
+});
+
 it("never writes the agent outside the community its avatar upload went to", async () => {
   motion.reduced = true;
   HTMLImageElement.prototype.decode = () => Promise.resolve();

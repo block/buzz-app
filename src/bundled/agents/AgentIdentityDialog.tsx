@@ -14,6 +14,7 @@ import {
   type AvatarPrepare,
   avatarChoice,
   effectiveAvatar,
+  sourceOffMessage,
   useAvatarSources,
   type AvatarSelection,
 } from "./AgentAvatarPicker";
@@ -149,10 +150,14 @@ export function AgentIdentityDialog({
           community={agent.relay}
           sources={avatarSources}
           liveSources={agents.avatarSources}
+          emptySource="beneath"
           onBusyChange={setAvatarBusy}
-          onChange={(selection) => {
+          onChange={(selection, change) => {
             setAvatar(selection);
-            setError("");
+            // Only a source going explains the choice it restored.
+            setError((shown) =>
+              change?.restored && shown === sourceOffMessage ? shown : "",
+            );
           }}
           avatarRef={avatarRef}
         />

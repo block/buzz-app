@@ -505,6 +505,7 @@ export function harnessKit(sources: Sources): HarnessKit {
               : {}),
             relayAuthor: ready?.relayAuthor,
             signingAuthority: ready && (ready.workflowAuthority ?? null),
+            searchFrom: ready?.searchFrom,
             read: (path) =>
               options.read
                 ? options.read(path)

@@ -1118,6 +1118,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       throw new Error("people_only must be true or false.");
     const peopleOnly = args.people_only === true;
     if (peopleOnly && !q) throw new Error("people_only requires q.");
+    if (peopleOnly) {
+      const supported =
+        client.searchFrom !== undefined
+          ? client.searchFrom
+          : client.searchFromLookup
+            ? await client.searchFromLookup()
+            : false;
+      if (!supported)
+        throw new Error("This community does not support people_only search.");
+    }
     const since = searchTime(args, "after");
     const before = searchTime(args, "before");
     // `before` excludes its time; the relay's `until` includes it.

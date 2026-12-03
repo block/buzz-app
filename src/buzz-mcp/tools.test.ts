@@ -1706,7 +1706,8 @@ it("asks for newest first, and says when the community ranked anyway", async () 
 it("filters search to people only and carries people_only across pages", async () => {
   const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
   const { client } = fake([hit]);
-  const first = await search(client, {
+  const supported = { ...client, searchFrom: true };
+  const first = await search(supported, {
     q: "deploy",
     people_only: true,
     limit: 1,
@@ -1723,6 +1724,47 @@ it("filters search to people only and carries people_only across pages", async (
     limit: 1,
     page: 2,
   });
+});
+
+it("rejects people_only search when the relay does not advertise buzz-search-from", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+
+  // Explicit false or unknown without lookup refuses without querying.
+  await expect(
+    search(
+      { ...client, searchFrom: false },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  await expect(
+    search(client, { q: "deploy", people_only: true }),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(client.query).not.toHaveBeenCalled();
+
+  // Lazy lookup rejects when unsupported, and queries when supported.
+  const unsupportedLookup = vi.fn(async () => false);
+  await expect(
+    search(
+      { ...client, searchFromLookup: unsupportedLookup },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(unsupportedLookup).toHaveBeenCalledOnce();
+  expect(client.query).not.toHaveBeenCalled();
+
+  const supportedLookup = vi.fn(async () => true);
+  const out = await search(
+    { ...client, searchFromLookup: supportedLookup },
+    { q: "deploy", people_only: true },
+  );
+  expect(supportedLookup).toHaveBeenCalledOnce();
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 30, search: "deploy", search_from: "people" },
+  ]);
+  expect(out.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
 });
 
 it("keeps a span back from now fixed across pages", async () => {

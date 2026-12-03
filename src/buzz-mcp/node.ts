@@ -79,6 +79,37 @@ export function relayAuthorityLookup(relay: string) {
   };
 }
 
+/** Whether the relay's NIP-11 document advertises `buzz-search-from`. */
+export async function relaySearchFrom(relay: string) {
+  const response = await fetch(httpBase(relay), {
+    headers: { Accept: "application/nostr+json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok)
+    throw new Error(
+      `The relay answered ${response.status} for its capabilities.`,
+    );
+  const nip11 = (await response.json()) as {
+    supported_extensions?: unknown;
+  } | null;
+  return (
+    Array.isArray(nip11?.supported_extensions) &&
+    nip11.supported_extensions.includes("buzz-search-from")
+  );
+}
+
+/** `relaySearchFrom` that caches the answer once the relay responds. */
+export function relaySearchFromLookup(relay: string) {
+  let known: boolean | undefined;
+  return async () => {
+    if (known !== undefined) return known;
+    const found = await relaySearchFrom(relay);
+    known ??= found;
+    return known;
+  };
+}
+
 const httpBase = (relay: string) =>
   relay.replace(/^ws/, "http").replace(/\/+$/, "");
 
@@ -171,6 +202,7 @@ export function nodeClient(
   return {
     pubkey,
     key: pubkey,
+    searchFromLookup: relaySearchFromLookup(options.relay),
     query: async (filters, { signal } = {}) =>
       eventsDto(await request("/query", JSON.stringify(filters), signal)),
     async effectiveEdit(id, channel) {

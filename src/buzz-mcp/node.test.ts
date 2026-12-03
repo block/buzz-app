@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { bytesToHex } from "nostr-tools/utils";
 import { keypair, signed } from "../features/relay/testing";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/canvas-limits.ts";
-import { nodeClient, relayAuthority, relayAuthorityLookup } from "./node";
+import {
+  nodeClient,
+  relayAuthority,
+  relayAuthorityLookup,
+  relaySearchFromLookup,
+} from "./node";
 import { callTool, memoryVersion } from "./tools";
 
 const agent = keypair();
@@ -338,6 +343,24 @@ describe("relayAuthority", () => {
     expect(await overlapping).toBe(key);
     expect(await lookup()).toBe(key);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads and caches buzz-search-from from NIP-11", async () => {
+    const fetch = relay(async () =>
+      Response.json({ supported_extensions: ["buzz-search-from"] }),
+    );
+    const lookup = relaySearchFromLookup("wss://relay.test");
+    expect(await lookup()).toBe(true);
+    expect(await lookup()).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const unsupported = relay(async () =>
+      Response.json({ supported_extensions: ["buzz-search-sort"] }),
+    );
+    const lookupFalse = relaySearchFromLookup("wss://relay.test");
+    expect(await lookupFalse()).toBe(false);
+    expect(await lookupFalse()).toBe(false);
+    expect(unsupported).toHaveBeenCalledTimes(1);
   });
 });
 

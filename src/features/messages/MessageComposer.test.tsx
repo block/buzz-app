@@ -8080,13 +8080,15 @@ it("sends channel messages and thread replies through real form and keyboard eve
   expect(h.input()).toHaveValue("");
 });
 
-it("previews a draft's link and sends a removed one asking for no preview", async () => {
+it("previews a draft's links for renderers that opt in and sends a removed one asking for no preview", async () => {
   const web = {
     id: "web",
     key: "test/web",
     pluginId: "test",
     revision: "1",
     title: "Web",
+    order: 100,
+    drafts: true,
     matches: (url: string) => url.startsWith("https://"),
     component: ({ url, dismiss }) => (
       <button type="button" onClick={() => void dismiss?.()}>
@@ -8094,9 +8096,18 @@ it("previews a draft's link and sends a removed one asking for no preview", asyn
       </button>
     ),
   } as Contribution<LinkPreviewRenderer>;
+  const approvals = {
+    id: "approvals",
+    key: "test/approvals",
+    pluginId: "test",
+    revision: "1",
+    title: "Approvals",
+    matches: (url: string) => url.startsWith("https://approve.example/"),
+    component: () => <button type="button">Approve</button>,
+  } as Contribution<LinkPreviewRenderer>;
   const noTools: readonly Contribution<ComposerTool>[] = [];
   const noInline: readonly Contribution<InlineRenderer>[] = [];
-  const previews = [web];
+  const previews = [web, approvals];
   const h = mount({
     extensions: {
       tools: { snapshot: () => noTools, subscribe: () => () => {} },
@@ -8104,18 +8115,26 @@ it("previews a draft's link and sends a removed one asking for no preview", asyn
       linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
     },
   });
-  await h.user.type(h.input(), "see https://example.com/a now");
+  await h.user.type(
+    h.input(),
+    "see https://example.com/a and https://approve.example/1 now",
+  );
   await h.user.click(
     await screen.findByRole("button", {
       name: "Remove https://example.com/a",
     }),
   );
-  expect(h.input()).toHaveValue("see <https://example.com/a> now");
+  // The approvals card waits for the sent message, and the web card behind it
+  // doesn't stand in for it.
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(h.input()).toHaveValue(
+    "see <https://example.com/a> and https://approve.example/1 now",
+  );
   expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
-    "see <https://example.com/a> now",
+    "see <https://example.com/a> and https://approve.example/1 now",
     [],
     [],
   );

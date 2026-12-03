@@ -17,9 +17,9 @@ export const SETTLE_MS = 600;
 
 type Edit = Readonly<{ start: number; end: number; text: string }>;
 
-/** The cards a draft's links will get once sent. A card's dismiss rewrites
- * its link to `<url>` in the draft, so the message goes out asking for no
- * preview and no reader ever sees one. */
+/** The cards a draft's links will get once sent, from renderers that set
+ * `drafts`. A card's dismiss rewrites its link to `<url>` in the draft, so the
+ * message goes out asking for no preview and no reader ever sees one. */
 export function ComposerLinkPreviews({
   text,
   current,
@@ -65,7 +65,6 @@ export function ComposerLinkPreviews({
     <LinkDismissContext.Provider value={dismiss}>
       <LinkPreviews
         links={previewCards(settled)}
-        messageId=""
         registry={registry}
         settings={settings}
         onOpenLink={onOpenLink}

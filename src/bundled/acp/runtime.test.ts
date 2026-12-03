@@ -12,7 +12,7 @@ import { fakeHarness } from "./acp-testing";
 import { approve, type Config, DEFAULT_CONFIG } from "./config";
 import manifest from "./manifest.json";
 import { AcpRuntime } from "./runtime";
-import { localOwed } from "./sessions";
+import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { RelayEvent } from "../../features/relay/events";
 
@@ -1098,6 +1098,32 @@ describe("AcpRuntime", () => {
       }
     });
 
+    it("never resumes a saved session opened on older memory", async () => {
+      const resumable = { mcpCapabilities: { http: true }, loadSession: true };
+      const config = await confirmed();
+      const runs = async (memory: string, storage?: Storage) => {
+        const run = setup(
+          { capabilities: resumable },
+          { core: async () => memory, ...(storage ? { storage } : {}) },
+        );
+        run.sync(config);
+        const reply = message(storage ? "2" : "1", "@Opal hello");
+        if (storage) reply.tags.push(["e", "1".repeat(64), "", "reply"]);
+        await run.deliver(reply, config).run;
+        // Settled and reported: its record is saved.
+        await reported(run.runtime, run.workingUntil);
+        run.runtime.dispose();
+        return run;
+      };
+      const one = await runs("Prefers tabs.");
+      const same = await runs("Prefers tabs.", one.storage);
+      expect(same.fake.harnesses[0]?.sent("session/load")).toHaveLength(1);
+      const changed = await runs("Prefers spaces.", one.storage);
+      const harness = changed.fake.harnesses[0];
+      expect(harness?.sent("session/load")).toHaveLength(0);
+      expect(harness?.turns[0]?.text).toContain("Prefers spaces.");
+    });
+
     it("opens fresh, with instructions, when what the session opened with changed", async () => {
       const config = await confirmed({ instructions: INSTRUCTIONS });
       for (const changed of [
@@ -1159,6 +1185,52 @@ describe("AcpRuntime", () => {
       await flush(20);
       await deliver(tie, config).run;
       await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(2));
+    });
+
+    /** `event` as a reply in the thread rooted at `root`. */
+    const under = (root: string, event: RelayEvent): RelayEvent => ({
+      ...event,
+      tags: [...event.tags, ["e", root.repeat(64).slice(0, 64), "", "reply"]],
+    });
+    /** A relay that honours id, thread and channel filters over `seen`. */
+    const honouring =
+      (seen: RelayEvent[]) =>
+      async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
+        seen.filter((event) =>
+          filters.some((f) =>
+            f.ids
+              ? f.ids.includes(event.id)
+              : f["#e"]
+                ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
+                : true,
+          ),
+        );
+
+    it("keeps a thread-scoped session to its own thread's messages", async () => {
+      const config = await confirmed({ scope: "thread" });
+      const b = under("1", at(message("3", "@Opal late b"), 90));
+      const c = under("9", at(message("4", "@Opal c"), 110));
+      const d = under("1", at(message("5", "@Opal d"), 120));
+      const seen = [b, c, d];
+      const { fake, deliver, sync } = setup(
+        { hold: true },
+        { read: honouring(seen) },
+      );
+      sync(config);
+      const turns = () => fake.harnesses[0]?.turns ?? [];
+      await deliver(b, config).run;
+      await vi.waitFor(() => expect(turns()).toHaveLength(1));
+      turns()[0]?.fail(-32603, "refused");
+      await flush(20);
+      await deliver(c, config).run;
+      await vi.waitFor(() => expect(turns()).toHaveLength(2));
+      expect(turns()[1]?.text).not.toContain("@Opal late b");
+      turns()[1]?.finish();
+      await flush(20);
+      await deliver(d, config).run;
+      await vi.waitFor(() => expect(turns()).toHaveLength(3));
+      expect(turns()[2]?.text).toContain("@Opal late b");
+      expect(turns()[2]?.text).not.toContain("@Opal c");
     });
 
     it("carries a failed late message into a later prompt, live and after a resume", async () => {
@@ -1534,6 +1606,24 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("keeps a stored config's validation error local, secret and all", async () => {
+    // As stored, outside Settings: a value pasted into an env name's slot.
+    const config = {
+      ...(await confirmed()),
+      env: { "API_KEY=SYNTHETIC_SECRET": "" },
+    };
+    const { fake, runtime, deliver, sync, published, workingUntil } = setup();
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await reported(runtime, workingUntil);
+    expect(await workingUntil.mock.calls[0]?.[0]).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("SYNTHETIC_SECRET"),
+    });
+    expect(published.map((event) => event.content)).toEqual([FAILED]);
+    expect(fake.harnesses).toEqual([]);
+  });
+
   it("keeps a failed turn's error in its activity, out of the channel", async () => {
     const error = "Request failed: https://p.test/v1?key=SENTINEL";
     for (const code of [-32000, -32603]) {
@@ -1575,6 +1665,36 @@ describe("AcpRuntime", () => {
     await retiring;
     expect(await joined).toBe(true);
     expect(runtime.sessions(self)).toEqual([]);
+  });
+
+  it("names a replayed request's author as the community knows them", async () => {
+    const prompt = [
+      "<buzz-event>",
+      JSON.stringify({ id: "e".repeat(64), pubkey: alice, content: "Ship it" }),
+      `Request: ${JSON.stringify("Ship it")}`,
+      "</buzz-event>",
+    ].join("\n");
+    const { runtime, storage, sync } = setup({
+      capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      replay: [
+        {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: prompt },
+        },
+      ],
+    });
+    sync(await confirmed());
+    localSessions(storage, self).set(channel, { at: 1, id: "old" });
+    const read = await runtime.transcript(
+      self,
+      channel,
+      new AbortController().signal,
+    );
+    expect(
+      read?.turns
+        .flatMap((turn) => turn.items)
+        .find((i) => i.type === "prompt"),
+    ).toMatchObject({ author: "Alice", authorPubkey: alice });
   });
 
   it("hands the host a stopper that cancels the mention's running turn", async () => {

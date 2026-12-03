@@ -1168,14 +1168,12 @@ describe("a pinned session's launch generation", () => {
     // A final Buzz send would settle early; the hold waits for the prompt.
     harness.turns[0]?.finish();
     await a;
-    require("node:fs").appendFileSync("/tmp/hayt_dbg.txt", "await a;" + "\n");
     await flush();
     expect(holds).toEqual([{ generation: 1, released: 1 }]);
     const b = sessions.deliver("chat", "b", 2);
     await until(() => harness.turns.length === 2);
     harness.turns[1]?.finish();
     await b;
-    require("node:fs").appendFileSync("/tmp/hayt_dbg.txt", "await b;" + "\n");
     expect(harness.started).toHaveLength(2);
     expect(holds[1]?.generation).toBe(2);
     sessions.dispose();
@@ -1211,6 +1209,29 @@ describe("shutdown after a pinned session is retired or not resumed", () => {
     // Its late close must not unload the session B runs on.
     expect(harness.sent("session/resume")).toEqual([]);
     expect(harness.sent("session/new")).toHaveLength(2);
+    harness.closes[0]?.();
+    sessions.dispose();
+  });
+
+  it("resumes on a new process while the old process's close is pending", async () => {
+    const harness = fakeHarness({
+      holdClose: true,
+      capabilities: {
+        mcpCapabilities: { http: true },
+        sessionCapabilities: closing,
+      },
+    });
+    const { sessions, settings, records } = pinnedSessions(harness);
+    await sessions.deliver("chat", "a", 1, { build: build(1) });
+    expect(records.get("chat")?.id).toBe("session-1");
+    settings.localKey = "b";
+    settings.generation = 2;
+    sessions.reconfigure();
+    await until(() => harness.closes.length === 1);
+    await sessions.deliver("chat", "b", 2, { build: build(2) });
+    // A close pending on the old process can't unload the new one's session.
+    expect(harness.sent("session/resume")).toHaveLength(1);
+    expect(harness.sent("session/new")).toHaveLength(1);
     harness.closes[0]?.();
     sessions.dispose();
   });
@@ -1649,6 +1670,34 @@ describe("reading a transcript", () => {
     sessionUpdate: "agent_message_chunk",
     messageId,
     content: { type: "text", text },
+  });
+
+  it("counts a message id and multibyte text in UTF-8 bytes", async () => {
+    const long = await read([said("hi", "x".repeat(20_000))]);
+    expect(long?.turns.flatMap((turn) => turn.items)).toEqual([]);
+    const wide = await read([said("é".repeat(800), "m")]);
+    const [item] = wide?.turns.flatMap((turn) => turn.items) ?? [];
+    const text = item?.type === "message" ? item.text : "";
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(1024);
+    expect(text).toContain("…[elided ");
+  });
+
+  const size = (transcript: unknown) =>
+    new TextEncoder().encode(JSON.stringify(transcript)).length;
+  const tool = (fields: Record<string, unknown>) => ({
+    sessionUpdate: "tool_call",
+    toolCallId: "t",
+    ...fields,
+  });
+
+  it("counts a tool's metadata and every diff entry", async () => {
+    const kind = await read([tool({ kind: "k".repeat(20_000) })]);
+    expect(size(kind)).toBeLessThan(4096);
+    const diff = { type: "diff", path: "", newText: "" };
+    const diffs = await read([
+      tool({ content: Array.from({ length: 20_000 }, () => diff) }),
+    ]);
+    expect(size(diffs)).toBeLessThan(4096);
   });
 
   it("keeps a single turn within its item limit", async () => {

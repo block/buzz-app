@@ -277,6 +277,7 @@ async function setup({
     | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
     | undefined,
   resumes = false,
+  invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
@@ -377,6 +378,7 @@ async function setup({
   const run =
     vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
   const type: AgentType<Config> = {
+    ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     id: typeId,
     title: "Echo",
@@ -17095,6 +17097,150 @@ it("keeps signed task requests retryable without starting an incompatible adapte
       event: { id: ordinary.id },
     });
   } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("attributes accepted work to the exact invocation across sibling tasks, follow-ups and wakes", async () => {
+  const owner = keypair();
+  const f = await setup({
+    identities: [{ ...echo, owner: owner.pubkey }],
+    invocationRouting: true,
+    supportsGuardedWake: true,
+  });
+  const root = message(owner, channel, "Discussion", nowSeconds()).id;
+  const hold = runnerGate();
+  const ancestry = (parent: string) => [
+    ["e", root, "", "root"],
+    ["e", parent, "", "reply"],
+  ];
+  const request = (text: string, parent: string, startTask = false) =>
+    eventDto(
+      message(owner, channel, text, nowSeconds(), [
+        ...ancestry(parent),
+        ["p", bot],
+        ...(startTask ? [["buzz:invocation-intent", "1", bot]] : []),
+      ]),
+    );
+  const first = request("First task", root, true);
+  const sibling = request("Sibling task", root, true);
+  const followUp = request("Follow-up", first.id);
+  const send = (event: RelayEvent) =>
+    f.emit({ channelId: channel, events: [event] });
+  const work = (event: RelayEvent) =>
+    f.activity.reader.work().find((row) => row.messageId === event.id);
+  const visible = (row: LocalWork | undefined) =>
+    row?.evidence?.messages.map(({ text }) => text);
+  try {
+    const snapshot = f.communities.snapshot.bind(f.communities);
+    vi.spyOn(f.communities, "snapshot").mockImplementation(() => ({
+      ...snapshot(),
+      viewer: owner.pubkey,
+    }));
+    f.signIn(owner.pubkey);
+    f.confirm(channel, [owner.pubkey, bot]);
+    await f.ctx
+      .extend({ pluginOwner: { id: "tasks", revision: "one" } })
+      .plugin((plugin) =>
+        plugin.agents.registerSessionRouter({
+          id: "tasks",
+          ready: async () => {},
+          matches: ({ source }) => source.channelId === channel,
+          invocationIntent: () => true,
+          route: async ({ invocationId, savedRoute }) =>
+            savedRoute ??
+            (invocationId === first.id || invocationId === sibling.id
+              ? { root, parent: invocationId }
+              : invocationId === followUp.id
+                ? { root, parent: first.id }
+                : undefined),
+          prepare: async () => undefined,
+        }),
+      )
+      .await();
+    f.run.mockImplementation(async (delivery) => {
+      const { trigger, agent, acknowledged, routeConversation } = delivery;
+      if (trigger.type !== "mention" && trigger.type !== "plugin") return;
+      const source = {
+        channelId: channel,
+        root: trigger.type === "mention" ? root : trigger.root,
+      };
+      const route = await routeConversation?.({ source, conversation: source });
+      if (!delivery.current()) return;
+      delivery.accepted?.();
+      acknowledged?.();
+      if (trigger.type === "mention" && trigger.event.id === first.id) {
+        await agent.publish({
+          kind: 9,
+          content: "Reply outside this task",
+          tags: [["h", channel], ...ancestry(root)],
+        });
+        delivery.workingUntil(hold.promise);
+      }
+      await agent.publish({
+        kind: 9,
+        content: "Task reply",
+        tags: [["h", channel], ...ancestry(route?.parent ?? root)],
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.service.snapshot().running.map((agent) => agent.pubkey),
+      ).toContain(bot),
+    );
+    send(first);
+    await vi.waitFor(() =>
+      expect(work(first)).toMatchObject({
+        state: "working",
+        threadRootId: root,
+        sourceRootId: first.id,
+        evidence: { lifecycle: { phase: "wake" } },
+      }),
+    );
+    hold.resolve();
+    await vi.waitFor(() => expect(work(first)?.state).toBe("done"));
+    expect(visible(work(first))).toEqual(["First task", "Task reply"]);
+
+    send(sibling);
+    await vi.waitFor(() =>
+      expect(work(sibling)).toMatchObject({
+        state: "done",
+        sourceRootId: sibling.id,
+      }),
+    );
+    expect(visible(work(sibling))).toEqual(["Sibling task", "Task reply"]);
+
+    send(followUp);
+    await vi.waitFor(() =>
+      expect(work(followUp)).toMatchObject({
+        state: "done",
+        sourceRootId: first.id,
+      }),
+    );
+    expect(visible(work(followUp))).toEqual([
+      "First task",
+      "Task reply",
+      "Follow-up",
+      "Task reply",
+    ]);
+
+    await expect(
+      f.plugin.agents.wake(
+        bot,
+        { channel, root: first.id, text: "Guarded wake" },
+        { current: () => true },
+      ),
+    ).resolves.toEqual({ status: "delivered" });
+    const wake = () =>
+      f.activity.reader
+        .work()
+        .find((row) => row.requestText === "Guarded wake");
+    await vi.waitFor(() =>
+      expect(wake()).toMatchObject({ state: "done", sourceRootId: first.id }),
+    );
+    expect(visible(wake())?.slice(-2)).toEqual(["Guarded wake", "Task reply"]);
+  } finally {
+    hold.resolve();
     await f.ctx.fiber.dispose();
   }
 });

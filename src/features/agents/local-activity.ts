@@ -1,5 +1,8 @@
 import { toolTitle } from "../../buzz-mcp/tool-titles";
-import type { AgentSessionAssociation } from "./session-admission";
+import type {
+  AgentSessionAssociation,
+  InvocationSubthread,
+} from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -292,6 +295,7 @@ export function createLocalAgentActivity() {
           ? (localWorkRoot(input) ?? null)
           : input.sourceRootId;
       let accepted = false;
+      let invocationRoute: InvocationSubthread | undefined;
       const retain = (item: LocalVisibleMessage) => {
         const omitted = omissions.get(id) ?? { messages: 0, characters: 0 };
         omitted.characters += Math.max(0, item.text.length - 65_536);
@@ -470,6 +474,22 @@ export function createLocalAgentActivity() {
       return {
         channelId: input.channelId,
         threadRootId: input.threadRootId,
+        get invocationRoute() {
+          return invocationRoute;
+        },
+        /** Bind lifecycle evidence before acceptance. The relay thread still
+         * hosts the request's activity indicator. */
+        routed: (route: InvocationSubthread) => {
+          const current = entries.get(id);
+          if (!current || accepted || settled(current.state)) return;
+          invocationRoute = route;
+          if (current.sourceRootId === route.parent) return;
+          entries.set(
+            id,
+            Object.freeze({ ...current, sourceRootId: route.parent }),
+          );
+          publish();
+        },
         requestText: (requestText: string) => {
           const current = entries.get(id);
           if (

@@ -3861,7 +3861,10 @@ export class AgentRunners {
                     ? working.pinNativePlacement
                     : undefined,
                 );
-                if (!route && routingTrigger.type === "mention") {
+                if (route) {
+                  admissionSignal.throwIfAborted();
+                  job.work?.routed(route);
+                } else if (routingTrigger.type === "mention") {
                   admissionSignal.throwIfAborted();
                   // Ordinary turns keep the best-effort recovery write. A
                   // matching router awaits the pin when it chooses native.
@@ -4134,11 +4137,14 @@ export class AgentRunners {
           const ownReply =
             event.kind === 9 && !!work && destination === work.channelId;
           const reference = threadReference({ tags: event.tags ?? [] });
-          const inSource =
-            work &&
-            (reference
-              ? reference.rootId === work.threadRootId
-              : !event.tags?.some(([name]) => name === "e"));
+          const route = work?.invocationRoute;
+          const inSource = route
+            ? reference?.rootId === route.root &&
+              reference.parentId === route.parent
+            : work &&
+              (reference
+                ? reference.rootId === work.threadRootId
+                : !event.tags?.some(([name]) => name === "e"));
           const sent = ownReply
             ? work.sending(inSource ? event.content : undefined)
             : undefined;

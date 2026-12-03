@@ -959,6 +959,7 @@ it("keeps the replacement when a Dock badge retires during subscription setup", 
   let addBadge: Notifications["dockBadge"] | undefined;
   let retirePreferred = () => {};
   let setups = 0;
+  let fallbackCount = 2;
   t.install({
     inject: ["notifications"],
     apply(ctx) {
@@ -978,10 +979,13 @@ it("keeps the replacement when a Dock badge retires during subscription setup", 
   await vi.waitFor(() => expect(setBadgeCount).toHaveBeenLastCalledWith(7));
   addBadge?.({
     id: "fallback",
-    count: () => 2,
+    count: () => fallbackCount,
     subscribe: () => () => {},
   });
   expect(setBadgeCount).toHaveBeenLastCalledWith(2);
+  fallbackCount = 0;
+  t.service.revalidateDockBadge();
+  expect(setBadgeCount).toHaveBeenLastCalledWith(0);
 });
 it("keeps the replacement when a Dock badge retires while counting", async () => {
   const t = setup();

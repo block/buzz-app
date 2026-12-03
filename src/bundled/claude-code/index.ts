@@ -167,6 +167,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     {
       ...(spawn ? { spawn: setup.auth.authorize(spawn, true) } : {}),
       ...(native ? { native } : {}),
+      ...(readFile ? { readFile } : {}),
       ...(host.resolveDirectory
         ? { resolveDirectory: host.resolveDirectory.bind(host) }
         : {}),

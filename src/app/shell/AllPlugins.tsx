@@ -2,7 +2,7 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
-  closestCenter,
+  pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
@@ -10,6 +10,7 @@ import {
 } from "@dnd-kit/core";
 import {
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +18,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import type { DragMoveEvent } from "@dnd-kit/core";
+import type { CollisionDetection, DragMoveEvent } from "@dnd-kit/core";
 import {
   GripVerticalIcon,
   PinFilledIcon,
@@ -104,15 +105,25 @@ export function resolvePluginDrop(
 ): PluginDrop | undefined {
   const { pinned, rest } = arrangePlugins(plugins);
   const dragged = plugins.find((plugin) => plugin.key === active);
-  if (!dragged || active === over) return undefined;
-  const order = pinned.map(({ key }) => key);
-  if (order.includes(over)) {
-    const without = order.filter((key) => key !== active);
+  const target = plugins.find((plugin) => plugin.key === over);
+  if (!dragged || !target || dragged.pluginId === target.pluginId)
+    return undefined;
+  const order = [...new Set(pinned.map(({ pluginId }) => pluginId))];
+  if (target.pinned) {
+    const without = order.filter((id) => id !== dragged.pluginId);
     const next = [...without];
-    next.splice(without.indexOf(over) + (edge === "after" ? 1 : 0), 0, active);
+    next.splice(
+      without.indexOf(target.pluginId) + (edge === "after" ? 1 : 0),
+      0,
+      dragged.pluginId,
+    );
     if (dragged.pinned && next.every((key, index) => key === order[index]))
       return undefined;
-    return { pins: next, line: { key: over, edge } };
+    const targetPages = pinned.filter(
+      ({ pluginId }) => pluginId === target.pluginId,
+    );
+    const adjacent = edge === "before" ? targetPages[0] : targetPages.at(-1);
+    return { pins: next, line: { key: adjacent?.key ?? over, edge } };
   }
   if (!dragged.pinned) return undefined;
   const after = rest.find((plugin) => byLabel(dragged, plugin) < 0);
@@ -120,8 +131,15 @@ export function resolvePluginDrop(
   const line = after
     ? { key: after.key, edge: "before" as const }
     : last && { key: last.key, edge: "after" as const };
-  return line && { unpin: active, line };
+  return line && { unpin: dragged.pluginId, line };
 }
+
+type Point = { x: number; y: number };
+const inside = (point: Point, rect: DOMRect) =>
+  point.x >= rect.left &&
+  point.x < rect.right &&
+  point.y >= rect.top &&
+  point.y < rect.bottom;
 
 /** Up and Down move between plugins, as in other navigation popovers. */
 function moveFocus(event: KeyboardEvent<HTMLElement>) {
@@ -130,7 +148,8 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
     event.currentTarget.querySelectorAll<HTMLElement>("[data-plugin-row]"),
   );
   if (!rows.length) return;
-  const index = rows.findIndex((row) => row.contains(document.activeElement));
+  const current = document.activeElement?.closest("[data-plugin-key]");
+  const index = rows.findIndex((row) => current?.contains(row));
   event.preventDefault();
   const next =
     event.key === "Home"
@@ -161,6 +180,15 @@ export function AllPlugins({
   // A drag released over the row it started on still clicks that row.
   const dragged = useRef(false);
   const opened = useRef(false);
+  // Resting on the row opened it, and where a drag's pointer last was.
+  const hovered = useRef(false);
+  const pointer = useRef<Point | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLElement>(null);
+  const pendingPinFocus = useRef<{ key: string; pinned: boolean } | undefined>(
+    undefined,
+  );
   const searchable = plugins.length >= ALL_PLUGINS_SEARCH_THRESHOLD;
   const searching = searchable && query.trim() !== "";
   const { pinned, rest } = useMemo(
@@ -168,9 +196,30 @@ export function AllPlugins({
     [plugins, query, searchable],
   );
   const pinnedOrder = useMemo(
-    () => plugins.filter((plugin) => plugin.pinned).map(({ key }) => key),
+    () => [
+      ...new Set(
+        plugins
+          .filter((plugin) => plugin.pinned)
+          .map(({ pluginId }) => pluginId),
+      ),
+    ],
     [plugins],
   );
+  useLayoutEffect(() => {
+    const pending = pendingPinFocus.current;
+    if (
+      !pending ||
+      !plugins.some(
+        ({ key, pinned }) => key === pending.key && pinned === pending.pinned,
+      )
+    )
+      return;
+    pendingPinFocus.current = undefined;
+    const row = Array.from(
+      frame.current?.querySelectorAll<HTMLElement>("[data-plugin-key]") ?? [],
+    ).find((row) => row.dataset.pluginKey === pending.key);
+    row?.querySelector<HTMLElement>("[data-plugin-pin]")?.focus();
+  }, [plugins]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
   );
@@ -181,20 +230,35 @@ export function AllPlugins({
     },
     [pinnedOrder, onPinnedOrderChange],
   );
-  const track = ({ active, over, activatorEvent, delta }: DragMoveEvent) => {
-    if (!over || !(activatorEvent instanceof PointerEvent)) {
-      setDrop(undefined);
-      return;
-    }
-    const y = activatorEvent.clientY + delta.y;
-    const edge = y < over.rect.top + over.rect.height / 2 ? "before" : "after";
-    setDrop(
-      resolvePluginDrop(plugins, String(active.id), String(over.id), edge),
-    );
+  const detectDrop = useCallback<CollisionDetection>((args) => {
+    const point = args.pointerCoordinates;
+    pointer.current = point;
+    const bounds = body.current?.getBoundingClientRect();
+    // Rows can extend behind the clipped edges of the scrolling list.
+    if (!point || !bounds || !inside(point, bounds)) return [];
+    const [hit] = pointerWithin(args);
+    const rect = hit && args.droppableRects.get(hit.id);
+    if (!hit || !rect) return [];
+    const edge = point.y < rect.top + rect.height / 2 ? "before" : "after";
+    return [{ ...hit, data: { ...hit.data, edge } }];
+  }, []);
+  const dropFor = ({ active, collisions }: DragMoveEvent) => {
+    const hit = collisions?.[0];
+    if (!hit) return undefined;
+    const edge = hit.data?.edge === "after" ? "after" : "before";
+    return resolvePluginDrop(plugins, String(active.id), String(hit.id), edge);
   };
+  const track = (event: DragMoveEvent) => setDrop(dropFor(event));
   const endDrag = () => {
     setDragging(undefined);
     setDrop(undefined);
+    // A drag held a hover-opened popover open; released outside, it closes
+    // as leaving it would have.
+    const point = pointer.current;
+    const bounds = frame.current?.getBoundingClientRect();
+    pointer.current = null;
+    if (hovered.current && point && bounds && !inside(point, bounds))
+      setOpen(false);
     dragged.current = true;
     setTimeout(() => {
       dragged.current = false;
@@ -206,34 +270,48 @@ export function AllPlugins({
     setOpen(false);
     onOpen(key);
   };
-  const row = (plugin: AllPluginsEntry, index: number) => (
-    <PluginRow
-      key={plugin.key}
-      plugin={plugin}
-      draggable={!searching}
-      dropEdge={drop?.line.key === plugin.key ? drop.line.edge : undefined}
-      move={
-        plugin.pinned && !searching && pinned.length > 1
-          ? {
-              previous: pinned[index - 1]?.key,
-              next: pinned[index + 1]?.key,
-              reorder,
-            }
-          : undefined
-      }
-      onOpen={openPlugin}
-      onPinnedChange={onPinnedChange}
-    />
-  );
+  const row = (plugin: AllPluginsEntry) => {
+    const index = pinnedOrder.indexOf(plugin.pluginId);
+    const firstPage = pinned.find((page) => page.pluginId === plugin.pluginId);
+    return (
+      <li key={plugin.key} data-plugin-key={plugin.key}>
+        <PluginRow
+          plugin={plugin}
+          draggable={!searching}
+          dropEdge={drop?.line.key === plugin.key ? drop.line.edge : undefined}
+          move={
+            !searching && firstPage === plugin && pinnedOrder.length > 1
+              ? {
+                  previous: pinnedOrder[index - 1],
+                  next: pinnedOrder[index + 1],
+                  reorder,
+                }
+              : undefined
+          }
+          onOpen={openPlugin}
+          onTogglePin={(button) => {
+            if (button === document.activeElement)
+              pendingPinFocus.current = {
+                key: plugin.key,
+                pinned: !plugin.pinned,
+              };
+            onPinnedChange(plugin.pluginId, !plugin.pinned);
+          }}
+        />
+      </li>
+    );
+  };
   const draggingPlugin = plugins.find((plugin) => plugin.key === dragging);
   return (
     <PopoverRoot
       open={open}
-      onOpenChange={(next) => {
+      onOpenChange={(next, details) => {
         // The drag preview follows the pointer outside the popup, which reads
         // as leaving a hover-opened popover; a reorder in progress keeps it.
         if (!next && dragging) return;
         if (next) {
+          hovered.current = details.reason === "trigger-hover";
+          pendingPinFocus.current = undefined;
           opened.current = false;
           setQuery("");
         }
@@ -244,7 +322,7 @@ export function AllPlugins({
         openOnHover="preview"
         render={
           <NavigationItem
-            label="See more"
+            label="All plugins"
             variant="row"
             icon={
               <span className="shell-page-icon">
@@ -260,6 +338,13 @@ export function AllPlugins({
         padding="none"
         side="right"
         align="start"
+        initialFocus={(interaction) =>
+          interaction === "touch"
+            ? true
+            : (searchInput.current ??
+              frame.current?.querySelector<HTMLElement>("[data-plugin-row]") ??
+              true)
+        }
         // Opening a plugin hands focus to its page, not back to this row.
         finalFocus={() =>
           opened.current
@@ -268,6 +353,7 @@ export function AllPlugins({
         }
       >
         <div
+          ref={frame}
           className={styles.frame}
           style={
             {
@@ -282,6 +368,7 @@ export function AllPlugins({
                 <SearchField
                   variant="compact"
                   label="Search plugins"
+                  inputRef={searchInput}
                   placeholder="Search plugins"
                   value={query}
                   onValueChange={setQuery}
@@ -298,16 +385,17 @@ export function AllPlugins({
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the rows' own buttons */}
-          <div className={styles.body} onKeyDown={moveFocus}>
+          <div ref={body} className={styles.body} onKeyDown={moveFocus}>
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={detectDrop}
               accessibility={{ container: document.body }}
               onDragStart={({ active }) => setDragging(String(active.id))}
               onDragMove={track}
+              onDragOver={track}
               onDragCancel={endDrag}
-              onDragEnd={() => {
-                const result = drop;
+              onDragEnd={(event) => {
+                const result = dropFor(event);
                 endDrag();
                 if (!result) return;
                 if ("unpin" in result) onPinnedChange(result.unpin, false);
@@ -324,15 +412,11 @@ export function AllPlugins({
                       Pinned
                     </li>
                   )}
-                  {pinned.map((plugin, index) => (
-                    <li key={plugin.key}>{row(plugin, index)}</li>
-                  ))}
+                  {pinned.map(row)}
                   {pinned.length > 0 && rest.length > 0 && (
                     <li className={styles.divider} aria-hidden="true" />
                   )}
-                  {rest.map((plugin, index) => (
-                    <li key={plugin.key}>{row(plugin, index)}</li>
-                  ))}
+                  {rest.map(row)}
                 </ul>
               )}
               {createPortal(
@@ -358,7 +442,7 @@ export function AllPlugins({
               <p className={`${styles.empty} text-body-sm`} role="status">
                 {searching
                   ? `No plugins match “${query.trim()}”.`
-                  : "No plugins are on."}
+                  : "No plugin pages to open."}
               </p>
             )}
           </div>
@@ -374,7 +458,7 @@ function PluginRow({
   dropEdge,
   move,
   onOpen,
-  onPinnedChange,
+  onTogglePin,
 }: {
   plugin: AllPluginsEntry;
   /** Any row can be dragged by its body: into the pinned plugins to pin it,
@@ -391,7 +475,7 @@ function PluginRow({
       }
     | undefined;
   onOpen: (key: string) => void;
-  onPinnedChange: AllPluginsProps["onPinnedChange"];
+  onTogglePin: (button: HTMLButtonElement) => void;
 }) {
   const drag = useDraggable({ id: plugin.key, disabled: !draggable });
   const drop = useDroppable({ id: plugin.key, disabled: !draggable });
@@ -425,16 +509,12 @@ function PluginRow({
               variant="glyph"
               icon={<GripVerticalIcon size={16} aria-hidden="true" />}
               onKeyDown={(event) => {
-                const to =
-                  event.key === "ArrowUp"
-                    ? move.previous
-                    : event.key === "ArrowDown"
-                      ? move.next
-                      : undefined;
-                if (!to) return;
+                if (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+                  return;
                 event.preventDefault();
                 event.stopPropagation();
-                move.reorder(plugin.key, to);
+                const to = event.key === "ArrowUp" ? move.previous : move.next;
+                if (to) move.reorder(plugin.pluginId, to);
               }}
             />
           ) : null}
@@ -457,6 +537,7 @@ function PluginRow({
           data-unpinned={!plugin.pinned || undefined}
         >
           <IconButton
+            data-plugin-pin=""
             aria-label={`${plugin.pinned ? "Unpin" : "Pin"} ${plugin.label}`}
             aria-pressed={plugin.pinned}
             size="sm"
@@ -468,7 +549,7 @@ function PluginRow({
                 <PinIcon size={16} aria-hidden="true" />
               )
             }
-            onClick={() => onPinnedChange(plugin.key, !plugin.pinned)}
+            onClick={(event) => onTogglePin(event.currentTarget)}
           />
         </span>
       </NavigationCard>

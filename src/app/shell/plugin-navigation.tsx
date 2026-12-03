@@ -71,24 +71,21 @@ export function usePluginNavigation({
         .sort(),
       pins,
       (pins, ids) => addPinsByLabel(pins, ids, sidebarPages),
-      (id) => {
-        const status = activation[id]?.status;
-        return status === "active" || status === "failed";
-      },
+      // Only a running plugin with a page here can show as a pin.
+      (id) =>
+        activation[id]?.status === "active" &&
+        sidebarPages.some((page) => page.pluginId === id),
     );
   }, [catalog, activation, pins, ready, sidebarPages]);
 
   const entries = useMemo((): readonly AllPluginsEntry[] => {
     const pinned = new Map((pins ?? []).map((id, index) => [id, index]));
-    // One entry per plugin: its first page in navigation order.
-    const first = new Map<string, RegisteredPage>();
-    for (const page of sidebarPages)
-      if (!first.has(page.pluginId)) first.set(page.pluginId, page);
-    return [...first.values()]
+    return sidebarPages
       .map((page) => {
         const { label, icon, image } = pagePresentation(page);
         return {
-          key: page.pluginId,
+          key: page.key,
+          pluginId: page.pluginId,
           label,
           icon: (
             <PageIcon icon={icon} image={image} size={16} strokeWidth={2.5} />
@@ -99,8 +96,8 @@ export function usePluginNavigation({
       })
       .sort(
         (a, b) =>
-          (pinned.get(a.key) ?? Number.POSITIVE_INFINITY) -
-          (pinned.get(b.key) ?? Number.POSITIVE_INFINITY),
+          (pinned.get(a.pluginId) ?? Number.POSITIVE_INFINITY) -
+          (pinned.get(b.pluginId) ?? Number.POSITIVE_INFINITY),
       );
   }, [pins, sidebarPages, selected]);
 
@@ -124,24 +121,17 @@ export function usePluginNavigation({
     },
     [pins],
   );
-  const open = useCallback(
-    (id: string) => {
-      const page = sidebarPages.find((page) => page.pluginId === id);
-      if (page) onSelect(page.key);
-    },
-    [sidebarPages, onSelect],
-  );
   const allPlugins = useMemo(
     () =>
       pins ? (
         <AllPlugins
           plugins={entries}
-          onOpen={open}
+          onOpen={onSelect}
           onPinnedChange={pin}
           onPinnedOrderChange={reorder}
         />
       ) : undefined,
-    [pins, entries, open, pin, reorder],
+    [pins, entries, onSelect, pin, reorder],
   );
   return { pins, allPlugins };
 }

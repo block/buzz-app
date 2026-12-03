@@ -396,7 +396,13 @@ export function PanelWorkspace({
       '[role="tab"][aria-selected="true"]',
     )?.parentElement;
     const strip = item?.parentElement;
-    if (!strip || revealedAt.current !== strip.scrollLeft) return;
+    if (!strip) return;
+    // A shorter name clamps the strip's offset; that isn't the person scrolling.
+    const at = Math.abs(strip.scrollLeft);
+    const clamped =
+      at >= strip.scrollWidth - strip.clientWidth - 1 &&
+      Math.abs(revealedAt.current ?? 0) > at;
+    if (revealedAt.current !== strip.scrollLeft && !clamped) return;
     item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     revealedAt.current = strip.scrollLeft;
   });

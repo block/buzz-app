@@ -137,7 +137,12 @@ test("a plugin panel names its tab with panels.useTabTitle, and renders without 
   expect(screen.getByText("Build 3")).toBeInTheDocument();
 });
 test("a tab renamed after opening is scrolled back into view unless the strip was scrolled since", () => {
-  const scroll = vi.fn();
+  // Revealing the tab moves the strip to `revealed`; it ends at `end`.
+  let revealed = 100;
+  let end = 100;
+  const scroll = vi.fn(function (this: Element) {
+    if (this.parentElement) this.parentElement.scrollLeft = revealed;
+  });
   Element.prototype.scrollIntoView = scroll;
   const workspace = (label: string) => (
     <PanelWorkspace
@@ -147,16 +152,29 @@ test("a tab renamed after opening is scrolled back into view unless the strip wa
     />
   );
   const { rerender } = render(workspace("Thread"));
+  const strip = tabs();
+  Object.defineProperty(strip, "scrollWidth", { get: () => end + 100 });
+  Object.defineProperty(strip, "clientWidth", { value: 100 });
   scroll.mockClear();
   rerender(workspace("A much longer thread title"));
   expect(scroll.mock.contexts).toEqual([
     tab("A much longer thread title").parentElement,
   ]);
-  tabs().scrollLeft = 40;
+  // A shorter name: the browser clamps the strip to its new end.
+  end = revealed = strip.scrollLeft = 60;
+  rerender(workspace("Doc"));
+  revealed = 200;
+  rerender(workspace("A doc named after its title"));
+  expect(scroll).toHaveBeenCalledTimes(3);
+  expect(strip.scrollLeft).toBe(200);
+  // The person scrolls left; a rename leaves the strip there.
+  strip.scrollLeft = 150;
+  end = 300;
   rerender(workspace("Renamed again"));
   // @ts-expect-error jsdom has no scrollIntoView to restore.
   delete Element.prototype.scrollIntoView;
-  expect(scroll).toHaveBeenCalledTimes(1);
+  expect(scroll).toHaveBeenCalledTimes(3);
+  expect(strip.scrollLeft).toBe(150);
 });
 test("switches retained panels, associates their tabs, and closes inactive or active tabs with focus recovery", async () => {
   const user = userEvent.setup();

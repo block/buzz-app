@@ -56,6 +56,7 @@ import {
 } from "../../features/agents/request-work";
 import {
   localWorkLabel,
+  localWorkMatchesThread,
   type WorkStep,
 } from "../../features/agents/local-activity";
 import {
@@ -234,7 +235,7 @@ function MessageWork(
       return local.some(
         (work) =>
           !work.thread ||
-          work.threadRootId === (message?.threadRootId ?? messageId),
+          localWorkMatchesThread(work, message?.threadRootId ?? messageId),
       );
     if (!threadScoped) {
       if (local.length)

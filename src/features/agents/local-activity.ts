@@ -68,6 +68,8 @@ export type LocalWork = Readonly<{
   /** The synthetic request text supplied to the harness, without truncation. */
   requestText?: string;
   threadRootId: string;
+  /** The containing thread when a routed task has its own activity root. */
+  physicalThreadRootId?: string;
   /** Canonical evidence source: a thread root, or null for a flat conversation. */
   sourceRootId?: string | null;
   /** The work is in this thread; absent means channel-level work. */
@@ -128,8 +130,19 @@ const settled = (state: LocalWorkState) =>
   state === "superseded" ||
   state === "stopped";
 export const localWorkRoot = (
-  work: Pick<LocalWork, "syntheticMessage" | "thread" | "threadRootId">,
-) => (work.syntheticMessage && !work.thread ? undefined : work.threadRootId);
+  work: Pick<
+    LocalWork,
+    "syntheticMessage" | "thread" | "threadRootId" | "physicalThreadRootId"
+  >,
+) =>
+  work.syntheticMessage && !work.thread
+    ? undefined
+    : (work.physicalThreadRootId ?? work.threadRootId);
+
+export const localWorkMatchesThread = (
+  work: Pick<LocalWork, "threadRootId" | "physicalThreadRootId">,
+  root: string,
+) => work.threadRootId === root || work.physicalThreadRootId === root;
 export type LocalAgentSource = {
   work(): readonly LocalWork[];
   /** Mentions declined for who sent them; notified with `subscribeWork`. */
@@ -485,7 +498,8 @@ export function createLocalAgentActivity() {
           if (
             current.thread &&
             current.threadRootId === route.parent &&
-            current.sourceRootId === route.parent
+            current.sourceRootId === route.parent &&
+            current.physicalThreadRootId === route.root
           )
             return;
           entries.set(
@@ -495,6 +509,7 @@ export function createLocalAgentActivity() {
               thread: true,
               threadRootId: route.parent,
               sourceRootId: route.parent,
+              physicalThreadRootId: route.root,
             }),
           );
           publish();
@@ -812,7 +827,7 @@ export function localActivity(
   const rows = (snapshot?.local ?? []).filter(
     (row) =>
       row.channelId === channelId &&
-      (!threadRootId || row.threadRootId === threadRootId),
+      (!threadRootId || localWorkMatchesThread(row, threadRootId)),
   );
   const agents = new Map<string, LocalWork>();
   const rank = {

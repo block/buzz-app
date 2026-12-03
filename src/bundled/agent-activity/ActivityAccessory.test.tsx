@@ -2195,6 +2195,66 @@ it("lets a thread root's live bubble replace that thread's indicator", () => {
   }
 });
 
+it("shows live subthread work in both views with settled work at the thread root", async () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const { session, accessory, dispose } = threadParts(f);
+  const begin = (messageId: string) =>
+    local.begin({
+      scope: "test",
+      agent: A,
+      channelId: "c",
+      messageId,
+      threadRootId: root,
+      thread: true,
+    });
+  begin(root).finish({ ok: true });
+  const task = { ...f.props.message, id: next, threadRootId: root };
+  const work = begin(task.id);
+  work.routed({ root, parent: task.id });
+  work.step("Read", "notes.txt");
+  const stop = vi.fn(async () => {});
+  work.interruptible(stop);
+  const tail = (threadRootId?: string) => (
+    <TypingIndicator
+      key={threadRootId}
+      session={session}
+      channelId="c"
+      threadRootId={threadRootId}
+      inFlow
+    />
+  );
+  const view = render(tail(root));
+  try {
+    for (const shownRoot of [root, task.id]) {
+      view.rerender(tail(shownRoot));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading notes.txt" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Stop Blossom" }),
+      ).toBeEnabled();
+    }
+    view.rerender(tail("3".repeat(64)));
+    expect(
+      screen.queryByRole("button", { name: "Reading notes.txt" }),
+    ).toBeNull();
+    view.rerender(accessory(task));
+    expect(
+      screen.getByRole("button", {
+        name: "View agent activity: Blossom, Reading notes.txt",
+      }),
+    ).toBeVisible();
+    openBubble();
+    fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+    await settle();
+    expect(stop).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {
   const owner = createRelaySession(null);

@@ -1226,6 +1226,8 @@ export type AgentType<Config = unknown> = {
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -4927,6 +4929,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -5504,6 +5507,7 @@ export class AgentsService extends Service implements Agents {
             check,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);

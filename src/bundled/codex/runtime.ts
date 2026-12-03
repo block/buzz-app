@@ -3762,6 +3762,7 @@ export class CodexRuntime {
         },
         relayAuthor: this.reads(agent.key)?.relayAuthor?.(),
         signingAuthority: relayKeyOf(this.reads(agent.key)),
+        searchFrom: this.reads(agent.key)?.searchFrom?.(),
         read: (path) =>
           this.target
             ? this.target.readFile(path, { cwd: turn.workspace })

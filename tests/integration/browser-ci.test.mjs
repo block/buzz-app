@@ -289,7 +289,7 @@ test("classic-scrollbar cases run exactly once, after the measurements, without 
     assert.ok(!spec.tags.includes("classic-scrollbars"), spec.title);
 });
 
-test("required gate executes its real shell and rejects every unsuccessful lane", () => {
+test("required gate executes its real shell and rejects every lane that ran unselected or failed selected", () => {
   const required = job("required");
   const { jobs } = parse(workflow);
   assert.equal(
@@ -303,27 +303,33 @@ test("required gate executes its real shell and rejects every unsuccessful lane"
   assert.doesNotMatch(required, /^ {8}if:/m);
   assert.match(
     required,
-    /^ {4}needs: \[javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection\]$/m,
+    /^ {4}needs: \[changes, javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection\]$/m,
   );
   assert.doesNotMatch(required, /continue-on-error/);
-  const lanes = [
-    "JAVASCRIPT_CHECKS",
-    "JAVASCRIPT",
-    "NATIVE",
-    "MEASUREMENTS",
-    "PERF_SMOKE",
-    "FIXTURE",
-    "BROWSER",
-    "MEDIA_RECORDER",
-    "AGENT_PROTECTION",
-  ];
-  for (const lane of lanes)
+  const lanes = {
+    JAVASCRIPT_CHECKS: "APP",
+    JAVASCRIPT: "APP",
+    NATIVE: "NATIVE",
+    MEASUREMENTS: "APP",
+    PERF_SMOKE: "APP",
+    FIXTURE: "APP",
+    BROWSER: "APP",
+    MEDIA_RECORDER: "APP",
+    AGENT_PROTECTION: "NATIVE",
+  };
+  for (const lane of Object.keys(lanes))
     assert.ok(
       required.includes(
         `${lane}: \${{ needs.${lane === "FIXTURE" ? "browser_fixture" : lane.toLowerCase()}.result }}`,
       ),
     );
-  const script = required.match(/^ {8}run: \|\n((?: {10}.+\n?)+)/m)?.[1];
+  for (const lane of ["app", "native"])
+    assert.ok(
+      required.includes(
+        `${lane.toUpperCase()}_SELECTED: \${{ needs.changes.outputs.${lane} }}`,
+      ),
+    );
+  const script = required.match(/^ {8}run: \|\n((?: {10}.*\n?)+)/m)?.[1];
   assert.ok(script, "required shell must exist");
   const execute = (results) =>
     spawnSync("bash", ["-e", "-c", script], {
@@ -331,15 +337,45 @@ test("required gate executes its real shell and rejects every unsuccessful lane"
       encoding: "utf8",
       timeout: 5000,
     });
-  const success = Object.fromEntries(lanes.map((lane) => [lane, "success"]));
-  assert.equal(execute(success).status, 0);
-  for (const lane of lanes) {
-    for (const result of ["failure", "skipped", "cancelled", "", undefined]) {
-      const results = { ...success, [lane]: result };
-      if (result === undefined) delete results[lane];
-      assert.equal(execute(results).status, 1, `${lane}=${result} must fail`);
-    }
+  const run = (app, native) => ({
+    CHANGES: "success",
+    APP_SELECTED: String(app),
+    NATIVE_SELECTED: String(native),
+    ...Object.fromEntries(
+      Object.entries(lanes).map(([lane, group]) => [
+        lane,
+        (group === "APP" ? app : native) ? "success" : "skipped",
+      ]),
+    ),
+  });
+  for (const [app, native] of [
+    [true, true],
+    [true, false],
+    [false, false],
+  ]) {
+    const expected = run(app, native);
+    assert.equal(execute(expected).status, 0, `app=${app} native=${native}`);
+    for (const lane of Object.keys(lanes))
+      for (const result of [
+        "success",
+        "failure",
+        "skipped",
+        "cancelled",
+        "",
+        undefined,
+      ]) {
+        if (result === expected[lane]) continue;
+        const results = { ...expected, [lane]: result };
+        if (result === undefined) delete results[lane];
+        assert.equal(execute(results).status, 1, `${lane}=${result} must fail`);
+      }
   }
+  for (const key of ["CHANGES", "APP_SELECTED", "NATIVE_SELECTED"])
+    for (const result of ["failure", "skipped", "", undefined]) {
+      const results = { ...run(true, true), [key]: result };
+      if (result === undefined) delete results[key];
+      assert.equal(execute(results).status, 1, `${key}=${result} must fail`);
+    }
 });
 
 test("image verification rejects version/image mismatch and never silently omits an engine", () => {

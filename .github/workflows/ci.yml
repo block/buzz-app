@@ -18,7 +18,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Pull requests share a group per branch, so a new push cancels the old run.
+  # Every other run gets its own commit's group: one group for all of main
+  # would let each merge cancel the run still waiting before it, leaving
+  # commits untested.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -26,8 +30,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  javascript_checks:
+  # Which lanes a pull request can affect; every other event selects all of
+  # them. CI required rejects a lane that ran when it wasn't selected or
+  # skipped when it was, so a broken selection can't turn the gate green.
+  changes:
     if: github.event_name != 'workflow_dispatch'
+    name: Detect changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      app: ${{ steps.selection.outputs.app }}
+      native: ${{ steps.selection.outputs.native }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # PR files come from GitHub's PR diff, not the merge commit, which can
+          # include newer, unrelated base changes.
+          token: ${{ github.token }}
+          list-files: json
+          filters: |
+            changed: '**'
+      - name: Select lanes
+        id: selection
+        env:
+          CHANGED_FILES: ${{ steps.filter.outputs.changed_files }}
+        run: node scripts/ci-runtime-selection.mjs
+
+  javascript_checks:
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: JavaScript checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -43,7 +82,8 @@ jobs:
         run: ./bin/pnpm exec vite build
 
   javascript:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: JavaScript (${{ matrix.shard }}/8)
     runs-on: ubuntu-24.04
     # Vitest shards by path hash and equal file count, not duration, so slow
@@ -74,7 +114,8 @@ jobs:
           retention-days: 7
 
   agent_protection:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.native == 'true'
     name: Protected agents (macOS)
     runs-on: macos-15
     # Native pinned runtime builds add cold compilation to the kernel fixtures.
@@ -118,7 +159,8 @@ jobs:
           retention-days: 7
 
   native:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.native == 'true'
     name: Rust and tool integration
     # Select one runner class, shared by native and browser jobs below.
     # Use the PR author so rerunning a bot PR keeps standard runners.
@@ -266,7 +308,8 @@ jobs:
         run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: Browser measurements
     runs-on: ubuntu-24.04
     # Match package.json's Playwright version and pin immutable browser/OS layers.
@@ -327,7 +370,8 @@ jobs:
           retention-days: 7
 
   perf_smoke:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: Perf suite smoke check
     runs-on: ubuntu-24.04
     # Keep the perf harness isolated from browser measurements and other work.
@@ -362,7 +406,8 @@ jobs:
           retention-days: 7
 
   browser_fixture:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: Native browser fixture
     strategy:
       matrix:
@@ -407,11 +452,11 @@ jobs:
           retention-days: 7
 
   browser:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes, browser_fixture]
+    if: needs.changes.outputs.app == 'true'
     name: Browser journeys (${{ matrix.engine }}, ${{ matrix.shard }}/${{ matrix.shards }})
     # Measurements stay isolated on their own runner, not on our critical path.
     # CI required still requires their success independently of these jobs.
-    needs: [browser_fixture]
     runs-on: *linux_8core_or_standard
     # Match package.json's Playwright version and pin immutable browser/OS layers.
     container:
@@ -502,7 +547,8 @@ jobs:
           retention-days: 7
 
   media_recorder:
-    if: github.event_name != 'workflow_dispatch'
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     name: WebKit recording (macOS)
     # Playwright disables ENABLE_MEDIA_RECORDER in its GTK/WPE builds.
     # Keep the real recorder and every assertion on the supported WebKit host.
@@ -655,12 +701,15 @@ jobs:
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
+    needs: [changes, javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every lane and every shard
+      - name: Require every selected lane and shard, and no other
         env:
+          CHANGES: ${{ needs.changes.result }}
+          APP_SELECTED: ${{ needs.changes.outputs.app }}
+          NATIVE_SELECTED: ${{ needs.changes.outputs.native }}
           JAVASCRIPT_CHECKS: ${{ needs.javascript_checks.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           NATIVE: ${{ needs.native.result }}
@@ -671,6 +720,17 @@ jobs:
           MEDIA_RECORDER: ${{ needs.media_recorder.result }}
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
-          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
-            test "$result" = success || exit 1
-          done
+          test "$CHANGES" = success
+          expect() {
+            case "$1" in
+              true) want=success ;;
+              false) want=skipped ;;
+              *) exit 1 ;;
+            esac
+            shift
+            for result in "$@"; do
+              test "$result" = "$want" || exit 1
+            done
+          }
+          expect "$APP_SELECTED" "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER"
+          expect "$NATIVE_SELECTED" "$NATIVE" "$AGENT_PROTECTION"

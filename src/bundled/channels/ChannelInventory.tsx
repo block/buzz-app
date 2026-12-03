@@ -169,6 +169,7 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
+import { dmIdentity } from "../../features/identity-names/participant-order";
 import {
   unreadsFirst,
   useSidebarUnreadsFirst,
@@ -489,6 +490,19 @@ export function ChannelInventory({
     list.channels,
     queries.profiles,
     queries.names,
+  );
+  // Kept per DM between renders, so rows skip re-rendering.
+  const dmIdentities = useMemo(
+    () =>
+      new Map(
+        channels
+          .filter((channel) => channel.channelType === "dm")
+          .map((channel) => [
+            channel.id,
+            dmIdentity(channel.participants ?? [], dmProfiles),
+          ]),
+      ),
+    [channels, dmProfiles],
   );
   const unreadDmPreviews = useMemo(
     () => unreadPreviews(channels, dmProfiles, queries.media),
@@ -2656,14 +2670,13 @@ export function ChannelInventory({
                                 rowMenuMatches && !rowMenu.triggerId;
                               const rowActionsOpen =
                                 rowMenuMatches && !!rowMenu.triggerId;
+                              const identity = dmIdentities.get(channel.id);
                               return (
                                 <ChannelSidebarItem
+                                  identity={identity}
                                   profile={
-                                    channel.channelType === "dm" &&
-                                    channel.participants?.length === 1
-                                      ? dmProfiles.get(
-                                          channel.participants[0] ?? "",
-                                        )
+                                    identity && "face" in identity
+                                      ? dmProfiles.get(identity.face)
                                       : undefined
                                   }
                                   key={channel.id}

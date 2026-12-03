@@ -13,7 +13,7 @@ import type {
 } from "../../features/panels/service";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import { useListedChannel } from "../../features/relay/listed-channel";
-import { diffPreview } from "../../features/relay/membership";
+import { diffPreview, viewerMember } from "../../features/relay/membership";
 import { PIN_KIND, pinLists } from "../../features/relay/pins";
 import { useRelayConnection, useRowProfiles } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -347,7 +347,11 @@ export function registerPins(ctx: Context) {
     channelMenu: {
       label: "View pinned messages",
       eligible: (channel, session) =>
-        channel.channelType !== "solo" && !!session.outbox?.supports(PIN_KIND),
+        channel.channelType !== "solo" &&
+        !channel.cached &&
+        (!channel.readOnly || channel.viewerRole === "guest") &&
+        viewerMember(channel, session.viewer) &&
+        !!session.outbox?.supports(PIN_KIND),
     },
     component: Panel,
   });

@@ -1,5 +1,10 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createArtifactSummaryReader } from "../../features/relay/artifact-summaries";
+import {
+  admittedApiRequest,
+  createApiAdmission,
+} from "../../features/relay/http-admission";
 import { signed } from "../../features/relay/testing";
 import {
   DocConflict,
@@ -639,6 +644,71 @@ it("runs the human–agent editing loop on the same records with caller-authored
   );
   expect(saved.markdown).toBe("Carl’s update");
   expect(saved.revision).not.toBe(human.revision);
+});
+
+it("falls back to signed Doc reads when an older relay rejects the advertised summary view", async () => {
+  const f = await fixture({ artifactReadMode: "compact" });
+  const doc = f.seed("Shared plan", "Original body");
+  const lane = createApiAdmission();
+  const response = {
+    status: 400,
+    error: 'artifact must be "current", "history" or "head"',
+  };
+  const reader = createArtifactSummaryReader((_filter, signal, priority) =>
+    admittedApiRequest(
+      lane,
+      async () =>
+        Response.json({ error: response.error }, { status: response.status }),
+      signal,
+      priority,
+    ),
+  );
+  const workspace = createDocsWorkspace({
+    ...f.session,
+    artifactSummaries: reader,
+  });
+  cleanup.push(workspace.dispose);
+  const signal = new AbortController().signal;
+  await expect(workspace.list()).resolves.toMatchObject({
+    docs: [{ id: doc.id, markdown: doc.markdown }],
+  });
+  await expect(workspace.reconcile([doc], signal)).resolves.toMatchObject([
+    { id: doc.id, title: doc.title },
+  ]);
+  await expect(
+    workspace.matchBodies?.([doc], "ORIGINAL", signal),
+  ).resolves.toMatchObject([{ id: doc.id }]);
+  await expect(
+    workspace.historySummaries?.(doc, undefined, signal),
+  ).resolves.toMatchObject({
+    revisions: [{ revision: doc.revision }],
+  });
+
+  const agent = {
+    ...f.client(),
+    artifactSummaries: async () =>
+      Promise.reject(`The community refused the agent read: ${response.error}`),
+  };
+  const metadata = JSON.parse(
+    String(
+      await f
+        .tool("doc_history")
+        .call(
+          agent,
+          {},
+          { id: doc.id, channel: doc.channel, metadataOnly: true },
+        ),
+    ),
+  );
+  expect(metadata.revisions).toEqual([
+    expect.objectContaining({ revision: doc.revision, title: doc.title }),
+  ]);
+  expect(metadata.revisions[0]).not.toHaveProperty("markdown");
+
+  response.error = "invalid summary filter";
+  await expect(workspace.list()).rejects.toMatchObject({ status: 400 });
+  response.status = 503;
+  await expect(workspace.list()).rejects.toMatchObject({ status: 503 });
 });
 
 it("lists and browses compact Docs as the agent, then reads one signed version", async () => {

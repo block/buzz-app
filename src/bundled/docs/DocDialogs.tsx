@@ -197,7 +197,7 @@ function useRevisions(
     setBusy(true);
     setError("");
     const request = workspace.historySummaries
-      ? workspace.historySummaries(doc, cursor, controller.signal)
+      ? workspace.historySummaries(doc, cursor, controller.signal, offset)
       : workspace.history(doc, offset, controller.signal);
     void request
       .then((page) => {

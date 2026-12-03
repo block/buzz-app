@@ -1,4 +1,7 @@
-import type { ArtifactSummaryReader } from "../../features/relay/artifact-summaries";
+import {
+  isArtifactSummaryUnsupported,
+  type ArtifactSummaryReader,
+} from "../../features/relay/artifact-summaries";
 import { attestedOwner } from "../../features/agents/owner-attestation";
 import {
   memberAuthority,
@@ -475,27 +478,18 @@ export function createDocsWorkspace(session: RelaySession) {
     const readable = addresses.filter((address) =>
       session.channels.get?.(address.channel),
     );
-    if (!readable.length) return [];
-    if (summaries)
-      return readDocSummaries(summaries, readable, active, "background");
-    const expected = new Set(readable.map(docKey));
-    const events = await snapshot(
-      [
-        {
-          kinds: [DOC_KIND],
-          "#h": readable.map((address) => address.channel),
-          "#d": readable.map((address) => address.id),
-          limit: readable.length,
-          consistency: "strong",
-        },
-      ],
+    return readSummaryOrLegacy(
+      summaries &&
+        (() => readDocSummaries(summaries, readable, active, "background")),
+      () =>
+        readDocHeads(
+          (filters, caller) =>
+            snapshot(filters, caller ?? active, "background"),
+          readable,
+          active,
+        ),
       active,
-      "background",
     );
-    return events.flatMap((event) => {
-      const head = parseDoc(event);
-      return head && expected.has(docKey(head)) ? [head] : [];
-    });
   }
   const list = (cursor?: Cursor, caller?: AbortSignal) =>
     listDocCards(
@@ -514,12 +508,29 @@ export function createDocsWorkspace(session: RelaySession) {
     reconcile,
     matchBodies: summaries
       ? (addresses: readonly DocAddress[], term: string, caller: AbortSignal) =>
-          readDocSummaries(
-            summaries,
-            addresses,
-            signal(caller),
-            "background",
-            term,
+          readSummaryOrLegacy(
+            () =>
+              readDocSummaries(
+                summaries,
+                addresses,
+                signal(caller),
+                "background",
+                term,
+              ),
+            async () => {
+              const docs = await readDocHeads(
+                (filters, active) =>
+                  snapshot(filters, active ?? caller, "background"),
+                addresses,
+                signal(caller),
+              );
+              const match = term.toLowerCase();
+              return docs.filter(
+                (doc) =>
+                  !doc.deleted && doc.markdown.toLowerCase().includes(match),
+              );
+            },
+            caller,
           )
       : undefined,
     linkTitles: createDocLinkTitles(session, reconcile, lifetime.signal),
@@ -548,8 +559,20 @@ export function createDocsWorkspace(session: RelaySession) {
             address: DocAddress,
             cursor?: string,
             caller?: AbortSignal,
+            offset = 0,
           ) =>
-            readDocHistorySummaries(summaries, address, cursor, signal(caller)),
+            readSummaryOrLegacy(
+              (offset === 0 || cursor !== undefined) &&
+                (() =>
+                  readDocHistorySummaries(
+                    summaries,
+                    address,
+                    cursor,
+                    signal(caller),
+                  )),
+              () => readDocHistory(read, address, offset, signal(caller)),
+              caller,
+            ),
         }
       : {}),
     history: (address: DocAddress, offset = 0, caller?: AbortSignal) =>
@@ -603,8 +626,6 @@ export async function listDocCards(
   signal: AbortSignal,
   summaries?: ArtifactSummaryReader,
 ): Promise<DocsPage<DocCard>> {
-  if (!summaries)
-    return readDocsPage(read, viewer, relayAuthor, cursor, signal);
   const { addresses, ...page } = await discoverDocs(
     read,
     viewer,
@@ -614,8 +635,28 @@ export async function listDocCards(
   );
   return {
     ...page,
-    docs: await readDocSummaries(summaries, addresses, signal),
+    docs: await readSummaryOrLegacy(
+      summaries && (() => readDocSummaries(summaries, addresses, signal)),
+      () => readDocHeads(read, addresses, signal),
+      signal,
+    ),
   };
+}
+
+export async function readSummaryOrLegacy<T>(
+  summary: (() => Promise<T>) | false | undefined,
+  legacy: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (summary) {
+    try {
+      return await summary();
+    } catch (error) {
+      if (!isArtifactSummaryUnsupported(error)) throw error;
+    }
+  }
+  signal?.throwIfAborted();
+  return legacy();
 }
 
 /** The same paged discovery for people and agents, always as its actual reader. */
@@ -633,27 +674,32 @@ export async function readDocsPage(
     cursor,
     caller,
   );
-  const docs: Doc[] = [];
-  if (addresses.length) {
-    const events = await read(
-      [
-        {
-          kinds: [DOC_KIND],
-          "#h": addresses.map((item) => item.channel),
-          "#d": addresses.map((item) => item.id),
-          limit: DOC_PAGE,
-          consistency: "strong",
-        },
-      ],
-      caller,
-    );
-    for (const event of events) {
-      const doc = parseDoc(event);
-      if (doc && addresses.some((item) => docKey(item) === docKey(doc)))
-        docs.push(doc);
-    }
-  }
-  return { ...page, docs };
+  return { ...page, docs: await readDocHeads(read, addresses, caller) };
+}
+
+async function readDocHeads(
+  read: DocRead,
+  addresses: readonly DocAddress[],
+  signal?: AbortSignal,
+): Promise<Doc[]> {
+  if (!addresses.length) return [];
+  const expected = new Set(addresses.map(docKey));
+  const events = await read(
+    [
+      {
+        kinds: [DOC_KIND],
+        "#h": addresses.map((address) => address.channel),
+        "#d": addresses.map((address) => address.id),
+        limit: addresses.length,
+        consistency: "strong",
+      },
+    ],
+    signal,
+  );
+  return events.flatMap((event) => {
+    const doc = parseDoc(event);
+    return doc && expected.delete(docKey(doc)) ? [doc] : [];
+  });
 }
 
 async function discoverDocs(

@@ -1,5 +1,5 @@
 import { ReadError } from "./errors";
-import { readApiFailure } from "./http-admission";
+import { LEGACY_ARTIFACT_VIEW_ERROR, readApiFailure } from "./http-admission";
 
 export type ArtifactSummary = Readonly<{
   artifactId: string;
@@ -52,6 +52,17 @@ export function artifactSummaryCapability(info: Record<string, unknown>) {
     typeof summary === "object" &&
     "version" in summary &&
     summary.version === 1
+  );
+}
+
+/** Older NIP-AR relays reject the summary view before parsing its query. */
+export function isArtifactSummaryUnsupported(error: unknown): boolean {
+  return (
+    (error instanceof ReadError &&
+      error.status === 400 &&
+      error.message === LEGACY_ARTIFACT_VIEW_ERROR) ||
+    error ===
+      `The community refused the agent read: ${LEGACY_ARTIFACT_VIEW_ERROR}`
   );
 }
 

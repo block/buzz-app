@@ -14,7 +14,11 @@ import {
   type Doc,
   type DocRead,
 } from "./model";
-import { listDocCards, type DocsWorkspace } from "./workspace";
+import {
+  listDocCards,
+  readSummaryOrLegacy,
+  type DocsWorkspace,
+} from "./workspace";
 import agentGuide from "./agent-guide.md?raw";
 
 const str = { type: "string" };
@@ -276,21 +280,30 @@ export function docTools(
           throw new Error(
             "Use cursor only for compact history without offset.",
           );
-        if (summaries && args.offset !== undefined)
-          throw new Error("Use the cursor from the previous metadata page.");
         const offset = args.offset === undefined ? 0 : Number(args.offset);
-        const page = summaries
-          ? await readDocHistorySummaries(
-              summaries,
-              address,
-              args.cursor === undefined ? undefined : string(args, "cursor"),
-              signal,
-            )
-          : await readDocHistory(reader, address, offset, signal);
+        const page = await readSummaryOrLegacy(
+          summaries &&
+            args.offset === undefined &&
+            (() =>
+              readDocHistorySummaries(
+                summaries,
+                address,
+                args.cursor === undefined ? undefined : string(args, "cursor"),
+                signal,
+              )),
+          () => {
+            if (args.cursor !== undefined)
+              throw new Error(
+                "The relay no longer supports compact history. Restart history without a cursor.",
+              );
+            return readDocHistory(reader, address, offset, signal);
+          },
+          signal,
+        );
         if (args.metadataOnly !== true) return JSON.stringify(page);
         return JSON.stringify({
           ...page,
-          ...(!summaries && page.more
+          ...(!("nextCursor" in page) && page.more
             ? { nextOffset: offset + page.revisions.length }
             : {}),
           revisions: page.revisions.map(

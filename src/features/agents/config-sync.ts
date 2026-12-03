@@ -33,6 +33,8 @@ const RETRIES = 3;
 const RETRY_MS = 1_000;
 /** The app reader caps pages at 500 (`relay/reader.ts`), below the relay clamp. */
 export const DISCOVERY_PAGE = 500;
+/** Channels per batched confirm read: two events each stay within that page. */
+export const CONFIRM_BATCH = DISCOVERY_PAGE / 2;
 
 export type ConfigFeed = Readonly<{
   read: SnapshotRead;
@@ -528,17 +530,9 @@ export function createConfigSync(
       let events: readonly RelayEvent[] = [];
       let failed: unknown;
       try {
-        events = await snapshot(entry, [
-          // Addressable by (kind, relay key, d): one current event each, so a
-          // full page of 1 is the complete answer.
-          ...[39000, 39002].map((kind) => ({
-            kinds: [kind],
-            authors: [feed.relayAuthor],
-            "#d": [id],
-            limit: 1,
-            consistency: "strong" as const,
-          })),
-        ]);
+        events = (await confirmRead(entry)).filter(
+          (event) => tag(event, "d") === id,
+        );
       } catch (error) {
         failed = error;
       }
@@ -560,8 +554,72 @@ export function createConfigSync(
     return mine;
   }
 
-  /** Strongly reread which config channels name the owner, so one created
-   * while disconnected still reaches the caller. */
+  /** Confirms asked for in one turn: a connection or set confirms every bound
+   * channel at once, so they share one strong read instead of one each. */
+  let confirmBatch: {
+    entry: Bound;
+    resolve(events: readonly RelayEvent[]): void;
+    reject(error: unknown): void;
+  }[] = [];
+
+  /** The strong relay-signed metadata and roster read for `entry`, batched
+   * with the other confirms of this turn. */
+  function confirmRead(entry: Bound): Promise<readonly RelayEvent[]> {
+    return new Promise((resolve, reject) => {
+      if (!confirmBatch.length) queueMicrotask(flushConfirms);
+      confirmBatch.push({ entry, resolve, reject });
+    });
+  }
+
+  function flushConfirms() {
+    const batch = confirmBatch;
+    confirmBatch = [];
+    for (let i = 0; i < batch.length; i += CONFIRM_BATCH)
+      void readConfirms(batch.slice(i, i + CONFIRM_BATCH));
+  }
+
+  /** Addressable by (kind, relay key, d): one current event each, so a page
+   * of two per channel is the complete answer. */
+  const pairFilter = (channels: readonly string[]): ReadFilter => ({
+    kinds: [39000, 39002],
+    authors: [feed.relayAuthor],
+    "#d": channels,
+    limit: 2 * channels.length,
+    consistency: "strong",
+  });
+
+  async function readConfirms(batch: typeof confirmBatch) {
+    const alone = (item: (typeof batch)[number]) =>
+      snapshot(item.entry, [pairFilter([item.entry.binding.channel])]).then(
+        item.resolve,
+        item.reject,
+      );
+    const [first] = batch;
+    if (batch.length === 1 && first) return alone(first);
+    const channels = [
+      ...new Set(batch.map((item) => item.entry.binding.channel)),
+    ];
+    let events: readonly RelayEvent[];
+    try {
+      // No one binding's abort may cancel the others' read; a retired
+      // binding's confirm discards its answer.
+      events = await feed.read([pairFilter(channels)], {});
+    } catch (error) {
+      // A channel whose access is gone refuses the whole read: each is asked
+      // alone, so only its own binding retires.
+      if (readErrorKind(error) === "denied")
+        for (const item of batch) void alone(item);
+      else for (const item of batch) item.reject(error);
+      return;
+    }
+    for (const item of batch) item.resolve(events);
+  }
+
+  /** Reread which config channels name the owner on each connection, so one
+   * created while disconnected reaches the caller. A replica read: a channel
+   * created while connected also waits for the next connection, so the
+   * writer's few seconds of lead add nothing, and every client reconnects at
+   * once after a relay restart. */
   async function rediscover() {
     const started = round;
     try {
@@ -577,7 +635,6 @@ export function createConfigSync(
               "#P": [owner],
               "#t": Object.keys(TYPES),
               limit: DISCOVERY_PAGE,
-              consistency: "strong",
               ...(until === undefined ? {} : { until }),
             },
           ],

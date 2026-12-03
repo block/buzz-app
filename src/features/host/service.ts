@@ -22,6 +22,7 @@ export type HostCopyOptions = Readonly<{
   ensureTrailingNewline?: boolean;
   replaceLink?: boolean;
   followFrom?: boolean;
+  unchanged?: Readonly<{ size: number; mtimeMs: number }>;
 }>;
 export type HostPlatform = Readonly<{ os: string; arch: string }>;
 

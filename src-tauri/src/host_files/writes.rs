@@ -211,6 +211,17 @@ pub(crate) struct CopyOptions {
     /// without following a link.
     #[serde(default)]
     follow_from: bool,
+    /// `to` is replaced only while it still has this size and time, as its
+    /// last `stat` showed; otherwise the copy returns `false`.
+    #[serde(default)]
+    unchanged: Option<Unchanged>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Unchanged {
+    size: u64,
+    mtime_ms: f64,
 }
 
 fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, String> {
@@ -247,6 +258,16 @@ fn copy_file(from: &Path, to: &Path, options: &CopyOptions) -> Result<bool, Stri
         last: None,
     };
     let temp = temp_beside(to, source, options.keep_mtime.then_some(modified))?;
+    // As late as a plain rename allows: a write landing after this still wins
+    // the race.
+    if let Some(Unchanged { size, mtime_ms }) = &options.unchanged {
+        let now = std::fs::metadata(to).ok();
+        if !now.is_some_and(|now| {
+            now.len() == *size && super::transcripts::ms(now.modified()) == *mtime_ms
+        }) {
+            return Ok(false);
+        }
+    }
     publish(temp, to, options.no_clobber, options.replace_link)
 }
 
@@ -302,7 +323,7 @@ fn open_plain(path: &Path) -> Result<(std::fs::File, std::time::SystemTime), Str
         failed(error)
     })?;
     let metadata = file.metadata().map_err(failed)?;
-    if !metadata.is_file() {
+    if crate::managed::is_link(&metadata) || !metadata.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
     let modified = metadata.modified().map_err(|error| error.to_string())?;

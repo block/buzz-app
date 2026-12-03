@@ -180,3 +180,67 @@ fn a_version_that_is_not_installed_is_an_error() {
     );
     assert!(result.is_err());
 }
+
+/// One entry whose PAX `size` overrides its header's, then `rest`.
+fn with_pax_size(
+    kind: tar::EntryType,
+    header_size: u64,
+    pax_size: u64,
+    data: &[u8],
+    rest: impl FnOnce(&mut tar::Builder<Vec<u8>>),
+) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_pax_extensions([("size", pax_size.to_string().as_bytes())])
+        .unwrap();
+    let mut header = tar::Header::new_ustar();
+    header.set_path("entry").unwrap();
+    header.set_entry_type(kind);
+    header.set_mode(0o644);
+    header.set_size(header_size);
+    header.set_cksum();
+    builder.append(&header, data).unwrap();
+    rest(&mut builder);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&builder.into_inner().unwrap()).unwrap();
+    gz.finish().unwrap()
+}
+
+fn unpack_big(archive: &[u8]) -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    unpack_within(archive, &dir.path().join("out"), 1 << 20, 8)
+}
+
+#[test]
+fn a_pax_size_of_zero_raises_no_budget() {
+    // The raw header claims 2 MiB; then a long name past what may come between.
+    let archive = with_pax_size(tar::EntryType::Regular, 2 << 20, 0, b"", |builder| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        let name = "a".repeat(2 * BETWEEN as usize);
+        builder.append_data(&mut header, &name, &b""[..]).unwrap();
+    });
+    assert_eq!(
+        unpack_big(&archive),
+        Err("The package unpacks to more than Buzz allows".into())
+    );
+}
+
+#[test]
+fn refuses_a_folder_with_a_pax_size() {
+    let archive = with_pax_size(tar::EntryType::Directory, 0, 5, b"hello", |_| {});
+    assert_eq!(
+        unpack_big(&archive),
+        Err("The package has a folder with data: entry".into())
+    );
+}
+
+#[test]
+fn unpacks_a_file_sized_by_pax() {
+    let data = vec![7; 2 * BETWEEN as usize];
+    let archive = with_pax_size(tar::EntryType::Regular, 0, data.len() as u64, &data, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    unpack_within(&archive[..], &dir.path().join("out"), 1 << 20, 8).unwrap();
+    assert_eq!(fs::read(dir.path().join("out/entry")).unwrap(), data);
+}

@@ -13,6 +13,8 @@ import {
 
 const encode = (s: string) => new TextEncoder().encode(s);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
+/** A sign-in Codex could have written. */
+const si = (name: string) => JSON.stringify({ name });
 
 /** An in-memory host: files by path, with times. */
 function fakeFiles() {
@@ -41,6 +43,15 @@ function fakeFiles() {
       const file = store.get(from);
       if (!file) throw new Error("No such file");
       if (options.noClobber && store.has(to)) return false;
+      const at = store.get(to);
+      if (
+        options.unchanged &&
+        !(
+          at?.bytes.length === options.unchanged.size &&
+          at.mtimeMs === options.unchanged.mtimeMs
+        )
+      )
+        return false;
       let bytes = file.bytes;
       if (options.ensureTrailingNewline && bytes.at(-1) !== 0x0a)
         bytes = encode(`${decode(bytes)}\n`);
@@ -110,15 +121,35 @@ describe("adoptThread", () => {
   });
 });
 
+/** `fs`'s files, with Buzz's Codex writing `text` to its sign-in once the
+ * sync has looked at both: as it reads `.synced`, before any guard. */
+function refreshDuringSync(
+  fs: ReturnType<typeof fakeFiles>,
+  text: string,
+  mtimeMs: number,
+): HomeFiles {
+  let done = false;
+  return {
+    ...fs.files,
+    readFile: async (path) => {
+      if (path.endsWith("/.synced") && !done) {
+        done = true;
+        fs.put(ours, text, mtimeMs);
+      }
+      return fs.files.readFile(path);
+    },
+  };
+}
+
 describe("syncSignIn", () => {
   const auth = (refreshed: string) =>
     JSON.stringify({ last_refresh: refreshed });
 
   it("copies the shared sign-in in and leaves an agreeing copy alone", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "shared", 10);
+    fs.put(theirs, si("shared"), 10);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(ours)).toBe("shared");
+    expect(fs.text(ours)).toBe(si("shared"));
     expect(await signInChanged(fs.files, HOME, SHARED)).toBe(false);
     const before = fs.store.get(ours);
     await syncSignIn(fs.files, HOME, SHARED);
@@ -127,84 +158,67 @@ describe("syncSignIn", () => {
 
   it("hands back a refresh Buzz's Codex wrote, whatever the clock says", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "old", 50);
+    fs.put(theirs, si("old"), 50);
     await syncSignIn(fs.files, HOME, SHARED);
     // The clock stepped back before the refresh.
-    fs.put(ours, "refreshed", 20);
+    fs.put(ours, si("refreshed"), 20);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(theirs)).toBe("refreshed");
-    expect(fs.text(ours)).toBe("refreshed");
+    expect(fs.text(theirs)).toBe(si("refreshed"));
+    expect(fs.text(ours)).toBe(si("refreshed"));
   });
 
   it("copies in a refresh the user's Codex wrote, whatever the clock says", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "old", 50);
+    fs.put(theirs, si("old"), 50);
     await syncSignIn(fs.files, HOME, SHARED);
-    fs.put(theirs, "refreshed", 20);
+    fs.put(theirs, si("refreshed"), 20);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(ours)).toBe("refreshed");
-    expect(fs.text(theirs)).toBe("refreshed");
+    expect(fs.text(ours)).toBe(si("refreshed"));
+    expect(fs.text(theirs)).toBe(si("refreshed"));
   });
 
   it("never overwrites a refresh written during the sync", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "old", 10);
+    fs.put(theirs, si("old"), 10);
     await syncSignIn(fs.files, HOME, SHARED);
-    fs.put(theirs, "user refresh", 20);
-    const stat = fs.files.stat;
-    let calls = 0;
-    const files = {
-      ...fs.files,
-      stat: async (path: string) => {
-        // Buzz's Codex refreshes after the first look, before the copy.
-        if (path === ours && ++calls === 2) fs.put(ours, "buzz refresh", 30);
-        return stat(path);
-      },
-    };
+    fs.put(theirs, si("user refresh"), 20);
+    const files = refreshDuringSync(fs, si("buzz refresh"), 30);
     await syncSignIn(files, HOME, SHARED);
-    expect(fs.text(ours)).toBe("buzz refresh");
+    expect(fs.text(ours)).toBe(si("buzz refresh"));
     // The next sync sees both changed and keeps the later file.
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(theirs)).toBe("buzz refresh");
+    expect(fs.text(theirs)).toBe(si("buzz refresh"));
   });
 
   it("copies a refresh landing right after the copy on the next sync", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "old", 10);
+    fs.put(theirs, si("old"), 10);
     await syncSignIn(fs.files, HOME, SHARED);
-    fs.put(theirs, "user refresh", 20);
+    fs.put(theirs, si("user refresh"), 20);
     const files = {
       ...fs.files,
       copyFile: async (
         ...args: Parameters<typeof fs.files.copyFile>
       ): Promise<boolean> => {
         const made = await fs.files.copyFile(...args);
-        fs.put(ours, "buzz refresh", 30);
+        fs.put(ours, si("buzz refresh"), 30);
         return made;
       },
     };
     await syncSignIn(files, HOME, SHARED);
     expect(await signInChanged(fs.files, HOME, SHARED)).toBe(true);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(theirs)).toBe("buzz refresh");
+    expect(fs.text(theirs)).toBe(si("buzz refresh"));
   });
 
   it("never removes a refresh written before a sign-out is followed", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "shared", 10);
+    fs.put(theirs, si("shared"), 10);
     await syncSignIn(fs.files, HOME, SHARED);
     fs.store.delete(theirs);
-    const stat = fs.files.stat;
-    let calls = 0;
-    const files = {
-      ...fs.files,
-      stat: async (path: string) => {
-        if (path === ours && ++calls === 2) fs.put(ours, "refreshed", 20);
-        return stat(path);
-      },
-    };
+    const files = refreshDuringSync(fs, si("refreshed"), 20);
     await syncSignIn(files, HOME, SHARED);
-    expect(fs.text(ours)).toBe("refreshed");
+    expect(fs.text(ours)).toBe(si("refreshed"));
   });
 
   it("falls back to the file time when both last_refresh values match", async () => {
@@ -229,34 +243,51 @@ describe("syncSignIn", () => {
 
   it("hands back a sign-in the shared home lacks", async () => {
     const fs = fakeFiles();
-    fs.put(ours, "mine", 15);
+    fs.put(ours, si("mine"), 15);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(theirs)).toBe("mine");
+    expect(fs.text(theirs)).toBe(si("mine"));
   });
 
   it("follows a sign-out, unless Buzz's Codex refreshed meanwhile", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "shared", 10);
+    fs.put(theirs, si("shared"), 10);
     await syncSignIn(fs.files, HOME, SHARED);
     fs.store.delete(theirs);
     await syncSignIn(fs.files, HOME, SHARED);
     expect(fs.store.has(ours)).toBe(false);
 
     const kept = fakeFiles();
-    kept.put(theirs, "shared", 10);
+    kept.put(theirs, si("shared"), 10);
     await syncSignIn(kept.files, HOME, SHARED);
     kept.store.delete(theirs);
-    kept.put(ours, "refreshed", 20);
+    kept.put(ours, si("refreshed"), 20);
     await syncSignIn(kept.files, HOME, SHARED);
-    expect(kept.text(theirs)).toBe("refreshed");
+    expect(kept.text(theirs)).toBe(si("refreshed"));
+  });
+
+  it("never copies a sign-in that doesn't parse, and prefers one that does", async () => {
+    const fs = fakeFiles();
+    fs.put(theirs, si("shared"), 10);
+    await syncSignIn(fs.files, HOME, SHARED);
+    fs.put(ours, '{"half', 20);
+    await syncSignIn(fs.files, HOME, SHARED);
+    expect(fs.text(theirs)).toBe(si("shared"));
+
+    const both = fakeFiles();
+    both.put(theirs, si("old"), 10);
+    await syncSignIn(both.files, HOME, SHARED);
+    both.put(ours, si("good"), 20);
+    both.put(theirs, "[]", 30);
+    await syncSignIn(both.files, HOME, SHARED);
+    expect(both.text(theirs)).toBe(si("good"));
   });
 
   it("never copies an empty file either way", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "shared", 10);
+    fs.put(theirs, si("shared"), 10);
     fs.put(ours, "", 20);
     await syncSignIn(fs.files, HOME, SHARED);
-    expect(fs.text(theirs)).toBe("shared");
+    expect(fs.text(theirs)).toBe(si("shared"));
 
     const empty = fakeFiles();
     empty.put(theirs, "", 10);
@@ -346,14 +377,14 @@ describe("signIn", () => {
   it("signs in a temporary home, then hands the sign-in to the shared one", async () => {
     const fs = fakeFiles();
     fs.put(`${SHARED}/config.toml`, "model = 'x'\n");
-    fs.put(theirs, "old");
-    fs.put(`${LOGINS}/1-crashed/auth.json`, "leftover");
-    const { host: h, calls } = host(fs, "new");
+    fs.put(theirs, si("old"));
+    fs.put(`${LOGINS}/1-crashed/auth.json`, si("leftover"));
+    const { host: h, calls } = host(fs, si("new"));
     expect(await signIn(h, HOME, SHARED)).toBe(true);
     // The browser sign-in holds no lock; handing it back does.
     expect(calls).toEqual(["login temp held=false", "lock", "unlock"]);
-    expect(fs.text(theirs)).toBe("new");
-    expect(fs.text(ours)).toBe("new");
+    expect(fs.text(theirs)).toBe(si("new"));
+    expect(fs.text(ours)).toBe(si("new"));
     expect([...fs.store.keys()].some((p) => p.includes("codex-login"))).toBe(
       false,
     );
@@ -361,10 +392,10 @@ describe("signIn", () => {
 
   it("keeps the shared sign-in when the user cancels", async () => {
     const fs = fakeFiles();
-    fs.put(theirs, "old");
+    fs.put(theirs, si("old"));
     const { host: h, calls } = host(fs);
     expect(await signIn(h, HOME, SHARED)).toBe(false);
-    expect(fs.text(theirs)).toBe("old");
+    expect(fs.text(theirs)).toBe(si("old"));
     expect(calls).toEqual(["login temp held=false"]);
     expect([...fs.store.keys()].some((p) => p.startsWith(LOGINS))).toBe(false);
   });
@@ -373,7 +404,7 @@ describe("signIn", () => {
     const fs = fakeFiles();
     const running = `${LOGINS}/${NOW - 60_000}-other/config.toml`;
     fs.put(running, "");
-    const { host: h } = host(fs, "new");
+    const { host: h } = host(fs, si("new"));
     expect(await signIn(h, HOME, SHARED)).toBe(true);
     expect(fs.store.has(running)).toBe(true);
   });

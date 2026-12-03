@@ -71,10 +71,11 @@ fn unpack_within(
             return Err("The package has too many files".into());
         }
         let mut entry = entry.map_err(bad)?;
-        // Each entry's contents, and what comes before the next, is all the
-        // stream may give until then, so nothing is decompressed uncounted.
-        let size = entry.header().size().map_err(bad)?;
-        budget.left.set(size.saturating_add(BETWEEN));
+        // What comes before the next entry is all the stream may give until
+        // then, so nothing is decompressed uncounted. `size` applies a PAX
+        // override, as the data reader does.
+        budget.left.set(BETWEEN);
+        let size = entry.size();
         let relative = checked_path(&entry.path().map_err(bad)?)?;
         let kind = entry.header().entry_type();
         // A folder carries no data; one that declares some would be skipped
@@ -111,6 +112,10 @@ fn unpack_within(
                     .map_err(io_error)?;
                 // Count what is written, not what the header claims.
                 let limit = max_bytes - total;
+                if size > limit {
+                    return Err(too_large());
+                }
+                budget.left.set(size + BETWEEN);
                 let copied =
                     io::copy(&mut (&mut entry).take(limit + 1), &mut file).map_err(|error| {
                         if budget.over.get() {
@@ -123,6 +128,7 @@ fn unpack_within(
                     return Err(too_large());
                 }
                 total += copied;
+                budget.left.set(BETWEEN);
                 file.flush().map_err(io_error)?;
                 executable(&file, mode)?;
             }

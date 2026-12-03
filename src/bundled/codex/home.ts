@@ -22,7 +22,8 @@ export type HomeFiles = Readonly<{
    * `ensureTrailingNewline` ends an unfinished last line; `noClobber`
    * publishes only when `to` doesn't exist, returning `false` if it did;
    * `replaceLink` replaces a link at `to` without following it;
-   * `followFrom` reads a link at `from` as the file it names. */
+   * `followFrom` reads a link at `from` as the file it names; `unchanged`
+   * replaces `to` only while it has that size and time, else returns `false`. */
   copyFile(
     from: string,
     to: string,
@@ -32,6 +33,7 @@ export type HomeFiles = Readonly<{
       ensureTrailingNewline?: boolean;
       replaceLink?: boolean;
       followFrom?: boolean;
+      unchanged?: Readonly<{ size: number; mtimeMs: number }>;
     }>,
   ): Promise<boolean>;
   /** Removes a file; a missing one is not an error. */
@@ -126,14 +128,19 @@ export async function signInChanged(
   return oursChanged || theirsChanged;
 }
 
-/** When a sign-in was last refreshed, as Codex records it. */
-async function refreshed(files: HomeFiles, path: string) {
+/** The sign-in at `path`, with when Codex last refreshed it: `null` when
+ * there is none, `undefined` when it isn't a JSON object, as a broken or
+ * half-written file isn't. */
+async function readSignIn(files: HomeFiles, path: string, stat: HomeStat) {
+  if (!stat) return null;
   try {
-    const { last_refresh } = JSON.parse(
+    const json: unknown = JSON.parse(
       decoder.decode(await files.readFile(path)),
     );
-    const time = Date.parse(last_refresh);
-    return Number.isFinite(time) ? time : undefined;
+    if (!json || typeof json !== "object" || Array.isArray(json))
+      return undefined;
+    const time = Date.parse(String(Reflect.get(json, "last_refresh")));
+    return { refreshed: Number.isFinite(time) ? time : undefined };
   } catch {
     return undefined;
   }
@@ -148,7 +155,8 @@ async function refreshed(files: HomeFiles, path: string) {
  *   meanwhile; then the next sync decides. A sign-out removes Buzz's copy.
  * - Both changed: the later `last_refresh` wins, else the later file time,
  *   else the one that exists.
- * An empty file is one still being written, and never copied.
+ * A file that isn't a JSON object, such as an empty one, is never copied or
+ * chosen.
  */
 export async function syncSignIn(
   files: HomeFiles,
@@ -163,28 +171,39 @@ export async function syncSignIn(
     shared,
   );
   if (!oursChanged && !theirsChanged) return;
-  if (ours?.size === 0 || theirs?.size === 0) return;
-  let handBack = oursChanged && !!ours;
-  if (ours && theirs && oursChanged && theirsChanged) {
-    const [mine, other] = [
-      await refreshed(files, oursPath),
-      await refreshed(files, theirsPath),
-    ];
+  const mine = await readSignIn(files, oursPath, ours);
+  const other = await readSignIn(files, theirsPath, theirs);
+  // Only a sign-in that parses is copied; a missing shared one is a sign-out.
+  const canHandBack = oursChanged && !!mine;
+  const canTake = (theirsChanged || !mine) && other !== undefined;
+  if (!canHandBack && !canTake) return;
+  let handBack = canHandBack;
+  if (canHandBack && canTake && mine && other && ours && theirs)
     handBack =
-      mine !== undefined && other !== undefined && mine !== other
-        ? mine > other
+      mine.refreshed !== undefined &&
+      other.refreshed !== undefined &&
+      mine.refreshed !== other.refreshed
+        ? mine.refreshed > other.refreshed
         : ours.mtimeMs > theirs.mtimeMs;
-  }
   const [from, to, before] = handBack
     ? [oursPath, theirsPath, theirs]
     : [theirsPath, oursPath, ours];
-  // A refresh written since the check above is never overwritten.
-  if (!same(await files.stat(to), seen(before))) return;
-  if (handBack)
-    await files.copyFile(from, to, { keepMtime: true, replaceLink: true });
-  else if (theirs)
-    await files.copyFile(from, to, { keepMtime: true, followFrom: true });
-  else await files.remove(to);
+  // A refresh written since the check above is never overwritten: the copy
+  // replaces `to` only while it is as it was.
+  const guard = before
+    ? { unchanged: { size: before.size, mtimeMs: before.mtimeMs } }
+    : { noClobber: true };
+  if (!other && !handBack) {
+    if (!same(await files.stat(to), seen(before))) return;
+    await files.remove(to);
+  } else if (
+    !(await files.copyFile(from, to, {
+      keepMtime: true,
+      ...(handBack ? { replaceLink: true } : { followFrom: true }),
+      ...guard,
+    }))
+  )
+    return;
   // A refresh written since the copy leaves them apart: the next sync
   // copies it.
   const after = await files.stat(oursPath);

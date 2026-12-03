@@ -8,6 +8,8 @@ import { CodexLauncher, type LauncherHost } from "./launcher";
 
 const encode = (s: string) => new TextEncoder().encode(s);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
+/** A sign-in Codex could have written. */
+const si = (name: string) => JSON.stringify({ name });
 
 const DATA = "/data";
 const HOME = `${DATA}/codex-home`;
@@ -135,6 +137,15 @@ function fakeHost({
         state.failCopies--;
         throw new Error("disk full");
       }
+      const at = files.get(resolve(to));
+      if (
+        options.unchanged &&
+        !(
+          at?.bytes.length === options.unchanged.size &&
+          at.mtimeMs === options.unchanged.mtimeMs
+        )
+      )
+        return false;
       links.delete(to);
       if (options.noClobber && exists(to)) return false;
       files.set(to, {
@@ -541,15 +552,15 @@ describe("on Windows", () => {
   it("links the folders, copies the files in and records the shared home", async () => {
     const fake = fakeHost({ windows: true });
     fake.put(`${SHARED}/config.toml`, "model = 'x'\n", 10);
-    fake.put(`${SHARED}/auth.json`, "shared", 20);
+    fake.put(`${SHARED}/auth.json`, si("shared"), 20);
     await new CodexLauncher(fake.host).spawn("codex");
     expect(fake.links.get(`${HOME}/skills`)).toBe(`${SHARED}/skills`);
     expect(fake.links.has(`${HOME}/auth.json`)).toBe(false);
     expect(fake.text(`${HOME}/config.toml`)).toBe("model = 'x'\n");
-    expect(fake.text(`${HOME}/auth.json`)).toBe("shared");
+    expect(fake.text(`${HOME}/auth.json`)).toBe(si("shared"));
     expect(fake.text(`${HOME}/.shared-home`)).toBe(`${SHARED}\n`);
     expect(fake.text(`${HOME}/.synced`)).toBe(
-      '{"ours":[6,20],"theirs":[6,20]}',
+      '{"ours":[17,20],"theirs":[17,20]}',
     );
   });
 
@@ -561,67 +572,104 @@ describe("on Windows", () => {
       fake.state.exited = new Promise((resolve) => {
         exit = resolve;
       });
-      fake.put(`${SHARED}/auth.json`, "old", 10);
+      fake.put(`${SHARED}/auth.json`, si("old"), 10);
       const launcher = new CodexLauncher(fake.host);
       await launcher.spawn("app-server");
       const locks = fake.locks.length;
       await vi.advanceTimersByTimeAsync(3_000);
       expect(fake.locks.length).toBe(locks);
 
-      fake.put(`${SHARED}/auth.json`, "user refresh", 5);
+      fake.put(`${SHARED}/auth.json`, si("user refresh"), 5);
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(fake.text(`${HOME}/auth.json`)).toBe("user refresh");
-      fake.put(`${HOME}/auth.json`, "buzz refresh", 4);
+      expect(fake.text(`${HOME}/auth.json`)).toBe(si("user refresh"));
+      fake.put(`${HOME}/auth.json`, si("buzz refresh"), 4);
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(fake.text(`${SHARED}/auth.json`)).toBe("buzz refresh");
+      expect(fake.text(`${SHARED}/auth.json`)).toBe(si("buzz refresh"));
 
       // Once more when Codex exits, then no more.
-      fake.put(`${HOME}/auth.json`, "last refresh");
+      fake.put(`${HOME}/auth.json`, si("last refresh"));
       exit(0);
       await vi.advanceTimersByTimeAsync(0);
-      expect(fake.text(`${SHARED}/auth.json`)).toBe("last refresh");
-      fake.put(`${SHARED}/auth.json`, "later");
+      expect(fake.text(`${SHARED}/auth.json`)).toBe(si("last refresh"));
+      fake.put(`${SHARED}/auth.json`, si("later"));
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(fake.text(`${HOME}/auth.json`)).toBe("last refresh");
+      expect(fake.text(`${HOME}/auth.json`)).toBe(si("last refresh"));
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("runs one loop through an exit and restart mid-sync, and none after dispose", async () => {
+  /** A running Windows Codex whose first background check is held at its
+   * look at `.synced`, so the test acts while it is in flight. */
+  async function heldCheck() {
+    const fake = fakeHost({ windows: true });
+    let exit = (_code: number) => {};
+    fake.state.exited = new Promise((resolve) => {
+      exit = resolve;
+    });
+    fake.put(`${SHARED}/auth.json`, si("old"), 10);
+    const launcher = new CodexLauncher(fake.host);
+    await launcher.spawn("app-server");
+    fake.state.exited = new Promise(() => {});
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stat = fake.host.stat;
+    let gated = true;
+    (fake.host as { stat: typeof stat }).stat = async (path: string) => {
+      if (gated && path.endsWith(".synced")) {
+        // Only the check in flight waits; what the test starts doesn't.
+        gated = false;
+        await gate;
+      }
+      return stat(path);
+    };
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(gated).toBe(false);
+    return { launcher, exit, release };
+  }
+
+  it("starts no second loop when Codex restarts during a check", async () => {
     vi.useFakeTimers();
     try {
-      const fake = fakeHost({ windows: true });
-      let exit = (_code: number) => {};
-      fake.state.exited = new Promise((resolve) => {
-        exit = resolve;
-      });
-      fake.put(`${SHARED}/auth.json`, "old", 10);
-      const launcher = new CodexLauncher(fake.host);
-      await launcher.spawn("app-server");
-      fake.state.exited = new Promise(() => {});
-      let release = () => {};
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const stat = fake.host.stat;
-      let gated = true;
-      (fake.host as { stat: typeof stat }).stat = async (path: string) => {
-        if (gated && path.endsWith(".synced")) {
-          // Only the check in flight waits; the restart below doesn't.
-          gated = false;
-          await gate;
-        }
-        return stat(path);
-      };
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(gated).toBe(false);
+      const { launcher, exit, release } = await heldCheck();
       exit(0);
       await launcher.spawn("app-server");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(vi.getTimerCount()).toBe(0);
       release();
       await vi.advanceTimersByTimeAsync(0);
       expect(vi.getTimerCount()).toBe(1);
       await launcher.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops checking when Codex exits during a check", async () => {
+    vi.useFakeTimers();
+    try {
+      const { exit, release } = await heldCheck();
+      exit(0);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays stopped when disposed during a check held past the interval", async () => {
+    vi.useFakeTimers();
+    try {
+      const { launcher, release } = await heldCheck();
+      const disposed = launcher.dispose();
+      await vi.advanceTimersByTimeAsync(5_000);
+      release();
+      await disposed;
+      await vi.advanceTimersByTimeAsync(0);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -633,15 +681,15 @@ describe("on Windows", () => {
     try {
       const fake = fakeHost({ windows: true });
       fake.state.exited = new Promise(() => {});
-      fake.put(`${SHARED}/auth.json`, "old", 10);
+      fake.put(`${SHARED}/auth.json`, si("old"), 10);
       const launcher = new CodexLauncher(fake.host);
       await launcher.spawn("app-server");
-      fake.put(`${HOME}/auth.json`, "refreshed");
+      fake.put(`${HOME}/auth.json`, si("refreshed"));
       await launcher.dispose();
-      expect(fake.text(`${SHARED}/auth.json`)).toBe("refreshed");
-      fake.put(`${SHARED}/auth.json`, "later");
+      expect(fake.text(`${SHARED}/auth.json`)).toBe(si("refreshed"));
+      fake.put(`${SHARED}/auth.json`, si("later"));
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(fake.text(`${HOME}/auth.json`)).toBe("refreshed");
+      expect(fake.text(`${HOME}/auth.json`)).toBe(si("refreshed"));
     } finally {
       vi.useRealTimers();
     }
@@ -688,13 +736,16 @@ describe("on Windows", () => {
       windows: true,
       login: (home, files) => {
         expect(home).toMatch(new RegExp(`^${DATA}/codex-login/\\d+-\\w+$`));
-        files.set(`${home}/auth.json`, { bytes: encode("new"), mtimeMs: 99 });
+        files.set(`${home}/auth.json`, {
+          bytes: encode(si("new")),
+          mtimeMs: 99,
+        });
         return 0;
       },
     });
-    fake.put(`${SHARED}/auth.json`, "old", 10);
+    fake.put(`${SHARED}/auth.json`, si("old"), 10);
     expect((await output(new CodexLauncher(fake.host), "login")).code).toBe(0);
-    expect(fake.text(`${SHARED}/auth.json`)).toBe("new");
+    expect(fake.text(`${SHARED}/auth.json`)).toBe(si("new"));
     expect(
       [...fake.folders].some((p) => p.startsWith(`${DATA}/codex-login/`)),
     ).toBe(false);

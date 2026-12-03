@@ -21,6 +21,8 @@ export type OutgoingMessage = Readonly<{
   attachments: readonly UploadedAttachment[];
   picks: MentionPicks;
   mediaTarget?: string;
+  /** Show this thread reply in the channel timeline too. */
+  broadcast?: boolean;
   tokens?: readonly unknown[];
 }>;
 
@@ -84,6 +86,7 @@ export async function publishOutgoing(
           message.references,
           message.picks,
           message.mediaTarget,
+          ...(message.broadcast ? [true] : []),
         )
       : session.messages.send(
           message.channelId,

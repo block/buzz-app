@@ -68,6 +68,7 @@ import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
 import { useFileDrop } from "./use-file-drop";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -794,6 +795,9 @@ function Composer({
   // starts a thread of its own.
   const startsThread =
     !threadRootId && !solo && channelType !== "dm" && channelType !== "solo";
+  const canBroadcast =
+    !!threadRootId && !solo && channelType !== "dm" && channelType !== "solo";
+  const [alsoSendToChannel, setAlsoSendToChannel] = useState(false);
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
   const recoveryKey = `${scope}:${draftKey}`;
@@ -3619,6 +3623,7 @@ function Composer({
     const attempt = new AbortController();
     sendAttempt.current = attempt;
     const captured = valueRef.current;
+    const broadcast = canBroadcast && alsoSendToChannel;
     const explicit =
       human && ownerProvenance
         ? captured.recipients
@@ -3960,6 +3965,7 @@ function Composer({
               ...(threadRootId ? { rootId: sourceRootId ?? threadRootId } : {}),
               ...(replyParentId ? { parentId: replyParentId } : {}),
               ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
+              ...(broadcast ? { broadcast: true } : {}),
               mentions: recipients,
               references,
               attachments: uploaded,
@@ -3974,14 +3980,19 @@ function Composer({
               content,
               recipients,
               uploaded,
-              ...(replyParentId || references.length || tuned || mediaTargetUrl
+              ...(replyParentId ||
+              references.length ||
+              tuned ||
+              mediaTargetUrl ||
+              broadcast
                 ? [replyParentId]
                 : []),
-              ...(references.length || tuned || mediaTargetUrl
+              ...(references.length || tuned || mediaTargetUrl || broadcast
                 ? [references]
                 : []),
-              ...(tuned || mediaTargetUrl ? [sentPicks] : []),
-              ...(mediaTargetUrl ? [mediaTargetUrl] : []),
+              ...(tuned || mediaTargetUrl || broadcast ? [sentPicks] : []),
+              ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
+              ...(broadcast ? [true] : []),
             )
           : references.length || tuned
             ? sender.messages.send(
@@ -4040,6 +4051,7 @@ function Composer({
                   ? { mediaTarget: mediaTargetUrl }
                   : {}),
                 ...(tokens.length ? { tokens } : {}),
+                ...(broadcast ? { broadcast: true } : {}),
               },
               host,
             );
@@ -4226,6 +4238,7 @@ function Composer({
       };
       recoveryFor(session).set(recoveryKey, pending);
       setAccepted(pending);
+      setAlsoSendToChannel(false);
       // A send answers the details read over this composer, as ✕ closes them.
       // It names the details it was sent under: by now the reader may have
       // opened another layer, which stays.
@@ -4949,6 +4962,15 @@ function Composer({
             </div>
           )}
           {voice.element}
+          {canBroadcast && !editing.target && (
+            <Checkbox
+              size="sm"
+              label={`Also send to #${channelName}`}
+              checked={alsoSendToChannel}
+              disabled={editingDisabled || replyHeld}
+              onCheckedChange={setAlsoSendToChannel}
+            />
+          )}
           <div className={styles.composerActions} hidden={voice.capturing}>
             <div className={styles.composerToolRow}>
               {active && (

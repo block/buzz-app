@@ -242,6 +242,7 @@ describe("message fold", () => {
     const a = message(alice, channel, `hello @bob`, 10, [
       ["p", bob.pubkey],
       ["p", "not-a-key"],
+      ["message-data", '{"v":1}'],
     ]);
     const gone = message(alice, channel, "deleted", 11);
     const spoofed = message(alice, channel, "still here", 12);
@@ -271,13 +272,19 @@ describe("message fold", () => {
         kind: 40003,
         content: "edit two",
         created_at: 14,
-        tags: [["e", a.id]],
+        tags: [
+          ["e", a.id],
+          ["message-data", '{"v":2}'],
+        ],
       }),
       signed(bob, {
         kind: 40003,
         content: "not my message",
         created_at: 15,
-        tags: [["e", a.id]],
+        tags: [
+          ["e", a.id],
+          ["message-data", '{"v":3}'],
+        ],
       }),
       signed(bob, {
         kind: 7,
@@ -303,10 +310,37 @@ describe("message fold", () => {
     expect(rows[0]).toMatchObject({
       content: "edit two",
       mentions: [bob.pubkey],
+      messageData: '{"v":2}',
       reactions: [{ content: "👍" }, { content: "🎉" }],
       replyCount: 0,
       participants: [],
     });
+  });
+  it("keeps message-data only from one non-empty tag on the current event", () => {
+    const twice = message(alice, channel, "two", 10, [
+      ["message-data", '{"v":1}'],
+      ["message-data", '{"v":2}'],
+    ]);
+    const empty = message(alice, channel, "empty", 11, [["message-data", ""]]);
+    const edited = message(alice, channel, "card", 12, [
+      ["message-data", '{"v":1}'],
+    ]);
+    const rows = foldMessages(channel, relay.pubkey, [
+      twice,
+      empty,
+      edited,
+      signed(alice, {
+        kind: 40003,
+        content: "plain",
+        created_at: 13,
+        tags: [["e", edited.id]],
+      }),
+    ]);
+    expect(rows.map((row) => row.messageData)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
   it("attributes relay-signed workflow output to its owner, never another signer's claim", () => {
     const tags = (author: string) => [

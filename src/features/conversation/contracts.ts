@@ -63,7 +63,11 @@ export type ComposerToolProps = Readonly<{
   ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
-    recipients: readonly Readonly<{ pubkey: string; name: string }>[],
+    recipients: readonly Readonly<{
+      pubkey: string;
+      name: string;
+      agent?: true;
+    }>[],
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */

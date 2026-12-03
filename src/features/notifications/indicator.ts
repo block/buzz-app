@@ -7,16 +7,23 @@ export type IndicatorPermission =
   | "disabled"
   | "denied"
   | "unavailable";
+/** What the Dock shows: `false` nothing, `true` a dot, a positive number that
+ * count. */
+export type DockBadge = boolean | number;
 export interface IndicatorPlatform {
   permission(request: boolean): Promise<IndicatorPermission>;
-  set(unread: boolean): Promise<void>;
+  set(badge: DockBadge): Promise<void>;
 }
 export function indicatorPlatform(): IndicatorPlatform | undefined {
   const os = globalThis.navigator?.platform ?? "";
   if (!isTauri() || !/Mac/i.test(os)) return;
   return {
     permission: (request) => invoke("dock_permission", { request }),
-    set: (unread) => invoke("unread_indicator_set", { unread }),
+    set: (badge) =>
+      invoke("unread_indicator_set", {
+        unread: badge !== false,
+        count: typeof badge === "number" ? badge : 0,
+      }),
   };
 }
 
@@ -27,16 +34,16 @@ export function createUnreadIndicator(
     | Pick<Window, "addEventListener" | "removeEventListener">
     | undefined = typeof window === "undefined" ? undefined : window,
 ) {
-  let closed = false,
-    unread = false;
+  let closed = false;
+  let badge: DockBadge = false;
   let state = Object.freeze({
     permission: "unavailable" as IndicatorPermission,
     requesting: false as boolean,
     error: null as string | null,
   });
   const listeners = new Set<() => void>();
-  let desired = false;
-  let applied: boolean | undefined;
+  let desired: DockBadge = false;
+  let applied: DockBadge | undefined;
   let writing: Promise<void> | undefined;
   let checking: Promise<void> | undefined;
   const publish = (patch: Partial<typeof state>) => {
@@ -47,7 +54,7 @@ export function createUnreadIndicator(
   const failed = (error: unknown) =>
     publish({ error: error instanceof Error ? error.message : String(error) });
   function project() {
-    desired = !closed && unread && state.permission === "enabled";
+    desired = !closed && state.permission === "enabled" ? badge : false;
     if (!platform || writing || desired === applied) return;
     let attempted = desired;
     writing = (async () => {
@@ -114,9 +121,9 @@ export function createUnreadIndicator(
      * the earlier state, so this one starts behind it. */
     reread: () => (checking ? checking.then(() => check(false)) : check(false)),
     request: () => check(true),
-    setUnread(value: boolean) {
+    setUnread(value: DockBadge) {
       if (!closed) {
-        unread = value;
+        badge = value;
         project();
       }
     },

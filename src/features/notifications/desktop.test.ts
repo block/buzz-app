@@ -132,7 +132,10 @@ it("macOS banner permission reads the native authorization independently of Dock
     [{ request: false }],
   ]);
   expect(service.indicator.snapshot().permission).toBe("enabled");
-  expect(sdk.indicator).toHaveBeenCalledExactlyOnceWith({ unread: false });
+  expect(sdk.indicator).toHaveBeenCalledExactlyOnceWith({
+    unread: false,
+    count: 0,
+  });
   await submit("first");
   await flush();
   expect(sdk.show).toHaveBeenCalledOnce();
@@ -249,7 +252,7 @@ it("Allow lights the Dock dot even when a Dock read sent during the prompt answe
     [{ request: false }],
   ]);
   expect(service.indicator.snapshot().permission).toBe("enabled");
-  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true });
+  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true, count: 0 });
 });
 
 it("observable SDK failures surface once without retry or a browser fallback", async () => {
@@ -526,15 +529,23 @@ it("the macOS default binds explicit permission and ordered unread/clear command
   const { service, ctx } = setup();
   service.indicator.setUnread(true);
   await service.indicator.refresh();
-  expect(sdk.indicator.mock.calls).toEqual([[{ unread: false }]]);
+  expect(sdk.indicator.mock.calls).toEqual([[{ unread: false, count: 0 }]]);
   await service.indicator.request();
   expect(sdk.permission.mock.calls).toEqual([
     [{ request: false }],
     [{ request: true }],
   ]);
-  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true });
+  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true, count: 0 });
+  service.indicator.setUnread(3);
+  await vi.waitFor(() =>
+    expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true, count: 3 }),
+  );
+  service.indicator.setUnread(true);
+  await vi.waitFor(() =>
+    expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true, count: 0 }),
+  );
   service.updatePreferences({ enabled: false });
-  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true });
+  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: true, count: 0 });
   await ctx.fiber.dispose();
-  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: false });
+  expect(sdk.indicator).toHaveBeenLastCalledWith({ unread: false, count: 0 });
 });

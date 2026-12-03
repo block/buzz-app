@@ -160,6 +160,10 @@ if that desktop app is up and running.
   written as `<https://…>` gets no preview. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
+- **Dock badge (Mac app).** The Dock icon counts the unread mentions, direct
+  messages and replies in threads you follow in the selected community: the
+  same number the community picker shows for it. Other unread activity shows a
+  dot. **Settings → Notifications → Dock unread badge** sets it up.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a

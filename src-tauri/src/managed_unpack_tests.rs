@@ -82,7 +82,11 @@ fn refuses_two_names_that_differ_only_by_case() {
         Entry::File("bin/Codex", b"x", 0o644),
         Entry::File("bin/codex", b"x", 0o644),
     ]);
-    assert_eq!(result, Err("The package repeats bin/codex".into()));
+    let repeated = std::path::Path::new("bin").join("codex");
+    assert_eq!(
+        result,
+        Err(format!("The package repeats {}", repeated.display()))
+    );
 }
 
 #[test]

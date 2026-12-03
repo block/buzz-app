@@ -112,7 +112,10 @@ export function SoloRegions({
     snapshot.regions,
     sidebar.contributionOrder,
   );
-  const primary = regions.findIndex((region) => region.source);
+  const primaryRegion = visibleSoloRegions(
+    snapshot.regions,
+    sidebar.soloRegionOrder ?? sidebar.contributionOrder,
+  ).find((region) => region.source);
   if (!service) return fallback ?? null;
   return (
     <>
@@ -134,21 +137,28 @@ export function SoloRegions({
               const ids = regions.map((item) => `solo-region:${item.key}`);
               ids.splice(index, 1);
               ids.splice(index + offset, 0, `solo-region:${region.key}`);
-              sidebar.setContributionOrder([
-                ...sidebar.contributionOrder.filter(
-                  (key) => !ids.includes(key),
-                ),
-                ...ids,
-              ]);
+              sidebar.setContributionOrder(
+                [
+                  ...sidebar.contributionOrder.filter(
+                    (key) => !ids.includes(key),
+                  ),
+                  ...ids,
+                ],
+                ids,
+              );
             }}
             first={index === 0}
             last={index === regions.length - 1}
-            ordinary={index === primary ? ordinary : undefined}
-            composeOrdinary={index === primary ? composeOrdinary : undefined}
+            ordinary={region.key === primaryRegion?.key ? ordinary : undefined}
+            composeOrdinary={
+              region.key === primaryRegion?.key ? composeOrdinary : undefined
+            }
           />
         ),
       )}
-      {primary < 0 ? fallback : null}
+      {!primaryRegion && (!regionKey || regions[0]?.key === regionKey)
+        ? fallback
+        : null}
     </>
   );
 }

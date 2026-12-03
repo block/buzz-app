@@ -722,7 +722,7 @@ export function ChannelInventory({
   );
   const composesChats = !!visibleSoloRegions(
     regions.regions,
-    sidebar.contributionOrder,
+    sidebar.soloRegionOrder ?? sidebar.contributionOrder,
   ).find((region) => region.source)?.source?.composeWorkspaces;
   // A region can compose ordinary chats. Mixed workspaces and Starred retain
   // their unified sidebar placement.
@@ -1344,19 +1344,50 @@ export function ChannelInventory({
       cardIndex.size && !sameBuiltInPlacement
         ? mergeSidebarOrder(previous, order, topLevelGroupIds, sectionKey)
         : undefined;
-    if (next) sidebar.setContributionOrder(next);
+    const previousSoloOrder = sidebar.soloRegionOrder;
+    if (next) {
+      const priorSoloOrder = previousSoloOrder ?? [
+        ...previous.filter((key) => key.startsWith("solo-region:")),
+        ...allSoloCardKeys.filter((key) => !previous.includes(key)),
+      ];
+      const beforeSolo = sidebarOrder.filter((key) =>
+        key.startsWith("solo-region:"),
+      );
+      const afterSolo = order.filter((key) => key.startsWith("solo-region:"));
+      const nextSoloOrder =
+        sectionKey.startsWith("solo-region:") &&
+        !sameOrder(beforeSolo, afterSolo)
+          ? next.filter((key) => key.startsWith("solo-region:"))
+          : priorSoloOrder;
+      sidebar.setContributionOrder(next, nextSoloOrder);
+    }
     if (card) return;
     const topLevelSet = new Set(topLevelGroupIds);
-    let topIndex = 0;
-    const ids = groupIds.map((key) =>
-      topLevelSet.has(key) ? (nextTopLevel[topIndex++] ?? key) : key,
-    );
+    const leadingEmbedded: string[] = [];
+    const afterTopLevel = new Map<string, string[]>();
+    let lastTop: string | undefined;
+    for (const key of groupIds) {
+      if (topLevelSet.has(key)) lastTop = key;
+      else if (lastTop === undefined) leadingEmbedded.push(key);
+      else
+        afterTopLevel.set(lastTop, [
+          ...(afterTopLevel.get(lastTop) ?? []),
+          key,
+        ]);
+    }
+    const ids = [
+      ...leadingEmbedded,
+      ...nextTopLevel.flatMap((key) => [
+        key,
+        ...(afterTopLevel.get(key) ?? []),
+      ]),
+    ];
     if (ids.every((key, index) => key === groupIds[index])) return;
     void preferences.reorderSections(sectionKey, ids).catch(() => {
       // The sections fall back to their saved order; put the cards back
       // beside them, unless the order has changed again since.
       if (next && sameOrder(cardOrder.current, next))
-        sidebar.setContributionOrder(previous);
+        sidebar.setContributionOrder(previous, previousSoloOrder);
     });
   };
   const sectionMove = (key: string) => {

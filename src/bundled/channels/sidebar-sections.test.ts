@@ -145,7 +145,7 @@ it("keeps a disabled sibling after Favorites when an independent card moves abov
   ]);
 });
 
-it("keeps Solo card priority when moving Favorites across an independent card after a synced reorder", () => {
+it("preserves the displayed post-move order when a built-in section crosses a card after sync", () => {
   const builtIns = ["pages", "channels", "starred", "solo", "dms"];
   const saved = [
     "starred",
@@ -154,27 +154,17 @@ it("keeps Solo card priority when moving Favorites across an independent card af
     "solo-region:indep",
     "dms",
   ];
-  const next = mergeSidebarOrder(
-    saved,
-    [
-      "pages",
-      "channels",
-      "starred",
-      "solo-region:indep",
-      "solo-region:host",
-      "solo",
-      "dms",
-    ],
-    builtIns,
+  const displayed = [
+    "pages",
+    "channels",
     "starred",
-  );
-  expect(next.indexOf("solo-region:host")).toBeGreaterThanOrEqual(0);
-  expect(next.indexOf("solo-region:indep")).toBeGreaterThanOrEqual(0);
-  expect(next.indexOf("solo-region:host")).toBeLessThan(
-    next.indexOf("solo-region:indep"),
-  );
-  expect(next.indexOf("starred")).toBeLessThan(
-    next.indexOf("solo-region:host"),
+    "solo-region:indep",
+    "solo-region:host",
+    "solo",
+    "dms",
+  ];
+  expect(mergeSidebarOrder(saved, displayed, builtIns, "starred")).toEqual(
+    displayed,
   );
 });
 

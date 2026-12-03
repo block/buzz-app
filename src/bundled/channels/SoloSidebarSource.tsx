@@ -64,7 +64,11 @@ export const soloSidebarSource: SidebarSectionSource = {
       snapshot.regions,
       environment.sidebar.contributionOrder,
     );
-    const primary = regions.find((region) => region.source);
+    const primary = visibleSoloRegions(
+      snapshot.regions,
+      environment.sidebar.soloRegionOrder ??
+        environment.sidebar.contributionOrder,
+    ).find((region) => region.source);
     return render(
       regions.map((region, index) => {
         const key = `solo-region:${region.key}`;

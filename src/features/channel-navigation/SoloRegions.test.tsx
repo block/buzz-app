@@ -103,6 +103,7 @@ function mount(
           savedLocation: undefined,
           collapsed,
           contributionOrder: order,
+          soloRegionOrder: undefined,
           setContributionOrder: (next) => setOrder([...next]),
           toggle,
           retryReveal,
@@ -4367,13 +4368,39 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
   // Move Favorites up across Indep (built-in move saving local card placement):
-  // Favorites crosses Indep while Host remains the workspace-hosting card.
+  // Favorites crosses Indep visually while Host remains the workspace-hosting card.
   await clickMenu("More actions for Favorites", /^Move up$/);
   expect(topOrder()).toContain(hostKey);
   expect(topOrder()).toContain(indepKey);
   expect(topOrder().indexOf("starred")).toBeLessThan(
     topOrder().indexOf(indepKey),
   );
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf(hostKey),
+  );
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Move Direct messages up across Host so Host lands in the trailing bucket:
+  // Host still retains workspace composition even after trailing placement.
+  act(() => {
+    savedPrefs = {
+      ...savedPrefs,
+      sectionOrder: [
+        "pages",
+        "channels",
+        "solo",
+        "group:ws1",
+        "group:ws2",
+        "starred",
+        "dms",
+      ],
+    };
+    prefSnap = { status: "ready", data: savedPrefs };
+    for (const listener of prefListeners) listener();
+  });
+  await clickMenu("More actions for Direct messages", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder().indexOf("dms")).toBeLessThan(topOrder().indexOf(hostKey));
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
   // Put Team after the two embedded workspaces, move Host above Team, then
@@ -4423,4 +4450,62 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   expect(topOrder()).toContain(hostKey);
   expect(topOrder()).toContain("solo");
   expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("solo"));
+});
+
+it("renders the Solo fallback once when multiple sourceless recovery regions render per-slot", () => {
+  const h = fixture();
+  h.roster([
+    {
+      id: "first",
+      name: "First recovery",
+      channelType: "solo",
+      creator: h.session.viewer,
+      labels: ["buzz.solo", "buzz.region:example:alpha"],
+      cached: true,
+    },
+    {
+      id: "second",
+      name: "Second recovery",
+      channelType: "solo",
+      creator: h.session.viewer,
+      labels: ["buzz.solo", "buzz.region:example:beta"],
+      cached: true,
+    },
+  ]);
+  const sidebar = {
+    list: { current: null },
+    savedLocation: undefined,
+    collapsed: [] as string[],
+    contributionOrder: [] as string[],
+    soloRegionOrder: undefined,
+    setContributionOrder: () => {},
+    toggle: () => {},
+    retryReveal: () => {},
+    revealAgain: () => {},
+    adjustScrollAnchor: () => {},
+    captureScrollAnchor: { current: undefined },
+  };
+  render(
+    <ToastProvider>
+      <SoloRegions
+        session={h.session}
+        scope={h.scope}
+        target={{ version: 1, kind: "home" }}
+        navigator={h.navigator}
+        sidebar={sidebar}
+        regionKey="example/alpha"
+        fallback={<div data-solo-fallback="">Ordinary fallback</div>}
+      />
+      <SoloRegions
+        session={h.session}
+        scope={h.scope}
+        target={{ version: 1, kind: "home" }}
+        navigator={h.navigator}
+        sidebar={sidebar}
+        regionKey="example/beta"
+        fallback={<div data-solo-fallback="">Ordinary fallback</div>}
+      />
+    </ToastProvider>,
+  );
+  expect(screen.getAllByText("Ordinary fallback")).toHaveLength(1);
 });

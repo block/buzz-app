@@ -616,10 +616,10 @@ export function createConfigSync(
   }
 
   /** Reread which config channels name the owner on each connection, so one
-   * created while disconnected reaches the caller. A replica read: a channel
-   * created while connected also waits for the next connection, so the
-   * writer's few seconds of lead add nothing, and every client reconnects at
-   * once after a relay restart. */
+   * created while disconnected reaches the caller. Best effort: a replica
+   * read, since every client reconnects at once after a relay restart. A
+   * channel the replica lacks yet waits for the next connection, as one
+   * created while connected does. */
   async function rediscover() {
     const started = round;
     try {
@@ -770,13 +770,7 @@ export function createConfigSync(
     if (event.pubkey !== feed.relayAuthor) return;
     const entry = bound.get(tag(event, "d") ?? "");
     if (!entry) return;
-    const lost =
-      event.kind === 39000
-        ? event.tags.some(
-            ([key, value]) => key === "archived" && value === "true",
-          )
-        : !tagValues(event, "p").includes(owner);
-    if (!lost) {
+    if (!lost(event)) {
       if (event.kind === 39002) listeners.roster?.(entry.binding.channel);
       return;
     }
@@ -784,11 +778,22 @@ export function createConfigSync(
     if (event.kind === 39000) listeners.discovery?.(event);
   }
 
+  /** Metadata that archives the channel, or a roster without the owner. */
+  const lost = (event: RelayEvent) =>
+    event.kind === 39000
+      ? event.tags.some(
+          ([key, value]) => key === "archived" && value === "true",
+        )
+      : !tagValues(event, "p").includes(owner);
+
   function discovered(event: RelayEvent) {
     if (disposed || event.pubkey !== feed.relayAuthor) return;
-    const id = tag(event, "d");
-    if (id && bound.has(id)) return roster(event);
-    listeners.discovery?.(event);
+    const entry = bound.get(tag(event, "d") ?? "");
+    if (!entry) return listeners.discovery?.(event);
+    // A replica can still hold an archive that a strong confirm has seen
+    // undone: only a confirm retires the binding.
+    if (lost(event))
+      void confirm(entry).catch((error) => failure(entry, error));
   }
 
   function unbind(entry: Bound) {

@@ -321,7 +321,7 @@ describe("config sync over one NIP-AR sync", () => {
   });
 
   it("a channel refused in a batched confirm retires only its own binding", async () => {
-    const { a, sync, relayFeed, problem, store } = await synced();
+    const { a, sync, relayFeed, problem, roster, store } = await synced();
     const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
     const bound = sync.bind([
       { ...binding, subject: keypair().pubkey, channel: other },
@@ -332,14 +332,17 @@ describe("config sync over one NIP-AR sync", () => {
     relayFeed.set("live", [a]);
     await bound;
     relayFeed.state.denied.add(other);
+    roster.mockClear();
     relayFeed.reconnect();
     relayFeed.set("loading");
     relayFeed.set("live", [a]);
     await vi.waitFor(() =>
       expect(problem).toHaveBeenCalledWith({ channel: other, kind: "denied" }),
     );
+    // The healthy channel was confirmed again, not just left as it was.
+    await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(channel));
     expect(problem).not.toHaveBeenCalledWith(
-      expect.objectContaining({ channel, kind: "denied" }),
+      expect.objectContaining({ channel }),
     );
     expect(store.instructions(instructions)).toEqual({ ok: true, text: "A" });
   });
@@ -834,7 +837,7 @@ describe("config sync without a sync", () => {
     const hear = (event: RelayEvent) => {
       for (const follow of relayFeed.follows) follow.listener([event]);
     };
-    return { a, relayFeed, store, spies, revoke, hear };
+    return { a, relayFeed, store, sync, spies, revoke, hear };
   }
 
   it.each([
@@ -888,6 +891,32 @@ describe("config sync without a sync", () => {
       }),
     );
     expect(f.spies.problem).not.toHaveBeenCalled();
+  });
+
+  it("a shared confirm answered after one binding recovered never undoes it", async () => {
+    const f = await following();
+    const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
+    await f.sync.bind([
+      { ...binding, subject: keypair().pubkey, channel: other },
+    ]);
+    const shared = held<RelayEvent[]>();
+    let confirms = 0;
+    f.relayFeed.state.channel = () =>
+      ++confirms === 1 ? shared.promise : [metadata(), members()];
+    // The connection confirms both channels in one read, held here.
+    f.relayFeed.reconnect();
+    await vi.waitFor(() => expect(confirms).toBe(1));
+    f.revoke();
+    await vi.waitFor(() => expect(confirms).toBe(2));
+    f.spies.roster.mockClear();
+    // Read before the access change, answered after the recovery.
+    shared.release(archived());
+    await vi.waitFor(() => expect(f.spies.roster).toHaveBeenCalledWith(other));
+    await flush();
+    expect(f.store.instructions(instructions)).toEqual({ ok: true, text: "A" });
+    expect(f.spies.problem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "denied" }),
+    );
   });
 
   it("an older confirm never undoes a newer one's authority", async () => {
@@ -1266,15 +1295,21 @@ describe("config sync binding lifetime", () => {
 
 describe("config sync rediscovery", () => {
   it("rediscovers config channels created while disconnected from a replica", async () => {
-    const { relayFeed, discovery } = await synced();
+    const { relayFeed, discovery, problem, store } = await synced();
     const created = signed(relay, {
       kind: 39000,
       content: "",
       tags: [["d", "5f0c3a5e-1a1b-4c2d-9e8f-001122334455"]],
     });
-    relayFeed.state.discovery = () => [created];
+    // The replica still holds an archive since undone on the writer.
+    const stale = metadata([["archived", "true"]]);
+    relayFeed.state.discovery = () => [created, stale];
     relayFeed.reconnect();
     await vi.waitFor(() => expect(discovery).toHaveBeenCalledWith(created));
+    await flush();
+    expect(discovery).not.toHaveBeenCalledWith(stale);
+    expect(problem).not.toHaveBeenCalled();
+    expect(store.instructions(instructions)).toEqual({ ok: true, text: "A" });
     // Only labeled config channels, not every channel the owner created.
     expect(relayFeed.reads).toContainEqual(
       expect.objectContaining({
@@ -1286,6 +1321,12 @@ describe("config sync rediscovery", () => {
     // not pin the relay's writer.
     for (const filter of relayFeed.reads.filter((f) => f["#P"]))
       expect(filter.consistency).toBeUndefined();
+    // An archive the writer confirms retires the binding.
+    relayFeed.state.channel = archived;
+    relayFeed.reconnect();
+    await vi.waitFor(() =>
+      expect(store.instructions(instructions).ok).toBe(false),
+    );
   });
 
   // The fake feed skips verification, so unsigned shapes keep these fast.

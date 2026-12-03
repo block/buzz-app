@@ -554,6 +554,7 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  let fixed: string | undefined;
   // A page workspace that holds replies, once a test sets it.
   let held: boolean | undefined;
   // Whether the reader has shown this composer is the target's.
@@ -587,29 +588,45 @@ function mount(
                   ...props.session,
                   unread: {
                     subscribe: () => () => {},
-                    refresh: async () => {},
-                    loadMore: async () => {},
-                    dispose: () => {},
-                  } as unknown as ReturnType<RelaySession["thread"]>;
-                },
-              }}
-              scope={props.scope}
-              channelId={props.channelId}
-              channelName={props.channelName}
-              messageId={props.threadRootId ?? task.id}
-              subthreadId={props.threadRootId ?? task.id}
-              extensions={props.extensions}
-              onOpenLink={() => false}
-              active
-            />
-          ) : (
-            <>
-              {holding(<MessageComposer {...props} />)}
-              <ComposerCommit />
-            </>
-          )}
-        </div>
-      </ConversationPresentation>
+                    snapshot: () => undefined,
+                    attention: () => ({ unread: false }),
+                    threadReadThrough: () => 0,
+                  } as unknown as RelaySession["unread"],
+                  thread: () => {
+                    const snapshot = {
+                      status: "ready" as const,
+                      root: { ...task, id: props.threadRootId ?? task.id },
+                      replies: [],
+                      canLoadMore: false,
+                      limited: false,
+                    };
+                    return {
+                      snapshot: () => snapshot,
+                      subscribe: () => () => {},
+                      refresh: async () => {},
+                      loadMore: async () => {},
+                      dispose: () => {},
+                    } as unknown as ReturnType<RelaySession["thread"]>;
+                  },
+                }}
+                scope={props.scope}
+                channelId={props.channelId}
+                channelName={props.channelName}
+                messageId={props.threadRootId ?? task.id}
+                subthreadId={props.threadRootId ?? task.id}
+                extensions={props.extensions}
+                onOpenLink={() => false}
+                active
+              />
+            ) : (
+              <>
+                {holding(<MessageComposer {...props} />)}
+                <ComposerCommit />
+              </>
+            )}
+          </div>
+        </ConversationPresentation>
+      </FixedDirectMessage>
     </AgentsContext.Provider>
   );
   const view = render(tree(), {
@@ -623,6 +640,11 @@ function mount(
     messages,
     present(active: boolean) {
       presented = active;
+      view.rerender(tree());
+    },
+    /** Show the DM `id` as Bestie does, with its members fixed. */
+    fixDirectMessage(id: string) {
+      fixed = id;
       view.rerender(tree());
     },
     /** Holds or releases replies, moving the target in the same render. */

@@ -86,6 +86,8 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
   const [order, setOrder] = useState(desired);
   const container = useRef<HTMLDivElement>(null);
   const positions = useRef<RowPositions>(new Map()).current;
+  const activeSlides = useRef(new Set<() => void>()).current;
+  const motionFlags = useRef({ animated, slide: false });
   const updateOrder = useCallback(
     (next: string) => {
       // Visibility and text scaling can change geometry without changing indices.
@@ -114,6 +116,8 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
   const byId = new Map(children.map((child) => [String(child.key), child]));
   const sameMembers =
     ids.length === children.length && ids.every((id) => byId.has(id));
+  motionFlags.current.animated = animated;
+  motionFlags.current.slide = animated && sameMembers;
   useLayoutEffect(() => {
     if (
       !animated ||
@@ -121,6 +125,10 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
       order === desired ||
       generation.current !== animationGeneration
     ) {
+      if (!animated || !sameMembers) {
+        for (const stop of activeSlides) stop();
+        activeSlides.clear();
+      }
       generation.current = animationGeneration;
       target.current = desired;
       pending.current.clear();
@@ -155,7 +163,15 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
       Math.min(200, Math.max(0, 600 - (now - batchStart.current))),
     );
     return () => clearTimeout(timer);
-  }, [animated, desired, fading.size, order, sameMembers, updateOrder]);
+  }, [
+    animated,
+    desired,
+    fading.size,
+    order,
+    sameMembers,
+    updateOrder,
+    activeSlides,
+  ]);
   // Finish the prepared batch; subsequent activity gets its own quiet period.
   const finishBatch = useCallback(() => {
     pending.current.clear();
@@ -188,9 +204,9 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
         {rows.map((child, index) => (
           <ChannelRow
             key={child.key}
-            animated={animated}
-            appear={mounted.current}
-            slide={animated && sameMembers}
+            motionFlags={motionFlags}
+            activeSlides={activeSlides}
+            mounted={mounted}
             index={index}
             positions={positions}
             hiding={animated && sameMembers && fading.has(String(child.key))}
@@ -219,9 +235,9 @@ function sameRows(
 
 type ChannelRowProps = {
   children: ReactElement;
-  animated: boolean;
-  appear: boolean;
-  slide: boolean;
+  motionFlags: { current: { animated: boolean; slide: boolean } };
+  activeSlides: Set<() => void>;
+  mounted: { current: boolean };
   index: number;
   positions: RowPositions;
   hiding: boolean;
@@ -237,23 +253,39 @@ function sameRow(
 
 const ChannelRow = memo(
   forwardRef<HTMLDivElement, ChannelRowProps>(function ChannelRow(
-    { children, animated, appear, slide, index, positions, hiding, onHidden },
+    {
+      children,
+      motionFlags,
+      activeSlides,
+      mounted,
+      index,
+      positions,
+      hiding,
+      onHidden,
+    },
     forwardedRef,
   ) {
+    const [appear] = useState(() => mounted.current);
     const ref = useRef<HTMLDivElement>(null);
     const playback = useRef<ReturnType<typeof animate> | null>(null);
     const tilePlayback = useRef<Animation | null>(null);
     const present = useIsPresent();
+    const stopSlide = useCallback(() => {
+      playback.current?.stop();
+      playback.current = null;
+      tilePlayback.current?.cancel();
+      tilePlayback.current = null;
+      if (ref.current) clearSlide(ref.current);
+    }, []);
     useImperativeHandle(forwardedRef, () => ref.current as HTMLDivElement);
     useEffect(() => {
       const node = ref.current;
       return () => {
-        playback.current?.stop();
-        tilePlayback.current?.cancel();
+        activeSlides.delete(stopSlide);
+        stopSlide();
         if (node) positions.delete(node);
-        if (node) clearSlide(node);
       };
-    }, [positions]);
+    }, [activeSlides, positions, stopSlide]);
     useLayoutEffect(() => {
       const node = ref.current;
       if (!node) return;
@@ -261,10 +293,9 @@ const ChannelRow = memo(
       const top = node.offsetTop;
       const left = node.offsetLeft;
       positions.set(node, { index, top, left });
-      if (!present || !slide) {
-        playback.current?.stop();
-        tilePlayback.current?.cancel();
-        clearSlide(node);
+      if (!present || !motionFlags.current.slide) {
+        activeSlides.delete(stopSlide);
+        stopSlide();
         return;
       }
       if (!previous || previous.index === index) return;
@@ -291,9 +322,11 @@ const ChannelRow = memo(
           },
         );
         tilePlayback.current = glide;
+        activeSlides.add(stopSlide);
         glide.onfinish = glide.oncancel = () => {
           if (tilePlayback.current !== glide) return;
           tilePlayback.current = null;
+          activeSlides.delete(stopSlide);
           delete node.dataset.moving;
           node.style.zIndex = "";
         };
@@ -310,6 +343,7 @@ const ChannelRow = memo(
           window.innerHeight;
       playback.current?.stop();
       if (!visible || Math.abs(previous.index - index) > 2 || delta === 0) {
+        activeSlides.delete(stopSlide);
         clearSlide(node);
         return;
       }
@@ -324,12 +358,16 @@ const ChannelRow = memo(
         { duration: 0.14, ease: "easeOut" },
       );
       playback.current = animation;
+      activeSlides.add(stopSlide);
       void animation.then(() => {
         if (playback.current !== animation) return;
+        playback.current = null;
+        activeSlides.delete(stopSlide);
         delete node.dataset.moving;
         node.style.zIndex = "";
       });
-    }, [slide, index, present, positions]);
+    }, [index, present, positions, motionFlags, activeSlides, stopSlide]);
+    const animated = motionFlags.current.animated;
     return (
       <motion.div
         ref={ref}

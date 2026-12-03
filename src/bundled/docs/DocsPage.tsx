@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { docKey, docUrl, type DocCard } from "./model";
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 import {
   ArrowsClockwiseIcon,
   CaretLeftIcon,
@@ -37,7 +37,7 @@ function previewExcerpt(doc: DocCard): string {
   if (doc.markdown === undefined) return doc.preview ?? "";
   const cached = excerpts.get(doc);
   if (cached !== undefined) return cached;
-  const excerpt = plainText(doc.markdown, { limit: 320 });
+  const excerpt = plainText(doc.markdown, { limit: 320, gfm: true });
   excerpts.set(doc, excerpt);
   return excerpt;
 }

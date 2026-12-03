@@ -1,5 +1,5 @@
 import type { EventData, ReadFilter } from "../../features/relay/events";
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 import type {
   ArtifactSummary,
   ArtifactSummaryReader,
@@ -229,7 +229,7 @@ export function docTemplate(
   if (operation !== "delete" && tags.length < 250) {
     const preview = new TextDecoder().decode(
       new TextEncoder()
-        .encode(plainText(draft.markdown, { limit: 320 }))
+        .encode(plainText(draft.markdown, { limit: 320, gfm: true }))
         .subarray(0, 512),
       { stream: true },
     );

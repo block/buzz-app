@@ -12677,7 +12677,9 @@ it.each([
   },
 );
 
-it("brings the owner's agent from another community into a DM, then adds it there", async () => {
+/** A DM with the owner's agent Honey in another community; `ensure` is its
+ * signing in here, which the DM's add must wait for. */
+function bringIntoDirectMessage(ensure: (pubkey: string) => Promise<void>) {
   const calls: string[] = [];
   const join = vi.fn(async () => {
     calls.push("join");
@@ -12699,6 +12701,10 @@ it("brings the owner's agent from another community into a DM, then adds it ther
       },
     ],
     join,
+    ensure: vi.fn((pubkey: string) => {
+      calls.push("ensure");
+      return ensure(pubkey);
+    }),
   } as unknown as Agents;
   const h = mount({}, undefined, undefined, agents);
   const add = vi.fn(async () => {
@@ -12725,6 +12731,14 @@ it("brings the owner's agent from another community into a DM, then adds it ther
     calls.push("send");
     return "channel-id";
   });
+  return { h, calls, join, add, ensure: agents.ensure };
+}
+
+it("brings the owner's agent from another community into a DM, then adds it there", async () => {
+  const signedIn = deferred<void>();
+  const { h, calls, join, add, ensure } = bringIntoDirectMessage(
+    () => signedIn.promise,
+  );
   act(() => h.commands().insertMention(first));
   fireEvent.submit(screen.getByRole("form"));
   expect(await screen.findByRole("dialog")).toHaveTextContent(
@@ -12737,8 +12751,13 @@ it("brings the owner's agent from another community into a DM, then adds it ther
   );
   expect(join).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  // The relay takes it into the DM only once it has signed in here.
+  await waitFor(() => expect(ensure).toHaveBeenCalledWith(first.pubkey));
+  expect(calls).toEqual(["join", "ensure"]);
+  expect(add).not.toHaveBeenCalled();
+  signedIn.resolve();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(calls).toEqual(["join", "add", "send"]);
+  expect(calls).toEqual(["join", "ensure", "add", "send"]);
   expect(add).toHaveBeenCalledWith(
     "channel",
     [first.pubkey],
@@ -12746,6 +12765,26 @@ it("brings the owner's agent from another community into a DM, then adds it ther
     expect.any(AbortSignal),
   );
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+});
+
+it("keeps a brought agent that could not sign in, and Retry adds it without joining again", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let attempts = 0;
+  const { h, calls, join, add } = bringIntoDirectMessage(async () => {
+    if (++attempts === 1) throw new Error("offline");
+  });
+  act(() => h.commands().insertMention(first));
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(await screen.findByRole("button", { name: "Bring it here" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't reach Honey in relay.example.test. Retry. Your draft is kept. Honey is now in relay.example.test.",
+  );
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(join).toHaveBeenCalledOnce();
+  expect(calls).toEqual(["join", "ensure", "ensure", "add", "send"]);
 });
 
 it("does not ask about outside recipients in a Solo chat media-comment composer", async () => {

@@ -85,6 +85,15 @@ export function useBringAgents(
             .filter((key) => !added.has(key))
         : [];
       if (dm && adding.length) {
+        // The relay takes only agents into a DM, and knows one as an agent
+        // once it has signed in here, which joining starts but doesn't await.
+        for (const agent of request.agents)
+          if (adding.includes(agent.pubkey))
+            await agents.ensure(agent.pubkey).catch((reason: unknown) => {
+              console.warn(`Agent ${agent.name} did not sign in`, reason);
+              throw new Error(`Couldn't reach ${agent.name} in ${here}. Retry`);
+            });
+        check();
         // A DM takes them in one add.
         await addAgentsToDirectMessage(
           session,

@@ -76,6 +76,8 @@ import {
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
 import type { UnreadCapability } from "../relay/unread";
+import { splitPartition } from "../relay/partition";
+import { ownCommunityLink } from "../navigation/buzz-links";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
 import {
@@ -139,7 +141,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { ReportMessageDialog } from "./ReportMessageDialog";
-import { messageCopyLink, messageCopyText } from "./message-copy";
+import { messageCopyText, messageShareLink } from "./message-copy";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
@@ -814,22 +816,24 @@ function MessageRowContent({
     (!messageRenderer || messageRenderer === failedRenderer);
   const editedInBody = markdownBody && !row.forward;
   const linkPreviewRegistry = extensions?.linkPreviews;
-  const previewUrls = useMemo(
-    () =>
-      linkPreviewRegistry && markdownBody && !row.agentEnvelope
-        ? previewLinks(
-            displayRow.content,
-            row.attachments.map((attachment) => attachment.url),
-          )
-        : [],
-    [
-      linkPreviewRegistry,
-      markdownBody,
-      row.agentEnvelope,
+  const previewUrls = useMemo(() => {
+    if (!linkPreviewRegistry || !markdownBody || row.agentEnvelope) return [];
+    const communityOrigin = scope && splitPartition(scope)?.communityOrigin;
+    return previewLinks(
       displayRow.content,
-      row.attachments,
-    ],
-  );
+      row.attachments.map((attachment) => attachment.url),
+    ).filter(
+      // This community's shared links render as Buzz links, not web pages.
+      (url) => !ownCommunityLink(url, communityOrigin || undefined),
+    );
+  }, [
+    scope,
+    linkPreviewRegistry,
+    markdownBody,
+    row.agentEnvelope,
+    displayRow.content,
+    row.attachments,
+  ]);
   const claimed = (attachment: ChannelMessage["attachments"][number]) => {
     try {
       return !!claims?.call(messageRenderer, row, attachment);
@@ -1108,7 +1112,7 @@ function MessageRowContent({
             }
           : undefined
       }
-      link={messageCopyLink(row, scope)}
+      link={messageShareLink(row, scope)}
       copyText={() =>
         messageCopyText(row, directory.profiles, directory.agents)
       }

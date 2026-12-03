@@ -25,6 +25,7 @@ import {
 import {
   BrowserIcon,
   CopyIcon,
+  LinkIcon,
   ThreadIcon,
 } from "../../shared/design-system/icons";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
@@ -90,6 +91,7 @@ function clearMessageActions(link: HTMLElement | null) {
 
 export function MessageLink({
   url,
+  sharedUrl = url,
   children,
   registry,
   panels,
@@ -104,6 +106,9 @@ export function MessageLink({
   channelSolo = false,
 }: {
   url: string;
+  /** The authored link when `url` is its in-app form, such as a community's
+   * https link opened as `buzz://`: what copying the link hands out. */
+  sharedUrl?: string | undefined;
   children?: ReactNode;
   registry: ContributionReader<LinkRenderer> | undefined;
   panels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
@@ -262,14 +267,17 @@ export function MessageLink({
           rootId: destination.threadRootId ?? destination.messageId,
         }
       : undefined;
-  const menu = active && interactive && (external || !!thread);
+  // A rewritten link's native menu would copy its in-app href, not the
+  // authored link, so it gets this menu too.
+  const rewritten = sharedUrl !== url;
+  const menu = active && interactive && (external || !!thread || rewritten);
   async function copy() {
     if (!active || busy.current) return;
     busy.current = true;
     setCopying(true);
     setNotice(undefined);
     try {
-      await writeClipboardText(url);
+      await writeClipboardText(sharedUrl);
       setNotice({ text: "Link copied", error: false });
     } catch {
       setNotice({
@@ -356,12 +364,13 @@ export function MessageLink({
         }
         aria-disabled={withheld || undefined}
         data-link-label={current ?? label ?? ""}
+        data-shared-href={sharedUrl === url ? undefined : sharedUrl}
         data-panel-target={panelTarget ? url : undefined}
         title={
           withheld && !preview
             ? previewFailures.withheld
             : !preview && !named
-              ? url
+              ? sharedUrl
               : undefined
         }
         className={entry?.className}
@@ -535,7 +544,7 @@ export function MessageLink({
               </MenuIcon>
               Open link
             </MenuItem>
-          ) : (
+          ) : external ? (
             <MenuLinkItem
               href={url}
               target="_blank"
@@ -547,6 +556,18 @@ export function MessageLink({
               </MenuIcon>
               Open in browser
             </MenuLinkItem>
+          ) : (
+            <MenuItem
+              disabled={withheld}
+              onClick={() => {
+                if (active && !withheld) openInternal();
+              }}
+            >
+              <MenuIcon>
+                <LinkIcon size={16} />
+              </MenuIcon>
+              Open link
+            </MenuItem>
           )}
           <MenuItem disabled={copying} onClick={() => void copy()}>
             <MenuIcon>

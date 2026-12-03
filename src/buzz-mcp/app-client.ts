@@ -12,6 +12,7 @@ import type {
   WorkspaceAudience,
   WorkspaceChat,
 } from "../features/agents/service";
+import { relayCommunityOrigin } from "../features/communities/destination";
 import type {
   HostProcess,
   HostProcessOptions,
@@ -97,6 +98,7 @@ export function appClient(
           },
         }
       : {}),
+    community: relayCommunityOrigin(agent.relay),
     ...(agent.protection
       ? {
           protect: async (

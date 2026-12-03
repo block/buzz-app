@@ -567,6 +567,69 @@ it("refuses an everyone message over 128 words, or a brief over 50, on send but 
   expect(published).toHaveLength(3);
 });
 
+it("refuses invalid Mermaid diagrams before publishing and allows valid or quoted ones", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  const broken =
+    "```mermaid\nsequenceDiagram\n  Note over A: first; second\n```";
+  const valid =
+    "```mermaid\nsequenceDiagram\n  Note over A: first, second\n```";
+  const huge = `\`\`\`mermaid\nflowchart LR\n${Array.from({ length: 1000 }, (_, i) => `n${i}`).join("-->")}\n\`\`\``;
+
+  await expect(
+    callTool(client, context, "send", { text: broken, audience: "details" }),
+  ).rejects.toThrow(/Parse error on line 2[\s\S]*Nothing was published/);
+  await expect(
+    callTool(client, context, "send", {
+      text: "```mermaid\n\n```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Empty mermaid code block/);
+  await expect(
+    callTool(client, context, "send", { text: huge, audience: "details" }),
+  ).rejects.toThrow(/longer than the limit/);
+  // GFM footnote fences must match the client's GFM parser.
+  await expect(
+    callTool(client, context, "send", {
+      text: "See note[^1].\n\n[^1]:\n    ```mermaid\n    flowchart LR\n      A --> (\n    ```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "reply_in_subthread", {
+      parent: root,
+      text: broken,
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "edit", { id: root, text: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "notes_set", {
+      name: "diagram-note",
+      title: "Diagram",
+      text: broken,
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "canvas_set", { content: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  expect(published).toHaveLength(0);
+
+  // Valid diagrams and broken syntax quoted in non-mermaid fences publish normally.
+  await callTool(client, context, "send", { text: valid, audience: "details" });
+  await callTool(client, context, "send", {
+    text: `\`\`\`\`markdown\n${broken}\n\`\`\`\``,
+    audience: "details",
+  });
+  await callTool(client, context, "send", {
+    text: "```text\nsequenceDiagram\n  Note over A: first; second\n```",
+    audience: "details",
+  });
+  expect(published).toHaveLength(3);
+});
+
 it("stamps each message with its session's context size, when known", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };
@@ -1703,6 +1766,76 @@ it("asks for newest first, and says when the community ranked anyway", async () 
   expect(await header()).toBe(`2 results for "x", newest first.`);
 });
 
+it("filters search to people only and carries people_only across pages", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+  const supported = { ...client, searchFrom: true };
+  const first = await search(supported, {
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+  });
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 1, search: "deploy", search_from: "people" },
+  ]);
+  expect(first.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+  expect(next(first)).toEqual({
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+    page: 2,
+  });
+});
+
+it("rejects people_only search when the relay does not advertise buzz-search-from", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+
+  // Explicit false or unknown without lookup refuses without querying.
+  await expect(
+    search(
+      { ...client, searchFrom: false },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  await expect(
+    search(client, { q: "deploy", people_only: true }),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(client.query).not.toHaveBeenCalled();
+
+  // Lazy lookup rejects when unsupported, and queries when supported.
+  const unsupportedLookup = vi.fn(async () => false);
+  await expect(
+    search(
+      { ...client, searchFromLookup: unsupportedLookup },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(unsupportedLookup).toHaveBeenCalledOnce();
+  expect(client.query).not.toHaveBeenCalled();
+
+  const controller = new AbortController();
+  const supportedLookup = vi.fn(async () => true);
+  const out = await search(
+    {
+      ...client,
+      signal: controller.signal,
+      searchFromLookup: supportedLookup,
+    },
+    { q: "deploy", people_only: true },
+  );
+  expect(supportedLookup).toHaveBeenCalledOnce();
+  expect(supportedLookup).toHaveBeenCalledWith(controller.signal);
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 30, search: "deploy", search_from: "people" },
+  ]);
+  expect(out.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+});
+
 it("keeps a span back from now fixed across pages", async () => {
   vi.useFakeTimers();
   try {
@@ -1765,6 +1898,8 @@ it("refuses search arguments it cannot apply, saying how to fix them", async () 
     [{}, "Give q, or from, in, after or before."],
     [{ q: " ", limit: 0, page: 0 }, "Give q, or from, in, after or before."],
     [{ q: "x", sort: "oldest" }, "sort must be relevance or newest."],
+    [{ people_only: true }, "people_only requires q."],
+    [{ q: "x", people_only: "yes" }, "people_only must be true or false."],
     [{ q: "x", page: -1 }, "page must be a whole number, 1 or more."],
     [{ q: "x", page: 1.5 }, "page must be a whole number, 1 or more."],
     [{ q: "x", after: "friday" }, "after must be a date (YYYY-MM-DD)"],
@@ -2595,6 +2730,12 @@ const workspaces = (
   overrides: Partial<NonNullable<BuzzClient["workspaces"]>> = {},
 ): NonNullable<BuzzClient["workspaces"]> => ({
   list: async () => [],
+  conversations: async (id) => ({
+    workspace: { id, name: id },
+    complete: true,
+    conversations: [],
+  }),
+  locate: async () => null,
   prepare: async () => async () => ({ status: "filed" }),
   defaults: async () => ({ canvas: "", agents: [], skipped: [] }),
   move: async () => ({ status: "filed" }),
@@ -2631,6 +2772,36 @@ it("discovers local workspaces and files only after creating a Solo with explici
   expect(published[0]?.kind).toBe(9007);
 });
 
+it("bounds the serialized workspace inventory and reports omissions", async () => {
+  const { client } = fake();
+  const conversations = Array.from({ length: 500 }, (_, index) => ({
+    id: `chat-${index}`,
+    name: 'Trail map "北" '.repeat(8),
+    type: "solo",
+    archived: false,
+    url: `buzz://channel/chat-${index}`,
+  }));
+  const workspace = { id: "work", name: "North Trail" };
+  client.workspaces = workspaces({
+    conversations: async () => ({ workspace, complete: true, conversations }),
+  });
+  const reply = await callTool(client, {}, "workspace_conversations", {
+    workspace: "work",
+  });
+  if (typeof reply !== "string") throw new Error("Expected JSON text");
+  const inventory = JSON.parse(reply);
+  expect(new TextEncoder().encode(reply).byteLength).toBeLessThanOrEqual(
+    16_384,
+  );
+  expect(inventory.conversations.length).toBeGreaterThan(0);
+  expect(inventory.conversations.length).toBeLessThan(conversations.length);
+  expect(inventory).toEqual({
+    workspace,
+    complete: false,
+    conversations: conversations.slice(0, inventory.conversations.length),
+  });
+});
+
 it("rejects unsupported or invalid workspace placement before publication", async () => {
   const { client, published } = relay();
   const args = {
@@ -2643,6 +2814,12 @@ it("rejects unsupported or invalid workspace placement before publication", asyn
   await expect(callTool(client, {}, "workspace_list", {})).rejects.toThrow(
     "unavailable on this host",
   );
+  await expect(
+    callTool(client, {}, "workspace_conversations", { workspace: "work" }),
+  ).rejects.toThrow("unavailable on this host");
+  await expect(
+    callTool(client, { channel: room }, "conversation_workspace", {}),
+  ).rejects.toThrow("unavailable on this host");
   await expect(callTool(client, {}, "channel_create", args)).rejects.toThrow(
     "unavailable on this host",
   );

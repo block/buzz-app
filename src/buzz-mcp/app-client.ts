@@ -40,6 +40,8 @@ export function appClient(
     relayAuthor?: string | undefined;
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
+    /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
+    searchFrom?: boolean | undefined;
     memories(slug?: string, strong?: boolean): Promise<Memories>;
     /** Forget a read that may have started before a successful memory write. */
     remembered?(): void;
@@ -87,6 +89,7 @@ export function appClient(
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
+  const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
@@ -151,6 +154,22 @@ export function appClient(
           check();
           return result;
         },
+        conversations: async (workspace: string, includeArchived: boolean) => {
+          check();
+          const result = await workspaces.conversations(
+            workspace,
+            includeArchived,
+            signal,
+          );
+          check();
+          return result;
+        },
+        locate: async (channel: string) => {
+          check();
+          const result = await workspaces.locate(channel, signal);
+          check();
+          return result;
+        },
         defaults: async (workspace: string, chat: WorkspaceChat) => {
           check();
           const result = await workspaces.defaults(
@@ -197,6 +216,9 @@ export function appClient(
     ...(options.signingAuthority !== undefined
       ? { signingAuthority: options.signingAuthority }
       : {}),
+    ...(options.searchFrom !== undefined
+      ? { searchFrom: options.searchFrom }
+      : {}),
     attention: agent.attention && {
       enabled: () => {
         check();
@@ -227,6 +249,20 @@ export function appClient(
         return result;
       },
     },
+    ...(readArtifactSummaries
+      ? {
+          artifactSummaries: async (filter, signal, priority) => {
+            check();
+            const summaries = await readArtifactSummaries(
+              filter,
+              signal,
+              priority,
+            );
+            check();
+            return summaries;
+          },
+        }
+      : {}),
     query: async (filters) => {
       check();
       const events = await agent.query(filters);

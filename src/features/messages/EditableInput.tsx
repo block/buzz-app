@@ -98,6 +98,7 @@ import {
   documentEditorMarkdown,
   limitDocumentImageAtoms,
 } from "./document-editor-markdown";
+import { documentTaskControls } from "./document-task-item";
 import {
   DOCUMENT_PROFILE,
   fitsDocumentRenderBudget,
@@ -1019,7 +1020,14 @@ export function EditableInput({
       return EditorState.create({
         doc,
         ...(selection ? { selection } : {}),
-        plugins: [history(), normalize, annotations],
+        plugins: [
+          history(),
+          normalize,
+          annotations,
+          ...(current.current.markdownMode === "document"
+            ? [documentTaskControls]
+            : []),
+        ],
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {

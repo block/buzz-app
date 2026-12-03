@@ -1,3 +1,5 @@
+import { regionLabels } from "../solo/region-labels";
+import { channelIdentity } from "../relay/channel-labels";
 import {
   metadataName,
   openMetadata,
@@ -24,6 +26,7 @@ export type WorkspaceInventory = Readonly<{
 export function workspaceLookups(
   filing: Pick<SidebarGroups, "sections" | "assignments">,
   agent: string,
+  owner: string,
   authority: string,
   read: (filters: readonly object[]) => Promise<readonly RelayEvent[]>,
 ) {
@@ -43,6 +46,9 @@ export function workspaceLookups(
     event.pubkey === authority &&
     event.kind === 39002 &&
     hasTag(event, "p", agent);
+
+  const regional = (event: RelayEvent) =>
+    regionLabels(channelIdentity(event).labels).length > 0;
 
   return {
     async conversations(
@@ -70,21 +76,24 @@ export function workspaceLookups(
           return true;
         },
       );
-      const members = new Set<string>();
+      const members = new Map<string, RelayEvent>();
       const membershipsComplete = await scanRelayEvents(
         query,
         { kinds: [39002], "#p": [agent] },
         (event) => {
           const channel = tag(event, "d");
-          if (channel && isMember(event)) members.add(channel);
+          if (channel && isMember(event) && !members.has(channel))
+            members.set(channel, event);
           return true;
         },
       );
       const conversations = [];
       for (const [channel, event] of candidates) {
-        const listed =
-          openMetadata(event) &&
-          !event.tags.some(([key]) => key === "unlisted");
+        if (regional(event)) continue;
+        const open = openMetadata(event);
+        const roster = members.get(channel);
+        if (!open && (!roster || !hasTag(roster, "p", owner))) continue;
+        const listed = open && !event.tags.some(([key]) => key === "unlisted");
         if (!listed && !members.has(channel)) continue;
         const archived = event.tags.some(([key]) => key === "archived");
         if (archived && !includeArchived) continue;
@@ -114,7 +123,11 @@ export function workspaceLookups(
         (event) => event.pubkey === authority && tag(event, "d") === channel,
       );
       const metadata = matching.find((event) => event.kind === 39000);
-      if (!metadata || (!openMetadata(metadata) && !matching.some(isMember)))
+      if (!metadata || regional(metadata)) return null;
+      if (
+        !openMetadata(metadata) &&
+        !matching.some((event) => isMember(event) && hasTag(event, "p", owner))
+      )
         return null;
       return workspace(filing.assignments[channel]) ?? null;
     },

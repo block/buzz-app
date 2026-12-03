@@ -18472,6 +18472,8 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     "private",
     "dm",
     "other-dm",
+    "regional",
+    "left",
     "archived",
     "unlisted",
     "forged",
@@ -18491,11 +18493,19 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     metadata("private", "stream", ["private"]),
     metadata("dm", "dm", ["private"]),
     metadata("other-dm", "dm", ["private"]),
+    metadata(
+      "regional",
+      "stream",
+      ["private"],
+      ["t", "buzz.solo"],
+      ["t", "buzz.region:example:work"],
+    ),
+    metadata("left", "stream", ["private"]),
     metadata("archived", "forum", ["public"], ["archived"]),
     metadata("unlisted", "stream", ["public"], ["unlisted"]),
     { ...metadata("forged", "stream", ["public"]), pubkey: other },
   ];
-  const members = new Set([channel, "dm"]);
+  const members = new Set([channel, "dm", "regional", "left"]);
   f.native.query.mockImplementation(async (_agent, filters) =>
     filters.flatMap((raw) => {
       const filter = raw as ReadFilter;
@@ -18508,6 +18518,7 @@ it("lets a local agent find filing while keeping workspace assignments off the w
               tags: [
                 ["d", id],
                 ["p", bot],
+                ...(id === "left" ? [] : [["p", viewer]]),
               ],
             }),
           )
@@ -18569,6 +18580,11 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     expect(
       await call("conversation_workspace", { channel: "private" }),
     ).toBeNull();
+
+    for (const hidden of ["regional", "left"])
+      expect(
+        await call("conversation_workspace", { channel: hidden }),
+      ).toBeNull();
 
     f.native.query.mockClear();
     expect(await inventory()).toEqual({

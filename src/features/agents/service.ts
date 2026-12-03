@@ -3612,6 +3612,7 @@ export class AgentsService extends Service implements Agents {
             return workspaceLookups(
               filing,
               agent.pubkey,
+              binding.viewer,
               authority,
               async (filters) => {
                 check(signal);

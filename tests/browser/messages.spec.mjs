@@ -439,14 +439,19 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
         .locator("xpath=ancestor::ul[1]"),
     ).toHaveCSS("list-style-type", "disc");
     const indentation = await history.evaluate(() => {
-      const nested = [...document.querySelectorAll("li")].find(
-        (item) => item.textContent?.trim() === "nested",
-      );
+      const item = (text) =>
+        [...document.querySelectorAll("li")].find(
+          (li) => li.textContent?.trim() === text,
+        );
+      const nested = item("nested");
       const outer = nested?.parentElement?.parentElement;
       if (!(outer instanceof HTMLLIElement) || !nested)
         throw new Error("Missing nested ordered list");
-      if (getComputedStyle(nested.parentElement).listStyleType !== "decimal")
-        throw new Error("Nested ordered list lost its marker style");
+      const styles = [outer, nested, item("deeper")].map(
+        (li) => li && getComputedStyle(li.parentElement).listStyleType,
+      );
+      if (styles.join() !== "decimal,lower-alpha,lower-roman")
+        throw new Error(`Nested ordered lists use ${styles.join()}`);
       return {
         outer: outer.getBoundingClientRect().left,
         nested: nested.getBoundingClientRect().left,

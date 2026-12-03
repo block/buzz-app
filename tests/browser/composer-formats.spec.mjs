@@ -90,6 +90,28 @@ test("list toolbar, native item splitting and indentation survive reload and sen
   ).toBe("- one\n- two\n- three\n\noutside");
 });
 
+test("nested ordered lists change number style at each level", async ({
+  page,
+}) => {
+  const input = await composer(page);
+  await input.pressSequentially("1. one");
+  for (const text of ["two", "three"]) {
+    await input.press("Enter");
+    await input.press("Tab");
+    await input.pressSequentially(text);
+  }
+  await expect(input.locator("ol ol ol > li")).toHaveText("three");
+  for (const [list, style] of [
+    ["ol", "decimal"],
+    ["ol ol", "lower-alpha"],
+    ["ol ol ol", "lower-roman"],
+  ])
+    await expect(input.locator(list).first()).toHaveCSS(
+      "list-style-type",
+      style,
+    );
+});
+
 // Native text input, caret selection and history are browser-owned; the marker
 // matrix and completion/IME guards remain in the component tests.
 test("typed lists use Enter to split and exit, preserve mentions and send by button", async ({

@@ -155,6 +155,7 @@ second
 1. outer
    1. nested
    2. nested two
+      1. deeper
 2. ordered two
 
 :_lead: and :trail_:

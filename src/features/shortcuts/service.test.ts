@@ -7,6 +7,7 @@ import type { PluginInfo } from "../../plugins/types";
 import type { KeyBinding, Shortcut } from "./bindings";
 
 function browser(apple = true) {
+  const captureListeners = new Map<string, (event: KeyboardEvent) => void>();
   const listeners = new Map<string, (event: KeyboardEvent) => void>();
   let modal = false;
   const host = {
@@ -16,9 +17,16 @@ function browser(apple = true) {
       querySelectorAll: () =>
         modal ? [{ closest: () => null, matches: () => false }] : [],
     },
-    addEventListener: (type: string, fn: (event: KeyboardEvent) => void) =>
-      listeners.set(type, fn),
-    removeEventListener: (type: string) => listeners.delete(type),
+    addEventListener: (
+      type: string,
+      fn: (event: KeyboardEvent) => void,
+      capture?: boolean | AddEventListenerOptions,
+    ) => (capture ? captureListeners : listeners).set(type, fn),
+    removeEventListener: (
+      type: string,
+      _fn?: (event: KeyboardEvent) => void,
+      capture?: boolean | EventListenerOptions,
+    ) => (capture ? captureListeners : listeners).delete(type),
   } as unknown as Window;
   return {
     host,
@@ -42,8 +50,10 @@ function browser(apple = true) {
         preventDefault() {
           Object.defineProperty(this, "defaultPrevented", { value: true });
         },
+        stopPropagation() {},
         ...init,
       } as KeyboardEvent;
+      captureListeners.get("keydown")?.(event);
       listeners.get("keydown")?.(event);
       return event;
     },
@@ -527,6 +537,216 @@ it("calls plugin predicates without arguments so default parameters retain their
     expect(when).toHaveBeenCalledWith();
     expect(run).toHaveBeenCalledOnce();
   } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("runs keymap scopes in LIFO order before shortcuts and removes them when the plugin stops", async () => {
+  const b = browser(),
+    root = new Context(),
+    order: string[] = [],
+    hostRun = vi.fn();
+  let popTop: (() => void) | undefined;
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.pushScope((event) => {
+        order.push("base");
+        return event.key === "j";
+      });
+      popTop = ctx.shortcuts.pushScope((event) => {
+        order.push("top");
+        if (event.key === "k") return true;
+        return false;
+      });
+    },
+  }));
+  const service = new ShortcutsService(root, b.host);
+  service.registerHost(shortcut(hostRun));
+  try {
+    runtime.reconcile([plugin("vim")]);
+    await vi.waitFor(() => expect(popTop).toBeTypeOf("function"));
+
+    // Top scope consumes Mod+K before base scope and before host shortcut.
+    expect(b.key("k").defaultPrevented).toBe(true);
+    expect(order).toEqual(["top"]);
+    expect(hostRun).not.toHaveBeenCalled();
+
+    // Top scope passes through 'j'; base scope consumes it.
+    order.length = 0;
+    expect(b.key("j", { metaKey: false }).defaultPrevented).toBe(true);
+    expect(order).toEqual(["top", "base"]);
+
+    // IME composition is skipped by scopes.
+    order.length = 0;
+    expect(b.key("k", { isComposing: true }).defaultPrevented).toBe(false);
+    expect(order).toEqual([]);
+
+    // Manual pop restores normal shortcut dispatch.
+    popTop?.();
+    order.length = 0;
+    expect(b.key("k").defaultPrevented).toBe(true);
+    expect(order).toEqual(["base"]);
+    expect(hostRun).toHaveBeenCalledTimes(1);
+
+    // Disabling the plugin auto-removes remaining scopes.
+    runtime.reconcile([]);
+    await vi.waitFor(() => {
+      order.length = 0;
+      b.key("j", { metaKey: false });
+      expect(order).toEqual([]);
+    });
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("keeps a plugin's keymap scope inactive until its async apply finishes", async () => {
+  const b = browser(),
+    root = new Context(),
+    handled = vi.fn(() => true);
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let pushed = false;
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    async apply(ctx) {
+      ctx.shortcuts.pushScope(handled);
+      pushed = true;
+      await pending;
+    },
+  }));
+  new ShortcutsService(root, b.host);
+  try {
+    runtime.reconcile([plugin("slow-vim")]);
+    await vi.waitFor(() => expect(pushed).toBe(true));
+
+    // Plugin is still starting: scope must not intercept keys yet.
+    expect(b.key("j", { metaKey: false }).defaultPrevented).toBe(false);
+    expect(handled).not.toHaveBeenCalled();
+
+    finish();
+    await vi.waitFor(() => {
+      expect(b.key("j", { metaKey: false }).defaultPrevented).toBe(true);
+    });
+    expect(handled).toHaveBeenCalled();
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("keeps open modals, password fields and recovery chords from keymap scopes", async () => {
+  const b = browser(),
+    root = new Context(),
+    scope = vi.fn(() => true),
+    reload = vi.fn();
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.pushScope(scope);
+    },
+  }));
+  const service = new ShortcutsService(root, b.host);
+  service.registerHost({
+    id: "app-reload",
+    title: "Reload Buzz",
+    binding: { key: "r", mod: true },
+    allowInEditable: true,
+    allowInModal: true,
+    protectFromScopes: true,
+    run: reload,
+  });
+  const plain = { metaKey: false };
+  const element = (selector: string) => ({
+    matches: (candidate: string) => candidate === selector,
+  });
+  try {
+    runtime.reconcile([plugin("vim")]);
+    await vi.waitFor(() =>
+      expect(b.key("j", plain).defaultPrevented).toBe(true),
+    );
+    scope.mockClear();
+
+    // The nsec import field is a password input, not a modal.
+    b.key("n", plain, [element('input[type="password"]')]);
+    // Escape inside an open dialog belongs to the dialog.
+    const inDialog = b.key("Escape", plain, [
+      element("button"),
+      element('dialog[open], [aria-modal="true"]'),
+    ]);
+    expect(inDialog.defaultPrevented).toBe(false);
+    // Any open modal, even with focus outside it.
+    b.modal(true);
+    expect(b.key("j", plain).defaultPrevented).toBe(false);
+    b.modal(false);
+    // Recovery chords always reach Buzz.
+    expect(b.key("r").defaultPrevented).toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+
+    expect(scope).not.toHaveBeenCalled();
+    expect(b.key("j", plain).defaultPrevented).toBe(true);
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("adds no scope for a kept handle after its plugin stops, even when it returns at the same revision", async () => {
+  const b = browser(),
+    root = new Context(),
+    ghost = vi.fn(() => true);
+  let kept: Context["shortcuts"] | undefined;
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      kept ??= ctx.shortcuts;
+    },
+  }));
+  new ShortcutsService(root, b.host);
+  const active = () => root.pluginStatus.isActive("vim", "one");
+  try {
+    runtime.reconcile([plugin("vim")]);
+    await vi.waitFor(() => expect(active()).toBe(true));
+    runtime.reconcile([]);
+    await vi.waitFor(() => expect(active()).toBe(false));
+    expect(() => kept?.pushScope(ghost)).toThrow();
+
+    runtime.reconcile([plugin("vim")]);
+    await vi.waitFor(() => expect(active()).toBe(true));
+    expect(b.key("j", { metaKey: false }).defaultPrevented).toBe(false);
+    expect(ghost).not.toHaveBeenCalled();
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+it("treats a scope that claims a key and then throws as having handled it", async () => {
+  const b = browser(),
+    root = new Context(),
+    lower = vi.fn(() => false);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.pushScope(lower);
+      ctx.shortcuts.pushScope((event) => {
+        event.preventDefault();
+        throw new Error("boom");
+      });
+    },
+  }));
+  new ShortcutsService(root, b.host);
+  try {
+    runtime.reconcile([plugin("vim")]);
+    await vi.waitFor(() =>
+      expect(root.pluginStatus.isActive("vim", "one")).toBe(true),
+    );
+    expect(b.key("j", { metaKey: false }).defaultPrevented).toBe(true);
+    expect(lower).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
     await root.fiber.dispose();
   }
 });

@@ -80,7 +80,7 @@ if that desktop app is up and running.
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. **In #channel** at the top of a thread shown
+  conversation you are in. The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls, canvases and apps always open as tabs on the
   right.

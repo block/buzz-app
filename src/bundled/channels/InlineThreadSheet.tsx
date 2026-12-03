@@ -187,7 +187,7 @@ export function InlineThreadSheet({
         description={
           parent && (
             <span className="flex min-w-0 items-baseline whitespace-pre text-caption [&>button]:shrink">
-              In{" "}
+              in{" "}
               <Button variant="link" size="inline" onClick={parent.open}>
                 <span className="truncate">{parent.label}</span>
               </Button>

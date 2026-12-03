@@ -1240,7 +1240,9 @@ export function ChannelInventory({
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
   const topLevelGroupIds = groupIds.filter(
-    (key) => !composedChatSections.has(key),
+    (key) =>
+      !workspaceFrames.has(key) &&
+      !(key.startsWith("group:") && composedChatSections.has(key)),
   );
   // Saved order uses the same section keys as collapse and drag.
   const orderedContributions = orderContributedSidebarSections(

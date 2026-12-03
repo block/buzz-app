@@ -4392,4 +4392,14 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   expect(topOrder().indexOf(hostKey)).toBeLessThan(
     topOrder().indexOf("channels"),
   );
+
+  // Built-in Solo remains a top-level target while Host composes workspaces:
+  // Host can move above Solo and stays there.
+  for (
+    let guard = 0;
+    topOrder().indexOf(hostKey) > topOrder().indexOf("solo") && guard < 10;
+    guard++
+  )
+    await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("solo"));
 });

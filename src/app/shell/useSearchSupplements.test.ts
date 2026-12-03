@@ -98,6 +98,43 @@ it("keeps only rows that open the plugin's own page in this scope", async () => 
   expect(warn).toHaveBeenCalledOnce();
 });
 
+it("reads each answer field once and rejects ids a DOM id cannot hold", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let itemReads = 0;
+  let statusReads = 0;
+  // A plugin that breaks its own types: only the host's reads keep it safe.
+  const answer = {
+    get items() {
+      return ++itemReads === 1
+        ? [
+            { id: "one", label: "Release", target: target() },
+            { id: "two words", label: "Spaced", target: target() },
+            { id: " ", label: "Blank", target: target() },
+            { id: "line\nbreak", label: "Broken", target: target() },
+          ]
+        : Array.from({ length: 20 }, (_, index) => ({
+            id: `extra${index}`,
+            label: "Extra",
+            target: target(),
+          }));
+    },
+    get status() {
+      return ++statusReads === 1 ? "Narrow it." : 42;
+    },
+  };
+  const entry = supplement(() => answer as unknown as SearchSupplementResult);
+  const entries = [entry];
+  const { result } = renderHook(() =>
+    useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+  );
+  await waitFor(() => expect(result.current[0]?.state).toBe("ready"));
+  expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+    "Release",
+  ]);
+  expect(result.current[0]?.status).toBe("Narrow it.");
+  expect([itemReads, statusReads]).toEqual([1, 1]);
+});
+
 it("drops answers to superseded queries and reports rows as stale", async () => {
   const requests: SearchSupplementRequest[] = [];
   const answers: ((result: SearchSupplementResult) => void)[] = [];

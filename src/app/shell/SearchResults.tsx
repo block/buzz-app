@@ -94,6 +94,7 @@ import {
 } from "./SearchFilterGuide";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
 import {
+  type SupplementAnswer,
   type SupplementSource,
   useSearchSupplements,
 } from "./useSearchSupplements";
@@ -984,6 +985,13 @@ export function SearchResults({
     !peopleText.startsWith("#")
       ? peopleText
       : "";
+  // A plugin row chosen while its data refreshes, opened once the plugin
+  // answers that text again with the same row.
+  const [heldPick, setHeldPick] = useState<{
+    entry: SupplementAnswer["entry"];
+    key: string;
+    query: string;
+  }>();
   const supplementAnswers = useSearchSupplements({
     entries: supplements?.entries ?? NO_SUPPLEMENTS,
     query: supplementQuery,
@@ -1494,7 +1502,11 @@ export function SearchResults({
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
       ...pages.map(({ key }) => key),
-      ...supplementAnswers.flatMap(({ rows }) => rows.map(({ key }) => key)),
+      ...supplementAnswers.flatMap(({ rows }) =>
+        rows
+          .filter((row) => supplements?.pagePresentation(row.target))
+          .map(({ key }) => key),
+      ),
       ...people.map(({ pubkey }) => personKey(pubkey)),
     ]),
   );
@@ -2566,6 +2578,9 @@ export function SearchResults({
         tone: "plugin" as const,
         icon: GearIcon,
         exactName: undefined,
+        // Rows kept while the plugin answers again: choosing one waits for
+        // that answer.
+        headingStatus: answer.state === "pending" ? "Searching…" : undefined,
         ...(answer.status
           ? {
               notice: (
@@ -2597,11 +2612,9 @@ export function SearchResults({
       const tiers = ranked.flatMap(({ tier }) =>
         tier === undefined ? [] : [tier],
       );
-      // An exact name leads its group; otherwise the plugin's order stands.
-      const ordered = [
-        ...ranked.filter(({ rank }) => exact(rank)),
-        ...ranked.filter(({ rank }) => !exact(rank)),
-      ];
+      // The row that ranks the group leads it, so Enter opens that row. The
+      // sort is stable: rows that tie keep the plugin's order.
+      const ordered = [...ranked].sort((a, b) => a.rank - b.rank);
       return [
         {
           ...group,
@@ -2619,12 +2632,19 @@ export function SearchResults({
               ...(presentation?.image ? { image: presentation.image } : {}),
               action: `Open ${row.label}`,
               run: () => {
-                // A row from an earlier query, scope or registration opens
-                // nothing.
-                if (!answer.current()) return;
-                choose(row.key, () =>
-                  supplements?.open(answer.entry, row.target),
-                )();
+                if (answer.current())
+                  return choose(row.key, () =>
+                    supplements?.open(answer.entry, row.target),
+                  )();
+                // A row whose data is refreshing opens once the plugin's
+                // next answer still has it. A row from an earlier query,
+                // scope or registration opens nothing.
+                if (answer.state === "pending")
+                  setHeldPick({
+                    entry: answer.entry,
+                    key: row.key,
+                    query: supplementQuery,
+                  });
               },
             };
           }),
@@ -2648,6 +2668,26 @@ export function SearchResults({
         : [[entry.key, `Searching ${entry.title}…`]];
     }),
   );
+  const pluginPending = Object.keys(pluginsPending).length > 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `choose` and `supplements` are read when the answer lands.
+  useEffect(() => {
+    if (!heldPick) return;
+    const answer = supplementAnswers.find(
+      ({ entry }) => entry === heldPick.entry,
+    );
+    if (supplementQuery !== heldPick.query || !answer)
+      return setHeldPick(undefined);
+    if (answer.state === "pending") return;
+    setHeldPick(undefined);
+    const row = answer.rows.find(({ key }) => key === heldPick.key);
+    if (
+      answer.state === "ready" &&
+      row &&
+      answer.current() &&
+      supplements?.pagePresentation(row.target)
+    )
+      choose(row.key, () => supplements?.open(answer.entry, row.target))();
+  }, [heldPick, supplementAnswers, supplementQuery]);
   const namedGroups = [
     {
       label: "Agents",
@@ -2758,8 +2798,14 @@ export function SearchResults({
               : tier === MatchRank.wordStart
                 ? 60
                 : 40;
-        // Inline settings slot in by rank, so they follow too.
-        return { ...group, why, strength, rank: lead ? -Infinity : best };
+        // Inline settings slot in by rank, so they follow too. A group with
+        // no rows, as a failed plugin's, has nothing to explain.
+        return {
+          ...group,
+          why: top ? why : undefined,
+          strength,
+          rank: lead ? -Infinity : best,
+        };
       },
     );
   const words = parsed.text.split(/\s+/).filter(Boolean).length;
@@ -2832,6 +2878,7 @@ export function SearchResults({
   const settledEmpty =
     !directoryPending &&
     !messagesPending &&
+    !pluginPending &&
     !rankedGroups.some((group) => group.destinations.length);
   const offerAsk = !!parsed.text && (words >= 4 || settledEmpty);
   const resultGroups: readonly SearchGroup[] =
@@ -3122,6 +3169,7 @@ export function SearchResults({
           (directoryPending ||
             operatorLookupPending ||
             search.loading ||
+            pluginPending ||
             (!scopedChannelId &&
               !!query.trim() &&
               list.status === "loading" &&

@@ -12403,11 +12403,12 @@ it("keeps each plugin's group apart and drops rows whose page is gone", async ()
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual([
-      expect.stringMatching(/^Old release/),
       expect.stringMatching(/^Release plan/),
       expect.stringMatching(/^Release notes/),
+      expect.stringMatching(/^Old release/),
     ]);
-    // The group weighs in by its best name, not its first row.
+    // The group weighs in by its best name, which leads it even when the
+    // plugin listed it later.
     expect(tasks).toHaveTextContent("Name starts with it");
     const places = await screen.findByRole("group", { name: "Channels" });
     expect(within(places).getByRole("option")).toHaveTextContent(
@@ -12504,7 +12505,7 @@ it("opens no plugin row kept from before search left a conversation's scope", as
   }
 });
 
-it("opens no plugin row while its data refreshes, and says nothing matched once its page goes", async () => {
+it("opens a plugin row chosen while its data refreshes only once the next answer still has it", async () => {
   const relay = keypair();
   const viewer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -12573,13 +12574,35 @@ it("opens no plugin row while its data refreshes, and says nothing matched once 
       changed();
     });
     await waitFor(() => expect(calls).toBe(2));
-    // The row stays put while the plugin answers again, but cannot open.
-    expect(screen.getByRole("group", { name: "Tasks" })).toBeVisible();
+    // The row stays put, marked busy, while the plugin answers again. Enter
+    // on it waits for that answer.
+    expect(screen.getByRole("group", { name: "Tasks" })).toHaveTextContent(
+      "Searching…",
+    );
     enter();
     expect(open).not.toHaveBeenCalled();
     await act(async () => answer({ items: [row] }));
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(screen.getByRole("group", { name: "Tasks" })).not.toHaveTextContent(
+      "Searching…",
+    );
+    // A row the next answer no longer has opens nothing.
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(3));
     enter();
+    await act(async () => answer({ items: [] }));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
     expect(open).toHaveBeenCalledOnce();
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(4));
+    await act(async () => answer({ items: [row] }));
+    await screen.findByRole("group", { name: "Tasks" });
     // Its page unregistered: the only match is gone, and search says so.
     rerender(results(false));
     await waitFor(() =>
@@ -12590,6 +12613,184 @@ it("opens no plugin row while its data refreshes, and says nothing matched once 
         /No /,
       ),
     );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leads a plugin group with the row that ranks it, and gives a failed group no reason", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (taskId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId: "example.tasks",
+    pageId: "task",
+    scope,
+    route: { version: 1, params: { taskId } },
+  });
+  const entry = (id: string, title: string, search: () => unknown) => ({
+    key: `example.tasks/${id}`,
+    pluginId: "example.tasks",
+    revision: "one",
+    id,
+    title,
+    search: search as () => SearchSupplementResult,
+  });
+  const open = vi.fn();
+  const tasks = entry("tasks", "Tasks", () => ({
+    items: [
+      { id: "a", label: "Ship zebra", target: target("a") },
+      { id: "b", label: "Zebra notes", target: target("b") },
+    ],
+  }));
+  const broken = entry("broken", "Broken", () => {
+    throw new Error("down");
+  });
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="zebra"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [tasks, broken],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    const group = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(group)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Zebra notes/),
+      expect.stringMatching(/^Ship zebra/),
+    ]);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      tasks,
+      expect.objectContaining({
+        route: { version: 1, params: { taskId: "b" } },
+      }),
+    );
+    const failed = await screen.findByRole("group", { name: "Broken" });
+    expect(failed).toHaveTextContent("Could not load Broken.");
+    expect(failed).not.toHaveTextContent("Part of a name");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("holds Enter and offers no Ask while a plugin still answers, then opens its row", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    agent = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    query: () => Promise.resolve([]),
+  });
+  const source = owner.session.agentChoices;
+  const picked = { pubkey: agent.pubkey, name: "Aria", managed: true };
+  const choices = {
+    ...source.snapshot(),
+    complete: true,
+    identities: [picked],
+    selectable: [picked],
+    archives: { status: "unavailable", archived: [] },
+  } as ReturnType<typeof source.snapshot>;
+  const session = {
+    ...owner.session,
+    agentChoices: {
+      ...source,
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+      ensure: () => {},
+    },
+  } as typeof owner.session;
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let answer = (_: SearchSupplementResult) => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+  };
+  const open = vi.fn();
+  const openAsk = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="zebra"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={vi.fn()}
+        openConversation={vi.fn()}
+        openAsk={openAsk}
+        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    expect(screen.queryByRole("option", { name: /Ask/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openAsk).not.toHaveBeenCalled();
+    await act(async () =>
+      answer({
+        items: [
+          {
+            id: "task",
+            label: "Zebra release",
+            target: {
+              version: 1,
+              kind: "page",
+              pluginId: "example.tasks",
+              pageId: "task",
+              scope,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(openAsk).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();

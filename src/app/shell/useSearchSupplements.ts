@@ -81,12 +81,14 @@ function acceptRows(
   scope: NavigationScope,
   hasPage: (target: PageTarget) => boolean,
 ) {
-  const raw =
+  // Each field is read once: a getter could answer the check and the use
+  // differently.
+  const { items: rawItems, status } =
     result && typeof result === "object"
       ? (result as { items?: unknown; status?: unknown })
       : {};
-  const items = Array.isArray(raw.items)
-    ? raw.items.slice(0, SUPPLEMENT_LIMIT)
+  const items = Array.isArray(rawItems)
+    ? rawItems.slice(0, SUPPLEMENT_LIMIT)
     : [];
   const rows: SupplementRow[] = [];
   const ids = new Set<string>();
@@ -106,7 +108,7 @@ function acceptRows(
     );
   return {
     rows,
-    ...(oneLine(raw.status) ? { status: raw.status.trim() } : {}),
+    ...(oneLine(status) ? { status: status.trim() } : {}),
   };
 }
 
@@ -120,7 +122,8 @@ function acceptRow(
   const { id, label, detail, target } = item as Record<string, unknown>;
   if (
     typeof id !== "string" ||
-    !id ||
+    // The id becomes part of a DOM id and an IDREF, which whitespace breaks.
+    !/^\S+$/.test(id) ||
     id.length > TEXT_LIMIT ||
     !oneLine(label) ||
     (detail !== undefined && !oneLine(detail))

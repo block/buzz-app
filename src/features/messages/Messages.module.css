@@ -3953,7 +3953,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   align-items: center;
   gap: var(--space-3);
   margin: var(--space-2) auto;
-  color: var(--text-subtle);
+  color: var(--text-unread-divider);
   @apply text-caption;
 }
 .newMessages::before,
@@ -3962,7 +3962,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   height: 1px;
   min-width: 0;
   flex: 1;
-  background: var(--border-standard);
+  background: var(--border-unread-divider);
 }
 .activityExpansionRoot {
   display: contents;

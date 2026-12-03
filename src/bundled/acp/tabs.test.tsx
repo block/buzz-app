@@ -463,6 +463,16 @@ describe("History focus", () => {
   });
 });
 
+it("shows saved arguments changed elsewhere after its own save", async () => {
+  const { saves, outside } = mount();
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  await userEvent.type(args, "\n--force");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  outside({ ...(saves[0] as Config), args: ["acp", "--other"] });
+  expect(args).toHaveValue("acp\n--other");
+});
+
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
     check: vi.fn(async () => READY),

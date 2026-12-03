@@ -339,6 +339,8 @@ export function createTabs({
         return next as Config;
       });
       if (same(envOf(rows), base.env)) setRows(rowsOf(saved.env));
+      if (args !== undefined && same(argvOf(args), base.args))
+        setArgs(undefined);
     }
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
@@ -419,6 +421,7 @@ export function createTabs({
           (await approved(edited)) ? edited : { ...edited, approval: "" },
         );
         setChecked(undefined);
+        setArgs(undefined);
         setReset(false);
         setSubmitted(false);
         setLeft(new Set());

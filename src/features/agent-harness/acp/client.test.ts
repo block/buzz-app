@@ -1518,6 +1518,31 @@ describe("a pinned session's queued default", () => {
     sessions.dispose();
   });
 
+  it("says a message stopped while its launch is read was never delivered", async () => {
+    const harness = fakeHarness();
+    const { sessions, gate } = pinnedSessions(harness);
+    await sessions.deliver("chat", "a", 1, { build: build(1) });
+    const read = gate();
+    const b = sessions.deliver("chat", "b", 2, { build: build(2) });
+    await flush();
+    const stop = sessions.interrupt("chat");
+    read();
+    await stop;
+    expect(await b).toEqual({ ok: true, stopped: true, undelivered: true });
+    // Stopped just after its read, it still never reaches the harness.
+    const late = gate();
+    const c = sessions.deliver("chat", "c", 3, { build: build(3) });
+    await flush();
+    late();
+    // Two ticks: the read has settled, but the loop hasn't looked again yet.
+    await Promise.resolve();
+    await Promise.resolve();
+    await sessions.interrupt("chat");
+    expect(await c).toEqual({ ok: true, stopped: true, undelivered: true });
+    expect(harness.turns).toHaveLength(1);
+    sessions.dispose();
+  });
+
   it("is cleared by Stop while it waits", async () => {
     const harness = fakeHarness({ hold: true, configOptions: options() });
     const { sessions } = pinnedSessions(harness, { configOptions: true });

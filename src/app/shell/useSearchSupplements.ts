@@ -277,10 +277,14 @@ export function useSearchSupplements({
         abort: () => controller.abort(),
       });
       const generation = generations.current.get(entry.key) ?? 0;
+      // A change notice retires this run at once, before React aborts it.
+      const superseded = () =>
+        controller.signal.aborted ||
+        (generations.current.get(entry.key) ?? 0) !== generation;
       const settle = (
         answer: Omit<Answer, "entry" | "request" | "generation">,
       ) => {
-        if (controller.signal.aborted) return;
+        if (superseded()) return;
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -304,7 +308,7 @@ export function useSearchSupplements({
         });
       });
       const fail = (error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (superseded()) return;
         console.warn(`Search supplement ${entry.key} failed`, error);
         settle({ state: "failed", rows: [] });
       };
@@ -320,7 +324,7 @@ export function useSearchSupplements({
           ),
         ).then((result) => {
           // A superseded answer is never read.
-          if (controller.signal.aborted) return;
+          if (superseded()) return;
           let accepted: ReturnType<typeof acceptRows>;
           try {
             accepted = acceptRows(entry, result, hostScope, hasPageRef.current);
@@ -350,9 +354,13 @@ export function useSearchSupplements({
     if (!answer || answer.entry !== entry || answer.request !== request)
       return [];
     const { request: asked, generation, ...shown } = answer;
+    // An answer a change notice retired keeps its rows on screen, but its
+    // plugin is answering again.
+    const retired = (generations.current.get(entry.key) ?? 0) !== generation;
     return [
       {
         ...shown,
+        ...(retired ? { state: "pending" as const } : {}),
         current: () =>
           latest.current.request === asked &&
           latest.current.entries.includes(entry) &&

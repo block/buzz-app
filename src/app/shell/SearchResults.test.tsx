@@ -12595,3 +12595,87 @@ it("opens no plugin row while its data refreshes, and says nothing matched once 
     owner.dispose();
   }
 });
+
+it("keeps a chosen plugin group in Peek while it answers again for the same text", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = (pageId: string) => ({
+    id: pageId,
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId,
+      scope,
+    },
+  });
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row("old")] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const results = (pages: readonly string[]) => (
+    <SearchResults
+      session={owner.session}
+      query="zebra release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: (target) =>
+          pages.includes(target.pageId) ? { icon: ChatCircleIcon } : undefined,
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const shown = () =>
+    screen.getByRole("button", { pressed: true }).textContent ?? "";
+  try {
+    const { rerender } = render(results(["old", "new"]));
+    await screen.findByRole("group", { name: "Tasks" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Tasks/ }));
+    expect(shown()).toMatch(/^Tasks/);
+    // The plugin is replacing its page: it notifies, and the old page goes.
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    rerender(results(["new"]));
+    expect(shown()).toMatch(/^Tasks/);
+    expect(screen.getByText("Searching Tasks…")).toBeVisible();
+    await act(async () => answer({ items: [row("new")] }));
+    expect(shown()).toMatch(/^Tasks/);
+    expect(
+      within(screen.getByRole("group", { name: "Tasks" })).getByRole("option"),
+    ).toHaveTextContent("Zebra release");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

@@ -141,8 +141,10 @@ export const localWorkRoot = (
 
 export const localWorkMatchesThread = (
   work: Pick<LocalWork, "threadRootId" | "physicalThreadRootId">,
-  root: string,
-) => work.threadRootId === root || work.physicalThreadRootId === root;
+  root: string | undefined,
+) =>
+  root !== undefined &&
+  (work.threadRootId === root || work.physicalThreadRootId === root);
 export type LocalAgentSource = {
   work(): readonly LocalWork[];
   /** Mentions declined for who sent them; notified with `subscribeWork`. */

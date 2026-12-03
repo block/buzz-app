@@ -117,7 +117,10 @@ function setup(
   const fake = fakeHarness(options);
   const host = declared(fake);
   const resolve = host.resolveDirectory;
+  // Each folder asked for, and whether it may be created.
+  const resolved: { path: string; create: boolean | undefined }[] = [];
   host.resolveDirectory = async (path, options) => {
+    resolved.push({ path, create: options?.create });
     if (gone.includes(path)) throw new Error(`Could not find ${path}`);
     return resolve?.(path, options) ?? path;
   };
@@ -256,6 +259,7 @@ function setup(
     fake,
     runtime,
     session,
+    resolved,
     awaySession,
     listed,
     deliver,
@@ -897,6 +901,34 @@ describe("AcpRuntime", () => {
       "Confirm this agent's command in its settings.",
     );
     expect(fake.harnesses).toEqual([]);
+  });
+
+  it("never asks for a refused launch's missing workspace", async () => {
+    const workspace = "~/gone";
+    const config = { ...(await confirmed({ workspace })), command: "edited" };
+    const { fake, deliver, sync, published, resolved } = setup(
+      {},
+      { gone: [workspace] },
+    );
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(published).toHaveLength(1));
+    expect(resolved.filter((item) => item.path === workspace)).toEqual([]);
+    expect(fake.harnesses).toEqual([]);
+  });
+
+  it("never creates a confirmed launch's missing workspace", async () => {
+    const workspace = "~/gone";
+    const config = await confirmed({ workspace });
+    const { deliver, sync, published, resolved } = setup(
+      {},
+      { gone: [workspace] },
+    );
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(published).toHaveLength(1));
+    expect(resolved).toContainEqual({ path: workspace, create: false });
+    expect(resolved.every((item) => item.create === false)).toBe(true);
   });
 
   it("gives a missing program's install hint, and nothing it wrote", async () => {

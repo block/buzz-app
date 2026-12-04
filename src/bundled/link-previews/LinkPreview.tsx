@@ -1,13 +1,22 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
-import type { LinkPreviewProps } from "../../features/conversation/contracts";
+import { useEffect, useLayoutEffect, useState } from "react";
+import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
 import { XIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import type { Loader, Page } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
-function Media({ loader, image }: { loader: Loader; image: string }) {
+function Media({
+  loader,
+  image,
+  onShown,
+}: {
+  loader: Loader;
+  image: string;
+  onShown: (shown: boolean) => void;
+}) {
   const [src, setSrc] = useState(() => loader.peekImage(image));
   const [broken, setBroken] = useState(false);
   useEffect(() => {
@@ -21,7 +30,12 @@ function Media({ loader, image }: { loader: Loader; image: string }) {
       lease.release();
     };
   }, [loader, image]);
-  if (src === null || broken) return null;
+  const shown = src !== null && !broken;
+  useLayoutEffect(() => {
+    onShown(shown);
+    return () => onShown(false);
+  }, [shown, onShown]);
+  if (!shown) return null;
   return (
     <span className={styles.media}>
       {src && (
@@ -43,12 +57,11 @@ export function LinkPreview({
   open,
   dismiss,
   loader,
-}: LinkPreviewProps & {
-  loader: Loader;
-  /** Offered by hosts that let this viewer remove the preview; absent otherwise. */
-  dismiss?: (() => Promise<void>) | undefined;
-}) {
-  const [dismissing, setDismissing] = useState(false);
+}: DraftLinkPreviewProps & { loader: Loader }) {
+  const notify = useToastNotification();
+  // The remove control wears glass over a thumbnail and sits quiet on the
+  // card's own surface otherwise.
+  const [thumbnail, setThumbnail] = useState(false);
   const [page, setPage] = useState<Page | null | undefined>(() =>
     loader.peek(url),
   );
@@ -68,7 +81,11 @@ export function LinkPreview({
       ? page.siteName
       : undefined;
   return (
-    <span className={styles.frame}>
+    <span
+      className={styles.frame}
+      data-dismissible={dismiss ? "" : undefined}
+      data-thumbnail={thumbnail ? "" : undefined}
+    >
       <a
         className={styles.card}
         href={url}
@@ -113,22 +130,31 @@ export function LinkPreview({
             <span className={styles.description}>{page.description}</span>
           )}
         </span>
-        {page?.image && <Media loader={loader} image={page.image} />}
+        {page?.image && (
+          <Media loader={loader} image={page.image} onShown={setThumbnail} />
+        )}
       </a>
       {dismiss && (
         <span className={styles.dismiss}>
           <IconButton
             size="xs"
             shape="round"
-            variant="media"
+            variant={thumbnail ? "media" : "glyph"}
             type="button"
-            disabled={dismissing}
             aria-label={`Remove preview of ${domain}`}
             title="Remove preview"
             icon={<XIcon size={16} />}
             onClick={() => {
-              setDismissing(true);
-              void dismiss().catch(() => setDismissing(false));
+              // The host refuses an overlapping removal, so the button stays
+              // enabled and keeps focus for a retry.
+              dismiss().catch((error: unknown) =>
+                notify(
+                  error instanceof Error && error.message
+                    ? `Couldn’t remove the preview. ${error.message}`
+                    : "Couldn’t remove the preview.",
+                  "error",
+                ),
+              );
             }}
           />
         </span>

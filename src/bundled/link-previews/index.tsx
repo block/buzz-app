@@ -16,6 +16,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // The catch-all band: a plugin that previews its own sites claims them
     // at the default, 0.
     order: 100,
+    // Lets the author remove a card from the composer before sending.
+    drafts: true,
     component: (props) => <LinkPreview {...props} loader={loader} />,
   });
 };

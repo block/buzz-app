@@ -64,6 +64,13 @@ const pages: Record<string, HostPage> = {
       image: "https://img.example.com/wide.png",
     },
   },
+  "https://tight.example-company.com/guides/start": {
+    status: 200,
+    preview: {
+      siteName: "Example Company Developer Documentation Portal",
+      title: "A card with no thumbnail",
+    },
+  },
   "https://spoof.example.net/login": {
     status: 200,
     preview: {
@@ -140,7 +147,16 @@ const webPreviews: PluginModule = {
       title: "Web page preview",
       matches: wantsCard,
       order: 100,
-      component: (props) => <LinkPreview {...props} loader={loader} />,
+      drafts: true,
+      // Stands in for the host, which offers removal only on messages the
+      // viewer may edit and refuses one it can't publish.
+      component: (props) => (
+        <LinkPreview
+          {...props}
+          dismiss={() => Promise.reject(new Error("The message changed."))}
+          loader={loader}
+        />
+      ),
     });
   },
 };
@@ -230,6 +246,10 @@ const rows = [
     "second-level",
     "Second level: https://support.customer-portal.help-center.example-shop.ne.jp/help",
   ),
+  message(
+    "tight",
+    "Tight: https://tight.example-company.com/guides/start",
+  ),
 ];
 const profiles = new Map([["a".repeat(64), { name: "Morgan" }]]);
 const directory = { status: "ready", channels: [] };
@@ -311,9 +331,11 @@ function Preview() {
         <div
           key={row.id}
           style={
-            ["narrow", "rooted", "second-level"].includes(row.id)
-              ? { width: 440 }
-              : {}
+            row.id === "tight"
+              ? { width: 320 }
+              : ["narrow", "rooted", "second-level"].includes(row.id)
+                ? { width: 440 }
+                : {}
           }
         >
           <conversation.ui.Message

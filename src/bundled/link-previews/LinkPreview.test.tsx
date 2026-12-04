@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LinkPreview } from "./LinkPreview";
 import type { Loader, Page } from "./loader";
 import { splitHost } from "./safety";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 
 afterEach(cleanup);
 
@@ -208,12 +209,11 @@ it("drops the root dot from the domain it shows", async () => {
   );
 });
 
-it("offers removal only when the host passes dismiss", async () => {
+it("draws without a message, and offers removal only when the host passes dismiss", async () => {
   const page = { url: "https://example.com/a", title: "A page" };
   const { rerender } = render(
     <LinkPreview
       url="https://example.com/a"
-      messageId="m"
       open={() => true}
       loader={loader(page)}
     />,
@@ -224,14 +224,47 @@ it("offers removal only when the host passes dismiss", async () => {
   rerender(
     <LinkPreview
       url="https://example.com/a"
-      messageId="m"
       open={() => true}
       dismiss={dismiss}
       loader={loader(page)}
     />,
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Remove preview of example.com" }),
+  const remove = screen.getByRole("button", {
+    name: "Remove preview of example.com",
+  });
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
+  // A second link to the same URL keeps this card mounted and removable.
+  await Promise.resolve();
+  expect(remove.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(remove);
+  expect(dismiss).toHaveBeenCalledTimes(2);
+});
+
+it("keeps focus on the remove button and says so when the host refuses the removal", async () => {
+  const dismiss = vi.fn(() =>
+    Promise.reject(new Error("This message can’t be edited right now.")),
   );
-  expect(dismiss).toHaveBeenCalledOnce();
+  render(
+    <ToastProvider>
+      <LinkPreview
+        url="https://example.com/a"
+        open={() => true}
+        dismiss={dismiss}
+        loader={loader({ url: "https://example.com/a", title: "A page" })}
+      />
+    </ToastProvider>,
+  );
+  const remove = await screen.findByRole("button", {
+    name: "Remove preview of example.com",
+  });
+  remove.focus();
+  fireEvent.click(remove);
+  expect(
+    await screen.findByText(
+      "Couldn’t remove the preview. This message can’t be edited right now.",
+    ),
+  ).toBeTruthy();
+  expect(document.activeElement).toBe(remove);
+  expect(remove.hasAttribute("disabled")).toBe(false);
 });

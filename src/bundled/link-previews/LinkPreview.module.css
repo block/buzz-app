@@ -140,3 +140,8 @@ html[data-keyboard-navigation] .card:focus-visible {
     opacity: 0;
   }
 }
+/* Over a card with no thumbnail the control reaches into the first line, which
+ * holds the real domain, so that line stops short of it. */
+.frame[data-dismissible]:not([data-thumbnail]) .site {
+  padding-right: var(--space-4);
+}

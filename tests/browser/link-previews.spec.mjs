@@ -138,6 +138,48 @@ test("link previews draw web cards below messages and let a plugin claim its own
       });
     }
 
+    // The remove control never covers the domain or site name, with or
+    // without a thumbnail, and a refused removal keeps focus on it and says so.
+    const covered = (card) =>
+      card.evaluate((link) => {
+        const box = (element) => element.getBoundingClientRect();
+        const remove = box(
+          link.parentElement.querySelector("button[aria-label^='Remove']"),
+        );
+        const card = box(link);
+        return [...link.querySelectorAll("bdi")].map((text) => {
+          const rect = box(text);
+          return {
+            text: text.textContent,
+            overlaps:
+              rect.right > remove.left &&
+              rect.left < remove.right &&
+              rect.bottom > remove.top &&
+              rect.top < remove.bottom,
+            height: card.height,
+          };
+        });
+      });
+    const noThumbnail = rows
+      .nth(7)
+      .getByRole("link", { name: /A card with no thumbnail/ });
+    for (const card of [spoof, noThumbnail, first.locator("a").first()]) {
+      const parts = await covered(card);
+      expect(parts.length).toBeGreaterThan(0);
+      expect(parts.filter((part) => part.overlaps)).toEqual([]);
+    }
+    const heightBefore = (await covered(noThumbnail))[0].height;
+    const remove = rows
+      .nth(7)
+      .getByRole("button", { name: "Remove preview of tight.example-company.com" });
+    await remove.focus();
+    await remove.press("Enter");
+    await expect(
+      page.getByText("Couldn’t remove the preview. The message changed."),
+    ).toBeVisible();
+    await expect(remove).toBeFocused();
+    expect((await covered(noThumbnail))[0].height).toBe(heightBefore);
+
     await launch.click();
     await expect(page.getByRole("status", { name: "Opened link" })).toHaveText(
       "https://news.example.com/launch",

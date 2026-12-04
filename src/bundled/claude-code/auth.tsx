@@ -378,7 +378,7 @@ export class ClaudeAuth {
    * added once for every Claude agent. */
   explainTurn(error: string, settings: string) {
     if (/OAuth session expired\b[^\n]*could not be refreshed/i.test(error))
-      return "Your Claude sign-in on this computer expired. Sign in again with `claude auth login`, then try again.";
+      return "Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again.";
     // Claude's words don't say which credential failed. Beside the person's
     // own setup, a saved key is still what protected launches use.
     if (this.usesOwnSetup && (rejected(error) || /\/login\b/.test(error)))

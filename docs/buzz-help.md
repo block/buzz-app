@@ -68,6 +68,10 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
+- **Sidebar cards**: when a card has more conversations than it can show,
+  choose **See all** to browse them in the sidebar. Opening a conversation keeps
+  that card's list open. Use **Back** or press **Escape** in the list to return
+  to the main sidebar.
 - **Threads and tabs**: threads, profiles and link panels open by default as a
   sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs

@@ -162,6 +162,21 @@
   gap: var(--space-half);
   padding-block-end: var(--sidebar-padding);
 }
+/* A second page of the list (SidebarListPage) lies over the main list in the
+   same frame and takes the list's own scrollport geometry, so its spacing
+   always matches. Its content fills the page; what's inside scrolls itself. */
+.channelListPage {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+}
+.channelListContent[inert]:has(+ * .channelListPage:not([inert])) {
+  opacity: 0;
+}
+.channelListPageContent {
+  height: 100%;
+}
 /* Inset Retry like a row, so its focus ring stays inside the scrollport. */
 .channelListContent > button {
   align-self: flex-start;

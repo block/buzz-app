@@ -1242,3 +1242,40 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
     transition: none;
   }
 }
+
+/* See all sits after the last visible conversation. */
+.cardSeeMore {
+  display: flow-root;
+}
+.subnavHost:empty {
+  display: none;
+}
+nav:has(> .subnavHost:not(:empty)) ~ .unreadEdge {
+  visibility: hidden;
+}
+nav:has(> .subnavHost:not(:empty)) {
+  overflow-y: hidden;
+  mask-image: none;
+}
+/* The subnav: the card itself, filling the list's second page
+   (SidebarListPage), with the card's own surface and padding. */
+.cardPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The subnav's name is its back button, led by a back chevron. */
+.subnavBack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.cardPageRows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}

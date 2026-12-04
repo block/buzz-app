@@ -442,12 +442,12 @@ function mountSources(
       channelId="c"
     />,
   );
-  const press = (key: string) =>
+  const press = (key: string, { altKey = false } = {}) =>
     editor.keys.current?.({
       key,
       nativeEvent: { isComposing: false, keyCode: 0 },
       shiftKey: false,
-      altKey: false,
+      altKey,
       ctrlKey: false,
       metaKey: false,
       preventDefault: () => {},
@@ -517,6 +517,52 @@ it("accepts a plugin provider's exact match with its declared end keys only", as
     expect.anything(),
     expect.anything(),
     ":",
+  );
+});
+it("accepts a plugin provider's exact match with no typed key when its end keys are empty", async () => {
+  const { replace, press } = mountSources([
+    {
+      id: "react",
+      endKeys: [],
+      result: {
+        items: [{ id: "x", label: ":tada:", edit: { text: "🎉" } }],
+        spaceId: "x",
+      },
+    },
+  ]);
+  await screen.findByRole("option", { name: /tada/ });
+  for (const key of [" ", ":", "."]) expect(press(key), key).toBe(false);
+  expect(replace).not.toHaveBeenCalled();
+  expect(press("Enter")).toBe(true);
+  expect(replace).toHaveBeenCalledWith(
+    { text: "🎉" },
+    expect.anything(),
+    expect.anything(),
+    "Enter",
+  );
+});
+it("accepts an Alt-typed end key only from a plugin provider with one outside ASCII", async () => {
+  const source = (endKeys: readonly string[]) => ({
+    id: "react",
+    endKeys,
+    result: {
+      items: [{ id: "x", label: ":tada:", edit: { text: "🎉" } }],
+      spaceId: "x",
+    },
+  });
+  const ascii = mountSources([source([":"])]);
+  await screen.findByRole("option", { name: /tada/ });
+  expect(ascii.press(":", { altKey: true })).toBe(false);
+  expect(ascii.replace).not.toHaveBeenCalled();
+  cleanup();
+  const { replace, press } = mountSources([source([":", "»"])]);
+  await screen.findByRole("option", { name: /tada/ });
+  expect(press("»", { altKey: true })).toBe(true);
+  expect(replace).toHaveBeenLastCalledWith(
+    { text: "🎉" },
+    expect.anything(),
+    expect.anything(),
+    "»",
   );
 });
 const listed = () =>

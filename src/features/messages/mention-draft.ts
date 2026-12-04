@@ -70,10 +70,10 @@ export type MentionDraft = {
 export const mentionBoundary = (text: string, end: number) =>
   end === text.length ||
   !/[\p{L}\p{M}\p{N}_]/u.test(String.fromCodePoint(text.codePointAt(end) ?? 0));
-/** A key typed straight after a name that selects it as Space does (mentions
- * README §5): Space, or closing punctuation, which stays after the mention in
- * place of the space. Tab, Enter and a click select the highlighted row. */
-/** The keys that end a typed name: Space or closing punctuation. */
+/** The keys that, typed straight after a name, select it as Space does
+ * (mentions README §5): Space, or closing punctuation, which stays after the
+ * mention in place of the space. Tab, Enter and a click select the highlighted
+ * row. */
 export const MENTION_END_KEYS = Object.freeze([
   " ",
   ".",
@@ -88,6 +88,7 @@ export const MENTION_END_KEYS = Object.freeze([
   '"',
   "”",
 ]);
+/** Whether `key` is one of {@link MENTION_END_KEYS}. */
 export const mentionTerminator = (key: string) =>
   MENTION_END_KEYS.includes(key);
 export const MAX_DRAFT_GIFS = 10;

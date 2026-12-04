@@ -696,6 +696,31 @@ it("never asks a key whose saved choice is no to sign in to back it up", async (
   expect(badge.queryByRole("button", builderlab)).toBeNull();
 });
 
+it("still asks an organization-managed key to sign in after a saved no", async () => {
+  // Managed builds back up every key and ignore the saved choice.
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const status = at(1, { status: "waiting", reason: "no_session" });
+  const host = renderBackup(
+    {
+      ...status,
+      management: {
+        pubkey: viewer,
+        policy: "organization-managed",
+        initialBackupConfirmed: false,
+      },
+    } as BackupStatus,
+    vi.fn(),
+    false,
+  );
+  await host.settled();
+  await showKeyDetails();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(
+    await badge.findByText(/This device hasn’t backed up your key/),
+  ).toBeVisible();
+  expect(badge.getByRole("button", builderlab)).toBeVisible();
+});
+
 it("names Builderlab as plain text where Settings can't open it", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   await renderBackup(

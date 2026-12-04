@@ -206,7 +206,13 @@ export function IdentitySettings({
   const managed = management?.policy === "organization-managed";
   const waitingForSignIn =
     status?.status === "waiting" && status.reason === "no_session";
-  const declined = useDeclinedBackup(identity, viewer, waitingForSignIn);
+  // Managed builds back up every key and ignore a saved choice.
+  const saidNo = useDeclinedBackup(
+    identity,
+    viewer,
+    waitingForSignIn && !managed,
+  );
+  const declined = managed ? false : saidNo;
   // A key that isn't backed up, whose owner hasn't said no, is asked to sign
   // in where this build's Builderlab sign-in opens from Settings.
   const signInToBackUp =

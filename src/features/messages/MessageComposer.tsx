@@ -3673,6 +3673,10 @@ function Composer({
       ownSoloConversation &&
       !threadRootId &&
       followUpBehaviorPreference() === "queue";
+    // Agents a send added are announced with Undo once its message is out; a
+    // send that stops before handing off its message still names them.
+    let releaseAdded = () => {};
+    let handedOff = false;
     try {
       const tokens = draftTokens(captured);
       messageTokenTags(tokens);
@@ -3832,6 +3836,7 @@ function Composer({
             );
             references = decision.references;
             announceAdded = decision.announce;
+            releaseAdded = decision.release;
             recipients = recipients.filter((key) => !references.includes(key));
           }
         }
@@ -4089,6 +4094,7 @@ function Composer({
             ? { row: forwarded.row, name: forwarded.name }
             : undefined,
         );
+        handedOff = true;
         return followUpQueue(host).submit(
           {
             ...message,
@@ -4129,6 +4135,7 @@ function Composer({
         // Name it as the sidebar does; a thread link opens the thread.
         const listed = channels().find((channel) => channel.id === channelId);
         const name = channelText({ ...listed, name: channelName });
+        handedOff = true;
         sendInBackground(
           session,
           recoveryKey,
@@ -4309,6 +4316,7 @@ function Composer({
       if (live.current && !attempt.signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      if (!handedOff) releaseAdded();
       admission.current = false;
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a

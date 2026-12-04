@@ -30,6 +30,8 @@ export function stopAgentWork(
   if (!activity) return () => {};
   const tries = new Map<string, number>();
   const running = new Set<string>();
+  /** Activity changed while a stop was in flight: look again once it settles. */
+  let stale = false;
   const check = () => {
     // Only the conversation the message is in, and locally only the turn
     // its request started: the agent's other work here is not this send's.
@@ -43,6 +45,7 @@ export function stopAgentWork(
     ).filter(({ work }) => !work || work.messageId === sent.messageId);
     for (const { control } of controls) {
       const count = tries.get(control.key) ?? 0;
+      if (running.has(control.key)) stale = true;
       if (running.has(control.key) || count >= ATTEMPTS) continue;
       tries.set(control.key, count + 1);
       running.add(control.key);
@@ -51,7 +54,13 @@ export function stopAgentWork(
       // most ATTEMPTS times, never against the same unchanged snapshot.
       new Promise<unknown>((resolve) => resolve(control.interrupt()))
         .catch(() => {})
-        .finally(() => running.delete(control.key));
+        .finally(() => {
+          running.delete(control.key);
+          if (stale && !disposed) {
+            stale = false;
+            check();
+          }
+        });
     }
   };
   let disposed = false;

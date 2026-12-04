@@ -9629,6 +9629,44 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     }
   });
 
+it("adds and notifies an own agent named twice once, even when only one span was picked", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  // A plugin's mention, then the sender's own pick of the same agent.
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  // Notified, not sent as a reference.
+  expect(h.messages.send.mock.calls[0]?.[2]).toContain(first.pubkey);
+  expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
+});
+
 it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
   const control = localAgentsFixture([
     { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },

@@ -2,6 +2,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { stopAgentWork, undoAgentAdd } from "./agent-add-undo";
 
 const agent = "a".repeat(64);
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
 const channelId = "channel";
 const sent = { messageId: "message", threadRootId: "message" };
 
@@ -104,6 +111,29 @@ it("tries a stop that found nothing running again only on new activity, a bounde
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   expect(work.interrupt).toHaveBeenCalledTimes(3);
+  dispose();
+});
+
+it("looks again when the activity changes while a stop is still in flight", async () => {
+  const work = activity();
+  const first = deferred<boolean>();
+  work.interrupt
+    .mockReturnValueOnce(first.promise as never)
+    .mockResolvedValue(true as never);
+  work.start("message");
+  const dispose = stopAgentWork(
+    work as never,
+    undefined,
+    agent,
+    channelId,
+    sent,
+  );
+  await vi.waitFor(() => expect(work.interrupt).toHaveBeenCalledOnce());
+  // The turn registers while the first stop is still out, which then finds
+  // nothing running.
+  for (const listener of work.listeners) listener();
+  first.resolve(false);
+  await vi.waitFor(() => expect(work.interrupt).toHaveBeenCalledTimes(2));
   dispose();
 });
 

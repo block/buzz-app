@@ -79,6 +79,8 @@ export type OutsideDecision = {
   references: readonly string[];
   /** Offers Undo for the agents this send added, once its message is out. */
   announce(messageId: string, threadRootId: string): void;
+  /** The message never went out: names the agents it added, without Undo. */
+  release(): void;
 };
 
 /**
@@ -227,6 +229,22 @@ export function useOutsideMentions({
     signal: AbortSignal,
     current: () => boolean,
   ): Promise<OutsideDecision> {
+    // One decision per key: a key named twice is added once, and a pick in
+    // any of its spans counts.
+    missing = [
+      ...missing
+        .reduce((keys, person) => {
+          const seen = keys.get(person.pubkey);
+          keys.set(
+            person.pubkey,
+            seen && !seen.explicit && person.explicit
+              ? person
+              : (seen ?? person),
+          );
+          return keys;
+        }, new Map<string, MentionRecipient>())
+        .values(),
+    ];
     const channel = session.channels
       .list()
       .channels.find((item) => item.id === channelId);
@@ -234,6 +252,7 @@ export function useOutsideMentions({
       return {
         references: missing.map((person) => person.pubkey),
         announce() {},
+        release() {},
       };
     // Only a complete read tells a name is not the viewer's agent.
     if (!session.agentChoices.snapshot().complete) {
@@ -255,7 +274,7 @@ export function useOutsideMentions({
     const references = missing
       .filter((person) => !join.includes(person))
       .map((person) => person.pubkey);
-    if (!join.length) return { references, announce() {} };
+    if (!join.length) return { references, announce() {}, release() {} };
     const changed = () => {
       signal.throwIfAborted();
       if (!current())
@@ -283,31 +302,38 @@ export function useOutsideMentions({
       (_, index) => results[index]?.status === "rejected",
     );
     const added = granted.filter((person) => !failed.includes(person));
+    const where = channelText({ ...channel, name: channelName });
     let announced = false;
     const announceAdded = (messageId: string, threadRootId: string) => {
       if (announced || !added.length) return;
       announced = true;
       announce(added, channel, { messageId, threadRootId });
     };
-    if (failed.length) {
-      // Nothing was sent: the agents that joined stay, without Undo.
-      if (added.length)
-        notify(
-          `Added ${added.map((person) => person.name).join(", ")} to ${channelText(
-            { ...channel, name: channelName },
-          )}`,
-          "success",
-        );
-      const reason = results.find((result) => result.status === "rejected");
-      throw new Error(
-        `Couldn't add ${failed.map((person) => person.name).join(", ")}: ${sentence(
-          message(reason?.status === "rejected" ? reason.reason : undefined),
-        )} Your draft is kept.`,
+    // Nothing was sent: the agents that joined stay, without Undo.
+    const release = () => {
+      if (announced || !added.length) return;
+      announced = true;
+      notify(
+        `Added ${added.map((person) => person.name).join(", ")} to ${where}`,
+        "success",
       );
+    };
+    try {
+      if (failed.length) {
+        const reason = results.find((result) => result.status === "rejected");
+        throw new Error(
+          `Couldn't add ${failed.map((person) => person.name).join(", ")}: ${sentence(
+            message(reason?.status === "rejected" ? reason.reason : undefined),
+          )} Your draft is kept.`,
+        );
+      }
+      changed();
+    } catch (error) {
+      release();
+      throw error;
     }
-    changed();
     setChoice({ channelId, keys: none_ });
-    return { references, announce: announceAdded };
+    return { references, announce: announceAdded, release };
   }
 
   const strip = outside.length ? (

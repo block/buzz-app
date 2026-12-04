@@ -27241,6 +27241,11 @@ describe("Buzz settings", () => {
     expect(write).toHaveBeenCalledExactlyOnceWith("busy");
     expect(agent.settings?.get("example.mood").value).toBe("busy");
     expect(f.plugin.agents.handle(bot)).not.toHaveProperty("settings");
+    // cordis's proxy reads any property of the service, private ones too,
+    // and the runners make handles that hold the registry.
+    const fields = f.plugin.agents as unknown as Record<string, unknown>;
+    expect(fields.deviceSettings).toBeUndefined();
+    expect(fields.runners).toBeUndefined();
   });
 
   it.each(["the call's turn signal aborts", "the agent is removed"])(

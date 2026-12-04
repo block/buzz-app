@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { type Context as CordisContext, Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
+import { PluginRuntime } from "../plugins/runtime";
+import type { PluginInfo } from "../plugins/types";
 import { createAppearance } from "../shared/theme/service";
-import { deviceSettings } from "./device-settings";
+import { deviceSettings, provideDeviceSettings } from "./device-settings";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -260,5 +263,79 @@ it("tells a subscriber about changes from the registry and from each owner", () 
   set(settings, "clock.seconds", false);
   set(settings, "people.show_by", "username");
   expect(changed).toHaveBeenCalledTimes(5);
+  appearance.dispose();
+});
+
+it("lets every plugin read and subscribe, and only one that declares host.deviceSettingWrites set", async () => {
+  const appearance = createAppearance(window);
+  const root = new Context();
+  const provided = provideDeviceSettings(root, deviceSettings(appearance));
+  const scopes = new Map<string, CordisContext>();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    apply: (ctx) => void scopes.set(manifest.id, ctx),
+  }));
+  const plugin = (id: string, host?: PluginInfo["manifest"]["host"]) => ({
+    manifest: { id, name: id, apiVersion: 1 as const, ...(host && { host }) },
+    source: "external" as const,
+    enabled: true,
+    revision: "one",
+    previous: null,
+    reloadable: true,
+    error: null,
+  });
+  runtime.reconcile([
+    plugin("example.reader", { deviceSettingWrites: false }),
+    plugin("example.writer", { deviceSettingWrites: true }),
+  ]);
+  await vi.waitFor(() => expect(scopes.size).toBe(2));
+  const reader = scopes.get("example.reader")?.reflect.get("deviceSettings");
+  const writer = scopes.get("example.writer")?.reflect.get("deviceSettings");
+
+  const changed = vi.fn();
+  const stop = reader.subscribe(changed);
+  expect(() => reader.set("appearance.mode", "dark")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(reader.get("appearance.mode").value).toBe("system");
+  expect(changed).not.toHaveBeenCalled();
+
+  expect(writer.set("appearance.mode", "dark").value).toBe("dark");
+  expect(reader.get("appearance.mode").value).toBe("dark");
+  expect(reader.list()[0]).toMatchObject({ value: "dark" });
+  expect(changed).toHaveBeenCalledTimes(1);
+  stop();
+
+  // No way around the grant: the registry behind the service, a forged
+  // owner, the host's own handle, or replacing a method for everyone.
+  expect(reader.settings).toBeUndefined();
+  const scope = scopes.get("example.reader");
+  const forged = scope
+    ?.extend({
+      pluginOwner: { ...scope.pluginOwner, deviceSettingWrites: true },
+    })
+    .reflect.get("deviceSettings");
+  expect(() => forged.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(() => provided.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  const replace = () => writer;
+  expect(() => {
+    reader.set = replace;
+  }).toThrow(TypeError);
+  expect(() => {
+    Object.getPrototypeOf(reader).set = replace;
+  }).toThrow(TypeError);
+  expect(() =>
+    Object.defineProperty(reader, "set", { value: replace }),
+  ).toThrow(TypeError);
+  expect(() => reader.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(reader.get("appearance.mode").value).toBe("dark");
+  expect(writer.set("appearance.mode", "light").value).toBe("light");
+  await runtime.dispose();
+  await root.fiber.dispose();
   appearance.dispose();
 });

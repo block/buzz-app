@@ -132,6 +132,10 @@ pub struct HostGrants {
     /// HTTPS address, one hop at a time, with no cookies; never its HTML.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_pages: bool,
+    /// `deviceSettings.set` may change Buzz's own preferences on this device.
+    /// Every plugin can read them without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_setting_writes: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -3150,6 +3154,21 @@ mod tests {
         );
         pages["host"]["publicPages"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(pages).is_err());
+        assert!(!old.host.as_ref().unwrap().device_setting_writes);
+        let mut writes = manifest.clone();
+        writes["host"]["deviceSettingWrites"] = serde_json::json!(false);
+        let parsed: Manifest = serde_json::from_value(writes.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), manifest);
+        writes["host"]["deviceSettingWrites"] = serde_json::json!(true);
+        let parsed: Manifest = serde_json::from_value(writes.clone()).unwrap();
+        assert!(parsed.host.as_ref().unwrap().device_setting_writes);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), writes);
+        assert_ne!(
+            artifact_from_text(&manifest.to_string(), "export const x = 1".into()).unwrap(),
+            artifact_from_text(&writes.to_string(), "export const x = 1".into()).unwrap()
+        );
+        writes["host"]["deviceSettingWrites"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Manifest>(writes).is_err());
         for limit in [1, 4096, MAX_HOST_COMMAND_OUTPUT_BYTES] {
             let mut valid = manifest.clone();
             valid["host"]["commands"][0]["maxOutputBytes"] = serde_json::json!(limit);

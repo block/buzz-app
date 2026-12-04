@@ -848,6 +848,9 @@ it("carries a held edit not yet saved to the target confirmed in the same render
   c.holdReplies(false, { threadRootId: "root" });
   expect(c.input()).toHaveAccessibleName("Reply to thread");
   expect(c.input()).toHaveProperty("value", "Quick words");
+  // Typing continues after the carried text, also once effects replay.
+  expect(c.input()).toHaveFocus();
+  expect(c.input()).toHaveProperty("selectionStart", "Quick words".length);
   expect(tool()).toHaveAttribute("data-held", "false");
   expect(tool()).not.toHaveAttribute("data-draft");
   expect(tool()).not.toHaveAttribute("data-release");

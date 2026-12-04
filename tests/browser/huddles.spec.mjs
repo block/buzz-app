@@ -998,12 +998,49 @@ test("lifecycle read errors preserve Join and later View for active calls", asyn
     .click();
   const ended = page.getByRole("region", { name: "Huddle ended", exact: true });
   await expect(ended).toHaveCount(1);
-  await ended.getByRole("button", { name: "View", exact: true }).click();
+  await ended.getByRole("button", { name: "View chat", exact: true }).click();
   await expect(
     page
       .getByRole("complementary", { name: "Saved Huddle conversation" })
       .getByText("Let’s keep our notes here while we talk."),
   ).toBeVisible();
+});
+
+test("the originating card opens a dedicated Huddle channel without joining audio", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript&coldRoom&coldChannelList`,
+  );
+  const card = page.getByRole("region", { name: "Huddle", exact: true });
+  await expect(card.getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "View chat" })).toHaveCount(0);
+  await page.evaluate(() => window.huddleFixture.settleChannelList());
+  await expect
+    .poll(() => page.evaluate(() => window.huddleFixture.stats.roomLookups))
+    .toBe(1);
+  await page.evaluate(() => window.huddleFixture.recoverRoomLookup());
+  await card.getByRole("button", { name: "View chat", exact: true }).click();
+  await expect(
+    page
+      .getByRole("complementary", { name: "Saved Huddle conversation" })
+      .getByText("Let’s keep our notes here while we talk."),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.huddleFixture.stats.opens)).toBe(0);
+});
+
+test("a legacy Huddle with inline transcripts skips the room lookup", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&inlineTranscript&coldRoom`,
+  );
+  const card = page.getByRole("region", { name: "Huddle", exact: true });
+  await expect(card.getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "View chat" })).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.huddleFixture.stats.roomLookups),
+  ).toBe(0);
 });
 
 // The chat opens beside the call and shares its messages with the saved panel.
@@ -1014,7 +1051,7 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
     card.getByRole("button", { name: "Join", exact: true }),
   ).toBeVisible();
   await expect(
-    card.getByRole("button", { name: "View", exact: true }),
+    card.getByRole("button", { name: "View chat", exact: true }),
   ).toHaveCount(0);
   await card.getByRole("button", { name: "Join", exact: true }).click();
   await expect(
@@ -1028,7 +1065,7 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
     card.getByRole("button", { name: "Open", exact: true }),
   ).toBeVisible();
   await expect(
-    card.getByRole("button", { name: "View", exact: true }),
+    card.getByRole("button", { name: "View chat", exact: true }),
   ).toHaveCount(0);
   const companion = page.getByRole("complementary", {
     name: "Huddle window preview",
@@ -1095,7 +1132,9 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
   await expect(
     endedCard.getByRole("button", { name: "Open", exact: true }),
   ).toHaveCount(0);
-  await endedCard.getByRole("button", { name: "View", exact: true }).click();
+  await endedCard
+    .getByRole("button", { name: "View chat", exact: true })
+    .click();
   const saved = page.getByRole("complementary", {
     name: "Saved Huddle conversation",
   });
@@ -1327,7 +1366,7 @@ test("detached regular composer keeps failed drafts, uploads real file bytes and
     .click();
   await page
     .getByRole("region", { name: "Huddle ended", exact: true })
-    .getByRole("button", { name: "View", exact: true })
+    .getByRole("button", { name: "View chat", exact: true })
     .click();
   await expectAttachments(
     page.getByRole("complementary", { name: "Saved Huddle conversation" }),

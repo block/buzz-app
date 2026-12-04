@@ -56,6 +56,24 @@ export function HuddleCard({
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const room = message.huddle?.room ?? "";
+  const channels = connection.session.channels;
+  const roomMetadata = () => {
+    const channel = channels.get?.(room);
+    return channel?.parentChannelId === message.channelId && !channel.cached
+      ? (channel.huddleTranscription ?? "origin")
+      : undefined;
+  };
+  const transcription = useSyncExternalStore(
+    channels.subscribeList,
+    roomMetadata,
+    roomMetadata,
+  );
+  const isChannelListReady = () => channels.list().status === "ready";
+  const channelListReady = useSyncExternalStore(
+    channels.subscribeList,
+    isChannelListReady,
+    isChannelListReady,
+  );
   const join = useHuddleJoin(huddles, `${connection.scope}:${room}`);
   const current =
     call.room === room &&
@@ -97,6 +115,18 @@ export function HuddleCard({
   const active =
     !ended && start <= now && (current || (loaded && now - start < 3600));
   const finished = ended || (loaded && !active);
+  // Only legacy lifecycle rows use inlineTranscripts to identify origin mode.
+  const legacyOrigin =
+    message.huddle?.inlineTranscripts && !message.huddle.threaded;
+  const lookupRoom =
+    !!open &&
+    channelListReady &&
+    !transcription &&
+    !legacyOrigin &&
+    (active || (finished && message.huddle?.threaded === true));
+  useEffect(() => {
+    if (room && lookupRoom) return channels.refer?.(room);
+  }, [channels, room, lookupRoom]);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(
@@ -186,15 +216,16 @@ export function HuddleCard({
             {current ? "Open" : "Join"}
           </Button>
         )}
-        {finished &&
-          open &&
-          !(message.huddle?.threaded && history.transcriptsInOrigin) && (
+        {open &&
+          (transcription === "room" ||
+            (finished &&
+              !(message.huddle?.threaded && history.transcriptsInOrigin))) && (
             <Button
               size="sm"
               variant="subtle"
               onClick={() => open(huddleTarget(message.channelId, room))}
             >
-              View
+              View chat
             </Button>
           )}
       </div>

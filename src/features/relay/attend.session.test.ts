@@ -19,18 +19,14 @@ function harness() {
   const update =
     vi.fn<(ids: readonly string[], joined?: readonly string[]) => void>();
   let live!: LiveCallbacks;
-  const owner = createRelaySession(
-    {
-      ...wire.transport,
-      scope: "https://one.example",
-      subscribe(callbacks) {
-        live = callbacks;
-        return { update, retry() {}, dispose() {} };
-      },
+  const owner = createRelaySession({
+    ...wire.transport,
+    scope: "https://one.example",
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update, retry() {}, dispose() {} };
     },
-    // A reconnect's reads start at once, not after their fleet spread.
-    { random: () => 0 },
-  );
+  });
   owners.push(owner);
   /** Connects, and the viewer's roster read finds no channel. */
   const discover = async () => {

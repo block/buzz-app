@@ -67,24 +67,20 @@ it.each([false, true])(
       roster(relay, "channel", [viewer.pubkey]),
       metadata(relay, "channel", "Channel"),
     ];
-    const owner = createRelaySession(
-      {
-        viewer: viewer.pubkey,
-        relayAuthor: relay.pubkey,
-        media: () => undefined,
-        query: async (filters) =>
-          events.filter((event) =>
-            filters.some((filter) => filter.kinds?.includes(event.kind)),
-          ),
-        readAgentLibrary: read,
-        subscribe(callbacks) {
-          live = callbacks;
-          return { update() {}, prioritize() {}, retry() {}, dispose() {} };
-        },
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      media: () => undefined,
+      query: async (filters) =>
+        events.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      readAgentLibrary: read,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, prioritize() {}, retry() {}, dispose() {} };
       },
-      // A reconnect's reads start at once, not after their fleet spread.
-      { random: () => 0 },
-    );
+    });
     const stop = owner.session.agentLibrary.retain();
     try {
       const pending = owner.session.agentLibrary.refresh();

@@ -4066,16 +4066,10 @@ export function createUnread({
      * resumes from it instead of reading its snapshot again. */
     /** A repair is still owed: evidence (see `owing`) or read-state markers. */
     owed: () => requested && (owing || reads.owed()),
-    reconnect(
-      covered = false,
-      later: (run: () => void) => void = (run) => run(),
-    ) {
+    reconnect(covered = false) {
       if (requested)
-        later(
-          () =>
-            void (covered ? reads.resume() : reads.refresh()).then(() =>
-              repair("background"),
-            ),
+        void (covered ? reads.resume() : reads.refresh()).then(() =>
+          repair("background"),
         );
     },
     stale() {

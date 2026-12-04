@@ -85,8 +85,6 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
     },
     {
       readStateFloor: () => 0,
-      // A reconnect's reads start at once, not after their fleet spread.
-      random: () => 0,
       readStateStorage: {
         capture: async () => structuredClone(journal),
         async update(change) {
@@ -124,11 +122,6 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
       live.state({ status: "retrying", routes: [] });
       live.state({ status: "connected", routes: [] });
       live.established();
-    },
-    /** The stream drops, with nothing yet established. */
-    drop() {
-      assert(live);
-      live.state({ status: "retrying", routes: [] });
     },
     /** A reconnect whose membership replay was continuous. */
     reconnectCovered() {
@@ -1293,66 +1286,6 @@ it("a covered reconnect pays the drop's debt: the next recovery tick reads nothi
     expect(tickReads(h)).toEqual(before);
   } finally {
     vi.useRealTimers();
-  }
-});
-
-it("a drop before a connection's zero-delay reads run starts none, and leaves unread stale for the next connection", async () => {
-  const h = setup();
-  const answer = h.query.getMockImplementation();
-  assert(answer);
-  h.query.mockImplementation(async (filters, signal) =>
-    filters[0]?.kinds?.includes(39002)
-      ? [
-          roster(h.relay, "other", [h.viewer.pubkey], 10),
-          metadata(h.relay, "other", "other", 10),
-        ]
-      : answer(filters, signal),
-  );
-  await h.session.unread.ensure();
-  h.reconnect();
-  await vi.waitFor(() =>
-    expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-  );
-  const before = tickReads(h);
-  // Established, then dropped before the callbacks scheduled at establishment.
-  h.reconnectCovered();
-  h.drop();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(tickReads(h)).toEqual(before);
-  expect(h.snapshot()).toMatchObject({ freshness: "stale" });
-  // The next connection repairs it.
-  h.reconnect();
-  await vi.waitFor(() =>
-    expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-  );
-  expect(tickReads(h).evidence).toBe(before.evidence + 1);
-});
-
-it("a drop before a connection's zero-delay reads run reads no shown Inbox while down, and the next connection reads it", async () => {
-  const h = setup();
-  const stop = h.session.inboxFeed.subscribe(() => {});
-  try {
-    const inboxReads = () =>
-      h.query.mock.calls.filter(([filters]) =>
-        filters.some((filter) => filter["#p"]?.includes(h.viewer.pubkey)),
-      ).length;
-    await h.session.inboxFeed.ensure();
-    h.reconnect();
-    await vi.waitFor(() =>
-      expect(h.session.inboxFeed.snapshot().status).toBe("ready"),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const before = inboxReads();
-    // Established, then dropped before the callbacks scheduled at establishment.
-    h.reconnectCovered();
-    h.drop();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(inboxReads()).toBe(before);
-    // The next connection reads the shown Inbox again.
-    h.reconnect();
-    await vi.waitFor(() => expect(inboxReads()).toBeGreaterThan(before));
-  } finally {
-    stop();
   }
 });
 

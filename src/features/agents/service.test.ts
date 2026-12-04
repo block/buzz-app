@@ -305,10 +305,6 @@ async function setup({
   /** The base prompt sections the example plugin's manifest declares. */
   promptSections = [] as readonly string[],
   sessions = undefined as AgentType<Config>["sessions"],
-  /** How long agents' mention catch-up waits after a reconnect. */
-  catchUpStagger = undefined as (() => number) | undefined,
-  /** Whether the session's socket is still connecting when it is bound. */
-  connecting = false,
 } = {}) {
   const ctx = new Context();
   let settled = false;
@@ -336,7 +332,7 @@ async function setup({
     },
     settled: () => settled,
   });
-  const fake = fakeRelay(undefined, connecting ? "connecting" : "connected");
+  const fake = fakeRelay();
   const second = fakeRelay("https://other.example.test");
   const client = fakeCommunities(fake, second);
   const native = fakeNative(identities);
@@ -370,7 +366,6 @@ async function setup({
     decisions,
     binding,
     deviceSettings,
-    catchUpStagger,
   );
   const example = Object.freeze({
     id: "example",
@@ -488,8 +483,6 @@ async function setup({
     reconnecting: fake.reconnecting,
     reload: fake.reload,
     recover: fake.recover,
-    drop: fake.drop,
-    establish: fake.establish,
     unrouted: fake.unrouted,
     learned: fake.learned,
     opened: fake.opened,
@@ -14221,75 +14214,6 @@ it("finds mentions the live subscription lost while it stayed connected", async 
     // Later reads cover the same minutes again, and wake nothing.
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(run).toHaveBeenCalledTimes(4);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("starts each agent's mention catch-up a random time after a reconnect, and a drop cancels the wait", async () => {
-  vi.useFakeTimers({ now: 1_000_000_000 });
-  try {
-    const { service, run, history, session, recover, drop } = await setup({
-      identities: [echo],
-      catchUpStagger: () => 8_000,
-    });
-    await service.save(bot, { attentionEnabled: true, attention: chat });
-    await vi.advanceTimersByTimeAsync(0);
-    const mention = (content: string) =>
-      eventDto(message(author, "other", content, nowSeconds(), [["p", bot]]));
-    const reads = () => mentionReads(session).length;
-    // After a reconnect it waits out its time, then still finds what it missed.
-    await vi.advanceTimersByTimeAsync(2_000);
-    history.push(mention("missed"));
-    await vi.advanceTimersByTimeAsync(2_000);
-    let before = reads();
-    recover();
-    await vi.advanceTimersByTimeAsync(7_000);
-    expect(reads()).toBe(before);
-    expect(run).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.waitFor(() => expect(heard(run)).toEqual(["missed"]));
-    expect(reads()).toBeGreaterThan(before);
-    // A drop cancels the wait: the old time never starts a read while down,
-    // nor shortens the next connect's.
-    await vi.advanceTimersByTimeAsync(1_000);
-    recover();
-    await vi.advanceTimersByTimeAsync(3_000);
-    drop();
-    await vi.advanceTimersByTimeAsync(10_000);
-    before = reads();
-    history.push(mention("missed while down"));
-    await vi.advanceTimersByTimeAsync(2_000);
-    recover();
-    await vi.advanceTimersByTimeAsync(7_000);
-    expect(reads()).toBe(before);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.waitFor(() =>
-      expect(heard(run)).toEqual(["missed", "missed while down"]),
-    );
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("does not hold a connection's first connect for the stagger", async () => {
-  vi.useFakeTimers({ now: 1_000_000_000 });
-  try {
-    const { service, run, history, establish } = await setup({
-      identities: [echo],
-      catchUpStagger: () => 8_000,
-      connecting: true,
-    });
-    // The agent's binding is installed while the socket is still connecting.
-    await service.save(bot, { attentionEnabled: true, attention: chat });
-    await vi.advanceTimersByTimeAsync(2_000);
-    history.push(
-      eventDto(message(author, "other", "first", nowSeconds(), [["p", bot]])),
-    );
-    await vi.advanceTimersByTimeAsync(2_000);
-    establish();
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => expect(heard(run)).toEqual(["first"]));
   } finally {
     vi.useRealTimers();
   }

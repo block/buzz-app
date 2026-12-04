@@ -121,12 +121,11 @@ import {
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
 import type { ReadTransport } from "./transport";
-import {
-  LIVE_RESTART_SPREAD_MS,
-  type LiveGlobal,
-  type LiveProvenance,
-  type LiveSnapshot,
-  type LiveSubscription,
+import type {
+  LiveGlobal,
+  LiveProvenance,
+  LiveSnapshot,
+  LiveSubscription,
 } from "./live";
 import {
   hasTag,
@@ -273,8 +272,6 @@ export function createRelaySession(
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
     deliveryTimeoutMs?: number;
-    /** In [0, 1): spreads the reads a reconnect owes. For fixtures. */
-    random?: () => number;
   } = {},
 ) {
   let closed = false;
@@ -4061,47 +4058,13 @@ export function createRelaySession(
   // the sidebar page to mount and observe them.
   if (options.warm) void sidebarPreferences.queries.ensure();
   let refreshedGeneration = -1;
-  /** The reads a reconnect owes that no user waits on start together, once,
-   * after one random delay over the window the relay spreads restarting
-   * clients across, so a fleet does not read at once as it connects. A drop
-   * cancels them: the next connection decides again what it owes. The first
-   * connection of a session has no fleet behind it and reads at once, as does
-   * everything a user asks for. */
-  let reconnectReads: (() => void)[] = [];
-  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  const random = options.random ?? Math.random;
-  const afterReconnect = (read: () => void) => {
-    const delay = liveGeneration > 0 ? random() * LIVE_RESTART_SPREAD_MS : 0;
-    if (!delay && !reconnectTimer) return read();
-    reconnectReads.push(read);
-    if (reconnectTimer) return;
-    const generation = liveGeneration;
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      reconnectTimer = undefined;
-      const reads = reconnectReads;
-      reconnectReads = [];
-      if (!closed && generation === liveGeneration)
-        for (const run of reads) run();
-    }, delay);
-    reconnectTimer = timer;
-    timers.add(timer);
-  };
-  const cancelReconnectReads = () => {
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      timers.delete(reconnectTimer);
-      reconnectTimer = undefined;
-    }
-    reconnectReads = [];
-  };
   /** When unread was last asked for a full repair: a connection's first
    * establishment, then the recovery tick's backstop. */
   let unreadRepairedAt = 0;
-  const repairUnread = (covered = false, later?: (run: () => void) => void) => {
+  const repairUnread = (covered = false) => {
     // A covered resume reads no snapshot, so it cannot replace the backstop.
     if (!covered) unreadRepairedAt = Date.now();
-    unread.reconnect(covered, later);
+    unread.reconnect(covered);
   };
   /** Held profiles still need a full read: none has completed since the
    * session started or since the last one was asked for. */
@@ -4112,9 +4075,6 @@ export function createRelaySession(
    * relay, so its read is skipped unless an earlier one is still owed. A cut
    * replay reads again; so does a route that fails or goes unreported, once
    * per connection. */
-  /** A roster read was deferred past the connection that owed it and has not
-   * started; a drop that cancelled it leaves it owed. */
-  let rosterDeferred = false;
   const globalReads = {
     profiles: {
       generation: -1,
@@ -4138,17 +4098,11 @@ export function createRelaySession(
     membership: {
       generation: -1,
       // Recovery retries a failed or deferred roster read on its own.
-      owed: () => rosterDeferred || channels.rosterOwed(),
-      read() {
-        rosterDeferred = true;
-        afterReconnect(() => {
-          rosterDeferred = false;
-          refreshRoster();
-        });
-      },
+      owed: () => channels.rosterOwed(),
+      read: () => refreshRoster(),
       // The skipped roster read would also have read again the metadata the
       // drop left unconfirmed; that read stays owed.
-      resumed: () => afterReconnect(() => void channels.confirmMetadata()),
+      resumed: () => void channels.confirmMetadata(),
     },
   };
   /** `continuous` is undefined when the route failed or went unreported. */
@@ -4191,10 +4145,8 @@ export function createRelaySession(
       }
       if (!continuous) invalidateLegacyWorkspaces();
       sidebarPreferences.reconnect(continuous);
-      // Only while this same connection is still up: a drop since owes its
-      // own repair to the next connection.
-      if (generation === liveGeneration)
-        repairUnread(continuous, afterReconnect);
+      repairUnread(continuous);
+      // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
         void (continuous ? reminders?.resume() : reminders?.recover());
     }, 0);
@@ -4465,7 +4417,6 @@ export function createRelaySession(
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
         retryAttended();
-        cancelReconnectReads();
         channelActivity.cancel();
         activityRosterKey = undefined;
         catchups.clear();
@@ -4551,13 +4502,9 @@ export function createRelaySession(
         }
         if (first) {
           refreshedGeneration = liveGeneration;
-          const generation = liveGeneration;
-          // These read for what a view shows, or (Inbox reactions) for what
-          // one asked for earlier, so they read at once, outside the reconnect
-          // spread, like anything a user asks for.
           const timer = setTimeout(() => {
             timers.delete(timer);
-            if (!closed && generation === liveGeneration) {
+            if (!closed) {
               agentLibrary.reconnect();
               activityRosterKey = undefined;
               refreshChannelActivity();

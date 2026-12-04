@@ -40,11 +40,7 @@ export const event = (id: string, patch: Partial<RelayEvent> = {}) =>
     ...patch,
   }) as unknown as RelayEvent;
 
-export function fakeRelay(
-  origin = "https://relay.example.test",
-  /** The socket's status when the session is first bound. */
-  starting = "connected",
-) {
+export function fakeRelay(origin = "https://relay.example.test") {
   const live = new Set<LiveListener>();
   /** Listeners that asked for replayed history too. */
   const replays = new Set<LiveListener>();
@@ -116,7 +112,7 @@ export function fakeRelay(
       },
     ),
   };
-  let status = starting;
+  let status = "connected";
   /** Channels the session does not know yet, attended or not. */
   const pending = new Set<string>();
   /** Not an event of a channel the session does not know yet. */
@@ -312,16 +308,6 @@ export function fakeRelay(
     /** The NIP-11 community ID the next connected session's transport reads. */
     readsCommunity(id: string | undefined) {
       communityId = id;
-    },
-    /** Connects a socket that was still connecting when the session was bound. */
-    establish() {
-      status = "connected";
-      for (const listener of statuses) listener();
-    },
-    /** Drops the socket inside the same session, until `recover`. */
-    drop() {
-      status = "retrying";
-      for (const listener of statuses) listener();
     },
     /** Drops and restores the socket inside the same session, as live.ts does. */
     recover() {

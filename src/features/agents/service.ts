@@ -2935,10 +2935,6 @@ export class AgentsService extends Service implements Agents {
     private readonly bindingFor?: (agent: Agent) => ConfigBinding,
     /** The Buzz settings on this device that agents' runs can change. */
     private readonly deviceSettings?: DeviceSettings,
-    /** How many milliseconds an agent's mention catch-up waits after its
-     * community reconnects, so every client's agents do not read at once.
-     * Unset, it starts at once. */
-    private readonly catchUpStagger?: () => number,
   ) {
     super(ctx, "agents");
     this.sessionAdmissions = createSessionAdmissions(
@@ -3072,7 +3068,6 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     this.runners = new AgentRunners({
-      ...(this.catchUpStagger && { catchUpStagger: this.catchUpStagger }),
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       routeConversation: (

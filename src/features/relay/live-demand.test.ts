@@ -21,17 +21,13 @@ function setup() {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let live!: LiveCallbacks;
   const interests = vi.fn();
-  const owner = createRelaySession(
-    {
-      ...wire.transport,
-      subscribe(callbacks) {
-        live = callbacks;
-        return { update: interests, prioritize() {}, retry() {}, dispose() {} };
-      },
+  const owner = createRelaySession({
+    ...wire.transport,
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update: interests, prioritize() {}, retry() {}, dispose() {} };
     },
-    // A reconnect's reads start at once, not after their fleet spread.
-    { random: () => 0 },
-  );
+  });
   const connected = () =>
     live.state({
       status: "connected",

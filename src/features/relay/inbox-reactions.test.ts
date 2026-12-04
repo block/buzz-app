@@ -46,20 +46,16 @@ function setup() {
     }
     return result;
   });
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      query,
-      media: () => undefined,
-      subscribe(callbacks) {
-        live = callbacks;
-        return { update() {}, retry() {}, dispose() {} };
-      },
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    query,
+    media: () => undefined,
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
     },
-    // A reconnect's reads start at once, not after their fleet spread.
-    { random: () => 0 },
-  );
+  });
   owners.push(owner);
   live.receive([
     roster(relay, "room", [viewer.pubkey, alice.pubkey, bob.pubkey], 1),

@@ -598,8 +598,6 @@ async function launch(options: Launch) {
     {
       prepared: true,
       warm: false,
-      // A reconnect's reads start at once, not after their fleet spread.
-      random: () => 0,
       ...(options.roster === "capped" ? { maxDiscoveryBytes: 240_000 } : {}),
     },
   );

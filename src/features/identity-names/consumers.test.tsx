@@ -253,8 +253,7 @@ it.each(["live", "reconnect", "clear-cache"] as const)(
           return { update() {}, retry() {}, dispose() {} };
         },
       },
-      // A reconnect's reads start at once, not after their fleet spread.
-      { identityNames, random: () => 0 },
+      { identityNames },
     );
     const stream = {
       id: "channel",

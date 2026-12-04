@@ -254,20 +254,16 @@ it("recovers retained demand after establishment and stops recovery when demand 
           ]
         : [],
   );
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: keypair().pubkey,
-      media: () => undefined,
-      query,
-      subscribe(next) {
-        callbacks = next;
-        return { update() {}, dispose() {}, retry() {} };
-      },
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: keypair().pubkey,
+    media: () => undefined,
+    query,
+    subscribe(next) {
+      callbacks = next;
+      return { update() {}, dispose() {}, retry() {} };
     },
-    // A reconnect's reads start at once, not after their fleet spread.
-    { random: () => 0 },
-  );
+  });
   try {
     callbacks.state({ status: "connected", routes: [] });
     const release = owner.session.agentLibrary.retain();

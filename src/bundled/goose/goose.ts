@@ -187,7 +187,7 @@ async function local(
         const x = (e ?? {}) as { envs?: unknown; cwd?: unknown };
         return set(x.envs) || set(x.cwd);
       })
-      .map(([key]) => key),
+      .map(([key]) => extensionKey(key)),
   );
 }
 

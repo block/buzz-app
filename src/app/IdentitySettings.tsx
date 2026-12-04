@@ -87,6 +87,9 @@ function useDeclinedBackup(
 ) {
   const [declined, setDeclined] = useState<{ viewer: string; no: boolean }>();
   useEffect(() => {
+    // Each wait reads the choice again: an answer given while signed in, or a
+    // failed read, must not leave an earlier wait's answer in place.
+    setDeclined(undefined);
     if (!identity || !viewer || !waitingForSignIn) return;
     let current = true;
     identity.getBackupChoice().then(

@@ -680,6 +680,28 @@ it("asks a key with no sign-in and no saved choice to sign in to Builderlab to b
   expect(host.setBackupChoice).not.toHaveBeenCalled();
 });
 
+it("reads the saved choice again on each sign-out, never an earlier answer", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+  );
+  await host.settled();
+  await showKeyDetails();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(await badge.findByRole("button", builderlab)).toBeVisible();
+  // Signed in, then out again; this time the choice can't be read.
+  host.push(at(2, { status: "waiting", reason: "no_consent" }));
+  vi.mocked(host.identity.getBackupChoice).mockRejectedValue(
+    new Error("unavailable"),
+  );
+  host.push(at(3, { status: "waiting", reason: "no_session" }));
+  expect(
+    await badge.findByText("Sign in to Builderlab to back up your key"),
+  ).toBeVisible();
+  expect(badge.queryByRole("button", builderlab)).toBeNull();
+});
+
 it("never asks a key whose saved choice is no to sign in to back it up", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   const host = renderBackup(

@@ -315,7 +315,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     // Split, Identity has who it is and Settings how it runs.
@@ -469,263 +468,255 @@ export function createTabs({
       );
     };
     return (
-      <>
-        <form
-          id={form}
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          {identity && settingsHost?.typeControl?.(configChanged)}
-          {launch && (
-            <>
-              {!saved.command && preset(saved.preset) && (
-                <p role="status">
-                  Set up on this device: choose{" "}
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      const next = withPreset(edited, saved.preset);
-                      setDraft(next);
-                      setArgs(next.args.join("\n"));
-                      setReset(true);
-                    }}
-                  >
-                    Use {preset(saved.preset)?.title}
-                  </Button>{" "}
-                  to fill in its command, then save and confirm it.
-                </p>
-              )}
-              <Select
-                label="Harness"
-                variant="field"
-                value={draft.preset}
-                groups={PRESET_GROUPS}
-                onValueChange={(id) => {
-                  const next = withPreset(edited, id);
-                  setDraft(next);
-                  setArgs(next.args.join("\n"));
-                  setReset(true);
+      <form
+        id={form}
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {identity && settingsHost?.typeControl?.(configChanged)}
+        {launch && (
+          <>
+            {!saved.command && preset(saved.preset) && (
+              <p role="status">
+                Set up on this device: choose{" "}
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    const next = withPreset(edited, saved.preset);
+                    setDraft(next);
+                    setArgs(next.args.join("\n"));
+                    setReset(true);
+                  }}
+                >
+                  Use {preset(saved.preset)?.title}
+                </Button>{" "}
+                to fill in its command, then save and confirm it.
+              </p>
+            )}
+            <Select
+              label="Harness"
+              variant="field"
+              value={draft.preset}
+              groups={PRESET_GROUPS}
+              onValueChange={(id) => {
+                const next = withPreset(edited, id);
+                setDraft(next);
+                setArgs(next.args.join("\n"));
+                setReset(true);
+              }}
+            />
+            <Field
+              label="Command"
+              description="A program on your PATH or an absolute path. It runs without a shell."
+              error={errorIn("command")}
+            >
+              <Input
+                value={draft.command}
+                onBlur={leave("command")}
+                onValueChange={(command) =>
+                  setDraft({ ...draft, command, preset: CUSTOM })
+                }
+              />
+            </Field>
+            <Field
+              label="Arguments"
+              description="One argument per line."
+              error={errorIn("args")}
+            >
+              <Textarea
+                value={args ?? saved.args.join("\n")}
+                onBlur={leave("args")}
+                onChange={(event) => {
+                  setArgs(event.target.value);
+                  setDraft({ ...draft, preset: CUSTOM });
                 }}
               />
-              <Field
-                label="Command"
-                description="A program on your PATH or an absolute path. It runs without a shell."
-                error={errorIn("command")}
-              >
-                <Input
-                  value={draft.command}
-                  onBlur={leave("command")}
-                  onValueChange={(command) =>
-                    setDraft({ ...draft, command, preset: CUSTOM })
-                  }
-                />
-              </Field>
-              <Field
-                label="Arguments"
-                description="One argument per line."
-                error={errorIn("args")}
-              >
-                <Textarea
-                  value={args ?? saved.args.join("\n")}
-                  onBlur={leave("args")}
-                  onChange={(event) => {
-                    setArgs(event.target.value);
-                    setDraft({ ...draft, preset: CUSTOM });
-                  }}
-                />
-              </Field>
-              <fieldset ref={env} className="grid gap-2" onBlur={leave("env")}>
-                <legend>Environment</legend>
-                <p>
-                  Extra variables for the harness. Values are hidden, except
-                  PATH.
-                </p>
-                {rows.map((row, index) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity but their place.
-                  <div key={index} className="flex gap-2">
-                    <Input
-                      aria-label={`Name of ${rowLabel(row, index)}`}
-                      data-env-name={index}
-                      value={row.name}
-                      onValueChange={(name) =>
-                        setRows(replaced(rows, index, { ...row, name }))
-                      }
-                    />
-                    <Input
-                      aria-label={`Value of ${rowLabel(row, index)}`}
-                      type={row.name.trim() === "PATH" ? "text" : "password"}
-                      value={row.value}
-                      onValueChange={(value) =>
-                        setRows(replaced(rows, index, { ...row, value }))
-                      }
-                    />
-                    <Button
-                      aria-label={`Remove ${rowLabel(row, index)}`}
-                      data-env-remove={index}
-                      onClick={() => removeRow(index)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                ))}
-                <div>
+            </Field>
+            <fieldset ref={env} className="grid gap-2" onBlur={leave("env")}>
+              <legend>Environment</legend>
+              <p>
+                Extra variables for the harness. Values are hidden, except PATH.
+              </p>
+              {rows.map((row, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity but their place.
+                <div key={index} className="flex gap-2">
+                  <Input
+                    aria-label={`Name of ${rowLabel(row, index)}`}
+                    data-env-name={index}
+                    value={row.name}
+                    onValueChange={(name) =>
+                      setRows(replaced(rows, index, { ...row, name }))
+                    }
+                  />
+                  <Input
+                    aria-label={`Value of ${rowLabel(row, index)}`}
+                    type={row.name.trim() === "PATH" ? "text" : "password"}
+                    value={row.value}
+                    onValueChange={(value) =>
+                      setRows(replaced(rows, index, { ...row, value }))
+                    }
+                  />
                   <Button
-                    data-env-add=""
-                    onClick={() => {
-                      setRows([...rows, { name: "", value: "" }]);
-                      setFocusing(`[data-env-name="${rows.length}"]`);
-                    }}
+                    aria-label={`Remove ${rowLabel(row, index)}`}
+                    data-env-remove={index}
+                    onClick={() => removeRow(index)}
                   >
-                    Add variable
+                    Remove
                   </Button>
                 </div>
-                {errorIn("env") && (
-                  <p role="alert" className="buzz-field-error">
-                    {errorIn("env")}
-                  </p>
-                )}
-              </fieldset>
-              <Field
-                label="Workspace"
-                description="The folder the harness works in. Use ~/ for your home folder."
-                error={errorIn("workspace")}
-              >
-                <Input
-                  value={draft.workspace}
-                  onBlur={leave("workspace")}
-                  onValueChange={(workspace) =>
-                    setDraft({ ...draft, workspace })
-                  }
-                />
-              </Field>
-            </>
-          )}
-          {identity && (
-            <ModelFields
-              value={edited}
-              cache={cache}
-              disabled={false}
-              onChange={({ model, effort }) =>
-                setDraft({ ...draft, model, effort })
-              }
-            />
-          )}
-          {launch && (
-            <Select
-              label="Sessions"
-              variant="field"
-              value={draft.scope}
-              groups={SCOPE_GROUPS}
-              onValueChange={(scope) =>
-                setDraft({
-                  ...draft,
-                  scope: scope === "channel" ? "channel" : "thread",
-                })
-              }
-            />
-          )}
-          {identity && (
-            <AgentInstructions
-              value={draft.instructions}
-              disabled={false}
-              description="Sent ahead of the first message of every session."
-              onChange={(instructions) => setDraft({ ...draft, instructions })}
-            />
-          )}
-          {error && (
-            <p role="alert" className="buzz-field-error">
-              {error}
-            </p>
-          )}
-          {launch && (
-            <>
-              <p>
-                The harness also loads the MCP servers in its own configuration,
-                next to the Buzz tools.
-              </p>
-              <p>
-                {launchChanged
-                  ? "You changed the command. After you save, confirm it again before the agent can run."
-                  : current
-                    ? "You confirmed this command."
-                    : "This command needs your confirmation before the agent can run."}
-              </p>
-              {checked &&
-                (checked.ready ? (
-                  <p role="status">{checked.text}</p>
-                ) : (
-                  <p role="alert" className="buzz-field-error">
-                    Check failed: {checked.text}
-                  </p>
-                ))}
-              <div className="flex gap-2">
+              ))}
+              <div>
                 <Button
-                  disabled={
-                    configChanged || current || problems(saved).length > 0
-                  }
-                  // Confirming disables it, and focus comes back here from the dialog.
-                  focusableWhenDisabled
-                  onClick={() => setConfirming(true)}
+                  data-env-add=""
+                  onClick={() => {
+                    setRows([...rows, { name: "", value: "" }]);
+                    setFocusing(`[data-env-name="${rows.length}"]`);
+                  }}
                 >
-                  Confirm command
-                </Button>
-                <Button
-                  loading={checking}
-                  disabled={configChanged || !current || busy}
-                  onClick={runCheck}
-                >
-                  Check
+                  Add variable
                 </Button>
               </div>
-              {confirming && (
-                <Dialog
-                  open
-                  preventClose={busy}
-                  onOpenChange={(open) => {
-                    if (!open) closeDialog();
-                  }}
-                  title="Run this command?"
-                  description="This agent runs exactly this, with your permissions, each time it starts."
-                  actions={
-                    <>
-                      <Button disabled={busy} onClick={closeDialog}>
-                        Cancel
-                      </Button>
-                      <Button
-                        variant="prominent"
-                        loading={busy}
-                        onClick={confirm}
-                      >
-                        Confirm
-                      </Button>
-                    </>
-                  }
-                >
-                  <Confirmation value={saved} />
-                  {confirmError && (
-                    <p role="alert" className="buzz-field-error">
-                      Couldn't save your confirmation: {confirmError}
-                    </p>
-                  )}
-                </Dialog>
+              {errorIn("env") && (
+                <p role="alert" className="buzz-field-error">
+                  {errorIn("env")}
+                </p>
               )}
-            </>
-          )}
-          <AgentSaveButton
-            form={form}
-            saving={busy}
-            disabled={!changed || checking}
-            dirty={changed}
+            </fieldset>
+            <Field
+              label="Workspace"
+              description="The folder the harness works in. Use ~/ for your home folder."
+              error={errorIn("workspace")}
+            >
+              <Input
+                value={draft.workspace}
+                onBlur={leave("workspace")}
+                onValueChange={(workspace) => setDraft({ ...draft, workspace })}
+              />
+            </Field>
+          </>
+        )}
+        {identity && (
+          <ModelFields
+            value={edited}
+            cache={cache}
+            disabled={false}
+            onChange={({ model, effort }) =>
+              setDraft({ ...draft, model, effort })
+            }
           />
-        </form>
-        {/* What the host adds, such as the agent's version history and
-         * environment variables: outside the form, whose own forms would
-         * nest in it. */}
-        {launch && settingsContent}
-      </>
+        )}
+        {launch && (
+          <Select
+            label="Sessions"
+            variant="field"
+            value={draft.scope}
+            groups={SCOPE_GROUPS}
+            onValueChange={(scope) =>
+              setDraft({
+                ...draft,
+                scope: scope === "channel" ? "channel" : "thread",
+              })
+            }
+          />
+        )}
+        {identity && (
+          <AgentInstructions
+            value={draft.instructions}
+            disabled={false}
+            description="Sent ahead of the first message of every session."
+            onChange={(instructions) => setDraft({ ...draft, instructions })}
+          />
+        )}
+        {error && (
+          <p role="alert" className="buzz-field-error">
+            {error}
+          </p>
+        )}
+        {launch && (
+          <>
+            <p>
+              The harness also loads the MCP servers in its own configuration,
+              next to the Buzz tools.
+            </p>
+            <p>
+              {launchChanged
+                ? "You changed the command. After you save, confirm it again before the agent can run."
+                : current
+                  ? "You confirmed this command."
+                  : "This command needs your confirmation before the agent can run."}
+            </p>
+            {checked &&
+              (checked.ready ? (
+                <p role="status">{checked.text}</p>
+              ) : (
+                <p role="alert" className="buzz-field-error">
+                  Check failed: {checked.text}
+                </p>
+              ))}
+            <div className="flex gap-2">
+              <Button
+                disabled={
+                  configChanged || current || problems(saved).length > 0
+                }
+                // Confirming disables it, and focus comes back here from the dialog.
+                focusableWhenDisabled
+                onClick={() => setConfirming(true)}
+              >
+                Confirm command
+              </Button>
+              <Button
+                loading={checking}
+                disabled={configChanged || !current || busy}
+                onClick={runCheck}
+              >
+                Check
+              </Button>
+            </div>
+            {confirming && (
+              <Dialog
+                open
+                preventClose={busy}
+                onOpenChange={(open) => {
+                  if (!open) closeDialog();
+                }}
+                title="Run this command?"
+                description="This agent runs exactly this, with your permissions, each time it starts."
+                actions={
+                  <>
+                    <Button disabled={busy} onClick={closeDialog}>
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="prominent"
+                      loading={busy}
+                      onClick={confirm}
+                    >
+                      Confirm
+                    </Button>
+                  </>
+                }
+              >
+                <Confirmation value={saved} />
+                {confirmError && (
+                  <p role="alert" className="buzz-field-error">
+                    Couldn't save your confirmation: {confirmError}
+                  </p>
+                )}
+              </Dialog>
+            )}
+          </>
+        )}
+        <AgentSaveButton
+          form={form}
+          saving={busy}
+          disabled={!changed || checking}
+          dirty={changed}
+        />
+        {/* What the host adds, such as the agent's version history. */}
+      </form>
     );
   }
 

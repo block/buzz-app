@@ -488,6 +488,7 @@ it("shows every affected community with unsaved shared settings and submits the 
   const saving = new Promise<void>((resolve) => {
     finish = resolve;
   });
+  const snapshot = { agents: [agent] };
   const agents = {
     save: vi.fn(() => saving),
     subscribe: (listener: () => void) => {
@@ -496,7 +497,7 @@ it("shows every affected community with unsaved shared settings and submits the 
         listeners.delete(listener);
       };
     },
-    snapshot: () => ({ agents: [agent] }),
+    snapshot: () => snapshot,
     configHistory: () => undefined,
     agentSync: () => undefined,
     addedTabs: () => [],

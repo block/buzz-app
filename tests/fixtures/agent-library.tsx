@@ -65,45 +65,33 @@ const saveFooter = new URLSearchParams(location.search).has("saveFooter");
 const instructions = new URLSearchParams(location.search).get("instructions");
 const memoryLabel = new URLSearchParams(location.search).get("memoryLabel");
 
-function Settings({
-  agent,
-  save,
-  settingsContent,
-  settingsSection,
-}: AgentViewProps<{ instructions?: string }>) {
+function Settings({ agent, save }: AgentViewProps<{ instructions?: string }>) {
   const form = useId();
   const saved = agent.config.instructions ?? "";
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
   return (
-    <div className="grid gap-4">
-      <form
-        id={form}
-        className="grid gap-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setSaving(true);
-          try {
-            await save({ instructions: draft });
-          } finally {
-            setSaving(false);
-          }
-        }}
-      >
-        <p>
-          {"These settings apply when the agent starts its next turn. ".repeat(
-            40,
-          )}
-        </p>
-        <AgentInstructions value={draft} onChange={setDraft} />
-        <AgentSaveButton
-          form={form}
-          saving={saving}
-          disabled={draft === saved}
-        />
-      </form>
-      {settingsSection === "runtime" && settingsContent}
-    </div>
+    <form
+      id={form}
+      className="grid gap-4"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setSaving(true);
+        try {
+          await save({ instructions: draft });
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <p>
+        {"These settings apply when the agent starts its next turn. ".repeat(
+          40,
+        )}
+      </p>
+      <AgentInstructions value={draft} onChange={setDraft} />
+      <AgentSaveButton form={form} saving={saving} disabled={draft === saved} />
+    </form>
   );
 }
 

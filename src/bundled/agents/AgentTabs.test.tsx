@@ -23,7 +23,6 @@ function DraftSettings({
   save,
   settingsSection,
   settingsHost,
-  settingsContent,
 }: AgentViewProps<{ reply: string }>) {
   const form = useId();
   const [value, setValue] = useState(agent.config.reply);
@@ -31,43 +30,39 @@ function DraftSettings({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   return (
-    <div className="grid gap-4">
-      <form
-        id={form}
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setSaving(true);
-          setError("");
-          try {
-            await save({ reply: value });
-            setSaved(value);
-          } catch {
-            setError("Save failed");
-          } finally {
-            setSaving(false);
-          }
-        }}
-      >
-        <label>
-          {settingsSection === "runtime" ? "Workspace" : "Instructions"}
-          <input
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-          />
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <AgentSaveButton
-          form={form}
-          disabled={
-            value === "Invalid" ||
-            (value === saved && !settingsHost?.pendingSave)
-          }
-          dirty={value !== saved || Boolean(settingsHost?.pendingSave)}
-          saving={saving}
+    <form
+      id={form}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setSaving(true);
+        setError("");
+        try {
+          await save({ reply: value });
+          setSaved(value);
+        } catch {
+          setError("Save failed");
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <label>
+        {settingsSection === "runtime" ? "Workspace" : "Instructions"}
+        <input
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
         />
-      </form>
-      {settingsSection !== "identity" && settingsContent}
-    </div>
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <AgentSaveButton
+        form={form}
+        disabled={
+          value === "Invalid" || (value === saved && !settingsHost?.pendingSave)
+        }
+        dirty={value !== saved || Boolean(settingsHost?.pendingSave)}
+        saving={saving}
+      />
+    </form>
   );
 }
 

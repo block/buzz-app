@@ -497,26 +497,6 @@ it("keeps arguments typed while a save is in flight", async () => {
   expect(args).toHaveValue("acp\n--force\n--more");
 });
 
-it("renders the host's rows, such as environment variables, outside its form", () => {
-  const { SettingsTab } = createTabs({
-    check: vi.fn(async () => READY),
-    cache: modelCache(localStorage),
-    runtime: fakeRuntime(),
-  });
-  render(
-    <SettingsTab
-      agent={{ config: start } as Agent<Config>}
-      save={async () => undefined}
-      settingsSection="runtime"
-      settingsContent={<form data-testid="host-rows" />}
-    />,
-  );
-  // A form nested in the Settings form would submit it, reloading the app.
-  expect(
-    screen.getByTestId("host-rows").parentElement?.closest("form"),
-  ).toBeNull();
-});
-
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
     check: vi.fn(async () => READY),
@@ -545,13 +525,11 @@ it("splits its controls between Identity and Settings, each in one", () => {
         settingsHost={{
           typeControl: () => <button type="button">Type</button>,
         }}
-        settingsContent={<p>History</p>}
       />,
     );
     const names: string[] = controls
       .filter(([role, name]) => screen.queryByRole(role, { name }))
       .map(([, name]) => name);
-    if (screen.queryByText("History")) names.push("History");
     view.unmount();
     return names;
   };
@@ -565,7 +543,6 @@ it("splits its controls between Identity and Settings, each in one", () => {
     "Sessions",
     "Confirm command",
     "Check",
-    "History",
   ]);
 });
 

@@ -2325,27 +2325,3 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
     expect.objectContaining({ model: "", effort: "" }),
   );
 });
-
-it("renders host rows outside the settings form", () => {
-  const { SettingsTab } = createTabs({
-    setup: new GooseSetup(fakeSpawn({ providers: PROVIDERS })),
-    ...unused,
-  });
-  const agent = {
-    key: "c".repeat(64),
-    pubkey: "c".repeat(64),
-    name: "Gander",
-    type: "buzz.goose/goose",
-    owner: "a".repeat(64),
-    config: DEFAULT_CONFIG,
-  } as Agent<Config>;
-  render(
-    <SettingsTab
-      agent={agent}
-      save={vi.fn(async (_config: Config) => undefined)}
-      settingsSection="runtime"
-      settingsContent={<p data-testid="host-rows" />}
-    />,
-  );
-  expect(screen.getByTestId("host-rows").closest("form")).toBeNull();
-});

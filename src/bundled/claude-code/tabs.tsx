@@ -1356,7 +1356,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1596,175 +1595,171 @@ export function createTabs({
       </>
     );
     return (
-      <div className="grid gap-4 [container-type:inline-size]">
-        <form
-          id={form}
-          className="grid gap-4 [container-type:inline-size]"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          {execution?.error && (
-            <p role="alert" className="buzz-field-error">
-              {execution.error}
-            </p>
+      <form
+        id={form}
+        className="grid gap-4 [container-type:inline-size]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {execution?.error && (
+          <p role="alert" className="buzz-field-error">
+            {execution.error}
+          </p>
+        )}
+        {unavailable && (
+          <p className="m-0 text-body-sm text-muted">
+            Your edits stay in this form. You can save them, including Workspace
+            changes, when configuration is available again.
+          </p>
+        )}
+        {error && (
+          <p
+            ref={saveErrorRef}
+            tabIndex={-1}
+            role="alert"
+            className="buzz-field-error"
+          >
+            {error}
+          </p>
+        )}
+        {/* Protected launches never get the device list, so ordinary
+         * readiness doesn't mean this agent can run. */}
+        {agent.protection &&
+          execution?.remote === false &&
+          setupState.protectedReady === false && (
+            <div className="grid gap-2">
+              <p role="status" className="m-0 text-body-sm">
+                {PROTECTED_NEEDS}
+              </p>
+              <SignIn setup={setup} disabled={saving} />
+            </div>
           )}
-          {unavailable && (
-            <p className="m-0 text-body-sm text-muted">
-              Your edits stay in this form. You can save them, including
-              Workspace changes, when configuration is available again.
-            </p>
-          )}
-          {error && (
-            <p
-              ref={saveErrorRef}
-              tabIndex={-1}
-              role="alert"
-              className="buzz-field-error"
-            >
-              {error}
-            </p>
-          )}
-          {/* Protected launches never get the device list, so ordinary
-           * readiness doesn't mean this agent can run. */}
-          {agent.protection &&
-            execution?.remote === false &&
-            setupState.protectedReady === false && (
-              <div className="grid gap-2">
-                <p role="status" className="m-0 text-body-sm">
-                  {PROTECTED_NEEDS}
-                </p>
-                <SignIn setup={setup} disabled={saving} />
-              </div>
-            )}
-          {settingsSection !== "runtime" && (
-            <>
-              <SettingsGroup>
-                {candidatesFor("claude-code").length ? (
-                  <AISettings
-                    automatic={following}
-                    harnessIcon={ClaudeLogoIcon}
-                    disabled={saving}
-                    {...runsOnDetails(
-                      { title: "Claude", icon: ClaudeLogoIcon },
-                      resolved,
-                      automaticRoute,
-                    )}
-                    onChange={(on) =>
-                      // Manual starts from the recommendation it ran on.
-                      setDraft(
-                        on
-                          ? readConfig(withRecommended(draft))
-                          : offRecommended(
-                              // Or from its Automatic route.
-                              automaticRoute
-                                ? {
-                                    ...draft,
-                                    model: routeModel(automaticRoute.id),
-                                    effort: "",
-                                  }
-                                : followRecommended(draft, draft, resolved),
-                            ),
-                      )
-                    }
-                  >
-                    {settingsHost?.typeControl?.(configChanged)}
-                    {conflict("model")}
-                    {modelControl}
-                  </AISettings>
-                ) : (
-                  <>
-                    {settingsHost?.typeControl?.(configChanged)}
-                    {conflict("model")}
-                    {modelControl}
-                  </>
-                )}
-                <CompactionField
-                  value={agent.protection ? "" : draft.compactAt}
-                  {...(agent.protection && {
-                    description:
-                      "Protected agents never compact automatically.",
-                  })}
-                  disabled={saving || !!agent.protection}
-                  onChange={(value) => setDraft(withCompactAt(draft, value))}
-                />
-              </SettingsGroup>
-              {conflict("compactAt")}
-              <div className="grid gap-2">
-                {conflict("instructions")}
-                <AgentInstructions
-                  value={draft.instructions}
-                  disabled={false}
-                  onChange={(instructions) =>
-                    setDraft({ ...draft, instructions })
-                  }
-                />
-              </div>
-            </>
-          )}
-          {settingsSection !== "identity" && (
-            <>
-              <div className="grid gap-2">
-                {conflict("workspace")}
-                <Field
-                  label="Workspace"
-                  description={
-                    remote
-                      ? "The execution provider sets the remote workspace."
-                      : "The folder Claude works in. Use ~/ for your home folder."
+        {settingsSection !== "runtime" && (
+          <>
+            <SettingsGroup>
+              {candidatesFor("claude-code").length ? (
+                <AISettings
+                  automatic={following}
+                  harnessIcon={ClaudeLogoIcon}
+                  disabled={saving}
+                  {...runsOnDetails(
+                    { title: "Claude", icon: ClaudeLogoIcon },
+                    resolved,
+                    automaticRoute,
+                  )}
+                  onChange={(on) =>
+                    // Manual starts from the recommendation it ran on.
+                    setDraft(
+                      on
+                        ? readConfig(withRecommended(draft))
+                        : offRecommended(
+                            // Or from its Automatic route.
+                            automaticRoute
+                              ? {
+                                  ...draft,
+                                  model: routeModel(automaticRoute.id),
+                                  effort: "",
+                                }
+                              : followRecommended(draft, draft, resolved),
+                          ),
+                    )
                   }
                 >
-                  <Input
-                    value={draft.workspace}
-                    disabled={execution?.remote !== false}
-                    onValueChange={(workspace) =>
-                      setDraft({ ...draft, workspace })
-                    }
-                  />
-                </Field>
-              </div>
-              <div className="grid gap-2">
-                {conflict("scope")}
-                <Select
-                  label="Session scope"
-                  description="Choose how your agent uses sessions to keep context."
-                  variant="preference"
-                  value={draft.scope}
-                  groups={SCOPES}
-                  onValueChange={(value) =>
-                    setDraft({
-                      ...draft,
-                      scope: sessionScope(value),
-                    })
-                  }
-                />
-              </div>
-            </>
-          )}
-          {settingsHost?.proposedModelOrEffort &&
-            (draft.model || draft.effort) && (
-              <ClearModelOverrides
-                disabled={saving}
-                onClick={() =>
-                  setDraft(offRecommended({ ...draft, model: "", effort: "" }))
+                  {settingsHost?.typeControl?.(configChanged)}
+                  {conflict("model")}
+                  {modelControl}
+                </AISettings>
+              ) : (
+                <>
+                  {settingsHost?.typeControl?.(configChanged)}
+                  {conflict("model")}
+                  {modelControl}
+                </>
+              )}
+              <CompactionField
+                value={agent.protection ? "" : draft.compactAt}
+                {...(agent.protection && {
+                  description: "Protected agents never compact automatically.",
+                })}
+                disabled={saving || !!agent.protection}
+                onChange={(value) => setDraft(withCompactAt(draft, value))}
+              />
+            </SettingsGroup>
+            {conflict("compactAt")}
+            <div className="grid gap-2">
+              {conflict("instructions")}
+              <AgentInstructions
+                value={draft.instructions}
+                disabled={false}
+                onChange={(instructions) =>
+                  setDraft({ ...draft, instructions })
                 }
               />
-            )}
-          <AgentSaveButton
-            form={form}
-            saving={saving}
-            dirty={changed}
-            disabled={
-              !changed ||
-              conflicts.length > 0 ||
-              unavailable ||
-              execution?.remote === undefined
-            }
-          />
-        </form>
-        {settingsSection !== "identity" && settingsContent}
-      </div>
+            </div>
+          </>
+        )}
+        {settingsSection !== "identity" && (
+          <>
+            <div className="grid gap-2">
+              {conflict("workspace")}
+              <Field
+                label="Workspace"
+                description={
+                  remote
+                    ? "The execution provider sets the remote workspace."
+                    : "The folder Claude works in. Use ~/ for your home folder."
+                }
+              >
+                <Input
+                  value={draft.workspace}
+                  disabled={execution?.remote !== false}
+                  onValueChange={(workspace) =>
+                    setDraft({ ...draft, workspace })
+                  }
+                />
+              </Field>
+            </div>
+            <div className="grid gap-2">
+              {conflict("scope")}
+              <Select
+                label="Session scope"
+                description="Choose how your agent uses sessions to keep context."
+                variant="preference"
+                value={draft.scope}
+                groups={SCOPES}
+                onValueChange={(value) =>
+                  setDraft({
+                    ...draft,
+                    scope: sessionScope(value),
+                  })
+                }
+              />
+            </div>
+          </>
+        )}
+        {settingsHost?.proposedModelOrEffort &&
+          (draft.model || draft.effort) && (
+            <ClearModelOverrides
+              disabled={saving}
+              onClick={() =>
+                setDraft(offRecommended({ ...draft, model: "", effort: "" }))
+              }
+            />
+          )}
+        <AgentSaveButton
+          form={form}
+          saving={saving}
+          dirty={changed}
+          disabled={
+            !changed ||
+            conflicts.length > 0 ||
+            unavailable ||
+            execution?.remote === undefined
+          }
+        />
+      </form>
     );
   }
 

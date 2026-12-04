@@ -38,7 +38,8 @@
         "program": "claude",
         "managed": {
           "dir": "claude-code",
-          "envPresence": ["ANTHROPIC_CUSTOM_HEADERS"]
+          "envPresence": ["ANTHROPIC_CUSTOM_HEADERS"],
+          "envFolders": ["CLAUDE_CONFIG_DIR"]
         }
       },
       {

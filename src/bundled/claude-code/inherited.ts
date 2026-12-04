@@ -10,6 +10,26 @@ type ReadFile = (
   options?: Readonly<{ cwd?: string }>,
 ) => Promise<Uint8Array>;
 
+/** `readFile` with Claude Code's own config read where Claude Code reads
+ * it: with `CLAUDE_CONFIG_DIR` set, that folder holds `.claude.json` and
+ * stands in for `~/.claude`. `folder` gives the variable's value, or `null`
+ * when it isn't set. */
+export function claudeConfigRead(
+  readFile: ReadFile,
+  folder: () => Promise<string | null>,
+): ReadFile {
+  return async (path, options) => {
+    const inside =
+      path === "~/.claude.json"
+        ? "/.claude.json"
+        : path.startsWith("~/.claude/")
+          ? path.slice("~/.claude".length)
+          : undefined;
+    const dir = inside === undefined ? null : await folder();
+    return readFile(dir === null ? path : `${dir}${inside}`, options);
+  };
+}
+
 /** A config file, parsed: undefined when it isn't there, `null` when it
  * can't be read or parsed, which is not the same as an empty config. */
 async function json(

@@ -524,5 +524,40 @@ it("lets its runtime read Claude's own config, to leave out a server of the same
     readFile?: (path: string) => Promise<Uint8Array>;
   };
   await expect(host.readFile?.("~/.claude.json")).resolves.toBe(config);
-  expect(readFile).toHaveBeenCalledWith("~/.claude.json");
+  expect(readFile).toHaveBeenCalledWith("~/.claude.json", undefined);
 });
+
+it.each([
+  ["/cfg", "/cfg/.claude.json", "/cfg/settings.json"],
+  [null, "~/.claude.json", "~/.claude/settings.json"],
+])(
+  "reads Claude's own MCP config where CLAUDE_CONFIG_DIR (%s) puts it",
+  async (folder, user, settings) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const config = new TextEncoder().encode('{"mcpServers":{"gh":{}}}');
+    const readFile = vi.fn(async (path: string) => {
+      if (path !== user) throw new Error("No such file");
+      return config;
+    });
+    const envFolder = vi.fn(async () => folder);
+    const register = vi.fn();
+    apply({
+      settingsCards: { register: vi.fn() },
+      agentProtection: { registerModels: vi.fn() },
+      pluginOwner: { id: "buzz.claude-code", revision: "r1" },
+      host: { request: vi.fn(), readFile, envFolder },
+      agents: { register, relay: () => undefined },
+      effect: vi.fn(),
+    } as never);
+    const host = runtimeHosts.at(-1) as {
+      readFile: (path: string) => Promise<Uint8Array>;
+    };
+    await expect(host.readFile("~/.claude.json")).resolves.toBe(config);
+    await expect(host.readFile("~/.claude/settings.json")).rejects.toThrow();
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual([user, settings]);
+    // Only Claude's config moves with it.
+    await host.readFile("~/.buzz/notes.md").catch(() => {});
+    expect(readFile).toHaveBeenLastCalledWith("~/.buzz/notes.md", undefined);
+    expect(envFolder).toHaveBeenCalledWith("claude", "CLAUDE_CONFIG_DIR");
+  },
+);

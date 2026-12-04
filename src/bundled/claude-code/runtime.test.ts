@@ -1,3 +1,4 @@
+import { claudeConfigRead, claudeSnapshot } from "./inherited";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
 import { matchFilters } from "nostr-tools/filter";
@@ -6698,6 +6699,59 @@ it("removes the MCP files an earlier run left as it starts, past a failed one", 
   expect(calls[2]).toMatch(/^write \/private\/.+\.json$/);
   expect(calls).not.toContain("remove /private/other.txt");
 });
+
+it.each([
+  [[], false],
+  [["gh"], true],
+])(
+  "lists the servers in CLAUDE_CONFIG_DIR, and starts one only when on (%j)",
+  async (enabledInherited, starts) => {
+    const mention = message("2", "@Claude hi", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    const readFile = claudeConfigRead(
+      async (path: string) => {
+        if (path !== "/cfg/.claude.json") throw new Error("No such file");
+        return new TextEncoder().encode(
+          JSON.stringify({ mcpServers: { gh: { command: "gh" } } }),
+        );
+      },
+      async () => "/cfg",
+    );
+    expect((await claudeSnapshot(readFile, "~/.buzz")).servers).toEqual([
+      { name: "gh", source: "From your Claude Code config" },
+    ]);
+    const written: string[] = [];
+    const config = {
+      ...DEFAULT_CONFIG,
+      mcpServers: { servers: [], enabledInherited },
+    };
+    const { runtime, deliver, claudes } = setup([], {
+      readFile,
+      files: {
+        privateFolder: async () => "/private",
+        listEntries: async () => [],
+        removeFile: async () => {},
+        writeFile: async (_path: string, bytes: Uint8Array) =>
+          void written.push(new TextDecoder().decode(bytes)),
+      } as unknown as Pick<
+        Host,
+        "privateFolder" | "writeFile" | "removeFile" | "listEntries"
+      >,
+    });
+    runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+    await flush(10);
+    await deliver({ type: "mention", event: mention }, {
+      config,
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+    expect(claudes().some((process) => process.prompts.length)).toBe(true);
+    expect(written.some((file) => file.includes('"gh"'))).toBe(starts);
+  },
+);
 
 it("starts no process for a presence answer that comes after the agent stops", async () => {
   const mention = message("2", "@Claude hi", {

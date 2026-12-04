@@ -33,7 +33,11 @@ import type { ClaudeConnection } from "./ClaudeSettings";
 import { readUsage } from "./usage";
 import { usageCache } from "../../features/agents/session-usage";
 import { usageOn } from "../../features/agents/standalone-sessions";
-import { claudeSnapshot, claudeUserConfig } from "./inherited";
+import {
+  claudeConfigRead,
+  claudeSnapshot,
+  claudeUserConfig,
+} from "./inherited";
 
 export { TYPE_ID };
 /** How often Buzz's copy of Claude looks for a new release. */
@@ -91,7 +95,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
   if (!isTauri() || !/Mac|Linux|Win/i.test(navigator.platform)) return;
   const { agents, host } = ctx;
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.claude-code"}/${TYPE_ID}`;
-  const readFile = host.readFile?.bind(host);
+  const files = host.readFile?.bind(host);
+  // Claude Code's own config, read where `CLAUDE_CONFIG_DIR` puts it.
+  const readFile =
+    files &&
+    claudeConfigRead(
+      files,
+      async () =>
+        (await host.envFolder?.("claude", "CLAUDE_CONFIG_DIR")) ?? null,
+    );
   const calls = nativeHost(host);
   // Built once: history read through it is kept for it, shared by Activity
   // and Usage.

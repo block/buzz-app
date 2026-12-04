@@ -15,6 +15,7 @@ import {
 import { CONVERSATION_LIST_LABEL, NEEDS_YOU } from "./conversation-rows";
 import { sidebarScrollAnchor } from "./sidebar-scroll-anchor";
 import styles from "./Channels.module.css";
+import { dmIdentity } from "../../features/identity-names/participant-order";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 
@@ -26,8 +27,8 @@ export type UnreadDmPreview = {
 
 type PreviewProfile = Pick<Profile, "name" | "picture" | "isAgent">;
 
-/** The face unread cues show for each 1:1 DM: its person, matching the row
- * you're looking for. Other conversations still count, without a face. */
+/** The face unread cues show for each DM its row shows a face for, matching
+ * the row you're looking for. Other conversations still count, without one. */
 export function unreadPreviews(
   channels: readonly ChannelSummary[],
   dmProfiles: ReadonlyMap<string, PreviewProfile>,
@@ -35,9 +36,11 @@ export function unreadPreviews(
 ) {
   const previews = new Map<string, UnreadDmPreview>();
   for (const channel of channels) {
-    if (channel.channelType !== "dm" || channel.participants?.length !== 1)
-      continue;
-    const profile = dmProfiles.get(channel.participants[0] ?? "");
+    const identity =
+      channel.channelType === "dm" &&
+      dmIdentity(channel.participants ?? [], dmProfiles);
+    if (!identity || !("face" in identity)) continue;
+    const profile = dmProfiles.get(identity.face);
     previews.set(channel.id, {
       name: channel.name,
       src: avatarMedia(profile?.picture, media),

@@ -227,7 +227,11 @@ describe("createLoader", () => {
         headers: { "Content-Type": "image/png" },
         body: new Uint8Array([1]),
       }));
-      const loader = createLoader({ readPage: vi.fn(), requestBytes }, Date.now, keep);
+      const loader = createLoader(
+        { readPage: vi.fn(), requestBytes },
+        Date.now,
+        keep,
+      );
       const shown = loader.image("https://img.example.com/0.png");
       const src = await shown.src;
       const others = [];
@@ -280,7 +284,11 @@ describe("createLoader", () => {
 
   it("never evicts an image still loading, so a card that remounts joins its read", async () => {
     const requestBytes = vi.fn(() => new Promise<never>(() => {}));
-    const loader = createLoader({ readPage: vi.fn(), requestBytes }, Date.now, keep);
+    const loader = createLoader(
+      { readPage: vi.fn(), requestBytes },
+      Date.now,
+      keep,
+    );
     const first = loader.image("https://img.example.com/first.png");
     for (let i = 0; i < 70; i++)
       loader.image(`https://img.example.com/${i}.png`);

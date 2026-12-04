@@ -180,11 +180,9 @@ test("link previews draw web cards below messages and let a plugin claim its own
       expect(parts.filter((part) => part.overlaps)).toEqual([]);
     }
     const heightBefore = (await covered(noThumbnail))[0].height;
-    const remove = rows
-      .nth(7)
-      .getByRole("button", {
-        name: "Remove preview of tight.example-company.com",
-      });
+    const remove = rows.nth(7).getByRole("button", {
+      name: "Remove preview of tight.example-company.com",
+    });
     await remove.focus();
     await remove.press("Enter");
     await expect(

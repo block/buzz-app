@@ -782,6 +782,7 @@ export function BestieConversation({
                                   <InlineThreadSheet
                                     key={inlineThread}
                                     session={session}
+                                    channelId={channel.id}
                                     channel={channel}
                                     rootId={inlineThread}
                                     messageId={inline?.inlineMessage}

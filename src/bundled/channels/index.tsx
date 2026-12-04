@@ -17,6 +17,7 @@ import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
+import { claimsMessageLinks } from "../../features/pages/message-link";
 import {
   conversationRows,
   inFieldOutsideComposer,
@@ -210,6 +211,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         communities={ctx.communityReader}
         membership={membership}
         seen={ctx.reflect.get("seen")}
+        claimsMessageLinks={() => claimsMessageLinks(ctx.pages)}
       />
     ),
   });

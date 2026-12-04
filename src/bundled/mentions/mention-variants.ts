@@ -1,6 +1,7 @@
 // Lets another plugin reuse the `@` people picker for its own syntax, such as
 // `@.name`: it names the characters typed after `@` and the text a pick
 // inserts. Everything else (search, ranking, the rows) stays this plugin's.
+import type { CompletionContext } from "../../features/conversation/contracts";
 
 /** A person picked from the `@` chooser under a variant. */
 export type MentionVariantPerson = Readonly<{ pubkey: string; name: string }>;
@@ -11,9 +12,14 @@ export type MentionVariant = Readonly<{
   /** Typed right after `@`, such as "." for `@.name`: 1 to 3 characters, with
    * no whitespace or `@`. */
   suffix: string;
-  /** The plain text that replaces `@<suffix><query>` when `person` is picked.
-   * Anything but a non-empty single-line string leaves that person out. */
-  insert(person: MentionVariantPerson): string | undefined;
+  /** The plain text that replaces `@<suffix><query>` when `person` is picked
+   * in `context`'s composer: the same context a completion's `match` gets,
+   * with `inviteAgents` false. Anything but a non-empty single-line string
+   * leaves that person out. */
+  insert(
+    person: MentionVariantPerson,
+    context: CompletionContext,
+  ): string | undefined;
 }>;
 
 /** Preview: expect it to change. */
@@ -61,12 +67,13 @@ export type MentionVariantRegistry = ReturnType<typeof createMentionVariants>;
 export function variantInsert(
   variant: MentionVariant,
   person: MentionVariantPerson,
+  context: CompletionContext,
 ) {
   try {
-    const text: unknown = variant.insert({
-      pubkey: person.pubkey,
-      name: person.name,
-    });
+    const text: unknown = variant.insert(
+      { pubkey: person.pubkey, name: person.name },
+      context,
+    );
     return typeof text === "string" && text.trim() && !/[\r\n]/u.test(text)
       ? text
       : undefined;

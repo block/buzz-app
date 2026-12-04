@@ -1467,8 +1467,11 @@ it("a mention variant offers only people, each inserting the variant's text", as
   const variant = {
     id: "example",
     suffix: ".",
-    insert: (person: { name: string }) =>
-      person.name === "Person 01" ? undefined : `@.${person.name}`,
+    // It names people for the composer the chooser is open in.
+    insert: (person: { name: string }, context: { channelId: string }) =>
+      person.name === "Person 01" || context.channelId !== "parent"
+        ? undefined
+        : `@.${person.name}`,
   };
   const mount = (query: string, withVariant: boolean) => {
     const publish = vi.fn();

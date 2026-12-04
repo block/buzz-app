@@ -245,7 +245,15 @@ export function MentionCompletion({
           execution,
         }) => {
           // Every row, not only a clicked one, so a terminator inserts it too.
-          const text = variant && variantInsert(variant, recipient);
+          const text =
+            variant &&
+            variantInsert(variant, recipient, {
+              session,
+              scope,
+              channelId,
+              threadRootId,
+              inviteAgents: false,
+            });
           if (variant && !text) return [];
           const detail =
             disabled ??
@@ -469,6 +477,8 @@ export function MentionCompletion({
     selected,
     community,
     variant,
+    scope,
+    threadRootId,
   ]);
   return null;
 }

@@ -100,7 +100,7 @@ export function stepConversation(
 ) {
   const row = adjacentConversation(direction, unreadOnly);
   if (!row) return;
-  const list = scroller(row);
+  const list = conversationScrollport(row);
   if (list) {
     const frame = list.getBoundingClientRect();
     // A row past a card's edge opens pinned under the card's last row: where
@@ -123,7 +123,7 @@ export function stepConversation(
 
 /** What scrolls a row into view: the nearest scrolling box between it and the
  * sidebar's list (an open card's own rows), or the list itself. */
-function scroller(row: HTMLElement) {
+export function conversationScrollport(row: HTMLElement) {
   const nav = row.closest("nav");
   for (
     let node = row.parentElement;

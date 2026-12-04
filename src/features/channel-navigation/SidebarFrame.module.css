@@ -171,7 +171,12 @@
   z-index: 4;
   overflow: hidden;
 }
-.channelListContent[inert]:has(+ * .channelListPage:not([inert])) {
+/* Keep the underlying scroll position and give the visible page its own fade. */
+.channelList:has(.channelListPage) {
+  overflow-y: hidden;
+  mask-image: none;
+}
+.channelList:has(.channelListPage:not([inert])) > .channelListContent[inert] {
   opacity: 0;
 }
 .channelListPageContent {

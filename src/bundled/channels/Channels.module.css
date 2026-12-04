@@ -1253,10 +1253,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 nav:has(> .subnavHost:not(:empty)) ~ .unreadEdge {
   visibility: hidden;
 }
-nav:has(> .subnavHost:not(:empty)) {
-  overflow-y: hidden;
-  mask-image: none;
-}
 /* The subnav: the card itself, filling the list's second page
    (SidebarListPage), with the card's own surface and padding. */
 .cardPage {

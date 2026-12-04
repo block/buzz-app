@@ -461,9 +461,6 @@ export function createChannelStore(
   let publishedDiscoveryRevision = discovery?.revision ?? 0;
   // Restored metadata needs confirmation independently of roster progress/retries.
   const pendingMetadata = new Set<string>();
-  /** The part of `pendingMetadata` a stream drop marked, as opposed to saved
-   * or unconfirmed at startup: a continuous channel replay settles only it. */
-  const droppedMetadata = new Set<string>();
   /** A `confirmMetadata` read is in flight; one that failed left its
    * confirmation owed to the next discovery, as a failed roster read would. */
   let confirmingMetadata = false,
@@ -2451,10 +2448,7 @@ export function createChannelStore(
         const id = tag(event, "d");
         if (id && discovery.metadataVersion(id)?.id === event.id) {
           if (cached) pendingMetadata.add(id);
-          else {
-            pendingMetadata.delete(id);
-            droppedMetadata.delete(id);
-          }
+          else pendingMetadata.delete(id);
         }
       }
     }
@@ -5131,21 +5125,8 @@ export function createChannelStore(
       for (const id of discovery.metadataIds())
         if (authorized(id) && !pendingMetadata.has(id)) {
           pendingMetadata.add(id);
-          droppedMetadata.add(id);
           changed = true;
         }
-      if (changed) setList(list, true);
-    },
-    /** A continuous replay of these channels delivered every change to their
-     * metadata since the drop (39000 is a channel kind), so what is held is
-     * confirmed with no read. Only a drop's mark is settled: metadata that was
-     * already unconfirmed stays so for `confirmMetadata`. */
-    metadataReplayed(ids: readonly string[]) {
-      if (disposed) return;
-      let changed = false;
-      for (const id of ids)
-        if (droppedMetadata.delete(id) && pendingMetadata.delete(id))
-          changed = true;
       if (changed) setList(list, true);
     },
     /** Reads again the metadata still unconfirmed, as after a continuous

@@ -85,7 +85,7 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
     },
     {
       readStateFloor: () => 0,
-      // A reconnect's repair starts at once, not after its fleet spread.
+      // A reconnect's reads start at once, not after their fleet spread.
       random: () => 0,
       readStateStorage: {
         capture: async () => structuredClone(journal),
@@ -124,6 +124,11 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
       live.state({ status: "retrying", routes: [] });
       live.state({ status: "connected", routes: [] });
       live.established();
+    },
+    /** The stream drops, with nothing yet established. */
+    drop() {
+      assert(live);
+      live.state({ status: "retrying", routes: [] });
     },
     /** A reconnect whose membership replay was continuous. */
     reconnectCovered() {
@@ -1254,7 +1259,7 @@ it("a channel snapshot is sampling only while a repair that can sample it is owe
   expect(h.snapshot().sampling).toBeUndefined();
 });
 
-it("a covered reconnect after a complete repair reads no evidence, and the next recovery tick reads nothing", async () => {
+it("a covered reconnect pays the drop's debt: the next recovery tick reads nothing", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
   try {
     const h = setup();
@@ -1273,20 +1278,14 @@ it("a covered reconnect after a complete repair reads no evidence, and the next 
     await vi.waitFor(() =>
       expect(tickReads(h)).toEqual({ evidence: 2, snapshots: 2 }),
     );
-    // The reconnect's repair completed.
-    await vi.waitFor(() =>
-      expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-    );
     h.reconnectCovered();
-    // It resumes the markers; the replay carried every unread change, so the
-    // evidence is not read again and stays observed.
+    // It resumes the markers and repairs the evidence.
+    await vi.waitFor(() =>
+      expect(tickReads(h)).toEqual({ evidence: 3, snapshots: 2 }),
+    );
     await vi.waitFor(() =>
       expect(h.session.unread.sync().status).toBe("reconciled"),
     );
-    await vi.waitFor(() =>
-      expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-    );
-    expect(tickReads(h)).toEqual({ evidence: 2, snapshots: 2 });
     const before = tickReads(h);
     vi.setSystemTime(Date.now() + 60_000);
     h.recover();
@@ -1297,37 +1296,36 @@ it("a covered reconnect after a complete repair reads no evidence, and the next 
   }
 });
 
-it("a covered reconnect still repairs unread whose repair was owed at the drop", async () => {
+it("a drop before a connection's zero-delay reads run starts none, and leaves unread stale for the next connection", async () => {
   const h = setup();
-  let fail = false;
-  h.query.mockImplementation(async (filters) => {
-    if (filters[0]?.kinds?.includes(39002))
-      return [
-        roster(h.relay, "other", [h.viewer.pubkey], 10),
-        metadata(h.relay, "other", "other", 10),
-      ];
-    if (!filters[0]?.kinds?.includes(9)) return [];
-    if (fail) throw new Error("Transient evidence failure");
-    return [h.row];
-  });
+  const answer = h.query.getMockImplementation();
+  assert(answer);
+  h.query.mockImplementation(async (filters, signal) =>
+    filters[0]?.kinds?.includes(39002)
+      ? [
+          roster(h.relay, "other", [h.viewer.pubkey], 10),
+          metadata(h.relay, "other", "other", 10),
+        ]
+      : answer(filters, signal),
+  );
   await h.session.unread.ensure();
-  fail = true;
   h.reconnect();
   await vi.waitFor(() =>
-    expect(h.snapshot()).toMatchObject({
-      freshness: "stale",
-      error: "Transient evidence failure",
-    }),
+    expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
   );
-  fail = false;
+  const before = tickReads(h);
+  // Established, then dropped before the callbacks scheduled at establishment.
   h.reconnectCovered();
+  h.drop();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(tickReads(h)).toEqual(before);
+  expect(h.snapshot()).toMatchObject({ freshness: "stale" });
+  // The next connection repairs it.
+  h.reconnect();
   await vi.waitFor(() =>
-    expect(h.snapshot()).toMatchObject({
-      observedCount: 1,
-      freshness: "observed",
-    }),
+    expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
   );
-  expect(h.snapshot().error).toBeUndefined();
+  expect(tickReads(h).evidence).toBe(before.evidence + 1);
 });
 
 it("a covered reconnect does not postpone the recovery tick's full unread repair", async () => {
@@ -1350,17 +1348,11 @@ it("a covered reconnect does not postpone the recovery tick's full unread repair
     const evidence = () => h.trace.filter(({ kind }) => kind === 9).length;
     h.reconnect();
     await vi.waitFor(() => expect(snapshots()).toBe(2));
-    await vi.waitFor(() =>
-      expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-    );
     const repaired = Date.now();
     vi.setSystemTime(repaired + 10 * 60_000);
     const before = evidence();
     h.reconnectCovered();
-    await vi.waitFor(() =>
-      expect(h.snapshot()).toMatchObject({ freshness: "observed" }),
-    );
-    expect(evidence()).toBe(before);
+    await vi.waitFor(() => expect(evidence()).toBe(before + 1));
     expect(snapshots()).toBe(2);
     vi.setSystemTime(repaired + UNREAD_BACKSTOP_INTERVAL);
     h.recover();

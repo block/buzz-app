@@ -31,8 +31,14 @@ it("spreads the roster read a gap owes over the restart window, and a drop befor
         (filter) => filter.kinds?.includes(39002) && !filter["#d"],
       ),
     );
-  const answer = () => {
-    for (const entry of wire.pending.splice(0)) entry.respond(channel);
+  /** Answers reads until the wire is quiet, so the roster pass settles. */
+  const answer = async () => {
+    for (let quiet = 0; quiet < 3; ) {
+      await vi.advanceTimersByTimeAsync(0);
+      if (!wire.pending.length) quiet++;
+      else quiet = 0;
+      for (const entry of wire.pending.splice(0)) entry.respond(channel);
+    }
   };
   const connect = (continuous: boolean) => {
     live.state({ status: "connected", routes: [] });
@@ -42,24 +48,21 @@ it("spreads the roster read a gap owes over the restart window, and a drop befor
   const drop = () => live.state({ status: "retrying", routes: [] });
   try {
     owner.session.channels.ensureList();
-    await vi.advanceTimersByTimeAsync(0);
-    answer();
+    await answer();
     // The first connection has no fleet behind it: its roster read is at once.
     connect(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(rosterReads()).toHaveLength(1);
-    answer();
-    await vi.advanceTimersByTimeAsync(0);
+    await answer();
 
     // A reconnect whose replay was cut reads after a random part of 10 s.
     drop();
     connect(false);
     await vi.advanceTimersByTimeAsync(4_999);
     expect(rosterReads()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(5);
     expect(rosterReads()).toHaveLength(1);
-    answer();
-    await vi.advanceTimersByTimeAsync(0);
+    await answer();
 
     // Dropped again before it ran: the roster is not read while down.
     drop();
@@ -73,10 +76,9 @@ it("spreads the roster read a gap owes over the restart window, and a drop befor
     connect(true);
     await vi.advanceTimersByTimeAsync(4_999);
     expect(rosterReads()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(5);
     expect(rosterReads()).toHaveLength(1);
-    answer();
-    await vi.advanceTimersByTimeAsync(0);
+    await answer();
 
     // Owed no more: a continuous resume reads no roster at all.
     drop();

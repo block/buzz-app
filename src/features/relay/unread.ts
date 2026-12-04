@@ -489,10 +489,6 @@ export function createUnread({
    * repair has completed since. Live traffic marks evidence observed again
    * but does not pay this. */
   let owing = false;
-  /** Unread was complete when the stream dropped (no repair owed), so a
-   * covered resume can restore that without a repair. Set by the first drop of
-   * an outage, spent by the reconnect. */
-  let completeAtDrop: boolean | undefined;
   let error: string | undefined;
   let refresh: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -2238,7 +2234,6 @@ export function createUnread({
   function purge() {
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
-    completeAtDrop = undefined;
     forget();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
@@ -2647,7 +2642,6 @@ export function createUnread({
     if (closed) return;
     if (refresh) return refresh;
     repairAgain = false;
-    completeAtDrop = undefined;
     inboxLoading = true;
     const generation = epoch;
     const reset = resets;
@@ -4068,43 +4062,23 @@ export function createUnread({
     },
     accept,
     purge,
+    /** `covered`: the membership route's replay was continuous, so read state
+     * resumes from it instead of reading its snapshot again. */
     /** A repair is still owed: evidence (see `owing`) or read-state markers. */
     owed: () => requested && (owing || reads.owed()),
-    /** `covered`: the membership route's replay was continuous, so read state
-     * resumes from it instead of reading its snapshot again, and unread that
-     * was complete at the drop stays so: the replay carried every unread
-     * change since, and the recovery backstop still repairs it later. Any
-     * other reconnect repairs, started through `later` so the caller can
-     * spread it. */
     reconnect(
       covered = false,
       later: (run: () => void) => void = (run) => run(),
     ) {
-      if (!requested) return;
-      const restore = covered && completeAtDrop === true;
-      completeAtDrop = undefined;
-      const generation = epoch;
-      if (restore) {
-        void reads.resume().then(() => {
-          // A drop, clear, overflow or failure since leaves the repair owed.
-          if (closed || generation !== epoch || error !== undefined) return;
-          if (freshness !== "observed" || owing) {
-            freshness = "observed";
-            owing = false;
-            publish();
-          }
-        });
-        return;
-      }
-      later(
-        () =>
-          void (covered ? reads.resume() : reads.refresh()).then(() =>
-            repair("background"),
-          ),
-      );
+      if (requested)
+        later(
+          () =>
+            void (covered ? reads.resume() : reads.refresh()).then(() =>
+              repair("background"),
+            ),
+        );
     },
     stale() {
-      completeAtDrop ??= !owing && freshness === "observed";
       epoch++;
       channelReadGenerations.clear();
       freshness = "stale";
@@ -4114,7 +4088,6 @@ export function createUnread({
     },
     clear() {
       epoch++;
-      completeAtDrop = undefined;
       channelReadGenerations.clear();
       resetLookups();
       // Every channel loses its evidence, so a session that observes unread

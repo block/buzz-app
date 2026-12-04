@@ -95,10 +95,7 @@ import {
 import { workflowOf } from "../../features/agents/owner-attestation";
 import { offers } from "../../features/agent-harness/acp/options";
 import { unsupportedSynced } from "../../features/agents/agent-config";
-import {
-  wakeAnchor,
-  wakeLands,
-} from "../../features/agent-harness/plugin-wake";
+import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import { type Config, config } from "./config";
 import { AUTH_REQUIRED } from "../../features/agent-harness/acp/steps";
 import { HarnessProcess, start } from "./harness";
@@ -386,26 +383,27 @@ export class AcpRuntime {
     return retiring;
   }
 
-  async run({
-    trigger,
-    agent,
-    config: raw,
-    channelId,
-    team,
-    workingUntil,
-    ignored,
-    signal,
-    step,
-    acknowledged,
-    superseded,
-    interruptible,
-    model,
-    effort,
-    named,
-    synced,
-    wakeText,
-    current,
-  }: Delivery) {
+  async run(delivery: Delivery) {
+    const {
+      trigger,
+      agent,
+      config: raw,
+      channelId,
+      team,
+      workingUntil,
+      ignored,
+      signal,
+      step,
+      acknowledged,
+      superseded,
+      interruptible,
+      model,
+      effort,
+      named,
+      synced,
+      wakeText,
+      current,
+    } = delivery;
     const settings = config(raw);
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
     if (
@@ -449,10 +447,7 @@ export class AcpRuntime {
     entry.handle = agent;
     entry.team = team ?? "";
     entry.syncedModel = !!synced?.model;
-    const event =
-      trigger.type !== "mention" ? wakeAnchor(trigger) : trigger.event;
-    const channel =
-      channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1] ?? undefined;
+    const channel = turnChannel(trigger, delivery);
     if (!channel) return;
     // Where it answers needs the channel's kind, which a reconnecting
     // community, or one still listing its channels, does not know yet: it
@@ -474,8 +469,17 @@ export class AcpRuntime {
       channel,
       signal,
     );
-    const topLevel = solo || wake?.topLevel === true;
-    if (wake && !wakeLands(wake, topLevel)) return ignored?.();
+    const snapshot = this.relay(agent.key)?.snapshot();
+    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
+    const dm =
+      (
+        session?.channels.list().channels.find((item) => item.id === channel) ??
+        session?.channels.get?.(channel)
+      )?.channelType === "dm";
+    // Where the host placed it; this harness has no rules of its own.
+    const turn = turnOf(trigger, delivery, channel, solo, dm);
+    if (!turn) return ignored?.();
+    const { event, topLevel } = turn;
     const place = this.place(agent.key, event, channel, topLevel);
     // A live or opening session keeps the conversation it was opened for,
     // under its own pinned scope; only otherwise does today's scope decide.
@@ -578,7 +582,7 @@ export class AcpRuntime {
       ...(effort ? { effort } : {}),
       // A pick runs on its own level; a synced one is checked.
       ...(synced?.effort && !model && !effort ? { kept: synced.effort } : {}),
-      ...(topLevel && named ? { named } : {}),
+      ...(solo && named ? { named } : {}),
       activityScope: topLevel ? channel : place.root,
       ...(step ? { step } : {}),
       ...(acknowledged ? { acknowledged } : {}),

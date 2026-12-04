@@ -578,6 +578,11 @@ bin/pnpm exec vitest run src/bundled/mentions/mention-ranking.test.ts \
 - Bring-into-community prompt (host): [useBringAgents.tsx](../../features/messages/useBringAgents.tsx).
 - Tags: [messages.ts](../../features/relay/messages.ts) writes them, and
   [fold.ts](../../features/relay/fold.ts) reads them.
+- Variants: another plugin may register a suffix typed right after `@`, such
+  as `@.`, through the `mentionVariants` service
+  ([mention-variants.ts](mention-variants.ts)). The suffix is not part of the
+  query. Picks under it insert only that plugin's text, so the chooser offers no
+  teams or invitations, Space holds no pending mention, and no tags are added.
 
 ## Sources and precedents
 

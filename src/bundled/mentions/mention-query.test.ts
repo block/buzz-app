@@ -72,3 +72,17 @@ it.each(mentionConformance.admission)(
     );
   },
 );
+it("keeps a registered variant suffix out of the query but inside the range", () => {
+  expect(mentionQuery("hi @.Ho", 7, [".."])).toEqual({
+    start: 3,
+    end: 7,
+    query: ".Ho",
+  });
+  expect(mentionQuery("hi @.Ho", 7, ["..", "."])).toEqual({
+    start: 3,
+    end: 7,
+    query: "Ho",
+  });
+  expect(mentionQuery("@..Ho", 5, ["..", "."])?.query).toBe("Ho");
+  expect(mentionQuery("a@.Ho", 5, ["."])).toBeNull();
+});

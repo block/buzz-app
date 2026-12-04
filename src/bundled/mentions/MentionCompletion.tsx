@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -34,6 +35,7 @@ import {
   PROFILE_CACHE_BASE,
   profileRosterRoom,
 } from "../../features/relay/budget";
+import { type MentionVariant, variantInsert } from "./mention-variants";
 
 // Demand bookkeeping only, not another profile cache. Missing names do not issue
 // the same network request on every query keystroke; explicit retry remains available.
@@ -67,10 +69,16 @@ export function MentionCompletion({
   scope,
   channelId,
   threadRootId,
-  inviteAgents,
+  inviteAgents: inviteOffered,
   query,
   publish,
-}: ComposerCompletionProps) {
+  variant,
+}: ComposerCompletionProps & {
+  /** Another plugin's syntax typed after `@`: its picks insert only its text,
+   * so nothing here may add, invite or notify anyone. */
+  variant?: MentionVariant | undefined;
+}) {
+  const inviteAgents = variant ? false : inviteOffered;
   // The host remounts this provider on every keystroke. One `@` token in one
   // composer is the chooser lifetime that keeps the last directory page.
   const model = useMentionChoices(
@@ -81,12 +89,21 @@ export function MentionCompletion({
     JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
   );
   const { profiles, agents, channel, list, choices } = model;
-  const teams = useTeamMentions(
+  const offeredTeams = useTeamMentions(
     session,
     channelId,
     inviteAgents,
     query.query,
     model,
+    !variant,
+  );
+  // A team row notifies its whole team, so a variant offers none.
+  const teams = useMemo(
+    () =>
+      variant
+        ? { ...offeredTeams, names: [], blocksSpace: false }
+        : offeredTeams,
+    [variant, offeredTeams],
   );
   const selected = useContext(SelectedMentionContext);
   const roster = useContext(DraftMentionRoster);
@@ -217,7 +234,7 @@ export function MentionCompletion({
     // Each shown row asks; one pass instead of one scan per row.
     const memberKeys = new Set(members);
     const available = [
-      ...matching.map(
+      ...matching.flatMap(
         ({
           recipient,
           label,
@@ -227,6 +244,17 @@ export function MentionCompletion({
           agent,
           execution,
         }) => {
+          // Every row, not only a clicked one, so a terminator inserts it too.
+          const text =
+            variant &&
+            variantInsert(variant, recipient, {
+              session,
+              scope,
+              channelId,
+              threadRootId,
+              inviteAgents: false,
+            });
+          if (variant && !text) return [];
           const detail =
             disabled ??
             // The other verified name sits beside the detail.
@@ -275,7 +303,7 @@ export function MentionCompletion({
                 shape={agent ? "squircle" : "circle"}
               />
             ),
-            edit: { mention: recipient },
+            edit: text ? { text } : { mention: recipient },
           };
         },
       ),
@@ -331,6 +359,7 @@ export function MentionCompletion({
     // members or roster, offered agents and the directory rows received so
     // far, the same set `spaceId` is decided over. Anything else is prose.
     const undecided =
+      !variant &&
       admitted &&
       model.spaceId === undefined &&
       !teams.blocksSpace &&
@@ -347,7 +376,10 @@ export function MentionCompletion({
         query.query,
       );
     const withdraw = publish({
-      spaceId: teams.blocksSpace ? undefined : model.spaceId,
+      spaceId:
+        teams.blocksSpace || (variant && !byId.has(model.spaceId ?? ""))
+          ? undefined
+          : model.spaceId,
       ...(undecided
         ? {
             spacePending: {
@@ -444,6 +476,9 @@ export function MentionCompletion({
     parentAdmission,
     selected,
     community,
+    variant,
+    scope,
+    threadRootId,
   ]);
   return null;
 }

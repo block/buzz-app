@@ -100,6 +100,7 @@ const secondProfile = () =>
 const delayed = new URLSearchParams(location.search).has("delayed-profiles");
 const testControls = new URLSearchParams(location.search).has("test-controls");
 const supplement = new URLSearchParams(location.search).get("supplement");
+const variant = new URLSearchParams(location.search).has("variant");
 const channels = new URLSearchParams(location.search).has("channels");
 const stream = new URLSearchParams(location.search).has("stream");
 // Opt-in roster scale for local typing diagnostics; ordinary journeys keep two channels.
@@ -367,6 +368,30 @@ const plugins = createPluginManager(context, {
       ({ manifest }) =>
         channels && ["buzz.channels", "buzz.links"].includes(manifest.id),
     ),
+    ...(variant
+      ? [
+          {
+            manifest: {
+              id: "test.variant",
+              name: "Mention variant",
+              apiVersion: 1,
+            },
+            module: {
+              apply(ctx) {
+                ctx.inject(["mentionVariants"], (scope) => {
+                  scope.effect(() =>
+                    scope.mentionVariants.register({
+                      id: "dot",
+                      suffix: ".",
+                      insert: (person) => `@.${person.name}`,
+                    }),
+                  );
+                });
+              },
+            },
+          },
+        ]
+      : []),
     ...(supplement !== null
       ? [
           {

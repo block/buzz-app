@@ -885,3 +885,43 @@ test("namesake recipient qualifiers remain visible on touch after live name chan
     await context.close();
   }
 });
+
+test("a mention variant reuses the people chooser and inserts only its own text", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
+  });
+  const errors = watchPageErrors(page);
+  await page.goto(`${fixture}?test-controls&variant`);
+  const input = page.getByRole("textbox");
+  await expect(input).toBeVisible();
+  const keys = await page.evaluate(() => [
+    window.mentionFixture.first,
+    window.mentionFixture.second,
+  ]);
+  await input.click();
+  await page.keyboard.type("thanks @.ho");
+  // The built-in people chooser: both Honey namesakes, with their avatars.
+  const rows = page.locator("section[data-mention]").getByRole("option");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("Honey");
+  await rows.first().click();
+  await expect(input).toHaveJSProperty("value", "thanks @.Honey ");
+  await expect(page.getByRole("option")).toHaveCount(0);
+  await page.keyboard.type("hi");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
+    .toBe(1);
+  const sent = await page.evaluate(() => {
+    const { content, tags } = window.mentionFixture.publications[0];
+    return { content, tags };
+  });
+  expect(sent.content).toBe("thanks @.Honey hi");
+  // Text only: the pick notifies no one.
+  expect(
+    sent.tags.filter(([name, key]) => name === "p" && keys.includes(key)),
+  ).toEqual([]);
+  expect(errors.unexplained()).toEqual([]);
+});

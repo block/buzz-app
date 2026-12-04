@@ -1457,3 +1457,74 @@ it("projects confirmed synced teams through the real service without colliding w
     await h.context.fiber.dispose();
   }
 });
+
+it("a mention variant offers only people, each inserting the variant's text", async () => {
+  const h = fixture({ count: 3 });
+  // A directory search that never answers keeps Space undecided.
+  vi.mocked(h.session.directMessages.people).mockReturnValue(
+    new Promise(() => {}),
+  );
+  const variant = {
+    id: "example",
+    suffix: ".",
+    // It names people for the composer the chooser is open in.
+    insert: (person: { name: string }, context: { channelId: string }) =>
+      person.name === "Person 01" || context.channelId !== "parent"
+        ? undefined
+        : `@.${person.name}`,
+  };
+  const mount = (query: string, withVariant: boolean) => {
+    const publish = vi.fn();
+    const text = `@${withVariant ? "." : ""}${query}`;
+    const view = render(
+      <MentionCompletion
+        session={h.session}
+        scope="test"
+        channelId="parent"
+        inviteAgents
+        publish={publish}
+        observation={{
+          revision: 1,
+          text,
+          start: text.length,
+          end: text.length,
+        }}
+        query={{ start: 0, end: text.length, query }}
+        {...(withVariant ? { variant } : {})}
+      />,
+    );
+    return { publish, view };
+  };
+  try {
+    const all = mount("", true);
+    await waitFor(() =>
+      expect(completion(all.publish).items.map((item) => item.edit)).toEqual(
+        expect.arrayContaining([
+          { text: "@.Person 00" },
+          { text: "@.Person 02" },
+        ]),
+      ),
+    );
+    // No team row, no row for a person the variant can't name, no invites.
+    expect(completion(all.publish).items).toHaveLength(2);
+    expect(
+      completion(all.publish).items.some((item) =>
+        item.detail?.startsWith("Adds"),
+      ),
+    ).toBe(false);
+    all.view.unmount();
+
+    // Space never turns a variant's name into a real mention.
+    const plain = mount("Zed", false);
+    await waitFor(() =>
+      expect(completion(plain.publish).spacePending).toBeDefined(),
+    );
+    plain.view.unmount();
+    const quiet = mount("Zed", true);
+    await waitFor(() => expect(quiet.publish).toHaveBeenCalled());
+    expect(completion(quiet.publish).spacePending).toBeUndefined();
+    quiet.view.unmount();
+  } finally {
+    h.library.dispose();
+  }
+});

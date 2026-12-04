@@ -1690,3 +1690,125 @@ it("tells plugins the conversation in view, following side tabs, and opens one b
   expect(focus.service.snapshot()).toBeUndefined();
   expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(false);
 });
+
+it("reports a Solo chat in view again once focus returns from its side tab", async () => {
+  const focus = createConversationFocus();
+  const h = await page(
+    "solo",
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "beta" });
+  });
+  await h.user.click(
+    await screen.findByRole("tab", { name: "Beta", selected: true }),
+  );
+  expect(focus.service.snapshot()).toEqual({
+    scope,
+    channelId: "beta",
+    pane: "side",
+  });
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual({
+    scope,
+    channelId: "alpha",
+    pane: "main",
+  });
+});
+
+it("announces only what is on screen: one new side tab, the conversation over a main thread, nothing behind Settings", async () => {
+  const focus = createConversationFocus();
+  const listeners = new Set<() => void>();
+  let target: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: "v", communityOrigin: "https://relay.test" },
+    channelId: "alpha",
+  };
+  let snapshot: { attempt: object; entry: { id: string; target: OpenTarget } } =
+    { ...visitSnapshot, entry: { id: "visit", target } };
+  const navigator = {
+    open: vi.fn(async () => ({ status: "opened" as const })),
+    // A stable snapshot per target, as the controller's is.
+    snapshot: () => {
+      if (snapshot.entry.target !== target)
+        snapshot = { ...visitSnapshot, entry: { id: "visit", target } };
+      return snapshot;
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  } as unknown as Navigation;
+  const h = await page(
+    "stream",
+    navigator,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  const main = { scope, channelId: "alpha", pane: "main" };
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  const tabs = renderHook(() => useChannelTabState(h.session, "alpha"));
+  act(() =>
+    tabs.result.current.setTabs((items) => [
+      ...items,
+      { id: "conversation:gamma", kind: "conversation", channelId: "gamma" },
+    ]),
+  );
+  act(() => tabs.result.current.select("conversation:gamma"));
+  await screen.findByRole("tab", { name: "Gamma", selected: true });
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual(main);
+  const seen: unknown[] = [];
+  focus.service.subscribe(() => seen.push(focus.service.snapshot()));
+  // An earlier side tab is never announced on the way to the new one.
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "beta" });
+  });
+  await screen.findByRole("tab", { name: "Beta", selected: true });
+  expect(seen).toEqual([{ scope, channelId: "beta", pane: "side" }]);
+  // A thread moved to main gives way to the conversation asked for.
+  const root = "d".repeat(64);
+  act(() =>
+    tabs.result.current.openThreadTab("alpha", root, root, undefined, "main"),
+  );
+  expect(tabs.result.current.mainSelected).toBeDefined();
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "alpha" });
+  });
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  expect(tabs.result.current.mainSelected).toBeUndefined();
+  // Settings over the page hides it until it closes.
+  const shown = target;
+  target = { version: 1, kind: "settings" };
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(focus.service.snapshot()).toBeUndefined();
+  expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(false);
+  target = shown;
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(focus.service.snapshot()).toEqual(main);
+});

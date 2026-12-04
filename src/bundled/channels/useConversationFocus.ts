@@ -1,6 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
+import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
-import type { NavigationScope } from "../../features/navigation/targets";
+import {
+  coversWorkspace,
+  type NavigationScope,
+} from "../../features/navigation/targets";
 import type { FocusSource, FocusedConversation } from "./conversation-focus";
 import { type ConversationTab, rootOfTab, tabPane } from "./useChannelTabState";
 
@@ -11,6 +15,7 @@ type Tabs = Readonly<{
   paneOpen: boolean;
   setTabs(change: (tabs: ConversationTab[]) => ConversationTab[]): void;
   select(id: string): void;
+  selectMain(id: string | undefined): void;
 }>;
 
 export type FocusPublisher = (source: FocusSource) => {
@@ -53,6 +58,7 @@ export function focusedConversation(
 export function useConversationFocus(
   publish: FocusPublisher | undefined,
   navigation: PageNavigation | undefined,
+  navigator: Navigation,
   scope: NavigationScope | undefined,
   currentId: string | undefined,
   tabs: Tabs,
@@ -64,18 +70,25 @@ export function useConversationFocus(
   useLayoutEffect(() => {
     if (!publish) return;
     const source: FocusSource = {
-      // A retained page whose visit ended is no longer in view.
+      // A retained page whose visit ended, or that Settings or a join
+      // dialog covers, is not in view.
       focus: () => {
         const { navigation, scope, currentId, tabs } = latest.current;
-        return scope && !navigation?.signal.aborted
+        return scope &&
+          !navigation?.signal.aborted &&
+          !coversWorkspace(navigator.snapshot().entry.target)
           ? focusedConversation(scope, currentId, tabs, pane.current)
           : undefined;
       },
       openInSide: (channelId) => {
         if (!source.focus()) return false;
         const { currentId, tabs } = latest.current;
-        if (channelId === currentId) pane.current = "main";
-        else {
+        if (channelId === currentId) {
+          pane.current = "main";
+          // A thread moved to main covers the conversation; show it instead.
+          if (tabs.mainSelected) tabs.selectMain(undefined);
+          else handle.current?.changed();
+        } else {
           const id = `conversation:${channelId}`;
           tabs.setTabs((open) =>
             open.some((tab) => tab.id === id)
@@ -83,9 +96,9 @@ export function useConversationFocus(
               : [...open, { id, kind: "conversation", channelId }],
           );
           tabs.select(id);
+          // Announced once the new tab renders, never with the old selection.
           pane.current = "side";
         }
-        handle.current?.changed();
         return true;
       },
     };
@@ -96,7 +109,7 @@ export function useConversationFocus(
       const workspace =
         event.target instanceof Element
           ? event.target.closest(
-              "[data-panel-workspace], [data-main-workspace]",
+              "[data-panel-workspace], [data-main-workspace], [data-solo-focus-pane]",
             )
           : null;
       if (!workspace) return;
@@ -106,12 +119,14 @@ export function useConversationFocus(
       published.changed();
     };
     document.addEventListener("focusin", moved);
+    const stopCover = navigator.subscribe(published.changed);
     return () => {
       document.removeEventListener("focusin", moved);
+      stopCover();
       if (handle.current === published) handle.current = undefined;
       published.retire();
     };
-  }, [publish]);
+  }, [publish, navigator]);
   // Leaving the visit takes it out of view, even with nothing to re-render.
   const signal = navigation?.signal;
   useLayoutEffect(() => {

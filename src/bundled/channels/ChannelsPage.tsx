@@ -948,6 +948,7 @@ function ChannelWorkspace({
   useConversationFocus(
     focus,
     navigation,
+    navigator,
     viewer && scope.endsWith(`:${viewer}`)
       ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
       : undefined,

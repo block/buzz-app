@@ -357,6 +357,7 @@ type Source = Readonly<{
   order?: number;
   supplement?: true;
   title?: string;
+  endKeys?: readonly string[];
   result?: CompletionResult | (() => never) | undefined;
   crashAfterPublish?: true;
 }>;
@@ -386,6 +387,7 @@ function mountSources(
       title: source.title ?? source.id,
       ...(source.order !== undefined ? { order: source.order } : {}),
       ...(source.supplement ? { supplement: true as const } : {}),
+      ...(source.endKeys ? { endKeys: source.endKeys } : {}),
       match: ({ text, start }) =>
         text.startsWith("@") ? { start: 0, end: start, query: "eng" } : null,
       component: function Source({ publish }) {
@@ -494,6 +496,29 @@ const groupRow = {
   edit: { mentions: [BOB] },
 } as const;
 
+it("accepts a plugin provider's exact match with its declared end keys only", async () => {
+  const { replace, press } = mountSources([
+    {
+      id: "react",
+      endKeys: [":", "a", "1", "Enter", "\t", "::", "\u{1F44D}"],
+      result: {
+        items: [{ id: "x", label: ":tada:", edit: { text: "🎉" } }],
+        spaceId: "x",
+      },
+    },
+  ]);
+  await screen.findByRole("option", { name: /tada/ });
+  for (const key of [" ", "a", "1", "\t", "::", "\u{1F44D}"])
+    expect(press(key), key).toBe(false);
+  expect(replace).not.toHaveBeenCalled();
+  expect(press(":")).toBe(true);
+  expect(replace).toHaveBeenCalledWith(
+    { text: "🎉" },
+    expect.anything(),
+    expect.anything(),
+    ":",
+  );
+});
 const listed = () =>
   [...screen.getByRole("listbox").children].map((node) => node.textContent);
 it("shows a supplement's rows under its title beside the winner, in provider order", async () => {

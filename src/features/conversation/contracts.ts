@@ -540,6 +540,13 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Typed keys that accept this provider's exact match (`spaceId`), as `:`
+   * closes `:tada:`. Each is Space or one punctuation or symbol character, as
+   * `KeyboardEvent.key` reports it; the host ignores any other entry. Absent,
+   * Space alone; empty, none, so only Enter, Tab or a click picks a row. Shift
+   * may type any of them; Alt (Option) may too when one is outside ASCII, as
+   * curly quotes are. A supplement's end keys are ignored. */
+  endKeys?: readonly string[];
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit

@@ -73,7 +73,23 @@ export const mentionBoundary = (text: string, end: number) =>
 /** A key typed straight after a name that selects it as Space does (mentions
  * README §5): Space, or closing punctuation, which stays after the mention in
  * place of the space. Tab, Enter and a click select the highlighted row. */
-export const mentionTerminator = (key: string) => /^[ .,!?;:)'’"”]$/u.test(key);
+/** The keys that end a typed name: Space or closing punctuation. */
+export const MENTION_END_KEYS = Object.freeze([
+  " ",
+  ".",
+  ",",
+  "!",
+  "?",
+  ";",
+  ":",
+  ")",
+  "'",
+  "’",
+  '"',
+  "”",
+]);
+export const mentionTerminator = (key: string) =>
+  MENTION_END_KEYS.includes(key);
 export const MAX_DRAFT_GIFS = 10;
 /** The lone image Markdown a staged GIF keeps, as the picker writes it. */
 export function stageableGif(value: unknown): value is string {

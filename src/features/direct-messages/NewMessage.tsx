@@ -586,6 +586,7 @@ export function NewMessage({
                 session.channels.get?.(id) ??
                 channels.find((channel) => channel.id === id),
               session.viewer,
+              existing?.id,
             )
           : [];
         if (

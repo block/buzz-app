@@ -246,10 +246,7 @@ const rows = [
     "second-level",
     "Second level: https://support.customer-portal.help-center.example-shop.ne.jp/help",
   ),
-  message(
-    "tight",
-    "Tight: https://tight.example-company.com/guides/start",
-  ),
+  message("tight", "Tight: https://tight.example-company.com/guides/start"),
 ];
 const profiles = new Map([["a".repeat(64), { name: "Morgan" }]]);
 const directory = { status: "ready", channels: [] };

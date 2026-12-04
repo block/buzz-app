@@ -20,7 +20,7 @@ html[data-sidebar-page-direction]::view-transition-group(sidebar-page) {
 
 html[data-sidebar-page-direction]::view-transition-old(sidebar-page),
 html[data-sidebar-page-direction]::view-transition-new(sidebar-page) {
-  animation-duration: var(--duration-glide);
+  animation-duration: var(--duration-settle);
   animation-timing-function: var(--easing-settle);
   animation-fill-mode: both;
   mix-blend-mode: normal;

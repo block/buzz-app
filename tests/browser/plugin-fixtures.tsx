@@ -427,7 +427,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         ctx.conversation.registerChannelView({
           id: "board",
           title: "Board",
-          label: "fixture.board",
+          label: "fixture.channel-view.board",
           noun: "board",
           component: ({ channel }) => (
             <div style={{ padding: "var(--space-4)" }}>

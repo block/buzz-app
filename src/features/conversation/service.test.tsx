@@ -464,11 +464,26 @@ it("registers channel views for a label and withdraws them with their plugin", a
           component: Component,
         }),
       ).toThrow("channel label");
+      for (const label of ["buzz.solo", "other.plugin", "test.toolsx"])
+        expect(() =>
+          ctx.conversation.registerChannelView({
+            id: "board",
+            title: "Board",
+            label,
+            component: Component,
+          }),
+        ).toThrow('must be "test.tools" or start with "test.tools."');
+      ctx.conversation.registerChannelView({
+        id: "own",
+        title: "Own",
+        label: "test.tools",
+        component: Component,
+      });
       expect(() =>
         ctx.conversation.registerChannelView({
           id: "board",
           title: "Board",
-          label: "example.board",
+          label: "test.tools.board",
           noun: "Boards!",
           component: Component,
         }),
@@ -476,7 +491,7 @@ it("registers channel views for a label and withdraws them with their plugin", a
       ctx.conversation.registerChannelView({
         id: "board",
         title: "Board",
-        label: "example.board",
+        label: "test.tools.board",
         noun: "board",
         component: Component,
       });
@@ -484,7 +499,7 @@ it("registers channel views for a label and withdraws them with their plugin", a
   });
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() =>
-    expect(h.service.channelViews.snapshot()).toHaveLength(1),
+    expect(h.service.channelViews.snapshot()).toHaveLength(2),
   );
   h.runtime.reconcile([]);
   await vi.waitFor(() =>

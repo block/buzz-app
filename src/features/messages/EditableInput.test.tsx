@@ -294,7 +294,7 @@ describe("blurred native selection", () => {
     );
     const h = mount("message");
     act(() => h.input.setSelectionRange(1, 4));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.toString()).toBe("ess");
     expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([1, 4]);
   });
@@ -307,7 +307,7 @@ describe("blurred native selection", () => {
     const other = document.createTextNode("other surface");
     document.body.append(other);
     document.getSelection()?.collapse(other, 2);
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.anchorNode).toBe(other);
     expect(document.getSelection()?.anchorOffset).toBe(2);
     other.remove();
@@ -317,7 +317,7 @@ describe("blurred native selection", () => {
     vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
     const h = mount("message");
     act(() => h.input.setSelectionRange(2, 2));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.rangeCount).toBe(1);
   });
 });

@@ -550,9 +550,9 @@ export type ComposerCompletion = Readonly<{
    * What becomes of the key depends on the picked row's edit. After a
    * `mention` it takes the place of the space that follows the name, so
    * `@Ann,` keeps its comma. A `text` or `mentions` edit replaces the query,
-   * followed by a space, and the key is dropped; a `:` is typed before the
-   * swap, so Undo brings back what was typed. Inside Markdown code nothing is
-   * picked and the key is typed as usual. */
+   * followed by a space, and the key is dropped; when `:` picks a `text`
+   * edit, it is typed before the swap so Undo brings back what was typed.
+   * Inside Markdown code nothing is picked and the key is typed as usual. */
   endKeys?: readonly string[];
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match

@@ -1779,6 +1779,9 @@ button.mediaPreview {
   background: var(--surface-inverse);
 }
 .mediaReviewConversation {
+  /* Comments beside media, and their loading placeholders, keep the small
+     avatar column. */
+  --size-message-avatar: var(--size-control-sm);
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -1787,8 +1790,6 @@ button.mediaPreview {
   background: var(--surface-panel);
 }
 .mediaReviewThread {
-  /* Comments beside media keep the small avatar column. */
-  --size-message-avatar: var(--size-control-sm);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3292,12 +3293,23 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   right: calc(100% + var(--space-1));
   display: flex;
 }
-/* A flat list's avatar centres on the byline and first message line. */
+/* A flat list's avatar centres on the byline and first message line. A
+   picture taller than those two lines starts at the row's top instead, and the
+   row grows to hold it, so it never reaches into the next row. */
 :where(html[data-message-density="compact"]) .message .messageAvatar {
-  top: calc(var(--text-message) * var(--text-message--line-height));
+  top: max(
+    calc(var(--size-message-avatar) / 2),
+    calc(var(--text-message) * var(--text-message--line-height))
+  );
   translate: 0 -50%;
   bottom: auto;
   right: calc(100% + var(--space-2) + var(--space-half));
+}
+:where(html[data-message-density="compact"])
+  .message:not([data-stack-previous])
+  > .messageBody
+  > .messageContent:has(> .messageAvatar) {
+  min-block-size: var(--size-message-avatar);
 }
 .continuationTime {
   @apply text-caption;

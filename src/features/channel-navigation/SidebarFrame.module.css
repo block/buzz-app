@@ -309,7 +309,6 @@
 /* Cards scroll without a visible scrollbar. Once scrolled, the list's shared
    scroll fade lets cards fade out into the panel's top edge. */
 .cards .sidebar .channelList {
-  padding-block-start: var(--sidebar-scroll-overhang);
   scrollbar-gutter: auto;
   scrollbar-width: none;
 }
@@ -317,7 +316,10 @@
   display: none;
 }
 
+.cards .sidebar .channelList:not(.channelListPage) {
+  padding-block-start: var(--sidebar-scroll-overhang);
+}
+
 .cards .sidebar .channelListPage {
   --sidebar-page-inset: var(--sidebar-scroll-overhang, 0px);
-  padding-block-start: var(--sidebar-page-inset);
 }

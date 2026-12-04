@@ -65,7 +65,8 @@ export function useSidebarPageTransition(
     if (
       !node?.getClientRects().length ||
       !document.startViewTransition ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
+      document.documentElement.hasAttribute("data-keyboard-navigation")
     ) {
       update();
       return;

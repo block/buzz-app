@@ -3,7 +3,6 @@ import { viewerMember } from "./membership";
 import { byteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
 import type { RelayEvent, ReadFilter } from "./events";
-import { LIVE_RESUME_LAG } from "./live";
 import type { RelayReader } from "./reader";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -66,11 +65,6 @@ export function createInboxFeed({
   let work: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let requested = false;
-  /** The complete read a resume continues, as the unix second it started and
-   * the channels that admitted rows then. Cleared whenever held rows are. */
-  let completed: { at: number; channels: ReadonlySet<string> } | undefined;
-  /** Addressed ids whose edits and deletions that read settled. */
-  let settled = new Set<string>();
   let snapshot: InboxFeedSnapshot = Object.freeze({
     status: "idle",
     incomplete: [],
@@ -111,21 +105,10 @@ export function createInboxFeed({
     });
     for (const listener of listeners) notify(listener);
   }
-  const admittedChannels = () =>
-    new Set(
-      channels
-        .list()
-        .channels.filter(
-          (channel) =>
-            !channel.huddle && !channel.cached && viewerMember(channel, viewer),
-        )
-        .map((channel) => channel.id),
-    );
   async function overlays(
     ids: readonly string[],
     kinds: readonly number[],
     signal: AbortSignal,
-    since?: number,
   ) {
     if (!ids.length) return [];
     const collected: RelayEvent[] = [];
@@ -137,7 +120,6 @@ export function createInboxFeed({
             {
               kinds,
               "#e": ids,
-              ...(since === undefined ? {} : { since }),
               limit: 500,
               ...(cursor ?? {}),
             },
@@ -159,44 +141,11 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
-  /** Edits and deletions of `ids`, then deletions of those edits. */
-  async function settle(
-    ids: readonly string[],
-    signal: AbortSignal,
-    since?: number,
-  ) {
-    if (!ids.length) return;
-    const updates = await overlays(ids, [40003, 5, 9005], signal, since);
-    const edits = updates.filter((event) => event.kind === 40003);
-    await overlays(
-      [
-        ...new Set([
-          ...retainedEditIds(ids),
-          ...edits.map((event) => event.id),
-        ]),
-      ],
-      [5, 9005],
-      signal,
-      since,
-    );
-  }
-  /** `resume` continues the last complete read after a drop instead of reading
-   * the full window again. */
-  async function read(resume: boolean) {
+  async function refresh() {
     if (closed) return;
     if (work) return work;
     requested = true;
     const generation = epoch;
-    const started = Math.floor(Date.now() / 1000);
-    const startChannels = admittedChannels();
-    const unsettled = new Set(snapshot.incomplete);
-    // A channel admitted since may hold addressed rows older than the cursor.
-    const since =
-      resume &&
-      completed &&
-      [...startChannels].every((id) => completed?.channels.has(id))
-        ? completed.at - LIVE_RESUME_LAG
-        : undefined;
     const owned = new AbortController();
     controller = owned;
     // Do not clear incomplete targets on retry: the new first read can re-admit
@@ -207,7 +156,6 @@ export function createInboxFeed({
         const mentionFilter: ReadFilter = {
           kinds: mentionKinds,
           "#p": [viewer],
-          ...(since === undefined ? {} : { since }),
           limit: 50,
         };
         const mentions = await addressedRead(
@@ -233,25 +181,19 @@ export function createInboxFeed({
             ...project(mentions).map((event) => event.id),
           ]),
         ];
-        // A held row's stored overlays all predate the last read, so only
-        // those created after the cursor can be new. An unsettled id reads in
-        // full, as does everything when there is no cursor.
-        const held =
-          since === undefined
-            ? []
-            : [...settled].filter((id) => !unsettled.has(id));
-        const heldSet = new Set(held);
-        await settle(
-          targets.filter((id) => !heldSet.has(id)),
+        const updates = await overlays(targets, [40003, 5, 9005], owned.signal);
+        const edits = updates.filter((event) => event.kind === 40003);
+        await overlays(
+          [
+            ...new Set([
+              ...retainedEditIds(targets),
+              ...edits.map((event) => event.id),
+            ]),
+          ],
+          [5, 9005],
           owned.signal,
         );
-        for (let i = 0; i < held.length; i += 100)
-          await settle(held.slice(i, i + 100), owned.signal, since);
         if (closed || generation !== epoch) return;
-        completed = { at: started, channels: startChannels };
-        settled = new Set(
-          [...settled, ...targets].filter((id) => retainedEvent(id)),
-        );
         publish({
           status: "ready",
           incomplete: [],
@@ -279,8 +221,6 @@ export function createInboxFeed({
   }
   function clear(incomplete: readonly string[] = []) {
     reactions.clear();
-    completed = undefined;
-    settled = new Set();
     epoch++;
     controller?.abort();
     controller = undefined;
@@ -299,10 +239,9 @@ export function createInboxFeed({
         listeners.delete(listener);
       };
     },
-    // A stale feed reads again where it left off; an explicit refresh is full.
     ensure: () =>
-      work ?? (snapshot.status === "idle" ? read(true) : Promise.resolve()),
-    refresh: () => read(false),
+      work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
+    refresh,
     stale() {
       reactions.stale();
       epoch++;
@@ -318,7 +257,7 @@ export function createInboxFeed({
     reconnect() {
       reactions.reconnect();
       // Nothing shows the feed: `stale` left it idle, so showing it reads then.
-      if (requested && listeners.size) void read(true);
+      if (requested && listeners.size) void refresh();
     },
     clear: () => clear(),
     purge: () => clear(retainedIncomplete()),

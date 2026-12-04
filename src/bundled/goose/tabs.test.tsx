@@ -2176,7 +2176,8 @@ describe("Recommended", () => {
       settings({ ...DEFAULT_CONFIG, provider, model: "own" });
       const trigger = screen.getByRole("combobox", { name: "Provider" });
       await waitFor(() => expect(trigger).toHaveTextContent("Databricks"));
-      const text = trigger.textContent;
+      // The whole row: its title, the line under it and the trigger's value.
+      const text = trigger.closest(".buzz-preference-row")?.textContent;
       cleanup();
       return text;
     };

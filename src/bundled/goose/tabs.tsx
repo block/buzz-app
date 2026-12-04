@@ -524,7 +524,7 @@ export function createTabs({
             variant={rows ? "preference" : "field"}
             value={value.provider}
             {...(rows && !value.provider && fallback
-              ? { valueLabel: `${named(fallback)} via Goose` }
+              ? { valueLabel: named(fallback) }
               : {})}
             disabled={disabled || !providers}
             {...(listing.status === "error"
@@ -535,7 +535,9 @@ export function createTabs({
                   ? {
                       description: `Set up ${provider.name} on the Settings tab.`,
                     }
-                  : {})}
+                  : rows && !value.provider && fallback
+                    ? { description: "Via Goose's default" }
+                    : {})}
             groups={[
               {
                 label: "",

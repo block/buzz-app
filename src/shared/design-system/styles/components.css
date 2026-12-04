@@ -2643,11 +2643,13 @@
     color: var(--text-dock-count);
     box-shadow: 0 0 0 1px var(--bg-app);
   }
-  /* Corner counts on a tile in a panel: the strong accent fill, ringed in
-     the panel so it separates from the artwork beneath. */
-  .buzz-count-badge[data-placement="corner"] {
+  /* Priority row counts and tile corner counts share the strong accent fill. */
+  .buzz-count-badge:is([data-placement="corner"], [data-tone="prominent"]) {
     background: var(--surface-corner-count);
     color: var(--text-corner-count);
+  }
+  /* The ring separates a corner count from the artwork beneath. */
+  .buzz-count-badge[data-placement="corner"] {
     box-shadow: 0 0 0 1px var(--surface-panel);
   }
   .navigation-item[data-selected] .buzz-count-badge {

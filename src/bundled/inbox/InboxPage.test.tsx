@@ -649,6 +649,7 @@ it("counts unread conversations on the sidebar Activity row until they are read"
     relay: h.relay,
     navigation: { open: h.open },
     shortcuts: { register: vi.fn() },
+    reflect: { get: () => undefined },
   } as unknown as Parameters<typeof apply>[0]);
   const Badge = pages.register.mock.calls[0]?.[0].badge;
   expect(Badge).toBeTypeOf("function");

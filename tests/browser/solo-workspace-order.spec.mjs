@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { newChat } from "./navigation.mjs";
+import { activate, newChat } from "./navigation.mjs";
 
 const alpha = "33333333-3333-4333-8333-333333333333";
 const beta = "44444444-4444-4444-8444-444444444444";
@@ -183,17 +183,20 @@ test("ordinary and composed workspace headers reorder, cancel and restore", asyn
       page.getByRole("textbox", { name: "Message your agents" }),
     ).toBeFocused();
 
-    await sidebar
-      .getByRole("button", {
+    // A restored New chat focuses its composer after the sidebar is ready.
+    if (!composed)
+      await expect(
+        page.getByRole("textbox", { name: "Message your agents" }),
+      ).toBeFocused();
+    await activate(
+      sidebar.getByRole("button", {
         name: composed ? "Actions for Home" : "More actions for Home",
         exact: true,
-      })
-      .focus();
-    await page.keyboard.press("Enter");
-    await page
-      .getByRole("menuitem", { name: "Move down", exact: true })
-      .focus();
-    await page.keyboard.press("Enter");
+      }),
+    );
+    await activate(
+      page.getByRole("menuitem", { name: "Move down", exact: true }),
+    );
     await expect.poll(order).toEqual(["Work", "Home"]);
     await published(baseline + 2);
     await expectClosed();

@@ -380,6 +380,13 @@ output also shows a notice. Labels grant no destination or parent authority.
 The full path is readable in Chat settings, including when the title is clipped.
 Channel panels can use `panels.useTabTitle`.
 
+## Embedded New chat
+
+Pass the page's navigation visit and any initial workspace or agent to
+`ctx.conversation.ui.NewChat`. Drafts are shared with Messages. On confirmation,
+`onCreated` reports the chat ID and workspace chosen at Send. Wait for the chat
+and any requested filing before opening it. If `NewChat` is absent, use Messages' `solo-draft` route.
+
 ## Common mistakes
 
 - Any runtime import, including `react` or `react/jsx-runtime`.

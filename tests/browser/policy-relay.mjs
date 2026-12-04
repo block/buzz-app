@@ -17,6 +17,7 @@ export function policyRelay({
   pending,
   discovery,
   acceptPublication,
+  newChatCreation = false,
   latencyMs = 0,
   holdOlder = true,
   holdThreadPages = false,
@@ -330,6 +331,9 @@ export function policyRelay({
               authors: [relayAuthor],
               "#d": ids,
               limit: ids.length + 1,
+              ...(newChatCreation && filters[0].consistency
+                ? { consistency: "strong" }
+                : {}),
             },
             {
               kinds: [39002],
@@ -337,6 +341,9 @@ export function policyRelay({
               "#d": ids,
               "#p": [viewer],
               limit: ids.length + 1,
+              ...(newChatCreation && filters[1].consistency
+                ? { consistency: "strong" }
+                : {}),
             },
           ]);
           const community = communityOf(url);
@@ -492,6 +499,12 @@ export function policyRelay({
         }
         const filter = filters[0],
           community = communityOf(url);
+        if (
+          newChatCreation &&
+          filter.artifact === "current" &&
+          filter.kinds?.includes(45010)
+        )
+          return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([

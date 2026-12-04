@@ -54,6 +54,7 @@ import {
   communitySettingsCommand,
   inviteRequest,
   memberCommand,
+  moderationCommand,
   revokeRequest,
 } from "../src/features/communities/admin-protocol.ts";
 import {
@@ -2633,6 +2634,7 @@ export function relayBrokerPlugin({
               "/api/relay/invite-revoke",
               "/api/relay/member",
               "/api/relay/settings",
+              "/api/relay/moderation",
               "/api/relay/leave",
               "/api/relay/gifs",
               "/api/relay/profile-search",
@@ -2949,9 +2951,11 @@ export function relayBrokerPlugin({
           const inviteList = route === "/api/relay/invites";
           const revoke = route === "/api/relay/invite-revoke";
           const settings = route === "/api/relay/settings";
-          // Community settings travel the member-command path: one signed
-          // owner/admin event whose receipt the relay decides.
-          const member = route === "/api/relay/member" || settings;
+          const moderation = route === "/api/relay/moderation";
+          // Settings and moderation travel the member-command path: one
+          // signed event whose receipt the relay decides.
+          const member =
+            route === "/api/relay/member" || settings || moderation;
           const leave = route === "/api/relay/leave";
           const gifs = route === "/api/relay/gifs";
           const profileSearch = route === "/api/relay/profile-search";
@@ -2989,7 +2993,9 @@ export function relayBrokerPlugin({
                           ? leaveRequestTemplate()
                           : settings
                             ? communitySettingsCommand(filters)
-                            : memberCommand(filters),
+                            : moderation
+                              ? moderationCommand(filters)
+                              : memberCommand(filters),
                         key,
                       );
             } catch (error) {

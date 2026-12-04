@@ -18,7 +18,6 @@ import {
   useChannelRoster,
   useRelayConnection,
 } from "../../features/relay/react";
-import { messageAuthor } from "../../features/relay/fold";
 import type { Navigation } from "../../features/navigation/controller";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { useIdentityNames } from "../../features/identity-names/react";
@@ -256,13 +255,6 @@ function ScopedPage({
   // A new message's draft has no channel yet, so only its recipients list it.
   const shown = (entry: Entry) =>
     !!entry.recipients || listed(byId.get(entry.channelId));
-  const selectedExcluded = selected && !shown(selected.entry);
-  useLayoutEffect(() => {
-    if (!selectedExcluded) return;
-    visit.current = undefined;
-    focusAfterClose.current = searchInput.current;
-    setSelected(undefined);
-  }, [selectedExcluded]);
   const isRoom = (id: string) =>
     ["dm", "solo"].includes(byId.get(id)?.channelType ?? "");
   const nameOf = (key: string, candidates?: readonly string[]) =>
@@ -343,7 +335,7 @@ function ScopedPage({
       placeholder: true,
     });
   const shownDrafts = entries.filter(shown);
-  const sentList = useMemo(
+  const sentCandidates = useMemo(
     () =>
       sentEntries(sent.events, viewer).filter(
         (entry) =>
@@ -353,32 +345,48 @@ function ScopedPage({
   );
 
   const { threads, rooms } = contextFilters(
-    [...sentList, ...shownDrafts.filter((entry) => entry.threadRootId)],
+    [...sentCandidates, ...shownDrafts.filter((entry) => entry.threadRootId)],
     isRoom,
   );
   const context = useActivity(session, threads, rooms);
-  // Others' messages, newest first, so a cap on deletion reads drops the oldest. Yours,
-  // including ones the relay signed for you, are covered by your own deletions below.
-  const othersKey = useMemo(
-    () =>
-      [
-        ...new Map(
-          context.events
-            .filter(
-              (event) => messageAuthor(event, session.relayAuthor) !== viewer,
-            )
-            .map((event) => [event.id, event]),
-        ).values(),
-      ]
-        .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
-        .map((event) => event.id)
-        .join(","),
-    [context.events, viewer, session],
+  const deletionIds = useMemo(
+    () => [
+      ...new Set([
+        ...sentCandidates.map(({ id }) => id),
+        ...context.events
+          .slice()
+          .sort(
+            (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+          )
+          .map(({ id }) => id),
+      ]),
+    ],
+    [context.events, sentCandidates],
   );
   const { deletions, refresh: refreshDeletions } = useDeletions(
     session,
-    useMemo(() => (othersKey ? othersKey.split(",") : []), [othersKey]),
+    deletionIds,
   );
+  const sentList = useMemo(
+    () =>
+      sentEntries(sent.events, viewer, deletions).filter(
+        (entry) =>
+          byId.has(entry.channelId) && listed(byId.get(entry.channelId)),
+      ),
+    [sent.events, viewer, deletions, byId],
+  );
+  const selectedExcluded =
+    selected &&
+    (!shown(selected.entry) ||
+      (!selected.draft &&
+        sentCandidates.some(({ id }) => id === selected.entry.id) &&
+        !sentList.some(({ id }) => id === selected.entry.id)));
+  useLayoutEffect(() => {
+    if (!selectedExcluded) return;
+    visit.current = undefined;
+    focusAfterClose.current = searchInput.current;
+    setSelected(undefined);
+  }, [selectedExcluded]);
   // Your own deletions come with Sent: a reply you deleted stops counting in its post's thread too.
   const ownDeletions = useMemo(
     () =>

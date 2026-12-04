@@ -3,6 +3,7 @@ import type { RelayData } from "../../features/relay/service";
 import { communityFromScope } from "../../features/relay/gifs";
 import {
   MEMBERSHIP_KIND,
+  MODERATOR,
   membersFromSnapshot,
   type Member,
   type Role,
@@ -23,6 +24,8 @@ const initial: MembershipSnapshot = Object.freeze({
   members: null,
   refreshing: false,
 });
+const INITIAL_READ_RETRY_MS = 1_000;
+const MAX_READ_RETRY_MS = 30_000;
 const newestFirst = (a: EventData, b: EventData) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
 const message = (reason: unknown) =>
@@ -71,7 +74,11 @@ export function createCommunityMembership(relay: RelayData) {
       refreshing: false,
     });
   };
-  const load = async (fresh: boolean, reacquired = false) => {
+  const load = async (
+    fresh: boolean,
+    reacquired = false,
+    retryDelay = INITIAL_READ_RETRY_MS,
+  ) => {
     const connection = current();
     if (
       disposed ||
@@ -158,6 +165,12 @@ export function createCommunityMembership(relay: RelayData) {
         refreshing: false,
         error: `Could not load members: ${message(reason)}`,
       });
+      if (!retained && demands) {
+        setTimeout(() => {
+          if (demands && !owner.signal.aborted && controller === owner)
+            void load(true, false, Math.min(retryDelay * 2, MAX_READ_RETRY_MS));
+        }, retryDelay);
+      }
     }
   };
   const relayChanged = () => {
@@ -204,3 +217,7 @@ export type CommunityMembership = ReturnType<typeof createCommunityMembership>;
 export const canManageMembership = (snapshot: MembershipSnapshot) =>
   snapshot.status === "ready" &&
   (snapshot.role === "owner" || snapshot.role === "admin");
+/** Owners and admins manage the roster; moderators use only the message actions. */
+export const canUseModeration = (snapshot: MembershipSnapshot) =>
+  canManageMembership(snapshot) ||
+  (snapshot.status === "ready" && !!snapshot.self?.grants.includes(MODERATOR));

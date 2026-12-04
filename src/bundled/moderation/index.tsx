@@ -1,11 +1,86 @@
 import type { PluginModule } from "../../plugins/api";
+import type { ChannelMessage } from "../../features/relay/contracts";
+import type { RelaySession } from "../../features/relay/session";
+import { communityFromScope } from "../../features/relay/gifs";
+import { TimerIcon, TrashIcon } from "../../shared/design-system/icons";
 import { CommunityAdmin } from "./CommunityAdmin";
 import { canManageMembership } from "./membership";
+import { ModerateDialog } from "./ModerateDialog";
+import { mayModerate, type ModerationMode } from "./moderation";
 
-export const inject = ["relay", "settingsCards", "adminAccess", "navigation"];
+export const inject = [
+  "relay",
+  "settingsCards",
+  "adminAccess",
+  "navigation",
+  "conversation",
+];
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
   const membership = ctx.adminAccess.membership;
+  ctx.effect(() => membership.ensure());
+  /** The community `session` belongs to, when its roster lets the viewer
+   * moderate this message's author there. */
+  const moderatedIn = (
+    mode: ModerationMode,
+    message: ChannelMessage,
+    session: RelaySession,
+  ) => {
+    const connection = relay.snapshot();
+    const state = membership.snapshot();
+    if (
+      connection.status !== "ready" ||
+      connection.session !== session ||
+      !connection.scope ||
+      state.status !== "ready" ||
+      !state.members ||
+      message.authorId === connection.viewer ||
+      (message.delivery && !["accepted", "seen"].includes(message.delivery))
+    )
+      return undefined;
+    const member = (pubkey: string | undefined) =>
+      state.members?.find((item) => item.pubkey === pubkey);
+    return mayModerate(
+      mode,
+      member(connection.viewer),
+      member(message.authorId),
+    )
+      ? (communityFromScope(connection.scope) ?? undefined)
+      : undefined;
+  };
+  for (const [mode, title, Icon] of [
+    ["remove", "Remove message", TrashIcon],
+    ["timeout", "Time out member", TimerIcon],
+  ] as const)
+    ctx.conversation.registerMessageAction({
+      id: `moderation-${mode}`,
+      title,
+      icon: () => <Icon size={16} aria-hidden="true" />,
+      matches: (message, session) => !!moderatedIn(mode, message, session),
+      subscribe: (listener) => {
+        const stopRelay = relay.subscribe(listener);
+        const stopMembership = membership.subscribe(listener);
+        return () => {
+          stopRelay();
+          stopMembership();
+        };
+      },
+      component: ({ message, session, close }) => {
+        const community = moderatedIn(mode, message, session);
+        if (!community) {
+          close();
+          return null;
+        }
+        return (
+          <ModerateDialog
+            mode={mode}
+            community={community}
+            message={message}
+            close={close}
+          />
+        );
+      },
+    });
   // Registered in every build. The card hides unsupported member changes
   // itself, so a Settings section, history entry or in-app locator naming it
   // still opens the roster and invite controls in native builds.

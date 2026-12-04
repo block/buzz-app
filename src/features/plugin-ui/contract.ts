@@ -448,6 +448,209 @@ export type PluginLoadingRegionProps = Readonly<{
   statusVisibility?: "visible" | "screen-reader" | undefined;
 }>;
 
+export type PluginAccordionItem = Readonly<{
+  /** Unique among the items. */
+  value: string;
+  /** The trigger's visible text, inside a heading. */
+  title: ReactNode;
+  /** The trigger's name when `title` is not plain text. */
+  label?: string | undefined;
+  /** Shown while the item is open. */
+  content?: ReactNode;
+}>;
+
+/** Sections that open and close independently; several can be open at once. */
+export type PluginAccordionProps = Readonly<{
+  items: readonly PluginAccordionItem[];
+  /** The open items' values. Pass with `onValueChange` to control it. */
+  value?: readonly string[] | undefined;
+  defaultValue?: readonly string[] | undefined;
+  onValueChange?: ((value: string[]) => void) | undefined;
+  /**
+   * Default `default`. `settings` frames each item in a settings group, `form`
+   * holds optional form fields, and `section` is a quiet heading over a list.
+   */
+  variant?: "default" | "settings" | "form" | "section" | undefined;
+  /** Default `3`, the triggers' heading level. */
+  headingLevel?: 2 | 3 | undefined;
+  /** Keeps closed content mounted, so its form state survives. */
+  keepMounted?: boolean | undefined;
+}>;
+
+/**
+ * A confirmation that interrupts, with alert-dialog semantics. Escape and
+ * Close call `onOpenChange(false)`; the actions close it themselves.
+ */
+export type PluginAlertDialogProps = Readonly<{
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: ReactNode;
+  /** What happens if the person goes ahead. */
+  description: ReactNode;
+  children?: ReactNode;
+  /** Cancel first, then the action, such as a `destructive` `Button`. */
+  actions: ReactNode;
+  /** While the action runs: blocks every way of dismissing it. */
+  pending?: boolean | undefined;
+}>;
+
+/**
+ * A short form or supporting content on its own trigger. The host owns the
+ * trigger button, the popup above clipping containers, focus, Escape and
+ * outside clicks.
+ */
+export type PluginPopoverProps = Readonly<
+  {
+    children?: ReactNode;
+    /** Names the popup and labels its content. */
+    title?: ReactNode;
+    description?: ReactNode;
+    /** Pass with `onOpenChange` to control it, for example to close after a save. */
+    open?: boolean | undefined;
+    defaultOpen?: boolean | undefined;
+    onOpenChange?: ((open: boolean) => void) | undefined;
+    /** Shown before `label`, or alone. */
+    icon?: ReactElement | undefined;
+    disabled?: boolean | undefined;
+    /** Default `bottom`. */
+    side?: "top" | "right" | "bottom" | "left" | undefined;
+    /** Default `start`. */
+    align?: "start" | "center" | "end" | undefined;
+    /** Default `default`. `fit` takes its content's width, up to the space available. */
+    size?: "compact" | "default" | "wide" | "fit" | undefined;
+  } & (
+    | { label: string; "aria-label"?: string | undefined }
+    | { label?: undefined; "aria-label": string }
+  )
+>;
+
+/** A labelled search box with a Clear button. Controlled: pass `value`. */
+export type PluginSearchFieldProps = Readonly<{
+  value: string;
+  onValueChange: (value: string) => void;
+  /** Default "Search". Hidden, but names the field and its Clear button. */
+  label?: string | undefined;
+  /** Default "Search". */
+  placeholder?: string | undefined;
+  /** Default `default`, a form field. `capsule` and `compact` suit toolbars and lists. */
+  variant?: "default" | "capsule" | "compact" | undefined;
+  description?: ReactNode;
+  error?: ReactNode;
+  disabled?: boolean | undefined;
+  name?: string | undefined;
+  id?: string | undefined;
+}>;
+
+/**
+ * Overlapping avatars with a `+N` count past `max`. Decorative: hidden from
+ * assistive technology, so name the people in nearby text or the control.
+ */
+export type PluginAvatarStackProps = Readonly<{
+  items: readonly Readonly<{
+    /** Unique among the items. */
+    id: string;
+    /** Shown on hover; its first letter is the fallback. */
+    name: string;
+    src?: string | undefined;
+    /** Default `circle`. Agents use `squircle`. */
+    shape?: "circle" | "squircle" | undefined;
+  }>[];
+  /** Default `compact`. */
+  size?: "compact" | "small" | "mini" | "hero" | "hero-large" | undefined;
+  /** Default `3`. How many avatars show before the count. */
+  max?: number | undefined;
+}>;
+
+/** A button with only an icon. `title` shows the host's tooltip. */
+export type PluginIconButtonProps = Readonly<{
+  icon: ReactElement;
+  "aria-label": string;
+  title?: string | undefined;
+  onClick?: (() => void) | undefined;
+  /** Default `ghost`. */
+  variant?: "ghost" | "subtle" | "prominent" | "destructive" | undefined;
+  /** Default `sm`. */
+  size?: "sm" | "md" | undefined;
+  loading?: boolean | undefined;
+  disabled?: boolean | undefined;
+  /** For a toggle. */
+  "aria-pressed"?: boolean | undefined;
+  /** For a control that shows or hides something. */
+  "aria-expanded"?: boolean | undefined;
+}>;
+
+/**
+ * An action joined to a menu of options or related actions. Its label names
+ * the menu's current choice.
+ */
+export type PluginSplitButtonProps = Readonly<{
+  children?: ReactNode;
+  onClick?: (() => void) | undefined;
+  /** Names the menu button, such as "Choose format". */
+  menuLabel: string;
+  items: readonly PluginMenuItem[];
+  /** Default `subtle`. */
+  variant?: "subtle" | "outline" | "prominent" | "ghost" | undefined;
+  /** Default `md`. */
+  size?: "sm" | "md" | undefined;
+  /** Shows a spinner; the action and the menu ignore presses. */
+  loading?: boolean | undefined;
+  disabled?: boolean | undefined;
+  /** Disables only the menu. */
+  menuDisabled?: boolean | undefined;
+  "aria-label"?: string | undefined;
+}>;
+
+/** A short, read-only value in running text, such as a chosen model. */
+export type PluginValueChipProps = Readonly<{
+  children?: ReactNode;
+  /** A decorative 14px mark before the value. */
+  icon?: ReactNode;
+  /** Names the value for assistive technology when the icon carries meaning. */
+  label?: string | undefined;
+  /** The full value, shown on hover when it is cut short. */
+  title?: string | undefined;
+}>;
+
+/** A key binding as a quiet capsule, such as `⌘K`. */
+export type PluginKeyboardShortcutProps = Readonly<{
+  /** What it shows. */
+  text: string;
+  /** What assistive technology reads, such as "Command K". */
+  label: string;
+}>;
+
+/**
+ * A page's header: an `h2` title, an optional leading control such as Back,
+ * and trailing `IconButton`s. Panels, Settings and sidebar cards already get
+ * the host's header; use this on a page.
+ */
+export type PluginPanelHeaderProps = Readonly<{
+  title: string;
+  icon?: ReactNode;
+  navigation?: ReactNode;
+  actions?: ReactNode;
+  /** Default `default`. */
+  variant?: "default" | "compact" | undefined;
+}>;
+
+/** A settings row whose trailing control is a `Switch` it labels and describes. */
+export type PluginSwitchPreferenceRowProps = Readonly<{
+  label: string;
+  description?: string | undefined;
+  icon?: ReactNode;
+  /** An inline error or status under the row. */
+  feedback?: ReactNode;
+  checked?: boolean | undefined;
+  defaultChecked?: boolean | undefined;
+  onCheckedChange?: ((checked: boolean) => void) | undefined;
+  disabled?: boolean | undefined;
+  name?: string | undefined;
+  id?: string | undefined;
+  /** The switch's name when it differs from `label`. */
+  "aria-label"?: string | undefined;
+}>;
+
 type Control<Props> = ((props: Props) => ReactElement | null) | undefined;
 
 export type PluginUi = Readonly<{
@@ -479,6 +682,18 @@ export type PluginUi = Readonly<{
   PreferenceRow?: Control<PluginPreferenceRowProps>;
   EmptyState?: Control<PluginEmptyStateProps>;
   LoadingRegion?: Control<PluginLoadingRegionProps>;
+  // These arrived together later; `Accordion` marks a host with all of them.
+  Accordion?: Control<PluginAccordionProps>;
+  AlertDialog?: Control<PluginAlertDialogProps>;
+  Popover?: Control<PluginPopoverProps>;
+  SearchField?: Control<PluginSearchFieldProps>;
+  AvatarStack?: Control<PluginAvatarStackProps>;
+  IconButton?: Control<PluginIconButtonProps>;
+  SplitButton?: Control<PluginSplitButtonProps>;
+  ValueChip?: Control<PluginValueChipProps>;
+  KeyboardShortcut?: Control<PluginKeyboardShortcutProps>;
+  PanelHeader?: Control<PluginPanelHeaderProps>;
+  SwitchPreferenceRow?: Control<PluginSwitchPreferenceRowProps>;
 }>;
 
 declare module "@deepseek-ai/cordis" {

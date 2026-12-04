@@ -10,17 +10,21 @@ import {
   useRef,
 } from "react";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
+import { Accordion } from "../../shared/design-system/ui/Accordion";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
-import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
+import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { Field } from "../../shared/design-system/ui/Field";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
+import { KeyboardShortcut } from "../../shared/design-system/ui/KeyboardShortcut";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   MenuCheckboxItem,
@@ -38,19 +42,34 @@ import {
   MenuSubmenuTrigger,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
+import {
+  PopoverDescription,
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTitle,
+  PopoverTrigger,
+} from "../../shared/design-system/ui/Popover";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { Radio, RadioGroup } from "../../shared/design-system/ui/RadioGroup";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { Select, type SelectGroup } from "../../shared/design-system/ui/Select";
 import {
   SettingsGroup,
   SettingsGroupExpand,
 } from "../../shared/design-system/ui/SettingsGroup";
+import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Switch } from "../../shared/design-system/ui/Switch";
+import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { Tabs, type TabItem } from "../../shared/design-system/ui/Tabs";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
+import { ValueChip } from "../../shared/design-system/ui/ValueChip";
 import type {
+  PluginAccordionProps,
+  PluginAlertDialogProps,
   PluginAvatarProps,
+  PluginAvatarStackProps,
   PluginBadgeProps,
   PluginButtonProps,
   PluginCheckboxProps,
@@ -58,19 +77,27 @@ import type {
   PluginDialogProps,
   PluginEmptyStateProps,
   PluginFieldProps,
+  PluginIconButtonProps,
   PluginInputProps,
+  PluginKeyboardShortcutProps,
   PluginLoadingRegionProps,
   PluginMenuProps,
+  PluginPanelHeaderProps,
+  PluginPopoverProps,
   PluginPreferenceRowProps,
   PluginPreviewCardProps,
   PluginRadioGroupProps,
+  PluginSearchFieldProps,
   PluginSelectProps,
   PluginSettingsGroupExpandProps,
   PluginSettingsGroupProps,
+  PluginSplitButtonProps,
+  PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
   PluginTabsProps,
   PluginTooltipProps,
   PluginUi,
+  PluginValueChipProps,
 } from "./contract";
 
 const tabbable =
@@ -328,6 +355,52 @@ const tabVariants = [
 ] as const;
 
 /**
+ * A popup's own trigger: a quiet button with `label`, else an icon button
+ * named by `aria-label`, else a quiet button showing that name.
+ */
+function triggerButton(
+  props: Readonly<{
+    label?: unknown;
+    "aria-label"?: unknown;
+    icon?: unknown;
+    disabled?: unknown;
+  }>,
+  fallbackIcon?: ReactElement,
+) {
+  const label = str(props.label);
+  const name = str(props["aria-label"]);
+  const disabled = props.disabled === true;
+  const icon = isValidElement(props.icon) ? props.icon : fallbackIcon;
+  return label === undefined && icon !== undefined ? (
+    <IconButton
+      aria-label={name ?? ""}
+      title={name}
+      icon={icon}
+      disabled={disabled}
+    />
+  ) : (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label={label === undefined ? undefined : name}
+      disabled={disabled}
+    >
+      {label !== undefined && isValidElement(props.icon) && props.icon}
+      {label ?? name}
+    </Button>
+  );
+}
+
+const accordionVariants = ["default", "settings", "form", "section"] as const;
+const stackSizes = ["compact", "small", "mini", "hero", "hero-large"] as const;
+
+/** A list of strings, or nothing when it is not one. */
+const strings = (value: unknown) =>
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : undefined;
+
+/**
  * Provided as a plain frozen object, not a Cordis `Service`: a service proxies
  * each function it returns anew, and a component type that changes identity on
  * every read would remount on every render. Keys are the public names.
@@ -428,39 +501,20 @@ export const pluginUi: PluginUi = Object.freeze({
   Menu: (props: PluginMenuProps) => {
     const label = str(props.label);
     const name = str(props["aria-label"]);
-    const disabled = props.disabled === true;
-    const icon = isValidElement(props.icon) ? props.icon : undefined;
-    const items: unknown = props.items;
     return (
       <MenuRoot>
         <MenuTrigger
-          render={
-            label === undefined ? (
-              <IconButton
-                aria-label={name ?? ""}
-                title={name}
-                icon={icon ?? <DotsThreeIcon size={16} aria-hidden="true" />}
-                disabled={disabled}
-              />
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={name}
-                disabled={disabled}
-              >
-                {icon}
-                {label}
-              </Button>
-            )
-          }
+          render={triggerButton(
+            props,
+            <DotsThreeIcon size={16} aria-hidden="true" />,
+          )}
         />
         <MenuPopup
           size="compact"
           align={oneOf(props.align, ["start", "end"]) ?? "start"}
           aria-label={name ?? label}
         >
-          {menuItems(items)}
+          {menuItems(props.items)}
         </MenuPopup>
       </MenuRoot>
     );
@@ -705,6 +759,225 @@ export const pluginUi: PluginUi = Object.freeze({
           ? (showPending: boolean) => children(showPending)
           : children}
       </LoadingRegion>
+    );
+  },
+  Accordion: (props: PluginAccordionProps) => {
+    const onValueChange = fn(props.onValueChange);
+    const items = records(props.items).flatMap((item) => {
+      const value = str(item.value);
+      if (value === undefined) return [];
+      const title = item.title as ReactNode;
+      return [
+        {
+          value,
+          title,
+          // Settings triggers otherwise take `value` as their name.
+          triggerLabel:
+            str(item.label) ?? (typeof title === "string" ? title : undefined),
+          content: item.content as ReactNode,
+        },
+      ];
+    });
+    return (
+      <Accordion
+        items={items}
+        {...optional("value", strings(props.value))}
+        {...optional("defaultValue", strings(props.defaultValue))}
+        {...optional(
+          "onValueChange",
+          onValueChange && ((value: string[]) => onValueChange(value)),
+        )}
+        variant={oneOf(props.variant, accordionVariants) ?? "default"}
+        headingLevel={props.headingLevel === 2 ? 2 : 3}
+        keepMounted={props.keepMounted === true}
+      />
+    );
+  },
+  AlertDialog: (props: PluginAlertDialogProps) => {
+    // The host dialog is always open; the plugin's `open` mounts it.
+    if (props.open !== true) return null;
+    const onOpenChange = fn(props.onOpenChange);
+    return (
+      <AlertDialog
+        title={props.title}
+        description={props.description}
+        actions={props.actions}
+        pending={props.pending === true}
+        onClose={() => onOpenChange?.(false)}
+      >
+        {props.children}
+      </AlertDialog>
+    );
+  },
+  Popover: (props: PluginPopoverProps) => {
+    const onOpenChange = fn(props.onOpenChange);
+    const { title, description } = props;
+    const titled = title !== undefined && title !== null && title !== false;
+    return (
+      <PopoverRoot
+        {...optional("open", bool(props.open))}
+        {...optional("defaultOpen", bool(props.defaultOpen))}
+        {...optional(
+          "onOpenChange",
+          onOpenChange && ((open: boolean) => onOpenChange(open)),
+        )}
+      >
+        <PopoverTrigger render={triggerButton(props)} />
+        <PopoverPopup
+          side={
+            oneOf(props.side, ["top", "right", "bottom", "left"]) ?? "bottom"
+          }
+          align={oneOf(props.align, ["start", "center", "end"]) ?? "start"}
+          size={
+            oneOf(props.size, ["compact", "default", "wide", "fit"]) ??
+            "default"
+          }
+          aria-label={
+            titled ? undefined : (str(props.label) ?? str(props["aria-label"]))
+          }
+        >
+          {titled && <PopoverTitle>{title}</PopoverTitle>}
+          {description !== undefined && description !== null && (
+            <PopoverDescription>{description}</PopoverDescription>
+          )}
+          {props.children}
+        </PopoverPopup>
+      </PopoverRoot>
+    );
+  },
+  SearchField: (props: PluginSearchFieldProps) => {
+    const onValueChange = fn(props.onValueChange);
+    return (
+      <SearchField
+        value={str(props.value) ?? ""}
+        onValueChange={(value: string) => onValueChange?.(value)}
+        {...optional("label", str(props.label))}
+        {...optional("placeholder", str(props.placeholder))}
+        variant={
+          oneOf(props.variant, ["default", "capsule", "compact"]) ?? "default"
+        }
+        description={props.description}
+        error={props.error}
+        disabled={props.disabled === true}
+        {...optional("name", str(props.name))}
+        {...optional("id", str(props.id))}
+      />
+    );
+  },
+  AvatarStack: (props: PluginAvatarStackProps) => {
+    const items = records(props.items).flatMap((item) => {
+      const id = str(item.id);
+      const name = str(item.name);
+      if (id === undefined || name === undefined) return [];
+      return [
+        {
+          id,
+          name,
+          src: str(item.src),
+          shape: oneOf(item.shape, ["circle", "squircle"]) ?? "circle",
+        },
+      ];
+    });
+    const max = props.max;
+    return (
+      <AvatarStack
+        items={items}
+        size={oneOf(props.size, stackSizes) ?? "compact"}
+        max={
+          typeof max === "number" && Number.isInteger(max) && max > 0 ? max : 3
+        }
+      />
+    );
+  },
+  IconButton: (props: PluginIconButtonProps) => {
+    const onClick = fn(props.onClick);
+    const name = str(props["aria-label"]) ?? "";
+    const shared = {
+      variant:
+        oneOf(props.variant, ["ghost", "subtle", "prominent", "destructive"]) ??
+        "ghost",
+      size: oneOf(props.size, ["sm", "md"]) ?? "sm",
+      loading: props.loading === true,
+      disabled: props.disabled === true,
+      onClick: onClick && (() => onClick()),
+      "aria-pressed": bool(props["aria-pressed"]),
+      "aria-expanded": bool(props["aria-expanded"]),
+    };
+    // Without an icon, the name is the only thing left to show.
+    return isValidElement(props.icon) ? (
+      <IconButton
+        {...shared}
+        icon={props.icon}
+        aria-label={name}
+        title={str(props.title)}
+      />
+    ) : (
+      <Button {...shared} title={str(props.title)}>
+        {name}
+      </Button>
+    );
+  },
+  SplitButton: ({ children, ...props }: PluginSplitButtonProps) => {
+    const onClick = fn(props.onClick);
+    return (
+      <SplitButton
+        menuLabel={str(props.menuLabel) ?? ""}
+        menu={menuItems(props.items)}
+        variant={
+          oneOf(props.variant, ["subtle", "outline", "prominent", "ghost"]) ??
+          "subtle"
+        }
+        size={oneOf(props.size, ["sm", "md"]) ?? "md"}
+        loading={props.loading === true}
+        disabled={props.disabled === true}
+        menuDisabled={props.menuDisabled === true}
+        onClick={onClick && (() => onClick())}
+        aria-label={str(props["aria-label"])}
+      >
+        {children}
+      </SplitButton>
+    );
+  },
+  ValueChip: (props: PluginValueChipProps) => (
+    <ValueChip
+      icon={props.icon}
+      {...optional("label", str(props.label))}
+      {...optional("title", str(props.title))}
+    >
+      {props.children}
+    </ValueChip>
+  ),
+  KeyboardShortcut: (props: PluginKeyboardShortcutProps) => {
+    const text = str(props.text) ?? "";
+    return <KeyboardShortcut text={text} label={str(props.label) ?? text} />;
+  },
+  PanelHeader: (props: PluginPanelHeaderProps) => (
+    <PanelHeader
+      title={str(props.title) ?? ""}
+      icon={props.icon}
+      navigation={props.navigation}
+      actions={props.actions}
+      variant={oneOf(props.variant, ["default", "compact"]) ?? "default"}
+    />
+  ),
+  SwitchPreferenceRow: (props: PluginSwitchPreferenceRowProps) => {
+    const onCheckedChange = fn(props.onCheckedChange);
+    return (
+      <SwitchPreferenceRow
+        label={str(props.label) ?? ""}
+        {...optional("description", str(props.description))}
+        icon={props.icon}
+        feedback={props.feedback}
+        checked={bool(props.checked)}
+        defaultChecked={bool(props.defaultChecked)}
+        onCheckedChange={
+          onCheckedChange && ((checked: boolean) => onCheckedChange(checked))
+        }
+        disabled={props.disabled === true}
+        name={str(props.name)}
+        id={str(props.id)}
+        {...optional("aria-label", str(props["aria-label"]))}
+      />
     );
   },
 });

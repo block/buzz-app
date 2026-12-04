@@ -116,7 +116,10 @@ callers. Opacity is not how you reach a subtler colour: add the step instead.
 External plugins render in Buzz's own document, so every token is in scope,
 but only the `core` roles in `tokens/registry.ts` are a stable contract for
 them. Plugins get components through the `ui` service, never by copying
-these classes or `data-*` attributes.
+these classes or `data-*` attributes. Parts that only fill another control
+stay internal: `NavigationItem` reaches plugins through `Tabs
+variant="navigation"`, and `ChoiceRow` lays out rows the host's `Menu` and
+`Select` already draw.
 
 ## Type
 

@@ -27,6 +27,17 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await expect(launch).toBeVisible();
     await expect(first).toContainText("Example News · news.example.com");
     await expect(first.locator("img")).toBeVisible();
+    // The 1200x630 image is kept at the size the card draws it, not as served.
+    const thumbnail = await first.locator("img").evaluate((image) => {
+      const side = image.getBoundingClientRect().width;
+      return {
+        expected: Math.ceil(side * devicePixelRatio),
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      };
+    });
+    expect(thumbnail.width).toBe(thumbnail.expected);
+    expect(thumbnail.height).toBe(thumbnail.expected);
     const heights = () =>
       page.evaluate(() => window.linkPreviewFixture.heights);
     expect(await heights()).toHaveLength(1);

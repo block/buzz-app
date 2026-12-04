@@ -6,8 +6,8 @@
   width: 28rem;
   max-width: 100%;
   overflow: hidden;
-  /* Site, one title line and two description lines. */
-  --preview-media: 5rem;
+  /* Site, one title line and two description lines. `--preview-media` comes
+   * from `THUMBNAIL_REM`, which images are resampled to. */
   height: calc(var(--preview-media) + 2 * var(--space-2) + 2px);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-standard);

@@ -1,10 +1,15 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
 import { XIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import type { Loader, Page } from "./loader";
+import { type Loader, type Page, THUMBNAIL_REM } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
@@ -88,6 +93,7 @@ export function LinkPreview({
     >
       <a
         className={styles.card}
+        style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
         href={url}
         target="_blank"
         rel="noopener noreferrer"

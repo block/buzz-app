@@ -18,6 +18,9 @@ const KEEP_FAILURES = 200;
 const FAILURE_COOLDOWN_MS = 5 * 60_000;
 const KEEP_IMAGES = 60;
 const MAX_IMAGE_BYTES = 4_000_000;
+/** The thumbnail's side on the card. Images are resampled to it, at the
+ * screen's density, so a kept image costs the same whatever the page served. */
+export const THUMBNAIL_REM = 5;
 const IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -27,6 +30,39 @@ const IMAGE_TYPES = new Set([
 ]);
 
 type Reader = Pick<Host, "readPage" | "requestBytes">;
+type Resample = (image: Blob) => Promise<Blob | null>;
+
+/** A centred square crop, as the card's `object-fit: cover` draws it. Null
+ * when the image can't be decoded. WebKit encodes PNG rather than WebP, which
+ * at this size is still small. */
+async function thumbnail(image: Blob): Promise<Blob | null> {
+  const bitmap = await createImageBitmap(image).catch(() => null);
+  if (!bitmap) return null;
+  const rem = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+  const side = Math.ceil(THUMBNAIL_REM * rem * devicePixelRatio);
+  const scale = side / Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = side;
+  canvas.height = side;
+  const context = canvas.getContext("2d");
+  if (context) {
+    context.imageSmoothingQuality = "high";
+    const width = bitmap.width * scale;
+    const height = bitmap.height * scale;
+    context.drawImage(
+      bitmap,
+      (side - width) / 2,
+      (side - height) / 2,
+      width,
+      height,
+    );
+  }
+  bitmap.close();
+  if (!context) return null;
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 0.8));
+}
 type Pending<T> = {
   promise: Promise<T | null>;
   controller: AbortController;
@@ -50,7 +86,11 @@ export type ImageLease = Readonly<{
  * card that remounts joins it. Pages are kept for the session and
  * failures for a short cooldown. Image `src` values are only ever `blob:`
  * URLs, so the web view never fetches a page-chosen address. */
-export function createLoader(host: Reader | undefined, now = Date.now) {
+export function createLoader(
+  host: Reader | undefined,
+  now = Date.now,
+  resample: Resample = thumbnail,
+) {
   const readPage = host?.readPage?.bind(host);
   const requestBytes = host?.requestBytes?.bind(host);
   const pages = new Map<string, PageEntry>();
@@ -209,11 +249,10 @@ export function createLoader(host: Reader | undefined, now = Date.now) {
         stopped
       )
         return null;
-      return {
-        value: URL.createObjectURL(
-          new Blob([reply.body as BlobPart], { type }),
-        ),
-      };
+      const small = await resample(
+        new Blob([reply.body as BlobPart], { type }),
+      );
+      return small && !stopped ? { value: URL.createObjectURL(small) } : null;
     }).catch(() => null);
 
   const none = { value: Promise.resolve(null), release() {} };

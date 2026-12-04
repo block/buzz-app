@@ -7,6 +7,7 @@ import { workflowLabel } from "../relay/workflow-attribution";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import type { IncomingMessage } from "../relay/incoming";
 import type { NotificationCategory } from "./preferences";
+import { TEMPORARY_LABEL } from "../solo/temporary-chat";
 
 export type NotificationText = Readonly<{ title: string; body: string }>;
 
@@ -45,8 +46,10 @@ export function messageNotificationText(
     channel?.channelType === "dm"
       ? "a direct message"
       : `#${shortText(channel?.name ?? "", 64) || message.channelId.slice(0, 8)}`;
-  const title =
-    category === "mention"
+  const temporary = !!channel?.labels?.includes(TEMPORARY_LABEL);
+  const title = temporary
+    ? `${sender} replied in your temporary chat`
+    : category === "mention"
       ? `${sender} mentioned you in ${destination}`
       : category === "direct"
         ? `${sender} sent you a direct message`

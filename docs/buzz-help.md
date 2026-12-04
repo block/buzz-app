@@ -195,6 +195,16 @@ if that desktop app is up and running.
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
+- **Temporary chat from a message.** Choose **Temporary chat** from any
+  message's More menu to open a private chat with an agent right over that
+  conversation (or over an open inline thread). For a private message, choose
+  **Share a copy with** the named agent to start the chat. The chat stays
+  out of the sidebar (using your **New Solo chats** temporary lifetime, or 7
+  days by default), and a **Your temporary chat** marker on the source message
+  and search both reopen it — even read-only after it archives, where you can
+  still unarchive or share replies. Choose **Post to thread** on an agent reply
+  to stage it as an attributed forward card in the source thread's reply box so
+  you can review, add a note, and send it yourself.
 - **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
   **More message actions (⋯)** in a writable Solo chat you own, then choose
   **Link PR to chat**. A message with several distinct PRs lists them in a

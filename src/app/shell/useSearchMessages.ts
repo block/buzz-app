@@ -1,4 +1,5 @@
 import { plainText } from "../../features/markdown/plain-text";
+import { hiddenFromSearch } from "../../features/solo/temporary-chat";
 import { workflowOwner } from "../../features/relay/workflow-attribution";
 import {
   useCallback,
@@ -149,7 +150,7 @@ export function searchMessageFromEvent(
     destinations.length !== 1 ||
     !channelId ||
     !channel ||
-    channel.huddle
+    hiddenFromSearch(channel, session.viewer)
   )
     return undefined;
   // Search returns original indexed events, not an auxiliary edit fold.
@@ -249,7 +250,7 @@ export function useSearchMessages(
       const channel = session.channels.get?.(id);
       return (
         !!channel &&
-        !channel.huddle &&
+        !hiddenFromSearch(channel, session.viewer) &&
         (includePending || !channel.metadataPending)
       );
     },

@@ -10,7 +10,10 @@ import {
   useState,
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
-import { behindModal } from "../../shared/design-system/overlayLayer";
+import {
+  behindModal,
+  OverlayPortalProvider,
+} from "../../shared/design-system/overlayLayer";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
@@ -113,6 +116,10 @@ function useDockGeometry(dock: HTMLElement, mounted: boolean) {
         : new ResizeObserver(update);
     observer?.observe(dock);
     if (dock.parentElement) observer?.observe(dock.parentElement);
+    const outer = dock.parentElement?.closest<HTMLElement>(
+      "[data-details-sheet-surface]",
+    );
+    if (outer) observer?.observe(outer);
     window.addEventListener("resize", update);
     return () => {
       observer?.disconnect();
@@ -572,6 +579,9 @@ function pressedAroundSheet(
   );
 }
 
+const sheetPopupContainer = () =>
+  typeof document === "undefined" ? null : document.body;
+
 /** The dialog every sheet is: non-modal, so the rest of the app stays
  * interactive. Moving focus keeps it open, and Escape leaves it to a modal
  * over it, such as media. Once closed, focus returns to what opened it. */
@@ -798,31 +808,33 @@ export function ComposerSheet({
           onScrollCapture={readerOnly ? updateReaderHeader : undefined}
         >
           <div className={styles.content}>
-            <SheetHeader
-              title={title}
-              description={description}
-              leading={leading}
-              closeLabel={closeLabel}
-              material={containsComposer || readerOnly}
-              onMoveToTab={onMoveToTab}
-              spotlight={spotlight}
-              onSpotlightAnchor={onSpotlightAnchor}
-              covered={tall}
-            />
-            <div
-              className={`buzz-dialog-body ${styles.body}`}
-              data-sheet-body=""
-            >
-              <div className={styles.reader} key={readerKey}>
-                <SheetRevealContext.Provider
-                  value={quick ? handoff.reveal : undefined}
-                >
-                  <PanelHeadingContext value={readerOnly}>
-                    {children}
-                  </PanelHeadingContext>
-                </SheetRevealContext.Provider>
+            <OverlayPortalProvider value={sheetPopupContainer}>
+              <SheetHeader
+                title={title}
+                description={description}
+                leading={leading}
+                closeLabel={closeLabel}
+                material={containsComposer || readerOnly}
+                onMoveToTab={onMoveToTab}
+                spotlight={spotlight}
+                onSpotlightAnchor={onSpotlightAnchor}
+                covered={tall}
+              />
+              <div
+                className={`buzz-dialog-body ${styles.body}`}
+                data-sheet-body=""
+              >
+                <div className={styles.reader} key={readerKey}>
+                  <SheetRevealContext.Provider
+                    value={quick ? handoff.reveal : undefined}
+                  >
+                    <PanelHeadingContext value={readerOnly}>
+                      {children}
+                    </PanelHeadingContext>
+                  </SheetRevealContext.Provider>
+                </div>
               </div>
-            </div>
+            </OverlayPortalProvider>
           </div>
           {quick && (
             <div className={styles.quickLoader}>

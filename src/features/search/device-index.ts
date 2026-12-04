@@ -8,6 +8,7 @@ import type { EventData } from "../relay/events";
 import { deletionApplies } from "../relay/fold";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
+import { hiddenFromSearch } from "../solo/temporary-chat";
 import { createCorpus, type FinderDoc } from "./fuzzy/corpus.ts";
 
 /** Device rows ⌘K shows above the relay's (C1). */
@@ -30,7 +31,7 @@ export function deviceSearchable(session: RelaySession, channelId: string) {
   const found = session.channels.get?.(channelId);
   return (
     !!found &&
-    !found.huddle &&
+    !hiddenFromSearch(found, session.viewer) &&
     !found.cached &&
     (!found.readOnly || found.viewerRole === "guest")
   );

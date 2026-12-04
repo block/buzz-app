@@ -355,7 +355,7 @@ impl Instance {
             }
             (Err(error), _) => lost(error),
             (_, Err(error)) => {
-                eprintln!("buzz: plugin credential lock: {error}");
+                eprintln!("buzz: plugin credential lock: {error:?}");
                 fenced()
             }
             _ => fenced(),
@@ -430,7 +430,7 @@ pub(crate) fn boot(
     let vault = paths.vault().map_err(unchecked)?;
     data_folder(paths)?;
     let vault_failed = |error: secret_vault::Error| {
-        eprintln!("buzz: plugin credential lock: {error}");
+        eprintln!("buzz: plugin credential lock: {error:?}");
         FAILED.to_owned()
     };
     let native = vault.lifetime().map_err(vault_failed)?;
@@ -582,7 +582,7 @@ fn open_lock(path: &Path) -> Result<File, String> {
         })
 }
 fn unchecked(error: secret_vault::Error) -> String {
-    eprintln!("buzz: can't check for a pending sign-out: {error}");
+    eprintln!("buzz: can't check for a pending sign-out: {error:?}");
     UNCHECKED.to_owned()
 }
 fn failed(error: std::io::Error) -> String {
@@ -1347,6 +1347,12 @@ pub(crate) async fn sign_out<R: tauri::Runtime>(
         identity
             .prepare_sign_out()
             .map(|fence| (fence.owner().clone(), fence))
+    };
+    // Credential forms and new credential work stop before sign-out takes the
+    // fence; work already running keeps its share, so the fence refuses.
+    let _paused = match app.try_state::<crate::host_secrets::HostSecrets>() {
+        Some(secrets) => Some(secrets.pause().await),
+        None => None,
     };
     attempt(
         &instance,

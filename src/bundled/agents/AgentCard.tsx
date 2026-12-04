@@ -51,6 +51,7 @@ export function AgentPortrait({
       fallbackSrc={animate ? src : undefined}
       alt=""
       fallback={agent.name}
+      artworkSurface="transparent"
       size="fill"
       shape="squircle"
     />

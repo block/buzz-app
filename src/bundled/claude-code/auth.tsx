@@ -240,12 +240,37 @@ export class ClaudeAuth {
    * saved key, or the device list's, which ordinary agents start with. */
   async check(): Promise<Connection | undefined> {
     this.saved = undefined;
+    const last = this.owned;
     this.own = undefined;
-    const own = await this.settled();
-    if (own) return own;
+    let busy = false;
+    try {
+      const own = await this.connection();
+      if (own) return own;
+    } catch (error) {
+      if (error !== PROCESS_LIMIT) throw error;
+      // Host too full to ask: keep a known sign-in rather than reading it as
+      // signed out, which tells a subscription user to add a key they don't
+      // need. The next check, once there is room, corrects a stale answer.
+      if (last) return {};
+      busy = true;
+    }
     // Asked together, so the device list adds no wait to the check.
     const [key, device] = await Promise.all([this.has(), deviceSetsKey()]);
-    return key || device ? {} : undefined;
+    if (key || device) return {};
+    // A busy host with no answer to go on is unknown, not signed out: let the
+    // caller hold its last state rather than prompt for a key it may not need.
+    if (busy) throw PROCESS_LIMIT;
+    return undefined;
+  }
+
+  /** Forgets the cached answers so the next check re-reads `claude auth status`
+   * and the saved key. A sign-in or sign-out done outside Buzz with the Claude
+   * CLI then takes effect on the next turn without a restart. Kept inside the
+   * auth so the host never reaches across its replaceable contract to call it. */
+  private recheck() {
+    this.saved = undefined;
+    this.own = undefined;
+    this.ownCurrent = false;
   }
 
   /** Whether a protected agent can run, as last sampled: the person's own
@@ -375,16 +400,27 @@ export class ClaudeAuth {
 
   /** A failed turn's error as its report in the conversation says it, in
    * Markdown: a missing or rejected key links to `settings`, where it is
-   * added once for every Claude agent. */
+   * added once for every Claude agent. An auth failure also forgets the cached
+   * setup, so a sign-in done outside Buzz takes effect on the next turn. */
   explainTurn(error: string, settings: string) {
+    const message = this.turnMessage(error, settings);
+    if (message !== error) this.recheck();
+    return message;
+  }
+
+  /** The turn report's text, without side effects. */
+  private turnMessage(error: string, settings: string) {
     // Claude's words don't say which credential failed. Beside the person's
     // own setup, a saved key is still what protected launches use.
     if (this.usesOwnSetup && (rejected(error) || /\/login\b/.test(error)))
       return this.keySaved
         ? `Claude could not authenticate. Protected agents use the API key in [Settings](${settings}): replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Then try again.`
         : "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.";
+    // Buzz's own refusal: no usable Claude setup and no saved key. This build
+    // signs in with the Claude CLI or an API key, so it offers both rather than
+    // only a key — a login that lapsed reads as "add a key" otherwise.
     if (error.includes(NO_KEY))
-      return `Claude is missing an API key. Head to [Settings](${settings}) to add one.`;
+      return `Claude isn't signed in. Sign in again with the Claude CLI or add an API key in [Settings](${settings}).`;
     return rejected(error)
       ? `Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to [Settings](${settings}) to replace it.`
       : error;
@@ -489,22 +525,19 @@ export function Missing({
 }) {
   return (
     <p className="m-0 text-body-sm text-secondary">
-      Claude is missing an API key.{" "}
+      Claude isn't signed in. Sign in with the Claude CLI, or add an API key in{" "}
       {openSettings ? (
-        <>
-          Head to{" "}
-          <button
-            type="button"
-            className={inlineStyles.link}
-            onClick={openSettings}
-          >
-            Settings
-          </button>{" "}
-          to add one.
-        </>
+        <button
+          type="button"
+          className={inlineStyles.link}
+          onClick={openSettings}
+        >
+          Settings
+        </button>
       ) : (
-        "Add one in Settings → Claude."
+        "Settings → Claude"
       )}
+      .
     </p>
   );
 }

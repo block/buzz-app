@@ -354,7 +354,7 @@ it("finds a hosted agent by its owned name and sends without local custody", asy
   expect(t.messages.send).toHaveBeenCalledOnce();
 });
 
-it("asks before the DM opens when a recipient can't open a linked channel", async () => {
+it("asks before the DM opens when a recipient, or an agent in the DM it reuses, can't open a linked channel", async () => {
   const t = setup();
   t.channels.channels = [
     {
@@ -365,14 +365,29 @@ it("asks before the DM opens when a recipient can't open a linked channel", asyn
       visibility: "private",
       members: ["f".repeat(64)],
     } as ChannelSummary,
+    // The relay reuses this DM of the same people, agent and all.
+    {
+      id: "dm",
+      name: "",
+      channelType: "dm",
+      members: ["f".repeat(64), people[2]?.pubkey, people[1]?.pubkey],
+    } as ChannelSummary,
   ];
+  t.profiles.set(people[1]?.pubkey, { name: "Person 2", isAgent: true });
+  // Its history stays loading; only its members matter here.
+  const loading = { status: "loading", rows: [] };
+  Object.assign(t.session.channels, {
+    ensure: () => () => {},
+    subscribeWindow: () => () => {},
+    window: () => loading,
+  });
   t.mount();
   await t.user.type(recipient(), "Person 3");
   await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
   await t.user.type(screen.getByRole("textbox"), "See buzz://channel/pricing");
   await t.user.click(send());
   expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "Person 3 isn't in pricing.",
+    "Person 3 and Person 2 aren't in pricing.",
   );
   await t.user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

@@ -76,6 +76,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
+import { canAddMembers } from "../channel-members/members";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useInaccessibleLinks } from "./useInaccessibleLinks";
@@ -3824,7 +3825,8 @@ function Composer({
                   .filter((person) => selectable.has(person.pubkey))
                   .map((person) => person.pubkey)
               : [
-                  ...(here.channelType === "dm"
+                  // Bring it here adds them to the channel only where you can.
+                  ...(here.channelType === "dm" || !canAddMembers(session, here)
                     ? []
                     : outsiders
                         .filter((person) => elsewhere.has(person.pubkey))

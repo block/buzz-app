@@ -576,7 +576,11 @@ export function NewMessage({
         // Before the DM opens, which brings named agents in.
         const blocked = session.viewer
           ? linksUnreachableBy(
-              recipients.map((person) => person.pubkey),
+              // The relay may reuse a DM of these people that has agents in it too.
+              [
+                ...recipients.map((person) => person.pubkey),
+                ...(existing?.members ?? []),
+              ],
               conversationLinks(content),
               (id) =>
                 session.channels.get?.(id) ??

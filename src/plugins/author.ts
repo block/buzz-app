@@ -42,6 +42,16 @@ export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
 export type { Telemetry } from "../features/telemetry/service";
 export type {
+  SearchEvent,
+  SearchScope,
+  SearchCorrelation,
+  SearchQueryInfo,
+  SearchGroupSnapshot,
+  SearchResultInfo,
+  SearchResultSource,
+  SearchSessionEndReason,
+} from "../features/telemetry/search-events";
+export type {
   TelemetryTopics,
   RequestInfo,
   RequestOperation,

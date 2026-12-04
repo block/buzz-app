@@ -24,6 +24,7 @@ import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
+import type { SearchEvent } from "../../src/features/telemetry/search-events";
 import type { UiTimingEvent } from "../../src/features/telemetry/events";
 
 function DrillInFixture({ target, context }: PanelProps) {
@@ -83,6 +84,8 @@ function DrillInFixture({ target, context }: PanelProps) {
 declare global {
   interface Window {
     fixtureUiTimings?: UiTimingEvent[];
+    fixtureSearchEvents?: SearchEvent[];
+    fixtureObserveSearch?: (enabled: boolean) => void;
     fixtureLinkSetup?: (status: "checking" | "ready" | "needs-setup") => void;
     stalePanelClose?: () => void;
     fixtureNavigation?: Navigation;
@@ -206,7 +209,21 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         const events: UiTimingEvent[] = [];
         window.fixtureUiTimings = events;
         ctx.telemetry?.subscribe("ui", (event) => events.push(event));
+        const searches: SearchEvent[] = [];
+        window.fixtureSearchEvents = searches;
+        let stopSearch: (() => void) | undefined;
+        window.fixtureObserveSearch = (enabled) => {
+          stopSearch?.();
+          stopSearch = enabled
+            ? ctx.telemetry?.subscribe("search", (event) =>
+                searches.push(event),
+              )
+            : undefined;
+        };
         ctx.effect(() => () => {
+          stopSearch?.();
+          delete window.fixtureSearchEvents;
+          delete window.fixtureObserveSearch;
           delete window.fixtureUiTimings;
         });
       },

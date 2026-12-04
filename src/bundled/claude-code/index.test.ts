@@ -555,9 +555,15 @@ it.each([
     await expect(host.readFile("~/.claude.json")).resolves.toBe(config);
     await expect(host.readFile("~/.claude/settings.json")).rejects.toThrow();
     expect(readFile.mock.calls.map(([path]) => path)).toEqual([user, settings]);
-    // Only Claude's config moves with it.
-    await host.readFile("~/.buzz/notes.md").catch(() => {});
-    expect(readFile).toHaveBeenLastCalledWith("~/.buzz/notes.md", undefined);
+    // Only Claude's config moves with it, not a path that starts alike.
+    for (const path of [
+      "~/.buzz/notes.md",
+      "~/.claude-foo/x.json",
+      "~/.claude.json.bak",
+    ]) {
+      await host.readFile(path).catch(() => {});
+      expect(readFile).toHaveBeenLastCalledWith(path, undefined);
+    }
     expect(envFolder).toHaveBeenCalledWith("claude", "CLAUDE_CONFIG_DIR");
   },
 );

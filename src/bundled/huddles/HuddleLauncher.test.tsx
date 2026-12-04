@@ -3,12 +3,23 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import { createRelaySession } from "../../features/relay/session";
+import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { createHuddles } from "../../features/huddle/service";
-import { MenuRoot, MenuPopup } from "../../shared/design-system/ui/Menu";
+import {
+  MenuRoot,
+  MenuPopup,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
 import { HuddleCapsule } from "./HuddleCapsule";
-import { HuddleLauncher, SoloHuddleMenu } from "./HuddleLauncher";
+import {
+  createHuddleMenuPrompts,
+  HuddleLauncher,
+  HuddleMenuPrompt,
+  SoloHuddleMenu,
+} from "./HuddleLauncher";
 
 afterEach(cleanup);
 
@@ -20,8 +31,16 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     channelType: "solo" as "solo" | "stream",
   };
   const list = { status: "ready" as const, channels: [channel] };
+  let incoming: readonly EventData[] = [];
   const session = {
     ...store.session,
+    observe: (...args: Parameters<typeof store.session.observe>) => {
+      const view = store.session.observe(...args);
+      return {
+        ...view,
+        snapshot: () => ({ ...view.snapshot(), events: incoming }),
+      };
+    },
     channels: { ...store.session.channels, list: () => list },
   };
   const snapshot = {
@@ -61,6 +80,7 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     relayUrl: "wss://example.com",
   };
   const props = {
+    prompts: createHuddleMenuPrompts(),
     context,
     relay,
     huddles,
@@ -71,16 +91,63 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     const view = render(<HuddleLauncher {...props} />);
     expect(screen.queryByRole("button", { name: "Start a huddle" })).toBeNull();
     view.rerender(
-      <MenuRoot open>
-        <MenuPopup>
-          <SoloHuddleMenu {...props} session={session} channelId="chat" />
-        </MenuPopup>
-      </MenuRoot>,
+      <>
+        <MenuRoot>
+          <MenuTrigger>Chat actions</MenuTrigger>
+          <MenuPopup>
+            <SoloHuddleMenu {...props} session={session} channelId="chat" />
+          </MenuPopup>
+        </MenuRoot>
+        <HuddleMenuPrompt {...props} />
+      </>,
     );
+    await userEvent.click(screen.getByRole("button", { name: "Chat actions" }));
     await userEvent.click(
       await screen.findByRole("menuitem", { name: "Start a huddle" }),
     );
-    expect(start).toHaveBeenCalledWith(context);
+    await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
+    expect(start).toHaveBeenCalledWith({ ...context, transcription: "origin" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    const room = "00000000-0000-4000-8000-000000000001";
+    incoming = [
+      {
+        id: "e".repeat(64),
+        pubkey: "a".repeat(64),
+        kind: 48100,
+        tags: [["h", "chat"]],
+        content: JSON.stringify({ ephemeral_channel_id: room }),
+        created_at: Math.floor(Date.now() / 1000),
+      },
+    ];
+    const join = vi.spyOn(huddles, "join").mockResolvedValue();
+    const policy = {
+      mode: "origin" as const,
+      destination: { channelId: "chat" },
+    };
+    let resolvePolicy!: (value: typeof policy) => void;
+    const lookup = new Promise<typeof policy>((resolve) => {
+      resolvePolicy = resolve;
+    });
+    vi.spyOn(huddles, "joinTranscription").mockReturnValue(lookup);
+    await userEvent.click(screen.getByRole("button", { name: "Chat actions" }));
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Join huddle" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    resolvePolicy(policy);
+    const without = await screen.findByRole("button", {
+      name: "Join without transcription",
+    });
+    list.channels = [];
+    await userEvent.click(without);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(join).not.toHaveBeenCalled();
+    list.channels = [channel];
+    incoming = [];
     const connecting = {
       phase: "connecting" as const,
       muted: false,
@@ -142,8 +209,51 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
       expect(screen.getByRole("button", { name: label })).toBeVisible();
       expect(screen.queryByRole("menuitem", { name: label })).toBeNull();
     }
-    vi.mocked(huddles.snapshot).mockRestore();
+    vi.mocked(huddles.snapshot).mockReturnValue({
+      ...connecting,
+      destination: { ...context, root: "a".repeat(64) },
+    });
+    view.rerender(
+      <MenuRoot open>
+        <MenuPopup>
+          <SoloHuddleMenu
+            {...props}
+            session={session}
+            channelId="chat"
+            root={"b".repeat(64)}
+          />
+        </MenuPopup>
+      </MenuRoot>,
+    );
+    expect(screen.queryByRole("menuitem", { name: "Leave huddle" })).toBeNull();
     channel.channelType = "stream";
+    const user = userEvent.setup();
+    const thread = "a".repeat(64);
+    const threaded = { ...context, root: thread };
+    vi.mocked(huddles.snapshot).mockReturnValue({
+      ...connecting,
+      id: "active-threaded-huddle",
+      phase: "connected",
+      destination: threaded,
+    });
+    view.rerender(<HuddleLauncher {...props} context={threaded} />);
+    screen.getByRole("button", { name: "Huddle options" }).focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Copy link" }),
+    );
+    const copied = await navigator.clipboard.readText();
+    expect(
+      buzzLinkTarget(copied, {
+        communityOrigin: "https://example.com",
+        viewer: "a".repeat(64),
+      }),
+    ).toMatchObject({
+      channelId: "chat",
+      messageId: thread,
+      threadRootId: thread,
+    });
+    vi.mocked(huddles.snapshot).mockRestore();
     view.rerender(<HuddleLauncher {...props} />);
     start.mockClear();
     const headphones = screen.getByRole("button", {
@@ -164,7 +274,19 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     expect(start).not.toHaveBeenCalled();
     await userEvent.click(headphones);
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
-    expect(start).toHaveBeenCalledWith(context);
+    expect(start).toHaveBeenCalledWith({ ...context, transcription: "origin" });
+    await userEvent.click(headphones);
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Transcription" }),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Post transcript to" }),
+    ).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
+    expect(start).toHaveBeenLastCalledWith({
+      ...context,
+      transcription: "off",
+    });
     // A pending confirmation never carries over to another conversation.
     await userEvent.click(headphones);
     const other = { ...context, channelId: "other", channelName: "Other" };
@@ -199,7 +321,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
   const channel = {
     id: "dm",
     name: "Codex",
-    channelType: "dm" as const,
+    channelType: "dm" as "dm" | "solo",
     members: ["viewer", "agent"],
   };
   const list = { status: "ready" as const, channels: [channel] };
@@ -242,6 +364,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     async () => {
       throw new Error("No real audio");
     },
+    () => ["agent"],
   );
   let voice = true;
   const agentSnapshot = { status: "ready", running: [agent] };
@@ -251,6 +374,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     types: () => (voice ? [{ key: "buzz.codex/codex", voice: () => {} }] : []),
   } as unknown as import("../../features/agents/service").Agents;
   const props = {
+    prompts: createHuddleMenuPrompts(),
     agents,
     relay,
     huddles,
@@ -274,11 +398,45 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on and Codex will join automatically.",
+        "Your microphone will turn on and Codex will join automatically and hear your audio.",
       ),
     ).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Post transcript to" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Huddle only" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
-    expect(start).toHaveBeenCalledWith(props.context);
+    expect(start).toHaveBeenCalledWith({
+      ...props.context,
+      transcription: "room",
+    });
+    channel.channelType = "solo";
+    view.rerender(
+      <>
+        <MenuRoot open>
+          <MenuPopup>
+            <SoloHuddleMenu {...props} session={session} channelId="dm" />
+          </MenuPopup>
+        </MenuRoot>
+        <HuddleMenuPrompt {...props} />
+      </>,
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Start a huddle" }),
+    );
+    expect(
+      screen.getByText(
+        "Your microphone will turn on. Codex will join automatically and hear your audio.",
+      ),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
+    expect(start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channelId: "dm" }),
+      ["agent"],
+    );
+    channel.channelType = "dm";
     voice = false;
     view.rerender(<HuddleLauncher {...props} />);
     expect(

@@ -1,3 +1,5 @@
+import { threadReplyTags } from "../relay/thread-reference";
+import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -106,6 +108,7 @@ import {
   type Membership,
   unconfirmedAgentEvent,
 } from "./native";
+import { streamVoiceTranscript } from "./voice-transcript";
 import type { AgentKey } from "./membership";
 import { setAttention, type AgentRecord, type TimerProgress } from "./store";
 import type { Start } from "./agent-start";
@@ -1336,26 +1339,96 @@ export class AgentRunners {
     const team = this.host.team(agent.key);
     seat.signal.throwIfAborted();
     const ownerName = this.host.displayName(agent, agent.owner) ?? agent.owner;
+    const destination = seat.transcriptDestination;
+    const publication = new AbortController();
+    let finishing = 0;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const streaming =
+      !seat.transcriptDisabled && destination && seat.streamTranscript
+        ? streamVoiceTranscript(
+            destination,
+            publication.signal,
+            seat.streamTranscript,
+            (event) =>
+              handle.publish(event, () => publication.signal.throwIfAborted()),
+            async (id) => {
+              publication.signal.throwIfAborted();
+              const events = await handle.query([
+                {
+                  ids: [id],
+                  kinds: [9],
+                  "#h": [destination.channelId],
+                  limit: 1,
+                  consistency: "strong",
+                },
+              ]);
+              return events.some((event) => event.id === id);
+            },
+          )
+        : undefined;
+    if (streaming)
+      seat.signal.addEventListener(
+        "abort",
+        () => {
+          if (finishing && seat.resumeOnClose?.() === true)
+            deadline = setTimeout(() => publication.abort(), 3000);
+          else publication.abort();
+        },
+        { once: true },
+      );
+    const { trackTranscriptFinal, ...providerSeat } = seat;
     return voice({
-      ...seat,
+      ...providerSeat,
+      ...(streaming && {
+        transcriptDelta: (delta) => {
+          if (!seat.signal.aborted) streaming.append(delta);
+        },
+      }),
       agent,
       config: start.config,
       revisions: start.revisions,
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
-      async transcript(speaker, text) {
-        if (seat.signal.aborted || !text.trim()) return;
+      async transcript(speaker, text, onPublished) {
+        if (seat.transcriptDisabled || seat.signal.aborted) return;
+        if (
+          speaker === "owner" &&
+          (destination || seat.ownerTranscriptDisabled)
+        )
+          return;
+        if (streaming) {
+          finishing++;
+          try {
+            const final = streaming.finish(text).then((id) => {
+              if (id) onPublished?.(id);
+            });
+            trackTranscriptFinal?.(final);
+            await final;
+          } finally {
+            if (--finishing === 0 && seat.signal.aborted) {
+              clearTimeout(deadline);
+              publication.abort();
+            }
+          }
+          return;
+        }
+        if (!text.trim()) return;
         const name = speaker === "owner" ? ownerName : agent.name;
-        await handle.publish(
+        const published = await handle.publish(
           {
             kind: 9,
-            content: `${name} (transcribed by ${agent.name}): ${text}`,
+            content: destination
+              ? text
+              : `${name} (transcribed by ${agent.name}): ${text}`,
             tags: [
-              ["h", seat.transcriptChannel ?? seat.conversation.channelId],
+              ["h", destination?.channelId ?? seat.conversation.channelId],
+              [MESSAGE_SOURCE_TAG, "huddle-transcript"],
+              ...threadReplyTags(destination?.root, destination?.parentId),
             ],
           },
           () => seat.signal.throwIfAborted(),
         );
+        onPublished?.(published.id);
       },
     });
   }
@@ -3026,7 +3099,11 @@ export class AgentRunners {
       addressable &&
       event.kind === 9 &&
       event.pubkey !== agent.pubkey &&
-      this.host.dm(agent, event)
+      this.host.dm(agent, event) &&
+      !event.tags.some(
+        ([name, source]) =>
+          name === MESSAGE_SOURCE_TAG && source === "huddle-transcript",
+      )
     )
       return { triggers: [{ type: "mention", event }] };
     // An addressed event the owner's app hears for the owner never reaches a

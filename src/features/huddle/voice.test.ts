@@ -5,7 +5,10 @@ import type {
   AgentVoicePipe,
   RegisteredAgentType,
 } from "../agents/service";
-import type { ChannelSummary } from "../relay/contracts";
+import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
+import type { LiveListener } from "../relay/incoming";
+import { keypair, signed } from "../relay/testing";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import type { HuddleSnapshot } from "./service";
 import type { HuddleBridge, HuddleUpdate } from "./bridge";
@@ -26,6 +29,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 const origin = "https://relay.example.com";
+const typedSender = keypair();
 const agent = (pubkey: string): Agent => ({
   key: pubkey,
   pubkey,
@@ -59,7 +63,7 @@ afterEach(async () => {
   await Promise.all(disposals.splice(0).map((dispose) => dispose()));
   vi.useRealTimers();
 });
-function setup() {
+function setup(owner = "owner") {
   const h = observable(),
     a = observable(),
     r = observable(),
@@ -69,9 +73,10 @@ function setup() {
     id: "human",
     room: "room",
     muted: false,
-    participants: ["owner", "stranger"],
+    participants: [owner, "stranger"],
+    launchConversation: { channelId: "parent" },
     destination: {
-      viewer: "owner",
+      viewer: owner,
       scope: "scope",
       relayUrl: origin,
       channelId: "parent",
@@ -81,14 +86,15 @@ function setup() {
   let room: ChannelSummary = {
     id: "room",
     name: "Room",
-    members: ["owner", "a", "b"],
+    members: [owner, "a", "b"],
   };
-  let running = [agent("a"), agent("b")];
+  let running = [agent("a"), agent("b")].map((entry) => ({ ...entry, owner }));
   const connections = new Map<
     string,
     { input: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }
   >();
   const seatArgs = new Map<string, AgentVoicePipe>();
+  const liveListeners = new Set<LiveListener>();
   const voice = vi.fn(async (seat: AgentVoicePipe) => {
     seatArgs.set(seat.agent.pubkey, seat);
     const connection = { input: vi.fn(), close: vi.fn() };
@@ -110,15 +116,32 @@ function setup() {
     touch: vi.fn(async () => {}),
     send: vi.fn<HuddleBridge["send"]>(async () => {}),
   };
-  const resolveRoom = vi.fn(async () => {});
+  const resolveRoom = vi.fn<
+    NonNullable<RelaySnapshot["session"]["channels"]["resolve"]>
+  >(async () => {});
   let snapshot = {
     status: "ready",
     scope: "scope",
-    viewer: "owner",
+    viewer: owner,
     session: {
+      subscribeLive(listener: LiveListener) {
+        liveListeners.add(listener);
+        return () => {
+          liveListeners.delete(listener);
+        };
+      },
+      profiles: {
+        snapshot: () =>
+          new Map([
+            [owner, { name: "John" }],
+            [typedSender.pubkey, { name: "John" }],
+          ]),
+        subscribe: () => () => {},
+        ensure: async () => {},
+      },
       channels: {
         get: (id: string) =>
-          id === "room" ? room : { id: "parent", members: ["a", "b", "owner"] },
+          id === "room" ? room : { id: "parent", members: ["a", "b", owner] },
         subscribeList: m.subscribe,
         resolve: resolveRoom,
       },
@@ -159,12 +182,25 @@ function setup() {
     voice,
     connections,
     seatArgs,
+    live(batch: Parameters<LiveListener>[0]) {
+      for (const listener of liveListeners) listener(batch);
+    },
     callbacks,
     report,
     listening,
     thinking,
     resolveRoom,
     start,
+    registerCodex() {
+      types = [
+        { key: "buzz.codex/codex", voice },
+      ] as unknown as RegisteredAgentType[];
+      running = running.map((agent) => ({
+        ...agent,
+        type: "buzz.codex/codex",
+      }));
+      a.notify();
+    },
     call: (patch: Partial<HuddleSnapshot>) => {
       call = { ...call, ...patch };
       h.notify();
@@ -621,3 +657,149 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   dispose();
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
+
+it.each(["off", "origin"] as const)(
+  "updates the running voice seat when late proof selects %s",
+  async (policy) => {
+    const f = setup();
+    f.start();
+    await vi.waitFor(() => expect(f.connections.size).toBe(2));
+    const previous = required(f.seatArgs.get("a"));
+    expect(previous.transcriptDisabled).toBe(true);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: { channelId: "parent" },
+      ...(policy === "off" && { huddleTranscription: "off" }),
+    });
+    await vi.waitFor(() => {
+      const seat = required(f.seatArgs.get("a"));
+      expect(seat.conversation.channelId).toBe("parent");
+      expect(seat.transcriptDisabled === true).toBe(policy === "off");
+      expect(previous.signal.aborted).toBe(true);
+    });
+  },
+);
+
+it("keeps a verified older Huddle in its parent Codex session without publishing transcripts", async () => {
+  const f = setup();
+  const root = "bc".repeat(32);
+  f.registerCodex();
+  f.call({ launchConversation: { channelId: "parent", root } });
+  f.room({ huddle: true, parentChannelId: "parent" });
+  f.start();
+  await vi.waitFor(() => expect(f.connections.size).toBe(2));
+  const seat = required(f.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
+  expect(seat.transcriptDisabled).toBe(true);
+  f.call({ cleanHangup: true });
+  expect(seat.resumeOnClose?.()).toBe(true);
+});
+
+it("forwards only typed messages in the active Huddle conversation", async () => {
+  const h = setup(typedSender.pubkey);
+  const root = "ab".repeat(32);
+  h.registerCodex();
+  h.room({
+    huddle: true,
+    parentChannelId: "parent",
+    huddleTranscript: { channelId: "parent", root, parentId: root },
+  });
+  h.start();
+  await vi.waitFor(() => expect(h.connections.size).toBe(2));
+  const seat = required(h.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
+  const receive = vi.fn();
+  const stop = required(seat.subscribeTypedMessages)(receive);
+  const event = (
+    content: string,
+    source: string | undefined,
+    thread: string,
+    sender = typedSender,
+  ) =>
+    signed(sender, {
+      kind: 9,
+      created_at: 10,
+      content,
+      tags: [
+        ["h", "parent"],
+        ["e", thread, "", "reply"],
+        ...(source === undefined ? [] : [[MESSAGE_SOURCE_TAG, source]]),
+      ],
+    });
+  const typed = event("Typed in the Huddle thread", "typed", root);
+  const legacy = event("Typed from an older client", undefined, root);
+  const quote = {
+    id: "ee".repeat(32),
+    channelId: "origin",
+    authorId: typedSender.pubkey,
+    authorName: "John",
+    createdAt: 9,
+    content: "The release is paused.",
+  };
+  const forwarded = signed(typedSender, {
+    kind: 9,
+    created_at: 10,
+    content: forwardBody(quote, "Please discuss"),
+    tags: [["h", "parent"], ["e", root, "", "reply"], forwardTag(quote)],
+  });
+  h.live({
+    events: [
+      typed,
+      typed,
+      forwarded,
+      legacy,
+      event("A member’s typed message", "typed", root, keypair()),
+      event("Already spoken", "huddle-transcript", root),
+      event("Another thread", "typed", "ce".repeat(32)),
+      signed(typedSender, {
+        kind: 9,
+        created_at: 10,
+        content: "Top-level chat",
+        tags: [
+          ["h", "parent"],
+          [MESSAGE_SOURCE_TAG, "typed"],
+        ],
+      }),
+    ],
+  });
+  expect(receive.mock.calls).toEqual([
+    [{ id: typed.id, speaker: "John", text: typed.content }],
+    [{ id: forwarded.id, speaker: "John", text: forwarded.content }],
+    [{ id: legacy.id, speaker: "John", text: legacy.content }],
+  ]);
+  stop();
+  h.live({ events: [event("After stop", "typed", root)] });
+  expect(receive).toHaveBeenCalledTimes(3);
+});
+
+it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
+  "chooses a supported work destination for %s without moving the transcript",
+  async (type) => {
+    const f = setup();
+    const root = "ab".repeat(32);
+    const parentId = "cd".repeat(32);
+    const origin = { channelId: "parent", root, parentId };
+    f.agents([{ ...agent("a"), type }]);
+    f.types([
+      { key: type, voice: f.voice },
+    ] as unknown as RegisteredAgentType[]);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: origin,
+    });
+    f.start();
+    await vi.waitFor(() =>
+      expect(f.seatArgs.get("a")).toMatchObject({
+        conversation:
+          type === "buzz.codex/codex" ? origin : { channelId: "room" },
+        ...(type === "buzz.codex/codex" && {
+          launchConversation: { channelId: "parent", root },
+        }),
+        transcriptDestination: origin,
+        ownerTranscriptDisabled: true,
+      }),
+    );
+  },
+);

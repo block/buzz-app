@@ -91,6 +91,8 @@ export function createHuddleComposerClient(token: string) {
     });
   }
   function build(initial: ComposerSnapshot): ComposerSession {
+    const draftKey = initial.draftKey ?? `draft:${initial.room}`;
+    const draftRevision = () => viewRevision(initial.scope, draftKey) ?? "null";
     let latest = initial;
     const value = () => {
       latest = data ?? latest;
@@ -240,8 +242,7 @@ export function createHuddleComposerClient(token: string) {
               attachments,
               references,
               picks,
-              draft:
-                viewRevision(initial.scope, `draft:${initial.room}`) ?? "null",
+              draft: draftRevision(),
             })
           ).id,
       },
@@ -265,8 +266,7 @@ export function createHuddleComposerClient(token: string) {
               mentions,
               attachments,
               references,
-              draft:
-                viewRevision(initial.scope, `draft:${initial.room}`) ?? "null",
+              draft: draftRevision(),
             })
           ).id;
         },

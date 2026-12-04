@@ -104,8 +104,8 @@ export function HuddleRequestView({
               size="large"
               shape="round"
               variant="glass"
-              aria-label="Join"
-              title="Join"
+              aria-label="Join without transcription"
+              title="Join without transcription"
               data-huddle-join=""
               disabled={view.phase === "connecting"}
               onClick={() => {

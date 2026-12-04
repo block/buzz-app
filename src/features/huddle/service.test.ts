@@ -5,14 +5,16 @@ vi.mock("../channel-members/members", () => ({
 import { Context } from "@deepseek-ai/cordis";
 import { describe, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../relay/contracts";
+import type { ListenOptions, Speech } from "../speech/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
-import { createOutbox } from "../relay/outbox";
+import { createOutbox, PublishRejected } from "../relay/outbox";
 import { createChannelWrites } from "../relay/channel-writes";
 import { createRelaySession } from "../relay/session";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { HuddleBridge, HuddleDestination, HuddleUpdate } from "./bridge";
 import { createHuddles, provideHuddleStatus } from "./service";
+import { huddleDescription } from "./lifecycle";
 
 const viewerKey = keypair();
 const relayKey = keypair();
@@ -40,6 +42,7 @@ function harness(
     },
   ],
   dmAgent?: Parameters<typeof createHuddles>[3],
+  speech?: Speech,
 ) {
   let channels = initialChannels;
   let partial = false;
@@ -50,7 +53,9 @@ function harness(
     async () => [],
   );
   const archive = vi.fn(async () => {});
-  const publish = vi.fn(async () => {});
+  const publish = vi.fn<
+    (event: ReturnType<typeof signed>, signal?: AbortSignal) => Promise<void>
+  >(async () => {});
   const writes = createOutbox(
     viewerKey.pubkey,
     {
@@ -121,6 +126,9 @@ function harness(
     mute: vi.fn(),
     play: vi.fn(),
     participants: vi.fn(),
+    ...(speech && {
+      transcriptionTrack: () => ({ enabled: true }) as MediaStreamTrack,
+    }),
   };
   let receive = (_: HuddleUpdate) => {};
   let send = (_: number[]) => {};
@@ -137,9 +145,10 @@ function harness(
     send = fn;
     return audio;
   });
-  const service = createHuddles(relay, bridge, openAudio, dmAgent);
+  const service = createHuddles(relay, bridge, openAudio, dmAgent, speech);
   return {
     service,
+    relay,
     snapshotRead,
     archive,
     publish,
@@ -153,6 +162,10 @@ function harness(
       channels = next;
       partial = incomplete;
       for (const fn of accessListeners) fn();
+    },
+    reconnect() {
+      connection = { ...connection, status: "connecting" };
+      for (const fn of changes) fn();
     },
     replace() {
       connection = { ...connection, generation: 2, status: "disconnected" };
@@ -323,6 +336,64 @@ it("direct start joins the newest discovered room, or creates one if none exists
     await h.dispose();
   }
 });
+it("finds a thread Huddle behind a page of newer calls", async () => {
+  const h = harness();
+  const creator = keypair();
+  const root = "a".repeat(64);
+  const room = "00000000-0000-4000-8000-000000000002";
+  const now = Math.floor(Date.now() / 1000);
+  const target = signed(creator, {
+    kind: 48100,
+    created_at: now - 80,
+    tags: [["h", destination.channelId]],
+    content: JSON.stringify({ ephemeral_channel_id: room, thread_root: root }),
+  });
+  const newer = Array.from({ length: 30 }, (_, index) => ({
+    ...target,
+    id: (index + 1).toString(16).padStart(64, "0"),
+    created_at: now - index,
+    content: JSON.stringify({
+      ephemeral_channel_id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
+    }),
+  }));
+  h.read.mockImplementation(async ([filter]) =>
+    filter?.before_id ? [target] : newer,
+  );
+  try {
+    await h.service.start({ ...destination, root });
+    expect(h.bridge.open).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { ...destination, root },
+      room,
+      expect.any(Function),
+    );
+  } finally {
+    await h.dispose();
+  }
+});
+
+it("does not connect to a discovered Huddle when Start confirmed a transcription choice", async () => {
+  const h = harness();
+  h.read.mockResolvedValueOnce([
+    signed(keypair(), {
+      kind: 48100,
+      tags: [["h", destination.channelId]],
+      created_at: Math.floor(Date.now() / 1000),
+      content: JSON.stringify({
+        ephemeral_channel_id: "00000000-0000-4000-8000-000000000002",
+      }),
+    }),
+  ]);
+  try {
+    await h.service.start({ ...destination, transcription: "off" });
+    expect(h.service.snapshot()).toMatchObject({ phase: "error" });
+    expect(h.openAudio).not.toHaveBeenCalled();
+    expect(h.bridge.open).not.toHaveBeenCalled();
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("cancelling during discovery prevents microphone and native call creation", async () => {
   const h = harness();
   const reading = deferred<[]>();
@@ -700,6 +771,27 @@ describe("automatic DM voice invitation", () => {
       await h.dispose();
     }
   });
+  it("still invites other eligible agents when one invitation fails", async () => {
+    vi.mocked(addChannelMember).mockClear();
+    vi.mocked(addChannelMember).mockRejectedValueOnce(new Error("Offline"));
+    const h = harness(
+      [{ ...parent, members: [...parent.members, "second-agent"] }, room],
+      () => ["agent", "second-agent"],
+    );
+    try {
+      await h.service.start(destination);
+      h.receive({ type: "connected", room: "room", participants: [] });
+      await vi.waitFor(() => expect(addChannelMember).toHaveBeenCalledTimes(2));
+      expect(addChannelMember).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "room",
+        "second-agent",
+        expect.any(AbortSignal),
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
   it.each(["leave", "ineligible", "wrong-parent", "already-member"])(
     "does not grant access after %s",
     async (scenario) => {
@@ -909,6 +1001,82 @@ describe("explicit last-human hangup", () => {
     expect(h.service.snapshot().phase).toBe("idle");
     await h.dispose();
   });
+  it.each([false, true])(
+    "waits for an agent transcript final before archiving (times out: %s)",
+    async (timeout) => {
+      const h = await connected();
+      const call = h.service.snapshot().id;
+      if (!call) throw new Error("Missing Huddle");
+      const final = deferred<void>();
+      h.service.trackVoiceTranscript(call, final.promise);
+      vi.useFakeTimers();
+      try {
+        const leaving = h.service.leave();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.publish).not.toHaveBeenCalled();
+        expect(h.archive).not.toHaveBeenCalled();
+        if (timeout) await vi.advanceTimersByTimeAsync(3000);
+        else final.resolve();
+        await leaving;
+        expect(h.archive).toHaveBeenCalledOnce();
+        expect(h.service.snapshot().transcriptError).toBe(
+          timeout
+            ? "An agent transcript did not finish before hangup."
+            : undefined,
+        );
+      } finally {
+        final.resolve();
+        vi.useRealTimers();
+        await h.dispose();
+      }
+    },
+  );
+  it("keeps the transcript card on the end event without cached room details", async () => {
+    const h = await connected();
+    const card = "c".repeat(64);
+    const creation = signed(viewerKey, {
+      kind: 9007,
+      content: "",
+      tags: [
+        ["h", room],
+        ["visibility", "private"],
+        ["channel_type", "stream"],
+        ["about", huddleDescription(destination.channelId)],
+        ["t", "huddle:transcripts"],
+        ["t", `huddle:root:0:${card.slice(0, 32)}`],
+        ["t", `huddle:root:1:${card.slice(32)}`],
+        ["t", `huddle:card:0:${card.slice(0, 32)}`],
+        ["t", `huddle:card:1:${card.slice(32)}`],
+      ],
+    });
+    h.snapshotRead.mockImplementationOnce(async (filters) => [
+      ...records(),
+      ...(filters.some(
+        (filter) =>
+          filter.kinds?.includes(9007) &&
+          filter.authors?.includes(destination.viewer) &&
+          filter["#h"]?.includes(room),
+      )
+        ? [creation]
+        : []),
+    ]);
+    try {
+      await h.service.leave();
+      expect(h.publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 48103,
+          content: JSON.stringify({
+            ephemeral_channel_id: room,
+            transcripts_in_origin: true,
+            card_id: card,
+          }),
+        }),
+        expect.anything(),
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
   it.each([
     "second device",
     "another human",
@@ -1101,4 +1269,321 @@ describe("explicit last-human hangup", () => {
       await h.dispose();
     }
   });
+});
+
+function remoteSpeech(available = true) {
+  let options: ListenOptions | undefined;
+  const commit = vi.fn();
+  const listen = vi.fn((next: ListenOptions) => {
+    options = next;
+    if (available) next.onState?.("listening");
+    else next.onError?.("unavailable", "Choose a speech provider in Settings.");
+    return {
+      commit,
+      stop: () => next.onState?.("idle"),
+      cancel() {},
+    };
+  });
+  const service: Speech = {
+    backend: () => (available ? "example/remote" : undefined),
+    status: () => (available ? "ready" : "unavailable"),
+    subscribe: () => () => {},
+    registerProvider: () => () => {},
+    retireProvider() {},
+    listen,
+  };
+  return {
+    service,
+    listen,
+    commit,
+    finish: () =>
+      options?.continuous?.onItem("utterance", { final: "spoken words" }),
+  };
+}
+
+it.each(["failed", "timed out"])(
+  "warns after hangup when final microphone transcription %s",
+  async (failure) => {
+    const room = "00000000-0000-4000-8000-000000000002";
+    const transcript = { channelId: destination.channelId };
+    const provider = remoteSpeech();
+    provider.listen.mockImplementation((options) => {
+      options.onState?.("listening");
+      return {
+        commit: provider.commit,
+        stop() {
+          if (failure === "timed out") return;
+          options.continuous?.onItem("utterance", { final: "Last words" });
+          options.onState?.("idle");
+        },
+        cancel() {},
+      };
+    });
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: transcript,
+          members: [destination.viewer, botKey.pubkey],
+        },
+      ],
+      undefined,
+      provider.service,
+    );
+    try {
+      await h.service.join(destination, room, {
+        mode: "origin",
+        destination: transcript,
+      });
+      h.receive({
+        type: "connected",
+        room,
+        participants: [destination.viewer],
+      });
+      await vi.waitFor(() => expect(provider.listen).toHaveBeenCalledOnce());
+      h.publish.mockRejectedValueOnce(
+        new PublishRejected("Final transcript was rejected"),
+      );
+      vi.useFakeTimers();
+      const leaving = h.service.leave();
+      await vi.advanceTimersByTimeAsync(3000);
+      await leaving;
+      expect(h.bridge.close).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledTimes(failure === "failed" ? 1 : 0);
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "idle",
+        transcriptError: expect.any(String),
+      });
+      h.service.dismissTranscriptError();
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await h.dispose();
+    }
+  },
+);
+
+it.each([
+  [undefined, undefined],
+  ["a".repeat(64), undefined],
+  ["a".repeat(64), "b".repeat(64)],
+  ["b".repeat(64), "b".repeat(64)],
+])(
+  "rejoins transcript thread %s with reply parent %s and posts one remote transcript",
+  async (root, parentId) => {
+    const room = "00000000-0000-4000-8000-000000000002";
+    const transcript = {
+      channelId: destination.channelId,
+      ...(root && { root }),
+      ...(parentId && { parentId }),
+    };
+    const speechProvider = remoteSpeech();
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: transcript,
+          members: [destination.viewer, botKey.pubkey],
+        },
+      ],
+      undefined,
+      speechProvider.service,
+    );
+    try {
+      await h.service.join(destination, room, {
+        mode: "origin",
+        destination: transcript,
+      });
+      h.receive({
+        type: "connected",
+        room,
+        participants: [destination.viewer, botKey.pubkey],
+      });
+      await vi.waitFor(() =>
+        expect(h.service.snapshot().transcriptDestination).toEqual(transcript),
+      );
+      const speech = new Array<number>(960).fill(0.05);
+      const silence = new Array<number>(960).fill(0);
+      for (let i = 0; i < 10; i++) h.send(speech);
+      h.reconnect();
+      expect(h.service.snapshot().phase).toBe("connected");
+      for (let i = 0; i < 35; i++) h.send(silence);
+      expect(speechProvider.commit).toHaveBeenCalledOnce();
+      speechProvider.finish();
+      await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+      const event = h.publish.mock.calls[0]?.[0];
+      expect(event).toMatchObject({ kind: 9, content: "spoken words" });
+      expect(
+        event?.tags.filter(
+          ([key]) =>
+            key === "h" || key === "e" || key === "buzz:message-source",
+        ),
+      ).toEqual([
+        ["h", destination.channelId],
+        ["buzz:message-source", "huddle-transcript"],
+        ...(root && parentId && root !== parentId
+          ? [["e", root, "", "root"]]
+          : []),
+        ...(parentId || root ? [["e", parentId ?? root, "", "reply"]] : []),
+      ]);
+      h.service.mute();
+      for (let i = 0; i < 10; i++) h.send(speech);
+      for (let i = 0; i < 35; i++) h.send(silence);
+      expect(speechProvider.commit).toHaveBeenCalledOnce();
+    } finally {
+      await h.dispose();
+    }
+  },
+);
+
+it.each([
+  "room",
+  "off",
+  "unavailable",
+  "no consent",
+  "changed destination",
+] as const)(
+  "applies the persisted %s transcription choice when joining",
+  async (mode) => {
+    const room = "00000000-0000-4000-8000-000000000002";
+    const origin = { channelId: destination.channelId, root: "a".repeat(64) };
+    const speechProvider = remoteSpeech(mode !== "unavailable");
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: origin,
+          ...((mode === "off" ||
+            mode === "room" ||
+            mode === "changed destination") && {
+            huddleTranscription: mode === "off" ? "off" : "room",
+          }),
+          members: [destination.viewer],
+        },
+      ],
+      undefined,
+      speechProvider.service,
+    );
+    try {
+      await h.service.join(
+        destination,
+        room,
+        mode === "no consent" || mode === "off"
+          ? undefined
+          : {
+              mode: mode === "room" ? "room" : "origin",
+              destination: mode === "room" ? { channelId: room } : origin,
+            },
+      );
+      h.receive({
+        type: "connected",
+        room,
+        participants: [destination.viewer],
+      });
+      await vi.waitFor(() =>
+        expect(h.service.snapshot().transcriptDestination).toEqual(origin),
+      );
+      for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
+      for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
+      if (mode === "room") {
+        speechProvider.finish();
+        await vi.waitFor(() =>
+          expect(h.publish).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              kind: 9,
+              content: "spoken words",
+              tags: expect.arrayContaining([
+                ["h", room],
+                ["buzz:message-source", "huddle-transcript"],
+              ]),
+            }),
+            expect.anything(),
+          ),
+        );
+      } else {
+        if (mode !== "unavailable")
+          expect(speechProvider.listen).not.toHaveBeenCalled();
+        else
+          expect(h.service.snapshot()).toMatchObject({
+            phase: "connected",
+            transcriptError: "Choose a speech provider in Settings.",
+          });
+        expect(h.publish).not.toHaveBeenCalled();
+      }
+    } finally {
+      await h.dispose();
+    }
+  },
+);
+
+it("reports a failed transcription room lookup and starts transcription when metadata recovers", async () => {
+  const room = "00000000-0000-4000-8000-000000000002";
+  const origin = { channelId: destination.channelId };
+  const channels: ChannelSummary[] = [
+    {
+      id: destination.channelId,
+      name: "Design",
+      members: [destination.viewer],
+    },
+    {
+      id: room,
+      name: "Huddle",
+      huddle: true,
+      parentChannelId: destination.channelId,
+      huddleTranscript: origin,
+      members: [destination.viewer],
+    },
+  ];
+  const speech = remoteSpeech();
+  const h = harness(channels, undefined, speech.service);
+  const session = h.relay.snapshot().session;
+  vi.spyOn(session.channels, "resolve").mockRejectedValueOnce(
+    new Error("Room lookup timed out"),
+  );
+  try {
+    await h.service.start({ ...destination, transcription: "origin" });
+    h.receive({ type: "connected", room, participants: [destination.viewer] });
+    await vi.waitFor(() =>
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "connected",
+        transcriptError: expect.stringContaining("Room lookup timed out"),
+      }),
+    );
+    expect(speech.listen).not.toHaveBeenCalled();
+    h.access(channels);
+    await vi.waitFor(() => {
+      expect(h.service.snapshot().transcriptDestination).toEqual(origin);
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    });
+    for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
+    for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
+    speech.finish();
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  } finally {
+    await h.dispose();
+  }
 });

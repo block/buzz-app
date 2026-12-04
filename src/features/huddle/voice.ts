@@ -1,3 +1,6 @@
+import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
+import { tag } from "../relay/events";
+import { threadReference } from "../relay/thread-reference";
 import { createPcmSender } from "./sender";
 import type {
   Agent,
@@ -14,6 +17,7 @@ type Seat = {
   call: string;
   agent: Agent;
   voice: RegisteredAgentType["voice"];
+  route: string;
   stop(): Promise<void>;
 };
 
@@ -23,7 +27,11 @@ export function createHuddleVoices(
   huddles: Pick<
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
-  > & { voiceAgent?(): string | undefined },
+  > & {
+    trackVoiceTranscript?(call: string, final: Promise<void>): void;
+    voiceAgent?(): string | undefined;
+    endedByOwner?(call: string): boolean;
+  },
   agents: Pick<Agents, "snapshot" | "subscribe" | "types" | "reserveVoice">,
   relay: RelayData,
   bridge: HuddleBridge,
@@ -40,9 +48,19 @@ export function createHuddleVoices(
     call: string,
     destination: HuddleDestination,
     room: string,
+    transcriptDestination:
+      | NonNullable<ReturnType<Huddles["snapshot"]>["transcriptDestination"]>
+      | undefined,
+    transcription: "off" | "room" | undefined,
+    route: string,
+    legacyDestination: ReturnType<Huddles["snapshot"]>["transcriptDestination"],
+    launchConversation: ReturnType<Huddles["snapshot"]>["launchConversation"],
   ): Seat {
-    const callSession = session;
     const id = crypto.randomUUID();
+    const callSession = session;
+    const remoteCall = huddles.voiceAgent?.() === agent.pubkey;
+    let ownerPresent = false;
+    let ownerLeft = false;
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
     let opening: Promise<void> | undefined;
@@ -96,12 +114,21 @@ export function createHuddleVoices(
           room,
           (event) => {
             if (abort.signal.aborted) return;
-            if (event.type === "ended") return fail(event.error);
-            if (
-              (event.type === "participants" || event.type === "connected") &&
-              !event.participants.includes(agent.owner)
-            )
-              return fail("The owner left the Huddle");
+            if (event.type === "ended") {
+              if (event.error) fail(event.error);
+              else {
+                ownerLeft = remoteCall && ownerPresent;
+                void stop();
+              }
+              return;
+            }
+            if (event.type === "participants" || event.type === "connected") {
+              if (!event.participants.includes(agent.owner)) {
+                ownerLeft = remoteCall && ownerPresent;
+                return void stop();
+              }
+              ownerPresent = true;
+            }
             // Defense in depth; privacy tests count at the native decode site.
             if (event.type === "audio" && event.peer === agent.owner) {
               try {
@@ -118,26 +145,131 @@ export function createHuddleVoices(
         heartbeat = setInterval(() => {
           void bridge.touch(id).catch(fail);
         }, 5000);
-        const parent = callSession.channels.get?.(destination.channelId);
-        const canContinue =
-          agent.type === "buzz.codex/codex" &&
-          !huddles.voiceAgent?.() &&
-          parent?.members?.includes(agent.pubkey) &&
-          !parent.cached &&
-          !parent.archived;
+        const participantKeys = () => {
+          const current = huddles.snapshot();
+          return current.id === call
+            ? current.participants.filter((key) => key !== agent.pubkey)
+            : [];
+        };
+        const profiles = callSession.profiles;
+        const requested = new Set<string>();
+        const loadNames = () => {
+          const missing = participantKeys().filter(
+            (key) => !profiles.snapshot().has(key) && !requested.has(key),
+          );
+          for (const key of missing) requested.add(key);
+          if (missing.length)
+            void profiles.ensure(missing, "background").catch(() => {});
+        };
+        loadNames();
+        // Goose’s voice tools still use a channel-level destination.
+        const workDestination =
+          transcriptDestination?.root && agent.type === "buzz.goose/goose"
+            ? undefined
+            : (transcriptDestination ?? legacyDestination);
+        const conversation = workDestination
+          ? {
+              channelId: workDestination.channelId,
+              ...(workDestination.root && { root: workDestination.root }),
+              ...(workDestination.parentId &&
+                workDestination.parentId !== workDestination.root && {
+                  parentId: workDestination.parentId,
+                }),
+            }
+          : { channelId: room };
+        // On a card join, verified metadata can supply the launch thread
+        // before the local Huddle snapshot has finished updating.
+        const launchRoot =
+          launchConversation?.root ??
+          (transcriptDestination?.root !== transcriptDestination?.parentId
+            ? transcriptDestination?.root
+            : undefined);
         const opened = await voice({
           agent,
-          conversation: canContinue
-            ? { channelId: destination.channelId }
-            : { channelId: room },
-          ...(canContinue && {
-            transcriptChannel: room,
+          conversation,
+          ...(launchConversation &&
+            launchConversation.channelId === conversation.channelId && {
+              launchConversation: {
+                channelId: launchConversation.channelId,
+                ...(launchRoot && { root: launchRoot }),
+              },
+            }),
+          subscribeTypedMessages(listener) {
+            const seen = new Set<string>();
+            return callSession.subscribeLive(({ events }) => {
+              for (const event of events) {
+                if (
+                  abort.signal.aborted ||
+                  huddles.snapshot().id !== call ||
+                  event.kind !== 9 ||
+                  event.pubkey !== agent.owner ||
+                  tag(event, "h") !== conversation.channelId ||
+                  threadReference(event)?.rootId !== conversation.root ||
+                  !event.content.trim() ||
+                  seen.has(event.id)
+                )
+                  continue;
+                const source = tag(event, MESSAGE_SOURCE_TAG);
+                if (source !== undefined && source !== "typed") continue;
+                seen.add(event.id);
+                listener({
+                  id: event.id,
+                  speaker:
+                    profiles.snapshot().get(event.pubkey)?.name ||
+                    "Unnamed speaker",
+                  text: event.content,
+                });
+              }
+            });
+          },
+          participants: {
+            snapshot: () => {
+              const people = profiles.snapshot();
+              const running = agents.snapshot().running;
+              return participantKeys().map(
+                (key) =>
+                  running.find((other) => other.pubkey === key)?.name ||
+                  people.get(key)?.name ||
+                  "Unnamed participant",
+              );
+            },
+            subscribe: (listener) => {
+              const stopProfiles = profiles.subscribe(listener);
+              const stopHuddle = huddles.subscribe(() => {
+                loadNames();
+                listener();
+              });
+              return () => {
+                stopProfiles();
+                stopHuddle();
+              };
+            },
+          },
+          ...(huddles.trackVoiceTranscript && {
+            trackTranscriptFinal: (final) =>
+              huddles.trackVoiceTranscript?.(call, final),
+          }),
+          ownerTranscriptDisabled: true,
+          ...(transcription === "off" && { transcriptDisabled: true }),
+          ...(transcriptDestination && {
+            transcriptDestination:
+              transcription === "room"
+                ? { channelId: room }
+                : transcriptDestination,
+            streamTranscript: () =>
+              huddles.snapshot().routing?.liveTranscript === true,
+          }),
+          ...((transcriptDestination || legacyDestination) && {
             resumeOnClose: () => {
               const current = huddles.snapshot();
+              const relayState = relay.snapshot();
               return (
-                current.id === call &&
-                current.cleanHangup === true &&
-                relay.snapshot().session === callSession
+                ((current.id === call && current.cleanHangup === true) ||
+                  (remoteCall &&
+                    (ownerLeft || huddles.endedByOwner?.(call) === true))) &&
+                relayState.session === callSession &&
+                relayState.scope === destination.scope &&
+                relayState.status === "ready"
               );
             },
           }),
@@ -156,7 +288,7 @@ export function createHuddleVoices(
         }
       })
       .catch(fail);
-    return { call, agent, voice, stop };
+    return { call, agent, voice, route, stop };
   }
   function sync() {
     if (disposed) return;
@@ -208,7 +340,7 @@ export function createHuddleVoices(
       resolution = pending;
       // Resolve only for voice candidates. A failure leaves seats closed and
       // retries on the next notification, never from the rejection itself.
-      void session.channels.resolve?.([room]).then(
+      void session.channels.resolve?.([room], { consistency: "strong" }).then(
         () => {
           if (resolution !== pending) return;
           pending.ready = true;
@@ -232,14 +364,57 @@ export function createHuddleVoices(
       (!huddles.voiceAgent?.() ||
         (channel.huddle === true &&
           channel.parentChannelId === destination?.channelId));
+    const parentId = channel?.parentChannelId;
+    const proof =
+      channel?.huddle === true &&
+      parentId !== undefined &&
+      parentId === destination?.channelId;
+    const transcriptDestination = proof ? channel.huddleTranscript : undefined;
+    // Older creation receipts establish the parent but do not authorize transcripts.
+    const transcription =
+      proof && transcriptDestination ? channel.huddleTranscription : "off";
+    const parent = proof ? session.channels.get?.(parentId) : undefined;
+    const legacyDestination = (agent: Agent) =>
+      proof &&
+      !transcriptDestination &&
+      channel.huddleTranscription === undefined &&
+      agent.type === "buzz.codex/codex" &&
+      parent &&
+      !parent.archived &&
+      !parent.cached &&
+      parent.members?.includes(agent.pubkey) &&
+      parent.members.includes(agent.owner)
+        ? {
+            channelId: parentId,
+            ...(call.launchConversation?.channelId === parentId &&
+              call.launchConversation.root && {
+                root: call.launchConversation.root,
+              }),
+          }
+        : undefined;
+    const routeFor = (legacy: ReturnType<typeof legacyDestination>) =>
+      JSON.stringify([
+        transcription,
+        transcriptDestination?.channelId ?? legacy?.channelId,
+        transcriptDestination?.root ?? legacy?.root,
+        transcriptDestination?.parentId,
+      ]);
     const running = available
-      ? candidates.filter((agent) => channel.members?.includes(agent.pubkey))
+      ? candidates.filter(
+          (agent) =>
+            channel.members?.includes(agent.pubkey) &&
+            (!transcriptDestination ||
+              (parent?.members?.includes(agent.pubkey) &&
+                !parent.archived &&
+                !parent.cached)),
+        )
       : [];
     for (const [key, seat] of seats) {
       const agent = running.find((agent) => agent.pubkey === key);
       if (
         !agent ||
         seat.call !== call.id ||
+        seat.route !== routeFor(legacyDestination(agent)) ||
         agent.key !== seat.agent.key ||
         agent.protectionRevision !== seat.agent.protectionRevision ||
         types.find((type) => type.key === agent.type)?.voice !== seat.voice
@@ -255,8 +430,24 @@ export function createHuddleVoices(
     if (!available) return;
     for (const agent of running) {
       const voice = types.find((type) => type.key === agent.type)?.voice;
-      if (voice && !seats.has(agent.pubkey))
-        seats.set(agent.pubkey, open(agent, voice, call.id, destination, room));
+      if (voice && !seats.has(agent.pubkey)) {
+        const legacy = legacyDestination(agent);
+        seats.set(
+          agent.pubkey,
+          open(
+            agent,
+            voice,
+            call.id,
+            destination,
+            room,
+            transcriptDestination,
+            transcription,
+            routeFor(legacy),
+            legacy,
+            call.launchConversation,
+          ),
+        );
+      }
     }
   }
   const stops = [

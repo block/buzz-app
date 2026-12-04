@@ -1328,6 +1328,34 @@ it("a drop before a connection's zero-delay reads run starts none, and leaves un
   expect(tickReads(h).evidence).toBe(before.evidence + 1);
 });
 
+it("a drop before a connection's zero-delay reads run reads no shown Inbox while down, and the next connection reads it", async () => {
+  const h = setup();
+  const stop = h.session.inboxFeed.subscribe(() => {});
+  try {
+    const inboxReads = () =>
+      h.query.mock.calls.filter(([filters]) =>
+        filters.some((filter) => filter["#p"]?.includes(h.viewer.pubkey)),
+      ).length;
+    await h.session.inboxFeed.ensure();
+    h.reconnect();
+    await vi.waitFor(() =>
+      expect(h.session.inboxFeed.snapshot().status).toBe("ready"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = inboxReads();
+    // Established, then dropped before the callbacks scheduled at establishment.
+    h.reconnectCovered();
+    h.drop();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(inboxReads()).toBe(before);
+    // The next connection reads the shown Inbox again.
+    h.reconnect();
+    await vi.waitFor(() => expect(inboxReads()).toBeGreaterThan(before));
+  } finally {
+    stop();
+  }
+});
+
 it("a covered reconnect does not postpone the recovery tick's full unread repair", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
   try {

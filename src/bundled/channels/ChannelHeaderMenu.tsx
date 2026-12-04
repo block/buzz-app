@@ -21,6 +21,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
+import { channelNoun } from "./ChannelView";
 
 /** Entry points only: editors and the sidebar retain dialog and mutation ownership. */
 export function ChannelHeaderMenu({
@@ -106,7 +107,7 @@ export function ChannelHeaderMenu({
         <MenuIcon>
           <InfoIcon size={16} />
         </MenuIcon>
-        View channel details
+        View {channelNoun(channel, handoff?.channelViews)} details
       </MenuItem>
       {afterDetails?.(surface.close)}
       {menuPanels?.map((panel) => (
@@ -158,7 +159,7 @@ export function ChannelHeaderMenu({
             session={session}
             disabled={!!handoff.lifecycleDialog}
             separator
-            noun={lifecycleNoun(channel)}
+            noun={lifecycleNoun(channel, handoff.channelViews)}
             choose={(action) =>
               handoff.openLifecycle(
                 channel,

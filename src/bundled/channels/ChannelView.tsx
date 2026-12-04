@@ -22,16 +22,32 @@ const noViews: ContributionReader<ChannelView> = {
 };
 
 /** The view claiming one of `channel`'s labels; the lowest contribution key wins. */
-export function useChannelView(
-  registry: ContributionReader<ChannelView> = noViews,
-  channel: ChannelSummary | undefined,
+export function channelViewFor(
+  entries: readonly Contribution<ChannelView>[],
+  channel: Readonly<{ labels?: readonly string[] | undefined }> | undefined,
 ) {
-  const entries = useSyncExternalStore(registry.subscribe, registry.snapshot);
   const labels = channel?.labels ?? [];
   return entries
     .filter((entry) => labels.includes(entry.label))
     .sort((a, b) => (a.key < b.key ? -1 : 1))[0];
 }
+
+export function useChannelView(
+  registry: ContributionReader<ChannelView> = noViews,
+  channel: ChannelSummary | undefined,
+) {
+  const entries = useSyncExternalStore(registry.subscribe, registry.snapshot);
+  return channelViewFor(entries, channel);
+}
+
+/** What the host calls `channel`: its view's noun, else "channel". */
+export const channelNoun = (
+  channel: Readonly<{ labels?: readonly string[] | undefined }> | undefined,
+  views: readonly Contribution<ChannelView>[] = empty,
+) => channelViewFor(views, channel)?.noun ?? "channel";
+
+export const capitalized = (noun: string) =>
+  `${noun.charAt(0).toUpperCase()}${noun.slice(1)}`;
 
 /** A plugin's content in place of the channel's timeline, which `fallback`
  * shows again if the view fails. A new plugin revision tries the view again. */

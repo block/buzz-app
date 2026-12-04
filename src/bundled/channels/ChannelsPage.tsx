@@ -1,6 +1,11 @@
 import { viewerMember } from "../../features/relay/membership";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
-import { ChannelContentView, useChannelView } from "./ChannelView";
+import {
+  ChannelContentView,
+  capitalized,
+  channelNoun,
+  useChannelView,
+} from "./ChannelView";
 import type { Conversation } from "../../features/conversation/service";
 import { StartLinkedChat, canStartLinkedChat } from "./StartLinkedChat";
 import {
@@ -2776,7 +2781,7 @@ function ChannelWorkspace({
             key={`${current.id}:${!!current.archived}`}
             channel={current}
             session={queries}
-            noun={lifecycleNoun(current)}
+            noun={lifecycleNoun(current, handoff.channelViews)}
             choose={(action, trigger) =>
               handoff.openLifecycle(current, action, trigger)
             }
@@ -3662,7 +3667,7 @@ function ChannelWorkspace({
                         ? [
                             {
                               id: "settings",
-                              label: "Channel settings",
+                              label: `${capitalized(channelNoun(current, handoff?.channelViews))} settings`,
                               icon: <GearIcon size="1rem" />,
                               close: closeSettings,
                               content: settingsContent,

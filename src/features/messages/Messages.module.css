@@ -377,8 +377,9 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .imageAlt {
   composes: imageAlt from "../markdown/Markdown.module.css";
 }
+/* Custom emoji fill the line box so multi-line grids tile without gaps. */
 .text[data-single-emoji] {
-  --inline-emoji-size: var(--size-emoji-display);
+  --inline-emoji-size: var(--size-emoji-line);
   min-height: var(--size-emoji-line);
   margin-top: var(--space-1);
   font-size: var(--size-emoji-display);

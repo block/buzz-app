@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
+  DEFAULT_MESSAGE_AVATAR_SIZE,
   parseMessageAvatarSize,
   parseMessageDensity,
   type MessageAvatarSize,
@@ -53,5 +54,9 @@ export const MESSAGE_AVATAR = {
 
 /** The applied profile picture size, for components that take a size prop. */
 export function useMessageAvatarSize(): MessageAvatarSize {
-  return useSyncExternalStore(subscribe, appliedAvatarSize, () => "medium");
+  return useSyncExternalStore(
+    subscribe,
+    appliedAvatarSize,
+    () => DEFAULT_MESSAGE_AVATAR_SIZE,
+  );
 }

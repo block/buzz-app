@@ -49,8 +49,9 @@ export const MESSAGE_AVATAR_SIZES: readonly MessageAvatarSize[] = [
   "large",
 ];
 export const MESSAGE_AVATAR_SIZE_KEY = "buzz-message-avatar-size.v1";
+export const DEFAULT_MESSAGE_AVATAR_SIZE: MessageAvatarSize = "small";
 export const parseMessageAvatarSize = (value: unknown): MessageAvatarSize =>
-  value === "small" || value === "large" ? value : "medium";
+  value === "medium" || value === "large" ? value : DEFAULT_MESSAGE_AVATAR_SIZE;
 
 export interface AppearanceSnapshot {
   readonly preference: ColorModePreference;
@@ -94,7 +95,7 @@ export function createAppearance(
     contrastError: null,
     density: "default",
     densityError: null,
-    avatarSize: "medium",
+    avatarSize: DEFAULT_MESSAGE_AVATAR_SIZE,
     avatarSizeError: null,
   };
   let disposed = false;

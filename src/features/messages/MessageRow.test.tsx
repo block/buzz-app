@@ -3059,7 +3059,7 @@ it.each([true, false])(
     view.rerender(<MessageRow {...props} />);
     expect(view.container.querySelector(".buzz-avatar")).toHaveAttribute(
       "data-size",
-      "large",
+      "default",
     );
     view.unmount();
   },
@@ -3843,7 +3843,7 @@ it.each(["timeline", "thread", "continuation"] as const)(
       expect(container.querySelector("[data-viewer-message]")).toBeNull();
       expect(container.querySelector(".buzz-avatar")).toHaveAttribute(
         "data-size",
-        "large",
+        "default",
       );
       expect(
         screen.getByRole("button", { name: "View author profile" }),

@@ -29,7 +29,7 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "conversations.message_density", value: "default", saved: true },
     {
       key: "conversations.profile_picture_size",
-      value: "medium",
+      value: "small",
       saved: true,
     },
     { key: "conversations.thread_placement", value: "inline", saved: true },

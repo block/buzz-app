@@ -119,7 +119,7 @@ it.each([
       contrastError: null,
       density: "default",
       densityError: null,
-      avatarSize: "medium",
+      avatarSize: "small",
       avatarSizeError: null,
     });
     expect(b.root.dataset.colorMode).toBe(app.snapshot().mode);
@@ -549,9 +549,10 @@ it.each([
 );
 
 it.each([
-  [null, "medium"],
-  ["huge", "medium"],
+  [null, "small"],
+  ["huge", "small"],
   ["small", "small"],
+  ["medium", "medium"],
   ["large", "large"],
 ] as const)(
   "bootstrap and service agree on stored profile picture size %j",

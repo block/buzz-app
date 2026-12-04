@@ -361,16 +361,16 @@ export function createChannelWrites(
     return running;
   }
   async function readRoster(id: string, author: string, signal: AbortSignal) {
+    // Read metadata alongside the roster to catch missed archive or unarchive
+    // notifications before a write.
     return reader.read(
-      [
-        {
-          kinds: [39002],
-          authors: [author],
-          "#d": [id],
-          limit: 1,
-          consistency: "strong",
-        },
-      ],
+      [39000, 39002].map((kind) => ({
+        kinds: [kind],
+        authors: [author],
+        "#d": [id],
+        limit: 1,
+        consistency: "strong" as const,
+      })),
       { signal, fresh: true, priority: "foreground" },
     );
   }
@@ -397,11 +397,13 @@ export function createChannelWrites(
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
     if (
-      !events.some(
-        (event) =>
-          event.kind === 39002 &&
-          event.pubkey === relayAuthor &&
-          event.tags.some(([name, value]) => name === "d" && value === id),
+      ![39000, 39002].every((kind) =>
+        events.some(
+          (event) =>
+            event.kind === kind &&
+            event.pubkey === relayAuthor &&
+            event.tags.some(([name, value]) => name === "d" && value === id),
+        ),
       ) ||
       !channel?.members ||
       channel.archived

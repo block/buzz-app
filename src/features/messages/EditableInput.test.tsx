@@ -264,7 +264,7 @@ describe("blurred native selection", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each(["MacIntel", "Linux x86_64"])(
-    "releases a WebKit caret while retaining its last native position on %s",
+    "releases a WebKit caret on blur, but not on window blur, retaining its native position on %s",
     (platform) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
       vi.spyOn(navigator, "vendor", "get").mockReturnValue(
@@ -273,9 +273,14 @@ describe("blurred native selection", () => {
       const h = mount("message");
       const node = h.input.querySelector("p")?.firstChild;
       if (!node) throw new Error("Editor text unavailable");
+      act(() => h.input.focus());
       // Blur can precede the selectionchange which would adopt this caret.
       document.getSelection()?.collapse(node, 2);
+      // Another app coming forward blurs the editor but leaves it active,
+      // and the caret must survive the return.
       act(() => fireEvent.blur(h.input));
+      expect(document.getSelection()?.rangeCount).toBe(1);
+      act(() => h.input.blur());
       expect(document.getSelection()?.rangeCount).toBe(0);
       expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([2, 2]);
       act(() => h.input.focus());
@@ -289,7 +294,7 @@ describe("blurred native selection", () => {
     );
     const h = mount("message");
     act(() => h.input.setSelectionRange(1, 4));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.toString()).toBe("ess");
     expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([1, 4]);
   });
@@ -302,7 +307,7 @@ describe("blurred native selection", () => {
     const other = document.createTextNode("other surface");
     document.body.append(other);
     document.getSelection()?.collapse(other, 2);
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.anchorNode).toBe(other);
     expect(document.getSelection()?.anchorOffset).toBe(2);
     other.remove();
@@ -312,7 +317,7 @@ describe("blurred native selection", () => {
     vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
     const h = mount("message");
     act(() => h.input.setSelectionRange(2, 2));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.rangeCount).toBe(1);
   });
 });
@@ -3479,7 +3484,7 @@ it("settles a pending chip into its recipient's current name, keeping the caret 
   act(() => {
     id = h.input.insertPendingMention("example", { start: 3, end: 11 }) || "";
   });
-  await h.user.type(h.input, "there");
+  await h.user.type(h.input, "there", { skipClick: true });
   expect(h.input).toHaveValue("hi @example there");
   act(() => h.input.setSelectionRange(14, 14));
   act(() => expect(h.input.settlePendingMention(id, example)).toBe(true));
@@ -3594,7 +3599,7 @@ it("extends a pending chip over the typed words that complete a longer name, kee
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 3, end: 8 }) || "";
   });
-  await h.user.type(h.input, "Example there");
+  await h.user.type(h.input, "Example there", { skipClick: true });
   expect(h.input).toHaveValue("hi @mira Example there");
   act(() => expect(h.input.extendPendingMention(id, " Example")).toBe(true));
   expect(h.input).toHaveValue("hi @mira Example there");
@@ -3627,7 +3632,7 @@ it("refuses to extend a pending chip over text that no longer begins with the wo
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Exam");
+  await h.user.type(h.input, "Exam", { skipClick: true });
   act(() => expect(h.input.extendPendingMention(id, " Example")).toBe(false));
   act(() => expect(h.input.extendPendingMention(id, "")).toBe(false));
   act(() => expect(h.input.extendPendingMention("other", " Exam")).toBe(false));
@@ -3643,7 +3648,7 @@ it("extends a pending chip while the editor is read-only, and settling it to tex
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => {
     h.input.readOnly = true;
   });
@@ -3662,7 +3667,7 @@ it("holds an extension that lands during a composition until the composition end
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => fireEvent.compositionStart(h.input));
   let held: boolean | Promise<boolean> = false;
   act(() => {
@@ -3683,7 +3688,7 @@ it("answers a held extension false when the composition committed name character
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => fireEvent.compositionStart(h.input));
   let held: boolean | Promise<boolean> = false;
   act(() => {

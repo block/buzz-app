@@ -2088,7 +2088,7 @@ export function EditableInput({
       // Resolve in paste order; only resolved recipients consume the cap.
       if (chips.length) pasted?.(chips.reverse());
       if (tr.docChanged) {
-        for (const handle of handles) {
+        for (const handle of candidates) {
           const position = source.position(handle.start);
           from = from < 0 ? position : Math.min(from, position);
           last = Math.max(last, source.position(handle.end, -1));

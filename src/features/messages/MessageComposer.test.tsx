@@ -11648,6 +11648,8 @@ it("turns pasted release-note handles into member mentions, with one undo step",
   expect(h.input()).toHaveValue("");
   act(() => h.input().undo(true));
   await waitFor(() => expect(h.input()).toHaveValue(promoted));
+  expect(h.input().selectionStart).toBe(promoted.length);
+  expect(h.input().selectionEnd).toBe(promoted.length);
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   const sent = h.messages.send.mock.calls[0];
@@ -11856,6 +11858,7 @@ it.each([
   "figure",
   "unaligned flavors",
   "partial handle",
+  "removed code",
 ])("keeps external clipboard %s handles literal", async (tag) => {
   const h = mount();
   h.setProfiles(
@@ -11884,6 +11887,7 @@ it.each([
     "unaligned flavors": ["Label\n@Honey", "<blockquote>Label</blockquote>"],
     encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
     "partial handle": ["Ask @release-owner", "Ask <code>@release</code>-owner"],
+    "removed code": ["Ask @Honey", "Ask <button><code>@Honey</code></button>"],
   };
   const [plain, html] = examples[tag] ?? [
     "Hi @Honey",

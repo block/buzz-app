@@ -341,6 +341,8 @@ const hiddenStylePattern =
 const blockElementTag =
   /^(DIV|P|LI|OL|UL|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|BR|DT|DD|DL|FIGCAPTION)$/;
 
+const protectedClipboardSelector = "pre, code, blockquote, q, a";
+
 /** Align the flavors without whitespace, retaining protected character
  * positions. A partial overlap protects the whole handle; an email substring
  * in a separate quote has no bearing on a standalone prose handle. */
@@ -350,9 +352,8 @@ export function hasProtectedClipboardMentions(
   names: readonly string[],
 ) {
   if (!html || !names.length) return false;
-  const body = externalClipboardBody(html, plain);
-  const selector = "pre, code, blockquote, q, a";
-  if (!body.querySelector(selector)) return false;
+  const { body, hadProtectedMarkup } = externalClipboardBody(html, plain);
+  if (!hadProtectedMarkup) return false;
   const compact = (text: string) => text.replace(/\s+/gu, "");
   let copied = "";
   // Prefix counts make overlap checks constant-time, even for nested markup.
@@ -368,7 +369,8 @@ export function hasProtectedClipboardMentions(
       return;
     }
     const blocked =
-      protectedText || (node instanceof Element && node.matches(selector));
+      protectedText ||
+      (node instanceof Element && node.matches(protectedClipboardSelector));
     for (const child of node.childNodes) walk(child, blocked);
   };
   walk(body);
@@ -769,6 +771,9 @@ function externalClipboardBody(html: string, plain?: string) {
     /<(?:html|head|body)\b/i.test(html) ? html : `<body>${html}</body>`,
     "text/html",
   ).body;
+  // Remember protection before cleanup can remove it. If that removal makes
+  // the flavors disagree, the mention guard must still require alignment.
+  const hadProtectedMarkup = !!body.querySelector(protectedClipboardSelector);
   // Remove non-content, hidden, and styling-only elements before reading links
   // or text so hidden/scripted markup can never inject text or hijack a link.
   for (const node of body.querySelectorAll(
@@ -804,7 +809,7 @@ function externalClipboardBody(html: string, plain?: string) {
         emojiNode.replaceWith(body.ownerDocument.createTextNode(emoji));
     }
   }
-  return body;
+  return { body, hadProtectedMarkup };
 }
 
 /** External HTML contributes web links, never Buzz identity metadata or styling. */
@@ -813,7 +818,7 @@ export function externalLinkMarkdown(
   plain?: string,
 ): string | undefined {
   if (!html) return;
-  const body = externalClipboardBody(html, plain);
+  const { body } = externalClipboardBody(html, plain);
   const rawHrefs = new WeakMap<Element, string>();
   let linked = false;
   for (const element of body.querySelectorAll("*")) {

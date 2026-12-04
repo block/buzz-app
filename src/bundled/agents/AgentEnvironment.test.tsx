@@ -319,7 +319,9 @@ it("tells the agent's page about an open row, through the save and its reload", 
   await waitFor(() => expect(last()).toEqual({ dirty: false, saving: false }));
 });
 
-function renderInTabs(component: () => ReactNode = () => null) {
+function renderInTabs(
+  component: (props: { settingsContent?: ReactNode }) => ReactNode = () => null,
+) {
   const agent = {
     key: AGENT,
     pubkey: AGENT,
@@ -340,6 +342,7 @@ function renderInTabs(component: () => ReactNode = () => null) {
         id: "settings",
         title: "Settings",
         role: "settings",
+        splitSettings: true,
         component,
       },
     ],
@@ -361,6 +364,7 @@ function renderInTabs(component: () => ReactNode = () => null) {
       channels={[]}
       settingsHost={{}}
       memories={undefined}
+      showSettings
       settingsContent={
         <AgentEnvironment agent={AGENT} restartAgent={restartAgent} />
       }
@@ -587,13 +591,16 @@ it("says a device save that fails after Settings closes", async () => {
 it("saves a host Settings row without submitting the harness form", async () => {
   const save = vi.fn();
   const user = userEvent.setup();
-  renderInTabs(() => (
+  // Like a plugin built when the host passed its rows in: it renders them
+  // inside its own form.
+  renderInTabs(({ settingsContent }) => (
     <form
       onSubmit={(event) => {
         event.preventDefault();
         save();
       }}
     >
+      {settingsContent}
       <button type="submit">Save settings</button>
     </form>
   ));

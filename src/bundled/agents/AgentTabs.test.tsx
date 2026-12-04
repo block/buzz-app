@@ -682,3 +682,12 @@ it.each([false, true])(
     ).toBeEnabled();
   },
 );
+
+it("shows the host's rows once, on Settings, for a type without split settings", async () => {
+  const user = userEvent.setup();
+  const { props } = editingFixture(false);
+  render(<AgentTabs {...props} />);
+  expect(screen.queryByText("Agent settings")).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  expect(screen.getAllByText("Agent settings")).toHaveLength(1);
+});

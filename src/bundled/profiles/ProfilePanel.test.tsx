@@ -541,7 +541,6 @@ function renderAgentActivity(
     find: (pubkey: string) => (pubkey === key ? agent : undefined),
     memberships: () => [],
     configHistory: () => history,
-    agentSync: () => undefined,
     addedTabs: () =>
       linkTab
         ? [

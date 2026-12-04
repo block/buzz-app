@@ -4552,8 +4552,9 @@ export function createRelaySession(
         if (first) {
           refreshedGeneration = liveGeneration;
           const generation = liveGeneration;
-          // Each of these reads only for what a view shows now, so it reads at
-          // once, outside the reconnect spread, like anything a user asks for.
+          // These read for what a view shows, or (Inbox reactions) for what
+          // one asked for earlier, so they read at once, outside the reconnect
+          // spread, like anything a user asks for.
           const timer = setTimeout(() => {
             timers.delete(timer);
             if (!closed && generation === liveGeneration) {

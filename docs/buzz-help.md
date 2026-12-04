@@ -207,6 +207,11 @@ if that desktop app is up and running.
   another replaces it.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
+- **Private GitHub links.** Where Buzz can't read a pull request or issue
+  link with `gh` or the public API and you are signed in to Builderlab, a card
+  below the message shows its title, state, author, labels and checks from your
+  Builderlab account's GitHub connection. Without that connection the card
+  offers **Connect GitHub**; links that still can't be read stay plain.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.

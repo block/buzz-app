@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { internal } from "../plugin-props";
 
 /** Row content only. Menu/Select/Combobox owns selection and keyboard behavior.
  * Keep leading and trailing content non-interactive; the parent is the one action. */
@@ -42,3 +43,7 @@ export function ChoiceRow({
     </span>
   );
 }
+
+export const plugin = internal(
+  "Only lays out rows inside the host's Menu and Select, which take plain labels.",
+);

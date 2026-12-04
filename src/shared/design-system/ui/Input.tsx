@@ -1,5 +1,6 @@
 import { Input as BaseInput } from "@base-ui/react/input";
 import type { ComponentProps } from "react";
+import { bool, int, oneOf, pluginProps, str, valueFn } from "../plugin-props";
 
 export type InputProps = Omit<ComponentProps<typeof BaseInput>, "className"> & {
   controlSize?: "sm" | "md";
@@ -25,3 +26,17 @@ export function Input({
     />
   );
 }
+
+export const plugin = pluginProps<InputProps>()({
+  value: str,
+  defaultValue: str,
+  onValueChange: valueFn,
+  type: oneOf("text", "password"),
+  placeholder: str,
+  name: str,
+  id: str,
+  disabled: bool.or(false),
+  readOnly: bool.or(false),
+  maxLength: int,
+  "aria-label": str,
+});

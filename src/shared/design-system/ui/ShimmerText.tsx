@@ -1,4 +1,5 @@
 import styles from "./ShimmerText.module.css";
+import { internal } from "../plugin-props";
 
 /** Live-work text glow. The caller decides when work is live; text stays readable and unchanged for assistive tech. */
 export function ShimmerText({
@@ -16,3 +17,5 @@ export function ShimmerText({
     </span>
   );
 }
+
+export const plugin = internal("Not offered to plugins yet.");

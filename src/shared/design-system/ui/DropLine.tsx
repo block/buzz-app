@@ -1,3 +1,4 @@
+import { internal } from "../plugin-props";
 /**
  * Where a dragged item will land: a straight bar with round ends, drawn on the
  * edge of the item it lands beside. Place it inside that item; the item must be
@@ -21,3 +22,5 @@ export function DropLine({
     />
   );
 }
+
+export const plugin = internal("Drag feedback for the app's own reordering.");

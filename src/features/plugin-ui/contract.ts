@@ -1,6 +1,7 @@
 // Shared controls for plugins that cannot import app source. These props are
 // the whole contract, kept narrow so the host can restyle and migrate the
-// controls underneath without plugins noticing.
+// controls underneath without plugins noticing. Each matches the `plugin` prop
+// list in its component's file; `service.tsx` fails to compile when they differ.
 import type { ReactElement, ReactNode } from "react";
 
 // `children` is optional so `createElement(type, props, ...children)` type-checks.

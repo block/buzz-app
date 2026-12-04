@@ -4,6 +4,7 @@ import { CaretDownIcon, CircleNotchIcon, CheckIcon } from "../icons";
 import { Field } from "./Field";
 import { InputGroup } from "./InputGroup";
 import { IconButton } from "./IconButton";
+import { internal } from "../plugin-props";
 
 /** Shared presentation; callers retain filtering, custom values and async work. */
 function Control({
@@ -229,3 +230,5 @@ export const Combobox = {
   List: BaseCombobox.List,
   Item,
 };
+
+export const plugin = internal("Not offered to plugins yet.");

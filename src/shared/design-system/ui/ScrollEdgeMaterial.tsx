@@ -1,4 +1,5 @@
 import styles from "./ScrollEdgeMaterial.module.css";
+import { internal } from "../plugin-props";
 
 /** Surface fade and progressive blur behind sticky chrome; its contents stay sharp. */
 export function ScrollEdgeMaterial({
@@ -20,3 +21,5 @@ export function ScrollEdgeMaterial({
     </div>
   );
 }
+
+export const plugin = internal("Part of the host's sticky chrome.");

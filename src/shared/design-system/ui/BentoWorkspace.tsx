@@ -18,6 +18,7 @@ import { useColorScheme } from "../theme/useColorScheme";
 import { dockTheme, readPanelGap } from "./dockTheme";
 import { PanelHeader } from "./PanelHeader";
 import { canPlaceBentoPanel } from "./bentoPlacement";
+import { internal } from "../plugin-props";
 
 export type BentoPanel = {
   id: string;
@@ -219,3 +220,7 @@ export function BentoWorkspace({
     </Panels.Provider>
   );
 }
+
+export const plugin = internal(
+  "The app's panel layout; plugins add panels, not layouts.",
+);

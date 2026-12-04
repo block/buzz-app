@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from "react";
+import { internal } from "../plugin-props";
 
 type HeaderProps = {
   title: ReactNode;
@@ -67,3 +68,5 @@ function ContentHeader({
     </div>
   );
 }
+
+export const plugin = internal("Not offered to plugins yet.");

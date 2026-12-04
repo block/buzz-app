@@ -5,6 +5,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { internal } from "../plugin-props";
 
 type WindowDrag = {
   canDrag(event: PointerEvent<HTMLElement>): boolean;
@@ -72,3 +73,5 @@ export function useModalWindowDrag() {
     wasWindowDrag: () => dragging.current,
   };
 }
+
+export const plugin = internal("Native window dragging, owned by the host.");

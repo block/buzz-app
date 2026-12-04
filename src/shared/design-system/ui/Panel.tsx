@@ -1,4 +1,5 @@
 import type { ComponentProps, ElementType, ReactNode } from "react";
+import { internal } from "../plugin-props";
 
 type PanelProps<T extends ElementType> = {
   as?: T;
@@ -48,3 +49,7 @@ export function Panel<T extends ElementType = "section">({
     </Component>
   );
 }
+
+export const plugin = internal(
+  "The app's panel layout; plugins add panels, not layouts.",
+);

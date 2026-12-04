@@ -19,6 +19,7 @@ import {
   type SplitBox,
 } from "./multiPanelLayout";
 import "../styles/multi-panel-swap.css";
+import { internal } from "../plugin-props";
 
 type Drag = {
   pointer: number;
@@ -563,3 +564,5 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
     </section>
   );
 }
+
+export const plugin = internal("A layout experiment for the design viewer.");

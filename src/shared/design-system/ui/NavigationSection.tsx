@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import { internal } from "../plugin-props";
 
 export function NavigationSection({
   label,
@@ -252,3 +253,5 @@ function useActionsRow(
     };
   }, [headingRef, actionsRef, enabled]);
 }
+
+export const plugin = internal("The app sidebar's own sections.");

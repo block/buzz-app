@@ -1,6 +1,7 @@
 import { Button as BaseButton } from "@base-ui/react/button";
 import type { ComponentProps, ReactNode } from "react";
 import { CaretDownIcon } from "../icons";
+import { internal } from "../plugin-props";
 
 /** A picker trigger with the same perimeter and inset as a text field. */
 export function FieldButton({
@@ -40,3 +41,5 @@ export function FieldButton({
     </BaseButton>
   );
 }
+
+export const plugin = internal("Not offered to plugins yet.");

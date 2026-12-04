@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { PreviewCard } from "./PreviewCard";
+import { internal } from "../plugin-props";
 
 /** What EducationHint needs from the host's Seen service. */
 export type SeenStore = {
@@ -71,3 +72,7 @@ export function EducationHint({
     </PreviewCard>
   );
 }
+
+export const plugin = internal(
+  "Tips need the app's Seen store; plugins use PreviewCard.",
+);

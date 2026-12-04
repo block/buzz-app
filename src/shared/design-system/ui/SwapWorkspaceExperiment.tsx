@@ -6,6 +6,7 @@ import { Button } from "./Button";
 import { Panel } from "./Panel";
 import { Tabs } from "./Tabs";
 import "../styles/swap-workspace.css";
+import { internal } from "../plugin-props";
 
 type PanelId = "One" | "Two";
 type Order = [PanelId, PanelId];
@@ -758,3 +759,5 @@ export function SwapWorkspaceExperiment() {
     </div>
   );
 }
+
+export const plugin = internal("A layout experiment for the design viewer.");

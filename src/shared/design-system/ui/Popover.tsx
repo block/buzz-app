@@ -2,6 +2,15 @@ import { Popover as BasePopover } from "@base-ui/react/popover";
 import type { ComponentProps } from "react";
 import { useFinalFocusUnlessMoved } from "./finalFocus";
 import { hoverOpenTiming, type HoverOpen } from "./hoverIntent";
+import {
+  bool,
+  derive,
+  node,
+  oneOf,
+  pluginProps,
+  str,
+  valueFn,
+} from "../plugin-props";
 
 export const PopoverRoot = BasePopover.Root;
 
@@ -125,3 +134,39 @@ export function PopoverDescription(
     />
   );
 }
+
+const titled = (title: unknown) =>
+  title !== undefined && title !== null && title !== false;
+
+/**
+ * A plugin's popover: its root's state and its popup. The adapter makes the
+ * trigger from `label`, `aria-label`, `icon` and `disabled`.
+ */
+export const plugin = pluginProps<
+  ComponentProps<typeof PopoverRoot> & PopoverPopupProps
+>()({
+  open: bool,
+  defaultOpen: bool,
+  onOpenChange: valueFn,
+  side: oneOf("top", "right", "bottom", "left").or("bottom"),
+  align: oneOf("start", "center", "end").or("start"),
+  size: oneOf("compact", "default", "wide", "fit").or("default"),
+  // A title names the popup itself.
+  "aria-label": derive(["title", "label", "aria-label"], (props) =>
+    titled(props.title)
+      ? undefined
+      : (str(props.label) ?? str(props["aria-label"])),
+  ),
+  children: derive(["title", "description", "children"], (props) => {
+    const { title, description } = props;
+    return (
+      <>
+        {titled(title) && <PopoverTitle>{node(title)}</PopoverTitle>}
+        {description !== undefined && description !== null && (
+          <PopoverDescription>{node(description)}</PopoverDescription>
+        )}
+        {node(props.children)}
+      </>
+    );
+  }),
+});

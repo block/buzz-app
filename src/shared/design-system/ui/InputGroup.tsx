@@ -1,4 +1,5 @@
 import type { ReactNode, ComponentProps } from "react";
+import { internal } from "../plugin-props";
 
 /** Shared frame for SearchField and Combobox; the native control keeps focus. */
 export function InputGroup({
@@ -32,3 +33,5 @@ export function InputGroup({
     </div>
   );
 }
+
+export const plugin = internal("Only frames SearchField and Combobox.");

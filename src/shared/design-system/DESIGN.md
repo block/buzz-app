@@ -121,6 +121,13 @@ stay internal: `NavigationItem` reaches plugins through `Tabs
 variant="navigation"`, and `ChoiceRow` lays out rows the host's `Menu` and
 `Select` already draw.
 
+Every component file in `ui/` exports `plugin`, and a test fails without it.
+It is either the list of props plugins may pass, made with `pluginProps` from
+`plugin-props.ts`, or `internal("reason")` for a component plugins don't get.
+A new component starts as `internal`. To offer it, give it a list, add its
+props to `features/plugin-ui/contract.ts` and its control to the `ui` service.
+The compiler checks that the list and the contract agree.
+
 ## Type
 
 Use complete type roles such as `text-body`, `text-caption` and

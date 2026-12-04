@@ -1,6 +1,7 @@
 import { Button as BaseButton } from "@base-ui/react/button";
 import type { ComponentProps } from "react";
 import { Tooltip } from "./Tooltip";
+import { internal } from "../plugin-props";
 
 /** Proposed artwork control: the caller owns media layout; the shared control
  * owns activation and keyboard focus without adding a text-button wrapper.
@@ -27,3 +28,5 @@ export function SurfaceButton({
     control
   );
 }
+
+export const plugin = internal("Not offered to plugins yet.");

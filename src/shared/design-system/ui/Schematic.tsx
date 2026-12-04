@@ -1,5 +1,6 @@
 import { Children, type CSSProperties, type ReactNode, useState } from "react";
 import { HandGrabIcon, HandStopIcon, PointerIcon } from "../icons/index";
+import { internal } from "../plugin-props";
 
 /*
  * Schematic parts draw simplified product UI (cards, rows, handles and a hand)
@@ -169,3 +170,5 @@ export function SchematicPointer({
     </span>
   );
 }
+
+export const plugin = internal("Illustrations for the app's own tours.");

@@ -604,12 +604,10 @@ export function createConfigSync(
       // No one binding's abort may cancel the others' read; a retired
       // binding's confirm discards its answer.
       events = await feed.read([pairFilter(channels)], {});
-    } catch (error) {
-      // A channel whose access is gone refuses the whole read: each is asked
-      // alone, so only its own binding retires.
-      if (readErrorKind(error) === "denied")
-        for (const item of batch) void alone(item);
-      else for (const item of batch) item.reject(error);
+    } catch {
+      // One failed read must not stale every channel on the page: each is
+      // asked alone, so a failure reaches only the channels it still hits.
+      for (const item of batch) void alone(item);
       return;
     }
     for (const item of batch) item.resolve(events);

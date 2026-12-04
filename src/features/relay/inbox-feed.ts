@@ -256,8 +256,7 @@ export function createInboxFeed({
     },
     reconnect() {
       reactions.reconnect();
-      // Nothing shows the feed: `stale` left it idle, so showing it reads then.
-      if (requested && listeners.size) void refresh();
+      if (requested) void refresh();
     },
     clear: () => clear(),
     purge: () => clear(retainedIncomplete()),

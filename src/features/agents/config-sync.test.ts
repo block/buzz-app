@@ -89,8 +89,10 @@ function controlled(
       members(),
     ],
     discovery: (_filter: ReadFilter): RelayEvent[] => [],
-    /** Channels whose confirm the relay refuses, refusing any read naming one. */
-    denied: new Set<string>(),
+    /** Channels the reader lost: the relay leaves them out of its answer. */
+    omitted: new Set<string>(),
+    /** True: a confirm naming several channels fails, as on a timeout. */
+    batchFails: false,
     /** False: the session has no sync capacity left. */
     capacity: true,
   };
@@ -107,10 +109,11 @@ function controlled(
       if (filter["#d"] && filter.kinds?.includes(39000)) {
         // A batched confirm names several channels: `channel` answers from
         // `state`, any other is an active channel the owner is in.
-        if (filter["#d"].some((d) => state.denied.has(d)))
-          throw new Error("Relay read failed (403)");
-        const others = filter["#d"].filter((d) => d !== channel);
-        const main = filter["#d"].includes(channel)
+        if (state.batchFails && filter["#d"].length > 1)
+          throw new Error("Relay read failed (503)");
+        const named = filter["#d"].filter((d) => !state.omitted.has(d));
+        const others = named.filter((d) => d !== channel);
+        const main = named.includes(channel)
           ? await state.channel()
           : [];
         return [
@@ -320,7 +323,7 @@ describe("config sync over one NIP-AR sync", () => {
     ]);
   });
 
-  it("a channel refused in a batched confirm retires only its own binding", async () => {
+  it("a failed batched confirm asks each channel alone", async () => {
     const { a, sync, relayFeed, problem, roster, store } = await synced();
     const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
     const bound = sync.bind([
@@ -331,13 +334,47 @@ describe("config sync over one NIP-AR sync", () => {
     );
     relayFeed.set("live", [a]);
     await bound;
-    relayFeed.state.denied.add(other);
+    relayFeed.state.batchFails = true;
+    roster.mockClear();
+    const before = relayFeed.reads.length;
+    relayFeed.reconnect();
+    relayFeed.set("loading");
+    relayFeed.set("live", [a]);
+    await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(channel));
+    await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(other));
+    const confirms = relayFeed.reads
+      .slice(before)
+      .filter((f) => f.kinds?.includes(39000) && f["#d"])
+      .map((f) => f["#d"]);
+    // The batched read failed first, then each channel was read alone.
+    expect(confirms[0]).toEqual(expect.arrayContaining([channel, other]));
+    expect(confirms).toContainEqual([channel]);
+    expect(confirms).toContainEqual([other]);
+    expect(problem).not.toHaveBeenCalled();
+    expect(store.instructions(instructions)).toEqual({ ok: true, text: "A" });
+  });
+
+  it("a channel the relay leaves out of a batched confirm stales only its own binding", async () => {
+    const { a, sync, relayFeed, problem, roster, store } = await synced();
+    const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
+    const bound = sync.bind([
+      { ...binding, subject: keypair().pubkey, channel: other },
+    ]);
+    await vi.waitFor(() =>
+      expect(relayFeed.view()?.filter["#h"]).toContain(other),
+    );
+    relayFeed.set("live", [a]);
+    await bound;
+    // The reader lost access: the relay answers 200 without the channel.
+    relayFeed.state.omitted.add(other);
     roster.mockClear();
     relayFeed.reconnect();
     relayFeed.set("loading");
     relayFeed.set("live", [a]);
     await vi.waitFor(() =>
-      expect(problem).toHaveBeenCalledWith({ channel: other, kind: "denied" }),
+      expect(problem).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: other, kind: "stale" }),
+      ),
     );
     // The healthy channel was confirmed again, not just left as it was.
     await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(channel));

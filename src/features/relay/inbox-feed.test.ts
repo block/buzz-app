@@ -228,8 +228,6 @@ it("reconnect recovers demanded feed but never starts an unopened feed", async (
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const h = setup();
   await discover(h);
-  // Shown, so the reconnect reads without waiting to be shown again.
-  h.session.inboxFeed.subscribe(() => {});
   h.live.state({ status: "connected", routes: [] });
   h.live.state({ status: "retrying", routes: [] });
   h.live.state({ status: "connected", routes: [] });
@@ -261,45 +259,6 @@ it("reconnect recovers demanded feed but never starts an unopened feed", async (
     expect(h.session.inboxFeed.snapshot().status).toBe("ready"),
   );
   expect(rows(h).map((row) => row.preview)).toContain("reconnected mention");
-});
-it("a hidden feed waits to be shown after a reconnect instead of reading at it", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const h = setup();
-  await discover(h);
-  const addressedReads = () =>
-    h.query.mock.calls.filter(([filters]) =>
-      filters.some((filter) => !!filter["#p"] && filter.kinds?.includes(9)),
-    ).length;
-  const reconnect = async () => {
-    h.live.state({ status: "connected", routes: [] });
-    h.live.state({ status: "retrying", routes: [] });
-    h.live.state({ status: "connected", routes: [] });
-    h.live.established();
-    await vi.advanceTimersByTimeAsync(0);
-    (await take(h, 39002)).resolve([
-      roster(h.relay, "room", [h.viewer.pubkey, h.alice.pubkey], 10),
-      metadata(h.relay, "room", "Room", 10),
-    ]);
-    await vi.advanceTimersByTimeAsync(0);
-  };
-  await reconnect();
-  const first = h.session.inboxFeed.ensure();
-  (await take(h, 9)).resolve([addressed(h, "held", 15)]);
-  await first;
-  expect(addressedReads()).toBe(1);
-  // Nothing shows the feed: the reconnect reads nothing and leaves it idle.
-  await reconnect();
-  expect(addressedReads()).toBe(1);
-  expect(h.session.inboxFeed.snapshot().status).toBe("idle");
-  // Showing it reads the same full window as ever.
-  const shown = h.session.inboxFeed.ensure();
-  const gate = await take(h, 9);
-  expect(h.query.mock.calls.at(-1)?.[0]).toEqual([
-    { kinds: [40002, 9], "#p": [h.viewer.pubkey], limit: 50 },
-  ]);
-  gate.resolve([addressed(h, "held", 15)]);
-  await shown;
-  expect(h.session.inboxFeed.snapshot().status).toBe("ready");
 });
 it("finite completion merges concurrent live chat arrivals and author deletions", async () => {
   const h = setup();

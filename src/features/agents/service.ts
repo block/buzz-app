@@ -1435,8 +1435,6 @@ export type AgentType<Config = unknown> = {
   /** How many days back, today included, `usage` can still read: the
    * harness deletes older sessions. Absent, it keeps them all. */
   usageDays?: number;
-  /** The settings that sync across devices and how they merge into this
-   * device's config. Without it, the type's settings never sync. */
   /** Runs the owner's list of MCP servers for each agent, by these
    * transports; `inherited` names the servers its own config has, which
    * the owner can turn on but not edit. Without it, the type has none. */
@@ -1460,6 +1458,8 @@ export type AgentType<Config = unknown> = {
     /** Names the harness keeps for its own built-in tools. */
     reserved?: readonly string[];
   }>;
+  /** The settings that sync across devices and how they merge into this
+   * device's config. Without it, the type's settings never sync. */
   syncedSettings?: Readonly<{
     schema: SettingsSchema;
     withSynced(

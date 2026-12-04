@@ -528,7 +528,7 @@ function ResizableRows({
       onToggle={toggle}
       tidy={tidy}
       onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
-      away={subnav?.rowOwner === card}
+      away={subnav?.card === card}
     >
       {children}
     </SidebarCardResize>

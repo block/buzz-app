@@ -1273,5 +1273,14 @@ nav:has(> .subnavHost:not(:empty)) ~ .unreadEdge {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block-end: var(--sidebar-scroll-tail, 0px);
   scrollbar-width: thin;
+}
+
+/* The card fills the frame. Its last row can scroll clear of the floating
+   action through trailing space on the card's own surface. */
+.cardPageRows::after {
+  content: "";
+  display: block;
+  block-size: var(--sidebar-scroll-tail, 0px);
 }

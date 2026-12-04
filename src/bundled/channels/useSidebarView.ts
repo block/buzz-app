@@ -77,7 +77,6 @@ export function expandSidebarSection(scope: string, key: string) {
 function revealCurrent(viewport: HTMLElement, sectionKey?: string) {
   const page = viewport.querySelector<HTMLElement>("[data-sidebar-page]");
   if (page) {
-    if (page.hasAttribute("inert")) return;
     const target =
       page.querySelector<HTMLElement>('[aria-current="page"]:not([inert] *)') ??
       page.querySelector<HTMLElement>("[data-sidebar-subnav-back]");

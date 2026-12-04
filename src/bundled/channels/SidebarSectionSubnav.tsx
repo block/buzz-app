@@ -3,15 +3,16 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useIsPresent } from "motion/react";
-import { SidebarListPage } from "../../features/channel-navigation/SidebarListPage";
+import {
+  SidebarListPage,
+  useSidebarPageTransition,
+} from "../../features/channel-navigation/SidebarListPage";
 import { CaretLeftIcon } from "../../shared/design-system/icons";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
@@ -19,12 +20,9 @@ import styles from "./Channels.module.css";
 
 type SidebarSubnav = {
   card: string | undefined;
-  rowOwner: string | undefined;
-  rows: RefObject<HTMLElement | null>;
   show(card: string, opener: HTMLElement): void;
   back(): void;
   forget(card: string): void;
-  finishExit(card: string): void;
   host: HTMLElement | null;
   setHost(host: HTMLElement | null): void;
 };
@@ -44,26 +42,15 @@ export function SidebarSubnavScope({
   const [opened, setOpened] = useState<{
     card: string;
     opener: HTMLElement;
-    leaving?: boolean;
   }>();
   const [host, setHost] = useState<HTMLElement | null>(null);
   const previousOpener = useRef<HTMLElement | undefined>(undefined);
-  const rowOwner = opened?.card;
-  const card = opened?.leaving ? undefined : rowOwner;
-  const rows = useMemo<RefObject<HTMLElement | null>>(
-    () => ({
-      get current() {
-        return (
-          list.current?.querySelector<HTMLElement>(
-            ":scope > [data-sidebar-list-content]",
-          ) ?? null
-        );
-      },
-    }),
-    [list],
-  );
+  const card = opened?.card;
+  const slide = useSidebarPageTransition(list);
   useLayoutEffect(() => {
-    const content = rows.current;
+    const content = list.current?.querySelector<HTMLElement>(
+      ":scope > [data-sidebar-list-content]",
+    );
     if (!content || !host) return;
     content.inert = !!card;
     const opener = previousOpener.current;
@@ -85,40 +72,27 @@ export function SidebarSubnavScope({
     return () => {
       content.inert = false;
     };
-  }, [card, opened, rows, host]);
+  }, [card, opened, list, host]);
   const forget = useCallback(
     (gone: string) =>
       setOpened((current) => (current?.card === gone ? undefined : current)),
     [],
   );
-  const finishExit = useCallback(
-    (gone: string) =>
-      setOpened((current) =>
-        current?.card === gone && current.leaving ? undefined : current,
-      ),
-    [],
-  );
-  const value = useMemo<SidebarSubnav>(
-    () => ({
-      card,
-      rowOwner,
-      rows,
-      host,
-      setHost,
-      show: (card, opener) => {
-        setOpened((current) =>
-          !current || (current.leaving && current.card === card)
-            ? { card, opener }
-            : current,
-        );
-      },
-      back: () =>
-        setOpened((current) => current && { ...current, leaving: true }),
-      forget,
-      finishExit,
-    }),
-    [card, rowOwner, rows, host, forget, finishExit],
-  );
+  const value: SidebarSubnav = {
+    card,
+    host,
+    setHost,
+    show: (card, opener) => {
+      if (!opened && host)
+        slide("forward", () => {
+          if (opener.isConnected) setOpened({ card, opener });
+        });
+    },
+    back: () => {
+      if (opened) slide("back", () => setOpened(undefined));
+    },
+    forget,
+  };
   return <SidebarSubnavContext value={value}>{children}</SidebarSubnavContext>;
 }
 
@@ -147,14 +121,9 @@ export function SidebarSectionSubnav({
   const subnav = useSidebarSubnav();
   const forget = subnav?.forget;
   useLayoutEffect(() => () => forget?.(card), [card, forget]);
-  if (!subnav?.host) return null;
+  if (!subnav?.host || subnav.card !== card) return null;
   return createPortal(
-    <SidebarListPage
-      id={subnav.card === card ? card : undefined}
-      list={subnav.rows}
-      onBack={subnav.back}
-      onExitComplete={() => subnav.finishExit(card)}
-    >
+    <SidebarListPage onBack={subnav.back}>
       <CardPage
         card={card}
         title={title}
@@ -189,10 +158,9 @@ function CardPage({
 }) {
   const backButton = useRef<HTMLButtonElement>(null);
   const edges = useScrollEdges("block");
-  const present = useIsPresent();
   useLayoutEffect(() => {
-    if (present) backButton.current?.focus({ preventScroll: true });
-  }, [present]);
+    backButton.current?.focus({ preventScroll: true });
+  }, []);
   return (
     <section
       className={`${styles.channelSection} ${styles.cardPage}`}
@@ -200,10 +168,7 @@ function CardPage({
       data-sidebar-card=""
       data-sidebar-section={card}
     >
-      <NavigationSectionHeading
-        disclosure
-        actions={present ? actions : undefined}
-      >
+      <NavigationSectionHeading disclosure actions={actions}>
         <button
           ref={backButton}
           data-sidebar-subnav-back=""
@@ -215,7 +180,7 @@ function CardPage({
           <CaretLeftIcon strokeWidth={2.5} size={15} aria-hidden="true" />
           {editor ? null : label}
         </button>
-        {present && editor}
+        {editor}
       </NavigationSectionHeading>
       <div
         ref={edges}

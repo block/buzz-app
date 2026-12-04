@@ -32,7 +32,7 @@ function setup(start: OpenTarget) {
     host.complete(nav.snapshot().attempt, { status: "opened" });
     return opening;
   };
-  return { nav, show, request, ready: show(start) };
+  return { nav, host, show, request, ready: show(start) };
 }
 
 it("returns to the page that asked once the request is done", async () => {
@@ -68,8 +68,23 @@ it("keeps Settings when the person moved on during the review", async () => {
   const { nav, show, request, ready } = setup(marketplace);
   await ready;
   const { leave } = await request();
+  const visit = nav.snapshot().entry.id;
   await show({ version: 1, kind: "settings", section: "appearance" });
-  const moved = nav.snapshot().entry.id;
   leave?.();
-  expect(nav.snapshot().entry.id).toBe(moved);
+  nav.back();
+  expect(nav.snapshot().entry.id).toBe(visit);
+});
+
+it("keeps Settings reopened with Back and Forward during the review", async () => {
+  const { nav, host, request, ready } = setup(marketplace);
+  await ready;
+  const { leave } = await request();
+  const visit = nav.snapshot().entry.id;
+  nav.back();
+  host.complete(nav.snapshot().attempt, { status: "opened" });
+  nav.forward();
+  host.complete(nav.snapshot().attempt, { status: "opened" });
+  expect(nav.snapshot().entry.id).toBe(visit);
+  leave?.();
+  expect(nav.snapshot().entry.id).toBe(visit);
 });

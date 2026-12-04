@@ -1658,6 +1658,7 @@ it("advertises URL sources and admits a URL request for review", async () => {
 
 it("returns from the Settings visit it opened after an install, not a cancel", async () => {
   for (const [outcome, leaves] of [
+    ["installed", true],
     ["updated", true],
     ["cancelled", false],
   ] as const) {

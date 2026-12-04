@@ -14,13 +14,13 @@ export function openPluginsForRequest(
     kind: "settings",
     section: "plugins",
   });
-  const visit = navigation.snapshot().entry;
+  const { entry: visit, attempt } = navigation.snapshot();
+  // Back then Forward shows the same entry again, but as a new attempt.
   const leave =
-    from.target.kind !== "settings" &&
-    visit.id !== from.id &&
-    visit.target.kind === "settings"
+    from.target.kind !== "settings" && visit.target.kind === "settings"
       ? () => {
-          if (navigation.snapshot().entry.id === visit.id)
+          const shown = navigation.snapshot();
+          if (shown.entry.id === visit.id && shown.attempt.id === attempt.id)
             navigation.dismiss([visit.id], from.target);
         }
       : undefined;

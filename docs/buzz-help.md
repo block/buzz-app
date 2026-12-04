@@ -68,14 +68,20 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
-- **Threads and tabs**: threads, profiles and link panels open by default as a
-  sheet over the conversation's message box; Back or **X** closes it. **Move to
+- **Threads and tabs**: threads, Canvas, profiles and link panels open by default
+  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right.
+  side pane, not as a sheet, and a sheet already open stays. Calls and apps
+  always open as tabs on the right.
+- **Canvas**: a channel with Canvas content shows **View canvas** in its
+  header. Use **Channel actions → View canvas** to start one. Choose **Editing**
+  for formatting tools or **Markdown source** for direct Markdown editing.
+  Open the dropdown beside the mode selector to choose a saved version.
+  Review the changes and choose **Restore** to publish that version immediately.
+  The version you replaced stays in history.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in

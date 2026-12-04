@@ -350,6 +350,8 @@ export function createChannelStore(
         verifyStored?: ReadTransport["verifyStored"];
         /** Returns true when session post-subscribe catch-up owns this demand. */
         demand?(channelId: string): boolean;
+        /** A retained window was evicted; session catch-up no longer owes it a read. */
+        windowEvicted?(channelId: string): void;
         rosterChanged?(strong?: boolean): void;
         /** The relay advertises NIP-CL; label lookups are refused without it. */
         channelIdentity?: true | undefined;
@@ -759,6 +761,7 @@ export function createChannelStore(
     state.floor = undefined;
     state.snapshot = idleWindow(state.channelId);
     notify(windowListeners.get(state.channelId));
+    if (!disposed) transport?.windowEvicted?.(state.channelId);
   }
   function trim() {
     while (windows.size > maxWindows) {

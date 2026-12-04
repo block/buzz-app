@@ -150,14 +150,22 @@ test("a tab renamed after opening is scrolled back into view unless the strip wa
     />
   );
   const { rerender } = render(workspace("thread", "Thread"));
+  const strip = tabs();
   const item = tab("Thread").parentElement;
   scroll.mockClear();
-  // Shorter, then longer, as a panel named in steps is.
+  // Shorter, then longer, as a panel named in steps is. A scroll event that
+  // leaves the strip where it was, such as a wheel at its end, is no scroll.
   rerender(workspace("thread", "Doc"));
+  fireEvent.scroll(strip);
   rerender(workspace("thread", "A much longer thread title"));
   expect(scroll.mock.contexts).toEqual([item, item]);
-  fireEvent.wheel(tab("A much longer thread title"), { deltaX: -40 });
+  // The person scrolls; a shorter name then clamps the strip, and a longer
+  // one still leaves it where they put it.
+  strip.scrollLeft = 40;
+  fireEvent.scroll(strip);
+  strip.scrollLeft = 20;
   rerender(workspace("thread", "Doc"));
+  fireEvent.scroll(strip);
   rerender(workspace("thread", "Renamed again"));
   expect(scroll).toHaveBeenCalledTimes(2);
   // Choosing a tab reveals it, and its later names, again.

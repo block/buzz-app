@@ -323,8 +323,10 @@ export function PanelWorkspace({
     };
   });
   const previous = useRef<string>(focusOnMount ? undefined : selected);
-  // A strip the person scrolled since its selected tab was scrolled into view.
+  // A strip the person scrolled since its selected tab was scrolled into view,
+  // and the offset this workspace last left the strip at.
   const scrolledStrip = useRef<Element | null>(null);
+  const leftAt = useRef<number>(undefined);
   const instance = items.find((item) => item.id === selected)?.instance;
   const previousInstance = useRef<object>(focusOnMount ? undefined : instance);
   const adopted = useRef(adoptSelection);
@@ -372,6 +374,7 @@ export function PanelWorkspace({
         inline: "nearest",
       });
       scrolledStrip.current = null;
+      leftAt.current = tab?.parentElement?.parentElement?.scrollLeft;
       if (main && previous.current && previous.current !== selected)
         setMotion(
           items.find((item) => item.id === selected)?.close && !suppressPush()
@@ -395,15 +398,29 @@ export function PanelWorkspace({
     const item = root.current?.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     )?.parentElement;
-    if (item?.parentElement === scrolledStrip.current) return;
-    item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const strip = item?.parentElement;
+    if (strip && strip !== scrolledStrip.current)
+      item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // A shorter name clamps the offset; that scroll isn't the person's.
+    leftAt.current = strip?.scrollLeft;
   });
-  const markScrolled = (event: { target: EventTarget }) => {
-    const strip =
-      event.target instanceof Element &&
-      event.target.closest('[role="tablist"]');
-    if (strip) scrolledStrip.current = strip;
-  };
+  useLayoutEffect(() => {
+    const node = root.current;
+    const scrolled = ({ target }: Event) => {
+      if (
+        target instanceof Element &&
+        target.matches('[role="tablist"]') &&
+        target.scrollLeft !== leftAt.current
+      )
+        scrolledStrip.current = target;
+    };
+    node?.addEventListener("scroll", scrolled, {
+      capture: true,
+      passive: true,
+    });
+    return () =>
+      node?.removeEventListener("scroll", scrolled, { capture: true });
+  }, []);
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (
     <div data-workspace-identity="" className={styles.workspaceIdentity}>
@@ -438,8 +455,6 @@ export function PanelWorkspace({
         drag?.attach(element);
       }}
       onClickCapture={drag?.click}
-      onWheel={markScrolled}
-      onTouchMove={markScrolled}
       onPointerDownCapture={(event) => {
         drag?.begin(event);
         awaitContent.current?.();

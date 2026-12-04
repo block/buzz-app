@@ -1,14 +1,22 @@
 import { profileKey } from "../../features/profiles/target";
 import { foldName, normalizeName } from "../../features/search/person-match";
 
-/** Syntax only. Multi-word queries are admitted separately against current names. */
-export function mentionQuery(text: string, caret: number) {
+/** Syntax only. Multi-word queries are admitted separately against current names.
+ * A registered variant suffix right after `@` is not part of the query; the
+ * range still starts at the `@`. `suffixes` are checked in the order given. */
+export function mentionQuery(
+  text: string,
+  caret: number,
+  suffixes: readonly string[] = [],
+) {
   if (!Number.isInteger(caret) || caret < 0 || caret > text.length) return null;
   const before = text.slice(Math.max(0, caret - 160), caret);
   const match = before.match(/(?:^|[\s([{])@([^@\n\r\t]*)$/u);
   if (!match) return null;
-  const query = match[1] ?? "";
-  const start = caret - query.length - 1;
+  const typed = match[1] ?? "";
+  const start = caret - typed.length - 1;
+  const suffix = suffixes.find((s) => typed.startsWith(s)) ?? "";
+  const query = typed.slice(suffix.length);
   // A completed identity link is source markup, not an active name search.
   const completed =
     /\]\((nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+)\)$/u.exec(query);

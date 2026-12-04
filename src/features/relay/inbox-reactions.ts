@@ -7,6 +7,7 @@ import type {
 import type { RelayEvent } from "./events";
 import type { RelayReader } from "./reader";
 import { byteSize } from "./budget";
+import { LIVE_RESUME_LAG } from "./live";
 import { eventVisibility } from "./event-access";
 import { foldMessages, messageAuthor } from "./fold";
 import { validReactionContent } from "./emoji";
@@ -67,6 +68,13 @@ export function createInboxReactions({
   /** The stream dropped: reads wait for reconnect, which runs them. */
   let dropped = false;
   let dirty = false;
+  /** Reads continue the last complete one until one does: set by a reconnect. */
+  let resuming = false;
+  /** The last complete read: when it started (unix seconds), the ids whose
+   * edits and deletions it settled, and those updates. */
+  let completed:
+    | { at: number; ids: ReadonlySet<string>; updates: readonly RelayEvent[] }
+    | undefined;
   const eligible = (event: RelayEvent) =>
     event.kind === 7 &&
     event.pubkey !== viewer &&
@@ -92,15 +100,25 @@ export function createInboxReactions({
     ids: readonly string[],
     kinds: number[],
     signal: AbortSignal,
+    since?: number,
   ) {
     if (!ids.length) return [];
     const result: RelayEvent[] = [];
     let cursor: { until: number; before_id: string } | undefined;
     for (;;) {
       const page = [
-        ...(await reader.read([{ kinds, "#e": ids, limit: 500, ...cursor }], {
-          signal,
-        })),
+        ...(await reader.read(
+          [
+            {
+              kinds,
+              "#e": ids,
+              ...(since === undefined ? {} : { since }),
+              limit: 500,
+              ...cursor,
+            },
+          ],
+          { signal },
+        )),
       ].sort(newest);
       signal.throwIfAborted();
       const previous = cursor;
@@ -124,11 +142,44 @@ export function createInboxReactions({
       cursor = { until: last.created_at, before_id: last.id };
     }
   }
-  async function load(signal: AbortSignal) {
+  async function load(signal: AbortSignal, resume: boolean) {
+    const started = Math.floor(Date.now() / 1000);
+    const prior = resume ? completed : undefined;
+    // Held reactions stay in `retained`, so a resume reads only what is newer.
+    const since = prior ? prior.at - LIVE_RESUME_LAG : undefined;
+    // Updates created before the cursor are already in `prior.updates`; only
+    // newer ones, and every update of an id the last read did not settle, read.
+    const updatesOf = async (ids: readonly string[], kinds: number[]) => {
+      const held = ids.filter((id) => prior?.ids.has(id));
+      const fresh = ids.filter((id) => !prior?.ids.has(id));
+      return [
+        ...new Map(
+          [
+            ...(await closure(fresh, kinds, signal)),
+            ...(await closure(held, kinds, signal, since)),
+            ...(prior?.updates ?? []).filter(
+              (event) =>
+                kinds.includes(event.kind) &&
+                event.tags.some(
+                  ([name, id]) => name === "e" && held.includes(id ?? ""),
+                ),
+            ),
+          ].map((event) => [event.id, event]),
+        ).values(),
+      ];
+    };
     const candidates = [
-      ...(await reader.read([{ kinds: [7], "#p": [viewer], limit: 50 }], {
-        signal,
-      })),
+      ...(await reader.read(
+        [
+          {
+            kinds: [7],
+            "#p": [viewer],
+            ...(since === undefined ? {} : { since }),
+            limit: 50,
+          },
+        ],
+        { signal },
+      )),
       ...pending.values(),
       ...retained,
     ].filter(eligible);
@@ -165,16 +216,12 @@ export function createInboxReactions({
             hs[0]?.[1] === target.tags.find(([name]) => name === "h")?.[1]))
       );
     });
-    const updates = await closure(
-      [...ownedIds, ...relevant.map((event) => event.id)],
-      [40003, 5, 9005],
-      signal,
-    );
+    const settledIds = [...ownedIds, ...relevant.map((event) => event.id)];
+    const updates = await updatesOf(settledIds, [40003, 5, 9005]);
     const edits = updates.filter((event) => event.kind === 40003);
-    const editDeletes = await closure(
+    const editDeletes = await updatesOf(
       edits.map((event) => event.id),
       [5, 9005],
-      signal,
     );
     signal.throwIfAborted();
     const evidence = [...owned, ...relevant, ...updates, ...editDeletes];
@@ -239,6 +286,11 @@ export function createInboxReactions({
     }
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     known = new Set(evidence.map((event) => event.id));
+    completed = {
+      at: started,
+      ids: new Set([...settledIds, ...edits.map((event) => event.id)]),
+      updates: [...updates, ...editDeletes],
+    };
     retained = reactions;
     for (const reaction of reactions) pending.delete(reaction.id);
     publish({ status: "ready", items: freezeArray(items) });
@@ -270,7 +322,9 @@ export function createInboxReactions({
       .then(async () => {
         do {
           dirty = false;
-          await load(owned.signal);
+          const resume = resuming;
+          await load(owned.signal, resume);
+          if (resume) resuming = false;
         } while (dirty && !owned.signal.aborted);
       })
       .catch((error: unknown) => {
@@ -303,6 +357,7 @@ export function createInboxReactions({
     live.clear();
     overlays.clear();
     known.clear();
+    completed = undefined;
     retained = [];
     seen.clear();
     publish({ status: "idle", items: [] });
@@ -397,6 +452,7 @@ export function createInboxReactions({
     },
     reconnect() {
       dropped = false;
+      resuming = true;
       if (requested) void refresh();
     },
     dispose() {

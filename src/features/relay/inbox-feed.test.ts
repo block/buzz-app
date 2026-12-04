@@ -9,6 +9,7 @@ import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
 import { byteSize } from "./budget";
 import { createInboxFeed } from "./inbox-feed";
+import { matchesEvent } from "./projection";
 
 // General #e reads return an empty terminal page. The ordinary #p response is
 // still explicitly gated by each test; no incidental timer orders admission.
@@ -35,8 +36,14 @@ function setup(attributed = false) {
     filters: readonly ReadFilter[];
     pending: ReturnType<typeof deferred<RelayEvent[]>>;
   }[] = [];
+  // Stored edits and deletions the #e reads can return.
+  const stored: RelayEvent[] = [];
   const query = vi.fn((filters: readonly ReadFilter[]) => {
-    if (filters[0]?.["#e"]) return Promise.resolve([] as RelayEvent[]);
+    const overlay = filters[0];
+    if (overlay?.["#e"])
+      return Promise.resolve(
+        stored.filter((event) => matchesEvent(event, overlay)),
+      );
     const pending = deferred<RelayEvent[]>();
     calls.push({ filters, pending });
     return pending.promise;
@@ -58,7 +65,7 @@ function setup(attributed = false) {
       roster(relay, "room", members, at),
       metadata(relay, "room", "Room", at),
     ]);
-  return { ...owner, viewer, alice, relay, admit, calls, live, query };
+  return { ...owner, viewer, alice, relay, admit, calls, live, query, stored };
 }
 async function take(h: ReturnType<typeof setup>, kind: number) {
   await vi.waitFor(() =>
@@ -228,6 +235,8 @@ it("reconnect recovers demanded feed but never starts an unopened feed", async (
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const h = setup();
   await discover(h);
+  // Shown, so the reconnect reads without waiting to be shown again.
+  h.session.inboxFeed.subscribe(() => {});
   h.live.state({ status: "connected", routes: [] });
   h.live.state({ status: "retrying", routes: [] });
   h.live.state({ status: "connected", routes: [] });
@@ -259,6 +268,101 @@ it("reconnect recovers demanded feed but never starts an unopened feed", async (
     expect(h.session.inboxFeed.snapshot().status).toBe("ready"),
   );
   expect(rows(h).map((row) => row.preview)).toContain("reconnected mention");
+});
+it("a dropped feed reads on from its last read when shown, and when shown at reconnect", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.setSystemTime(new Date(2_000_000 * 1000));
+  const h = setup();
+  await discover(h);
+  const reads = (kind: "p" | "e") =>
+    h.query.mock.calls
+      .map(([filters]) => filters[0])
+      .filter((filter) =>
+        kind === "p"
+          ? !!filter?.["#p"] && filter.kinds?.includes(9)
+          : !!filter?.["#e"] && filter.kinds?.includes(40003),
+      );
+  const reconnect = async () => {
+    h.live.state({ status: "connected", routes: [] });
+    h.live.state({ status: "retrying", routes: [] });
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established();
+    await vi.advanceTimersByTimeAsync(0);
+    (await take(h, 39002)).resolve([
+      roster(h.relay, "room", [h.viewer.pubkey, h.alice.pubkey], 10),
+      metadata(h.relay, "room", "Room", 10),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await reconnect();
+  const held = addressed(h, "held", 15);
+  const first = h.session.inboxFeed.ensure();
+  (await take(h, 9)).resolve([held]);
+  await first;
+  // The first load reads the whole window and every overlay in full.
+  expect(reads("p")).toEqual([
+    { kinds: [40002, 9], "#p": [h.viewer.pubkey], limit: 50 },
+  ]);
+  const cursor = 2_000_000 - 960;
+
+  // Nothing shows the feed: the reconnect reads nothing and leaves it idle.
+  const before = reads("p").length;
+  await reconnect();
+  expect(reads("p").length).toBe(before);
+  expect(reads("e").length).toBe(1);
+  expect(h.session.inboxFeed.snapshot().status).toBe("idle");
+
+  // Showing it resumes from the last read. The held row's deletion arrives
+  // through the cursor; only the new row's overlays read in full.
+  vi.setSystemTime(new Date((2_000_000 + 600) * 1000));
+  const fresh = addressed(h, "fresh", 2_000_300);
+  h.stored.push(
+    signed(h.alice, {
+      kind: 5,
+      tags: [["e", held.id]],
+      content: "",
+      created_at: 2_000_100,
+    }),
+  );
+  const unsubscribe = h.session.inboxFeed.subscribe(() => {});
+  const shown = h.session.inboxFeed.ensure();
+  (await take(h, 9)).resolve([held, fresh]);
+  await shown;
+  expect(reads("p").at(-1)).toEqual({
+    kinds: [40002, 9],
+    "#p": [h.viewer.pubkey],
+    since: cursor,
+    limit: 50,
+  });
+  // An overlay walk ends on an empty page, so a row's read can repeat.
+  expect([
+    ...new Set(
+      reads("e")
+        .slice(1)
+        .map((filter) => JSON.stringify([filter?.["#e"], filter?.since])),
+    ),
+  ]).toEqual([
+    JSON.stringify([[fresh.id], undefined]),
+    JSON.stringify([[held.id], cursor]),
+  ]);
+  expect(rows(h).map((row) => row.preview)).toEqual(["fresh"]);
+
+  // Shown at reconnect: it reads again without being asked, from the new read.
+  vi.setSystemTime(new Date((2_000_000 + 1200) * 1000));
+  const again = reconnect();
+  const resumed = await take(h, 9);
+  expect(reads("p").at(-1)?.since).toBe(2_000_000 + 600 - 960);
+  resumed.resolve([]);
+  await again;
+  await vi.waitFor(() =>
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready"),
+  );
+  // An explicit refresh stays a full read.
+  const full = h.session.inboxFeed.refresh();
+  (await take(h, 9)).resolve([]);
+  await full;
+  expect(reads("p").at(-1)?.since).toBeUndefined();
+  unsubscribe();
 });
 it("finite completion merges concurrent live chat arrivals and author deletions", async () => {
   const h = setup();

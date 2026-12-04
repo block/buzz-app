@@ -595,11 +595,11 @@ function pluginTabs(value: unknown) {
       value,
       label,
       icon: isValidElement(tab.icon) ? tab.icon : undefined,
-      trailing: tab.trailing as ReactNode,
+      trailing: node(tab.trailing),
       disabled: tab.disabled === true,
       onClose: onClose && (() => onClose()),
     };
-    return [{ item, panel: tab.panel as ReactNode }];
+    return [{ item, panel: node(tab.panel) }];
   });
 }
 

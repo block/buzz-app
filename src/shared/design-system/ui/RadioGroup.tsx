@@ -7,6 +7,7 @@ import {
   bool,
   derive,
   fn,
+  node,
   oneOf,
   pluginProps,
   records,
@@ -123,8 +124,8 @@ export const plugin = pluginProps<ComponentProps<typeof RadioGroup<string>>>()({
         <Radio
           key={value}
           value={value}
-          label={option.label as ReactNode}
-          description={option.description as ReactNode}
+          label={node(option.label)}
+          description={node(option.description)}
           disabled={option.disabled === true}
           variant={variant}
           size={size}

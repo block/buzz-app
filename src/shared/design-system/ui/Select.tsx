@@ -342,7 +342,7 @@ function pluginOptions(value: unknown): SelectGroup["options"] {
       {
         value,
         label,
-        description: option.description as ReactNode,
+        description: node(option.description),
         disabled: option.disabled === true,
       },
     ];

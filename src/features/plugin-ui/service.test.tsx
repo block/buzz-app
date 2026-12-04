@@ -470,6 +470,34 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   await user.click(item);
 });
 
+it("drops a function passed where a plugin control takes a node", () => {
+  const PreferenceRow = pluginUi.PreferenceRow ?? fail("no PreferenceRow");
+  // Plain-JS plugins can pass what the contract types rule out.
+  const renderTrailing = vi.fn(() => h("input", { "aria-label": "Inner" }));
+  const trailing = renderTrailing as never;
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let errors = 0;
+  try {
+    render(
+      h(
+        "div",
+        null,
+        h(PreferenceRow, { title: "Static", trailing }),
+        h(PreferenceRow, { title: "Clickable", onClick: vi.fn(), trailing }),
+      ),
+    );
+  } finally {
+    errors = consoleError.mock.calls.length;
+    consoleError.mockRestore();
+  }
+  // The clickable row would hand the function to React as a child.
+  expect(errors).toBe(0);
+  expect(renderTrailing).not.toHaveBeenCalled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Static")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Clickable" })).toBeInTheDocument();
+});
+
 it("lets a plugin build a settings page from host controls", async () => {
   const ui = pluginUi;
   const Tabs = ui.Tabs ?? fail("Tabs was not provided");

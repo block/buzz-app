@@ -124,8 +124,13 @@ export const num = validator<number>((value) =>
 export const int = validator<number>((value) =>
   typeof value === "number" && Number.isInteger(value) ? value : undefined,
 );
-/** Anything React can render, passed through as it is. */
-export const node = validator<ReactNode>((value) => value as ReactNode);
+/**
+ * Anything React can render. A function is not one, so it is dropped: some
+ * host components take a render function where plugins get a plain node.
+ */
+export const node = validator<ReactNode>((value) =>
+  typeof value === "function" ? undefined : (value as ReactNode),
+);
 export const element = validator<ReactElement>((value) =>
   isValidElement(value) ? value : undefined,
 );

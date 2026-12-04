@@ -4,6 +4,7 @@ import type { ReactNode, ComponentProps } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
   bool,
+  node,
   oneOf,
   pluginProps,
   records,
@@ -139,7 +140,7 @@ export const plugin = pluginProps<ComponentProps<typeof Accordion>>()({
     records(items).flatMap((item) => {
       const value = str(item.value);
       if (value === undefined) return [];
-      const title = item.title as ReactNode;
+      const title = node(item.title);
       return [
         {
           value,
@@ -147,7 +148,7 @@ export const plugin = pluginProps<ComponentProps<typeof Accordion>>()({
           // Settings triggers otherwise take `value` as their name.
           triggerLabel:
             str(item.label) ?? (typeof title === "string" ? title : undefined),
-          content: item.content as ReactNode,
+          content: node(item.content),
         },
       ];
     }),

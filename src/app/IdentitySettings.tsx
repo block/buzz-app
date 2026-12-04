@@ -75,6 +75,34 @@ type BackedUp = { scope: object; attempt: number } & (
   | { failed: true }
 );
 
+/**
+ * Whether the saved backup choice for `viewer` is "no", read while backup
+ * waits on a Builderlab sign-in, so the page asks only a key whose owner
+ * hasn't declined. `undefined` until the read answers, or when it fails.
+ */
+function useDeclinedBackup(
+  identity: Identity | undefined,
+  viewer: string | undefined,
+  waitingForSignIn: boolean,
+) {
+  const [declined, setDeclined] = useState<{ viewer: string; no: boolean }>();
+  useEffect(() => {
+    if (!identity || !viewer || !waitingForSignIn) return;
+    let current = true;
+    identity.getBackupChoice().then(
+      (choice) => {
+        if (current && choice.pubkey === viewer)
+          setDeclined({ viewer, no: choice.automatic === false });
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [identity, viewer, waitingForSignIn]);
+  return declined && declined.viewer === viewer ? declined.no : undefined;
+}
+
 /** Account lookup is independent of native backup health, but shares its recovery UI. */
 function useBackedUpKey(
   viewer: string | undefined,
@@ -176,6 +204,13 @@ export function IdentitySettings({
   const management = candidate?.pubkey === viewer ? candidate : undefined;
   const checking = !!identity && !management;
   const managed = management?.policy === "organization-managed";
+  const waitingForSignIn =
+    status?.status === "waiting" && status.reason === "no_session";
+  const declined = useDeclinedBackup(identity, viewer, waitingForSignIn);
+  // A key that isn't backed up, whose owner hasn't said no, is asked to sign
+  // in where this build's Builderlab sign-in opens from Settings.
+  const signInToBackUp =
+    waitingForSignIn && declined === false && !!openBuilderlab;
   const accountBackup = useBackedUpKey(
     viewer,
     identity,
@@ -328,9 +363,10 @@ export function IdentitySettings({
               }
               backupAccount={backupAccount}
               backupAction={
-                offered &&
-                status?.status === "waiting" &&
-                status.reason === "no_consent"
+                (offered &&
+                  status?.status === "waiting" &&
+                  status.reason === "no_consent") ||
+                signInToBackUp
                   ? "Back up"
                   : "Save a copy"
               }
@@ -401,6 +437,7 @@ export function IdentitySettings({
                           offered={offered}
                           confirmed={backupConfirmed}
                           openBuilderlab={openBuilderlab}
+                          declined={waitingForSignIn ? declined : undefined}
                           accountError={accountBackup.failed}
                           accountPending={accountBackup.pending}
                           onStatusError={setPolicyError}
@@ -1113,6 +1150,36 @@ function OrganizationSignIn({
   );
 }
 
+/** What a backup waiting on this device's sign-in or link asks for. */
+function waitingFeedback(
+  reason: Extract<BackupStatus, { status: "waiting" }>["reason"],
+  declined: boolean | undefined,
+) {
+  if (reason !== "no_session")
+    return BACKUP_FAILURES.not_linked.message.replace(/\.$/, "");
+  // A key whose owner hasn't said no is asked to sign in so it can be backed up.
+  return declined === false
+    ? "This device hasn’t backed up your key. Sign in to Builderlab to back it up."
+    : "Sign in to Builderlab to back up your key";
+}
+
+/** The line the card's back shows for the native backup state. */
+function backupFeedback(
+  status: BackupStatus | undefined,
+  page: { waiting: boolean; unknown: boolean; declined: boolean | undefined },
+) {
+  if (page.waiting) return "Back up this key to Builderlab";
+  if (page.unknown) return "Backup status unknown";
+  if (status?.status === "waiting")
+    return waitingFeedback(status.reason, page.declined);
+  if (status?.status !== "failed") return undefined;
+  const problem = BACKUP_FAILURES[status.kind];
+  return ("cause" in problem ? problem.cause : problem.message).replace(
+    /\.$/,
+    "",
+  );
+}
+
 function BackupRecovery({
   viewer,
   management,
@@ -1122,6 +1189,7 @@ function BackupRecovery({
   offered,
   confirmed,
   openBuilderlab,
+  declined,
   accountError,
   accountPending,
   onStatusError,
@@ -1137,6 +1205,8 @@ function BackupRecovery({
   /** The page's backup confirmation, as the badge shows it. */
   confirmed: boolean;
   openBuilderlab: (() => void) | undefined;
+  /** While backup waits on a sign-in: whether this key's saved choice is "no". */
+  declined: boolean | undefined;
   accountError: boolean;
   accountPending: boolean;
   onStatusError(failed: boolean): void;
@@ -1154,6 +1224,10 @@ function BackupRecovery({
   const needsConsent =
     status?.status === "waiting" && status.reason === "no_consent";
   const waiting = offered && needsConsent;
+  const needsSignIn =
+    status?.status === "waiting" && status.reason === "no_session";
+  // A saved "no" is never asked again: with no sign-in, there's nothing to say.
+  const quiet = needsSignIn && declined === true;
   const settled =
     !!status &&
     status.status !== "running" &&
@@ -1174,25 +1248,18 @@ function BackupRecovery({
   const running = !!management && status?.status === "running";
   // A new native status retires a failed-start message from an earlier pass.
   const failure = failedAt !== undefined && failedAt === status?.seq;
-  const problem =
-    status?.status === "failed" ? BACKUP_FAILURES[status.kind] : undefined;
-  const feedback = waiting
-    ? "Back up this key to Builderlab"
-    : statusError || accountProblem
-      ? "Backup status unknown"
-      : status?.status === "waiting"
-        ? status.reason === "no_session"
-          ? "Sign in to Builderlab to back up your key"
-          : BACKUP_FAILURES.not_linked.message.replace(/\.$/, "")
-        : problem &&
-          ("cause" in problem ? problem.cause : problem.message).replace(
-            /\.$/,
-            "",
-          );
-  // These are the two waits whose next step is on Builderlab's Settings page.
-  const onBuilderlab =
+  const failed = status?.status === "failed";
+  const feedback = backupFeedback(status, {
+    waiting,
+    unknown: statusError || accountProblem,
+    declined,
+  });
+  // These waits' next step is on Builderlab's Settings page: its sign-in, for
+  // a key whose owner hasn't said no, or the fix for its link.
+  const fixOnBuilderlab =
     (status?.status === "waiting" && status.reason === "not_linked") ||
     (status?.status === "failed" && status.kind === "other_key_linked");
+  const onBuilderlab = (needsSignIn && declined === false) || fixOnBuilderlab;
   const at =
     openBuilderlab && onBuilderlab
       ? (feedback?.indexOf("Builderlab") ?? -1)
@@ -1205,7 +1272,7 @@ function BackupRecovery({
   const retryable =
     statusError ||
     accountProblem ||
-    onBuilderlab ||
+    fixOnBuilderlab ||
     (status?.status === "failed" && status.kind === "signed_out") ||
     !(
       (status?.status === "waiting" && status.reason === "no_session") ||
@@ -1242,6 +1309,7 @@ function BackupRecovery({
   const recovery =
     !!management &&
     !confirmed &&
+    !quiet &&
     (offered || management.policy === "organization-managed") &&
     (status?.status === "failed" ||
       (status?.status === "waiting" && !needsConsent) ||
@@ -1262,7 +1330,7 @@ function BackupRecovery({
       {(waiting ||
         statusError ||
         accountProblem ||
-        (!confirmed && problem) ||
+        (!confirmed && failed) ||
         (!confirmed && status?.status === "waiting")) && (
         <p
           role={statusError || accountProblem ? "status" : undefined}

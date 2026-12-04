@@ -69,7 +69,7 @@ const at = (seq: number, progress: Progress, builderlab = true) =>
   }) as BackupStatus;
 
 /** The real status store over a native side that answers `initial` and records its watcher. */
-function backupHost(initial: BackupStatus) {
+function backupHost(initial: BackupStatus, automatic: boolean | null = null) {
   const watchers: { onmessage: (status: BackupStatus) => void }[] = [];
   const send = vi.fn(
     async (
@@ -90,10 +90,16 @@ function backupHost(initial: BackupStatus) {
     pubkey,
     automatic,
   }));
+  const getBackupChoice = vi.fn(async () => ({
+    available: true,
+    pubkey: viewer,
+    automatic,
+  }));
   return {
     identity: {
       exportKey: vi.fn(),
       backup: store,
+      getBackupChoice,
       setBackupChoice,
     } as unknown as Identity,
     setBackupChoice,
@@ -104,8 +110,12 @@ function backupHost(initial: BackupStatus) {
   };
 }
 
-const renderBackup = (initial: BackupStatus, openBuilderlab?: () => void) => {
-  const host = backupHost(initial);
+const renderBackup = (
+  initial: BackupStatus,
+  openBuilderlab?: () => void,
+  automatic: boolean | null = null,
+) => {
+  const host = backupHost(initial, automatic);
   render(
     <IdentitySettings
       viewer={viewer}
@@ -615,10 +625,9 @@ it.each([
   },
 );
 
-// Signing in is on this page, and consent is the row's own Sync; retrying
-// failures need a new sign-in, and the rest have no fix on Builderlab's page.
+// Consent is the row's own Sync; retrying failures need a new sign-in, and
+// the rest have no fix on Builderlab's page.
 it.each([
-  { status: "waiting", reason: "no_session" },
   { status: "waiting", reason: "no_consent" },
   { status: "idle" },
   { status: "running" },
@@ -642,6 +651,49 @@ it.each([
   const badge = screen.getByRole("region", { name: "Your Buzz ID" });
   expect(badge).toBeVisible();
   expect(within(badge).queryByRole("button", builderlab)).toBeNull();
+});
+
+// An old key that was never backed up, on a device signed out of Builderlab.
+it("asks a key with no sign-in and no saved choice to sign in to Builderlab to back it up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const openBuilderlab = vi.fn();
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    openBuilderlab,
+  );
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Backup not confirmed/)).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(await badge.findByRole("button", { name: "Back up" }));
+  const message =
+    "This device hasn’t backed up your key. Sign in to Builderlab to back it up.";
+  const sentence = await screen.findByText(
+    (_, el) => el?.tagName === "P" && el.textContent === message,
+  );
+  expect(screen.queryByRole("button", { name: "Retry backup" })).toBeNull();
+  await user.click(within(sentence).getByRole("button", builderlab));
+  expect(openBuilderlab).toHaveBeenCalledOnce();
+  // Signing in reaches consent, which only the person's answer gives.
+  host.push(at(2, { status: "waiting", reason: "no_consent" }));
+  expect(await screen.findByRole("button", sync)).toBeVisible();
+  expect(host.setBackupChoice).not.toHaveBeenCalled();
+});
+
+it("never asks a key whose saved choice is no to sign in to back it up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+    false,
+  );
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  await waitFor(() => expect(host.identity.getBackupChoice).toHaveBeenCalled());
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+  await showKeyDetails();
+  expect(badge.queryByText(/Sign in to Builderlab/)).toBeNull();
+  expect(badge.queryByRole("button", builderlab)).toBeNull();
 });
 
 it("names Builderlab as plain text where Settings can't open it", async () => {
@@ -972,7 +1024,7 @@ it.each([
 it.each([
   [
     { status: "waiting", reason: "no_session" },
-    "Sign in to Builderlab to back up your key",
+    "This device hasn’t backed up your key. Sign in to Builderlab to back it up.",
   ],
   ...(["not_offered", "invalid_service", "refused"] as const).map(
     (kind) =>

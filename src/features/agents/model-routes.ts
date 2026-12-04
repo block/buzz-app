@@ -18,6 +18,7 @@
 // - An owner's explicit model pick for a message wins over the route.
 // - A saved route whose plugin is off runs on the harness's default.
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import type { ModelSelection } from "./gateway/contract";
 import type { Model, Models } from "./service";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -339,7 +340,35 @@ export function withRoutes(harness: string, models: Models): Models {
 }
 
 export type TurnPick = Readonly<{ model?: string; effort?: string }>;
-export type RoutedPick = TurnPick &
+/** A turn's pick with how it was chosen, as `Delivery.route` answers. */
+export type SelectedPick = TurnPick & Readonly<{ selection: ModelSelection }>;
+
+/** How a turn's model was chosen, for its inference requests: a route's own
+ * choice (`routeTurn`) when it has one, else the owner's explicit model for
+ * the turn, else the harness's default. Every harness asks this, so each
+ * reports the same turn the same way. */
+export function modelSelection(
+  pick: Readonly<{
+    model?: string | undefined;
+    selection?: ModelSelection | undefined;
+  }>,
+): ModelSelection {
+  if (pick.selection) return pick.selection;
+  return pick.model?.trim() && !routeOf(pick.model)
+    ? USER_SELECTED
+    : DEFAULT_SELECTION;
+}
+const USER_SELECTED: ModelSelection = Object.freeze({
+  selection: "user_selected",
+});
+const DEFAULT_SELECTION: ModelSelection = Object.freeze({
+  selection: "default",
+});
+/** A route's choice, its fallback included: the route chose for the task. */
+const byRoute = (route: ModelRoute): ModelSelection =>
+  Object.freeze({ selection: "auto_by_task", selector: route.id });
+
+export type RoutedPick = SelectedPick &
   Readonly<{
     /** What chose the pick, for the turn's activity. */
     routed?: Readonly<{
@@ -423,12 +452,12 @@ export async function routeTurn(
 ): Promise<RoutedPick> {
   const { harness, pick } = input;
   const id = turnRoute(input);
-  if (!id) return pick;
+  if (!id) return { ...pick, selection: modelSelection(pick) };
   const { routes, owners } = resolved(harness);
   const route = routes.routes.find((item) => item.id === id);
   const router = owners.get(id);
   // The route's plugin is off, or no longer offers it.
-  if (!route || !router) return {};
+  if (!route || !router) return { selection: DEFAULT_SELECTION };
   const own = input.models.filter((model) => !routeOf(model.id));
   const late = new AbortController();
   const timer = setTimeout(
@@ -473,6 +502,7 @@ export async function routeTurn(
   if (chosen)
     return {
       ...chosen,
+      selection: byRoute(route),
       routed: {
         route,
         label: pickLabel(own, chosen),
@@ -485,6 +515,7 @@ export async function routeTurn(
   const fallback = input.automatic ? undefined : listed(own, route.fallback);
   return {
     ...fallback,
+    selection: byRoute(route),
     routed: { route, label: pickLabel(own, fallback), fallback: true },
   };
 }
@@ -574,7 +605,7 @@ export function noteConversationTurn(
   pubkey: string,
   conversation: string,
   route: string,
-  pick: RoutedPick,
+  pick: Omit<RoutedPick, "selection">,
   now: () => number = Date.now,
 ) {
   const key = turnKey(pubkey, conversation);

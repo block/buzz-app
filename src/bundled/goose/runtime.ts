@@ -49,7 +49,10 @@ import {
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
-import { launchModel } from "../../features/agents/model-routes";
+import {
+  launchModel,
+  modelSelection,
+} from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
   agentFolders,
@@ -114,6 +117,7 @@ import {
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import {
   bindSession,
+  type ModelSelection,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import {
@@ -1604,7 +1608,11 @@ export class GooseRuntime {
           forwarding.open(
             agent,
             route,
-            { binding, context: gateway.turn },
+            {
+              binding,
+              context: gateway.turn,
+              selection: modelSelection(turn),
+            },
             turn.signal && held
               ? AbortSignal.any([signal, turn.signal])
               : signal,
@@ -2209,6 +2217,8 @@ type ForwardTurn = Readonly<{
   activity?: ActivityReceipt;
   model?: string;
   effort?: string;
+  /** How its route chose `model`, when one did. */
+  selection?: ModelSelection;
   kept?: string;
 }>;
 

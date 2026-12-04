@@ -64,6 +64,9 @@ export type PiGatewayCall = Readonly<
       event: "resume" | "reset" | "new_generation" | "standalone";
       saved: unknown;
       turn: unknown;
+      /** How the turn's model was chosen; none for a control turn, which
+       * runs on the default. */
+      selection?: unknown;
     }
   | { op: "admit"; agent: string; binding: unknown }
   /** The gateway refused a request made at that eligibility revision. */

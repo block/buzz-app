@@ -194,7 +194,7 @@ fn discovery() -> BTreeMap<String, String> {
         ),
     ])
 }
-/// All eight: discovery's plus the turn.
+/// All ten: discovery's plus the turn's context and how its model was chosen.
 fn inference() -> BTreeMap<String, String> {
     let mut headers = discovery();
     headers.extend(self::headers(&[
@@ -204,6 +204,8 @@ fn inference() -> BTreeMap<String, String> {
         ),
         ("x-gw-ctx-message-id", MESSAGE),
         ("x-gw-ctx-thread-id", THREAD),
+        ("agent-model-selection", "auto_by_task"),
+        ("agent-model-selector", "auto-balanced"),
     ]));
     headers
 }
@@ -343,6 +345,8 @@ fn compose_matches_the_contract_vectors() {
                 ("x-gw-ctx-message-id", "stale"),
                 ("X-GW-CTX-THREAD-ID", "stale"),
                 ("x-gw-launcher-client", "other"),
+                ("Agent-Model-Selection", "stale"),
+                ("agent_model_selector", "stale"),
             ],
             &[("x-gw-launcher-client", "client-a")],
             &[("x-gw-launcher-client", "client-a")],
@@ -573,6 +577,7 @@ async fn forwards_inference_with_only_the_bundle_as_provenance() {
         .header("aUtHoRiZaTiOn", "Bearer second-sentinel")
         .header("x-gw-ctx-channel-id", "forged")
         .header("X-GW-Launcher-Client", "forged")
+        .header("Agent-Model-Selection", "forged")
         .header("x-gw-request-id", "keep")
         .header("origin-trial", "kept")
         .body(r#"{"stream":true}"#)

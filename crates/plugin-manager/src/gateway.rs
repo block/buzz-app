@@ -137,21 +137,30 @@ pub struct Native {
     /// Forwarded capability → its upstream base path.
     pub upstreams: BTreeMap<String, String>,
 }
+/// The per-turn model-selection headers. Unlike the context headers the
+/// descriptor does not name them: every inference request of a turn carries
+/// them under these names, and only Buzz sets them. Kept in sync with
+/// `MODEL_SELECTION_HEADERS` in `src/features/agents/gateway/contract.ts`.
+pub const SELECTION_HEADERS: [&str; 2] = ["agent-model-selection", "agent-model-selector"];
+
 impl Native {
     /// Whether forwarding may neither pass `name` through from a harness nor
-    /// let it be set but by the frozen bundle: a context header or one under
-    /// a reserved prefix, whatever its case and with `_` for `-`.
+    /// let it be set but by the frozen bundle: a context or model-selection
+    /// header or one under a reserved prefix, whatever its case and with `_`
+    /// for `-`.
     pub fn reserved(&self, name: &str) -> bool {
         let name = fold(name);
         self.headers.values().any(|header| *header == name)
+            || SELECTION_HEADERS.contains(&name.as_str())
             || self
                 .reserved_prefixes
                 .iter()
                 .any(|prefix| name.starts_with(prefix.as_str()))
     }
-    /// Whether a bundle may set `name`: exactly one of the context headers.
+    /// Whether a bundle may set `name`: exactly one of the context or
+    /// model-selection headers.
     pub fn context(&self, name: &str) -> bool {
-        self.headers.values().any(|header| header == name)
+        self.headers.values().any(|header| header == name) || SELECTION_HEADERS.contains(&name)
     }
 }
 

@@ -16,7 +16,11 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
-import { launchModel, routeOf } from "../../features/agents/model-routes";
+import {
+  launchModel,
+  modelSelection,
+  routeOf,
+} from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
 import type { AgentExecution } from "../../features/agents/execution";
@@ -1957,10 +1961,10 @@ export class ClaudeRuntime {
     const apply = this.attribution(agent, gateway, "resume", (text) => {
       notice = text;
     });
-    const attribute: Attribute = (process, saved) => {
+    const attribute: Attribute = (process, saved, pick) => {
       // A retry on another process starts from the fallback again.
       notice = fallback;
-      return apply(process, saved);
+      return apply(process, saved, pick);
     };
     return {
       attribute,
@@ -1973,15 +1977,16 @@ export class ClaudeRuntime {
   /** How a new turn sets its gateway attribution: the shared contract's
    * bundle for `gateway` over the process's own custom headers, or, without
    * one, the process's own headers back. Its binding is the saved one for
-   * `resume` and a fresh unsaved one for `standalone`. Anything that keeps
-   * it unattributed is `noted`; the turn always runs. */
+   * `resume` and a fresh unsaved one for `standalone`; the bundle says how
+   * the turn's pick was chosen. Anything that keeps it unattributed is
+   * `noted`; the turn always runs. */
   private attribution(
     agent: AgentKey,
     gateway: Gateway | undefined,
     event: Extract<SessionEvent, "resume" | "standalone">,
     noted: (notice: string) => void,
   ): Attribute {
-    return async (process, saved) => {
+    return async (process, saved, pick) => {
       // Remote Claude is outside this rollout: its settings are never read
       // or changed. Its Activity says so (`transcript`).
       if (this.target) return undefined;
@@ -2015,7 +2020,12 @@ export class ClaudeRuntime {
         await restore(refused(bound.message));
         return undefined;
       }
-      const bundle = inferenceBundle(route.profile, bound.binding, turn);
+      const bundle = inferenceBundle(
+        route.profile,
+        bound.binding,
+        turn,
+        modelSelection(pick),
+      );
       if (!bundle.ok) {
         await restore(refused(bundle.message));
         return bound.binding;

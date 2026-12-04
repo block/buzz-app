@@ -234,6 +234,7 @@ import {
   type RouteAttachment,
   type RoutedPick,
   type RouteMessage,
+  type SelectedPick,
   routeOf,
   routesFor,
   routeTurn,
@@ -1048,8 +1049,10 @@ export type Delivery<Config = unknown> = Readonly<{
    * while the session compacts, never where it steers a running turn, which
    * keeps its own picks. It answers once, the same on every call; undefined
    * means the owner stopped the request while it chose, so nothing runs.
-   * Without a call the turn runs on the agent's own default. */
-  route?: () => Promise<TurnPick | undefined>;
+   * Without a call the turn runs on the agent's own default. Its
+   * `selection` says how the pick was made; pass the turn's pick to
+   * `modelSelection` for the turn's request headers either way. */
+  route?: () => Promise<SelectedPick | undefined>;
   /** A section for each team the agent is on, with the team's name, roster and
    * instructions, to follow the agent's own instructions. Absent without one. */
   team?: string;

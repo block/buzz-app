@@ -4298,14 +4298,13 @@ it("lets the harness ask a model route as its turn starts, once", async () => {
   expect(delivery?.model).toBeUndefined();
   expect(delivery?.effort).toBeUndefined();
   expect(select).not.toHaveBeenCalled();
-  await expect(delivery?.route?.()).resolves.toEqual({
+  const chosen = {
     model: "deep",
     effort: "max",
-  });
-  await expect(delivery?.route?.()).resolves.toEqual({
-    model: "deep",
-    effort: "max",
-  });
+    selection: { selection: "auto_by_task", selector: "auto" },
+  };
+  await expect(delivery?.route?.()).resolves.toEqual(chosen);
+  await expect(delivery?.route?.()).resolves.toEqual(chosen);
   expect(select).toHaveBeenCalledTimes(1);
   expect(select).toHaveBeenCalledWith(
     expect.objectContaining({

@@ -5358,8 +5358,47 @@ it.each(["thread", "community"] as const)(
     expect(receipt.ignored).not.toHaveBeenCalled();
     await expect(f.settled(receipt)).resolves.toEqual({ ok: true });
     expect(f.host.requests("deliver").at(-1)?.params.gatewayTurn).toEqual(woke);
+    // Neither the wake nor the one-off turns had a model picked.
+    for (const request of f.host.requests(standaloneMethod))
+      expect(request.params.gatewaySelection).toEqual({ selection: "default" });
+    expect(f.host.requests("deliver").at(-1)?.params.gatewaySelection).toEqual({
+      selection: "default",
+    });
   },
 );
+
+it("says whether a mention's model was the owner's pick or the default", async () => {
+  const r = routes(eligible);
+  const f = setup(
+    { wait: () => ({ status: "done", answer: 5, text: "Done." }) },
+    [],
+    undefined,
+    undefined,
+    { ...r.seam, turnContext },
+  );
+  const turn = Object.freeze({
+    channel_id: "33333333-3333-4333-8333-333333333333",
+    message_id: "c".repeat(64),
+    thread_id: null,
+  });
+  const gateway = { route: eligible, turn, upstream: PI_UPSTREAM };
+  const picked = f.deliver({ type: "mention", event: reply("2", "@Pi look") }, {
+    model: "claude-x",
+    gateway,
+  } as never);
+  await picked.run;
+  expect(f.host.requests("deliver").at(-1)?.params.gatewaySelection).toEqual({
+    selection: "user_selected",
+  });
+  await f.settled(picked);
+  const plain = f.deliver({ type: "mention", event: reply("3", "@Pi again") }, {
+    gateway,
+  } as never);
+  await plain.run;
+  expect(f.host.requests("deliver").at(-1)?.params.gatewaySelection).toEqual({
+    selection: "default",
+  });
+});
 
 it("gives an owner's Compact its conversation's place and no message", async () => {
   const r = routes(eligible);

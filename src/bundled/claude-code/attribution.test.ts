@@ -25,11 +25,16 @@ import { fakeSpawn } from "./claude-testing";
 
 const GATEWAY = "https://gateway.example";
 const bundle = (message: string | null) => {
-  const built = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, {
-    channel_id: "33333333-3333-4333-8333-333333333333",
-    message_id: message,
-    thread_id: null,
-  });
+  const built = inferenceBundle(
+    VECTOR_PROFILE,
+    VECTOR_BINDING,
+    {
+      channel_id: "33333333-3333-4333-8333-333333333333",
+      message_id: message,
+      thread_id: null,
+    },
+    { selection: "default" },
+  );
   if (!built.ok) throw new Error(built.message);
   return built.value;
 };

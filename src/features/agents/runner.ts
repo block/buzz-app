@@ -36,7 +36,7 @@ import type {
   TurnPlace,
   Agents,
 } from "./service";
-import type { RoutedPick, TurnPick } from "./model-routes";
+import type { RoutedPick, SelectedPick } from "./model-routes";
 import type {
   LocalAgentActivity,
   StepOrigin,
@@ -3733,7 +3733,7 @@ export class AgentRunners {
       // The harness's Stop for this request, once it offers one.
       let harnessStop: (() => Promise<void>) | undefined;
       let selecting = false;
-      let chosen: Promise<TurnPick | undefined> | undefined;
+      let chosen: Promise<SelectedPick | undefined> | undefined;
       // Asked by the harness as the turn starts, once: Stop meanwhile ends
       // the choice, and the request with it.
       const route =

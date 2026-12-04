@@ -16,8 +16,14 @@ import {
 } from "./vectors";
 
 describe("shared gateway vectors", () => {
-  it.each(INFERENCE_VECTORS)("inference bundle: $name", ({ turn, headers }) => {
-    const bundle = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, turn);
+  it.each(INFERENCE_VECTORS)("inference bundle: $name", (vector) => {
+    const { turn, selection, headers } = vector;
+    const bundle = inferenceBundle(
+      VECTOR_PROFILE,
+      VECTOR_BINDING,
+      turn,
+      selection,
+    );
     expect(bundle.ok && Object.entries(bundle.value)).toEqual(
       Object.entries(headers),
     );

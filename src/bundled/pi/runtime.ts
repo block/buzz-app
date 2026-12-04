@@ -56,6 +56,7 @@ import {
   workflowOf,
 } from "../../features/agents/owner-attestation";
 import { compactAt } from "../../features/agents/compact-at";
+import { modelSelection } from "../../features/agents/model-routes";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import {
   conversationFolder,
@@ -1007,7 +1008,10 @@ export class PiRuntime {
             ? { notice: gatewayFallback.notice }
             : {}),
           ...(this.seam
-            ? { gatewayTurn: this.seam.turnContext(gateway ? { gateway } : {}) }
+            ? {
+                gatewayTurn: this.seam.turnContext(gateway ? { gateway } : {}),
+                gatewaySelection: modelSelection({ model }),
+              }
             : {}),
           ...picked,
         },
@@ -1250,7 +1254,12 @@ export class PiRuntime {
               .join("\n\n")
           : text,
         request,
-        ...(this.seam ? { gatewayTurn: this.seam.turnContext(delivery) } : {}),
+        ...(this.seam
+          ? {
+              gatewayTurn: this.seam.turnContext(delivery),
+              gatewaySelection: modelSelection(delivery),
+            }
+          : {}),
         ...turn,
         ...(community
           ? { key: COMMUNITY_SESSION, at: Date.now() / 1000, context: {} }

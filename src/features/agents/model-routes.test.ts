@@ -10,6 +10,7 @@ import {
   routeLabel,
   routeOf,
   routesFor,
+  modelSelection,
   routeTurn,
   turnRoute,
   setModelRouters,
@@ -185,6 +186,7 @@ it("asks the saved route's router for an idle turn's model and effort", async ()
   await expect(routeTurn(turn())).resolves.toEqual({
     model: "sonnet",
     effort: "high",
+    selection: { selection: "auto_by_task", selector: "auto-balanced" },
     routed: {
       route: expect.objectContaining({ id: "auto-balanced" }),
       label: "Sonnet · High",
@@ -216,6 +218,7 @@ it("lets an explicit model pick win", async () => {
   ).toBeUndefined();
   await expect(routeTurn(turn({ pick: { model: "opus" } }))).resolves.toEqual({
     model: "opus",
+    selection: { selection: "user_selected" },
   });
   expect(select).not.toHaveBeenCalled();
 });
@@ -322,7 +325,9 @@ it("routes a per-message route pick and Automatic's route", async () => {
     "auto-premium",
     "auto-premium",
   ]);
-  await expect(routeTurn(turn({ current: "opus" }))).resolves.toEqual({});
+  await expect(routeTurn(turn({ current: "opus" }))).resolves.toEqual({
+    selection: { selection: "default" },
+  });
 });
 
 it("drops an effort the chosen model doesn't list", async () => {
@@ -338,6 +343,8 @@ it("falls back when the router fails, answers late or picks an unlisted model", 
   const fallback = {
     model: "opus",
     effort: "high",
+    // The route still chose, if only its fallback.
+    selection: { selection: "auto_by_task", selector: "auto-balanced" },
     routed: {
       route: expect.objectContaining({ id: "auto-balanced" }),
       label: "Opus · High",
@@ -365,6 +372,7 @@ it("falls back to Automatic's recommendation without a pick", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   setModelRouters([router(async () => undefined)]);
   await expect(routeTurn(turn({ automatic: true }))).resolves.toEqual({
+    selection: { selection: "auto_by_task", selector: "auto-premium" },
     routed: {
       route: expect.objectContaining({ id: "auto-premium" }),
       label: "the default model",
@@ -374,8 +382,24 @@ it("falls back to Automatic's recommendation without a pick", async () => {
 });
 
 it("runs a saved route on the harness default while its plugin is off", async () => {
-  await expect(routeTurn(turn())).resolves.toEqual({});
-  await expect(routeTurn(turn({ current: "opus" }))).resolves.toEqual({});
+  const harnessDefault = { selection: { selection: "default" } };
+  await expect(routeTurn(turn())).resolves.toEqual(harnessDefault);
+  await expect(routeTurn(turn({ current: "opus" }))).resolves.toEqual(
+    harnessDefault,
+  );
+});
+
+it("says how each turn's model was chosen", () => {
+  expect(modelSelection({})).toEqual({ selection: "default" });
+  expect(modelSelection({ model: " " })).toEqual({ selection: "default" });
+  expect(modelSelection({ model: "route:auto-balanced" })).toEqual({
+    selection: "default",
+  });
+  expect(modelSelection({ model: "opus" })).toEqual({
+    selection: "user_selected",
+  });
+  const routed = { selection: "auto_by_task", selector: "auto" } as const;
+  expect(modelSelection({ model: "opus", selection: routed })).toBe(routed);
 });
 
 it("stops when the turn is cancelled", async () => {

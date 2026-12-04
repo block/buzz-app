@@ -160,11 +160,16 @@ function isolated(
   };
 }
 const attribution = (message: string) => {
-  const bundle = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, {
-    channel_id: null,
-    message_id: message,
-    thread_id: null,
-  });
+  const bundle = inferenceBundle(
+    VECTOR_PROFILE,
+    VECTOR_BINDING,
+    {
+      channel_id: null,
+      message_id: message,
+      thread_id: null,
+    },
+    { selection: "default" },
+  );
   if (!bundle.ok) throw new Error(bundle.message);
   return { origin, profile: VECTOR_PROFILE, headers: bundle.value };
 };

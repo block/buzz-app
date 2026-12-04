@@ -886,12 +886,17 @@ it("runs a turn with the model and effort it was delivered with, starting over i
 
 it("asks a model route for a new turn's pick, and not for a steer", async () => {
   const { pool, claudes } = sessions({ hold: true });
-  const route = vi.fn(async () => ({ model: "haiku", effort: "low" }));
+  const selection = { selection: "auto_by_task", selector: "r" } as const;
+  const route = vi.fn(async () => ({
+    model: "haiku",
+    effort: "low",
+    selection,
+  }));
   const first = pool.deliver("c/root", "first", 1, { route });
   await flush();
   const process = claudes()[0];
   if (!process) throw new Error("no process");
-  const steer = vi.fn(async () => ({ model: "sonnet" }));
+  const steer = vi.fn(async () => ({ model: "sonnet", selection }));
   const second = pool.deliver("c/root", "plain", 2, {
     steer: "steer",
     route: steer,
@@ -1580,12 +1585,41 @@ it("gives a resumed session only the binding saved beside it", async () => {
   const { pool } = sessions({ known: new Set(["old"]), store });
   const attribute = vi.fn(async () => undefined);
   await pool.deliver("c/root", "hello", 10, { attribute });
-  expect(attribute).toHaveBeenCalledWith(expect.anything(), VECTOR_BINDING);
+  expect(attribute).toHaveBeenCalledWith(expect.anything(), VECTOR_BINDING, {});
   // New session forgets it with the harness session.
   await pool.forget("c/root");
   await pool.deliver("c/root", "fresh", 11, { attribute });
-  expect(attribute).toHaveBeenLastCalledWith(expect.anything(), undefined);
+  expect(attribute).toHaveBeenLastCalledWith(expect.anything(), undefined, {});
   expect(store.get("c/root")?.gateway).toBeUndefined();
+});
+
+it("attributes a new turn with its route's choice, made first, and the owner's pick otherwise", async () => {
+  const { pool, claudes } = sessions();
+  const order: string[] = [];
+  const selection = { selection: "auto_by_task", selector: "auto" } as const;
+  const route = vi.fn(async () => {
+    order.push("route");
+    return { model: "haiku", selection };
+  });
+  const attribute = vi.fn(async () => {
+    order.push("attribute");
+    return undefined;
+  });
+  await pool.deliver("c/root", "routed", 1, { route, attribute });
+  expect(order).toEqual(["route", "attribute"]);
+  expect(attribute).toHaveBeenLastCalledWith(expect.anything(), undefined, {
+    model: "haiku",
+    selection,
+  });
+  // The route's choice runs as a plain model pick.
+  expect(claudes()[0]?.models).toEqual(["haiku"]);
+  await pool.deliver("c/root", "picked", 2, {
+    pick: { model: "opus" },
+    attribute,
+  });
+  expect(attribute).toHaveBeenLastCalledWith(expect.anything(), undefined, {
+    model: "opus",
+  });
 });
 
 it("retains a missing remote session until the owner starts a new session", async () => {

@@ -48,6 +48,13 @@ vi.mock("./voice", async (actual) => ({
 }));
 import { GATEWAY_TOKEN } from "./forwarded";
 import { AcpSession } from "../../features/agent-harness/acp/session";
+import type { SelectedPick } from "../../features/agents/model-routes";
+
+/** A model route's choice of `model`. */
+const routed = (model: string): SelectedPick => ({
+  model,
+  selection: { selection: "auto_by_task", selector: "auto-balanced" },
+});
 import { AgentProcess, AgentSessions, localSessions } from "./sessions";
 import { gooseTurns, marked, unmarked } from "./transcript";
 import { SHARED_POOL } from "../../features/agent-harness/acp/agent-sessions";
@@ -1622,7 +1629,7 @@ describe("GooseRuntime", () => {
       provider: "openai",
       model: "route:auto-balanced",
     };
-    const route = vi.fn(async () => ({ model: "o3" }));
+    const route = vi.fn(async () => routed("o3"));
     await deliver(message("1", "@Gander go"), { config, route });
     await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
     expect(route).toHaveBeenCalledTimes(1);
@@ -1656,10 +1663,10 @@ describe("GooseRuntime", () => {
       scope: "channel",
       model: "route:auto-balanced",
     };
-    const first = vi.fn(async () => ({ model: "o3" }));
+    const first = vi.fn(async () => routed("o3"));
     await deliver(message("1", "@Gander first"), { config, route: first });
     await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
-    const steer = vi.fn(async () => ({ model: "o4" }));
+    const steer = vi.fn(async () => routed("o4"));
     await deliver(message("2", "@Gander second"), { config, route: steer });
     await vi.waitFor(() =>
       expect(goose()?.turns[0]?.steered).toEqual([
@@ -1680,15 +1687,15 @@ describe("GooseRuntime", () => {
     };
     void deliver(message("1", "@Gander first"), {
       config,
-      route: async () => ({ model: "o3" }),
+      route: async () => routed("o3"),
     });
     await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
     goose()?.turns[0]?.finish();
     // A slow choice for the next message, and a quick one after it.
-    let choose!: (pick: { model: string }) => void;
+    let choose!: (pick: SelectedPick) => void;
     const slow = vi.fn(
       () =>
-        new Promise<{ model: string }>((resolve) => {
+        new Promise<SelectedPick>((resolve) => {
           choose = resolve;
         }),
     );
@@ -1697,7 +1704,7 @@ describe("GooseRuntime", () => {
     void deliver(message("3", "@Gander third"), { config });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(goose()?.turns).toHaveLength(1);
-    choose({ model: "o3" });
+    choose(routed("o3"));
     await vi.waitFor(() => expect(goose()?.turns.length).toBeGreaterThan(1));
     expect(JSON.stringify(goose()?.turns[1])).toContain("@Gander second");
     expect(JSON.stringify(goose()?.turns[1]?.text)).not.toContain(
@@ -5573,6 +5580,37 @@ describe("goose turns through the agent gateway", () => {
       expect(prompts.get("session-1")).toEqual([
         { label: "", text: expect.stringContaining("Buzz") },
       ]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("says on each forwarded turn's requests how its model was chosen", async () => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    const selectionOf = (index: number) => {
+      const inference = g.opens[index]?.inference;
+      return [
+        inference?.["agent-model-selection"],
+        inference?.["agent-model-selector"],
+      ];
+    };
+    try {
+      await f.deliver(root, {
+        ...dispatched(),
+        route: async () => routed("o3"),
+      });
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(selectionOf(0)).toEqual(["auto_by_task", "auto-balanced"]);
+      await f.deliver(message("2", "Picked"), {
+        ...dispatched(),
+        model: "o3",
+      });
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
+      expect(selectionOf(1)).toEqual(["user_selected", undefined]);
+      await f.deliver(message("3", "Plain"), dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 3"));
+      expect(selectionOf(2)).toEqual(["default", undefined]);
     } finally {
       f.runtime.dispose();
     }

@@ -89,12 +89,21 @@ describe("gatewayProvider", () => {
 
 describe("threadConfig", () => {
   it("keeps the person's headers and replaces every reserved one with the bundle", () => {
-    const bundle = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, {
-      channel_id: null,
-      message_id: null,
-      thread_id: null,
-    });
+    const bundle = inferenceBundle(
+      VECTOR_PROFILE,
+      VECTOR_BINDING,
+      {
+        channel_id: null,
+        message_id: null,
+        thread_id: null,
+      },
+      { selection: "auto_by_task", selector: "coding" },
+    );
     if (!bundle.ok) throw new Error(bundle.message);
+    expect(bundle.value).toMatchObject({
+      "agent-model-selection": "auto_by_task",
+      "agent-model-selector": "coding",
+    });
     const table = threadConfig(
       { route },
       {
@@ -103,6 +112,7 @@ describe("threadConfig", () => {
           "x-team": "t",
           "X-GW-CTX-Channel-Id": "stale",
           x_gw_launcher_session: "stale",
+          "Agent-Model-Selection": "user_selected",
         },
       },
       bundle.value,

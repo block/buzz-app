@@ -4422,6 +4422,40 @@ it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz sess
   f.runtime.dispose();
 });
 
+it("says on each turn's headers how its model was chosen", async () => {
+  const f = setup([], { env: onGateway });
+  const turn = async (id: string, extra: Partial<Delivery>) => {
+    const event = message(id, "@Claude go", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    await f.deliver(
+      { type: "mention", event },
+      { ...dispatched(event.id), ...extra },
+    );
+    await settled(f);
+    return f.claudes().at(-1)?.headers.at(-1);
+  };
+  const routed = await turn("2", {
+    route: async () => ({
+      model: "haiku",
+      selection: { selection: "auto_by_task", selector: "auto-balanced" },
+    }),
+  });
+
+  expect(header(routed, "agent-model-selection")).toBe("auto_by_task");
+  expect(header(routed, "agent-model-selector")).toBe("auto-balanced");
+  const picked = await turn("3", { model: "haiku" });
+  expect(header(picked, "agent-model-selection")).toBe("user_selected");
+  expect(header(picked, "agent-model-selector")).toBeUndefined();
+  const plain = await turn("4", {});
+  expect(header(plain, "agent-model-selection")).toBe("default");
+  expect(header(plain, "agent-model-selector")).toBeUndefined();
+  f.runtime.dispose();
+});
+
 it("resumes a stopped session on its Buzz session, and New session starts another", async () => {
   const f = setup([], { env: onGateway });
   const root = message("2", "@Claude hi", {

@@ -157,7 +157,7 @@ function start(protectedAgent,options={}) {
    binds.push(m.params);await gate;
    const bound=bindSession({identity:identityOf(m.params.agent)},saved,event);
    if(!bound.ok)return answer(m,{ok:false,message:bound.message});
-   const bundle=inferenceBundle(P,bound.binding,turn);
+   const bundle=inferenceBundle(P,bound.binding,turn,m.params.selection??{selection:'default'});
    if(!bundle.ok)return answer(m,{ok:false,message:bundle.message});
    answer(m,{ok:true,binding:bound.binding,persist:bound.persist,bundle:bundle.value});
   } else if(m.method?.startsWith('buzz/security/evidence/')){
@@ -309,7 +309,7 @@ assert.equal(binds.length+requests.length+elsewhere.length,0);
 result.models=true;
 // A turn: bound before submission, nothing sent until then; tool call and continuation carry its context.
 binds.length=0;let release;gate=new Promise(r=>{release=r;});replies.push(send(),say('done'));
-const first=pi.rpc('deliver',turn('e1'));
+const first=pi.rpc('deliver',turn('e1',{gatewaySelection:{selection:'user_selected'}}));
 await until(()=>binds.length===1);await new Promise(r=>setTimeout(r,50));
 assert.equal(requests.length,0);release();
 const {submission}=await first;
@@ -323,7 +323,7 @@ assert.ok(call1['user-agent'].startsWith('pi/'));
 const affinity=call1['x-session-affinity'];
 assert.match(affinity,/^[0-9a-f-]{36}$/);assert.notEqual(affinity,call1['x-gw-launcher-session']);
 assert.deepEqual(toolCalls.map(c=>c.name),['send']);assert.deepEqual(toolResult(requests[1].body),{id:'call_1',text:POSTED,error:false});
-for(const h of [call1,call2]){assert.equal(msg(h),'e1');assert.equal(h['x-gw-launcher-session'],'00000000-0000-4000-8000-000000000001');assert.equal(h['x-session-affinity'],affinity);}
+for(const h of [call1,call2]){assert.equal(msg(h),'e1');assert.equal(h['x-gw-launcher-session'],'00000000-0000-4000-8000-000000000001');assert.equal(h['x-session-affinity'],affinity);assert.equal(h['agent-model-selection'],'user_selected');}
 result.firstTurn=true;
 // A second turn resumes the binding; its own message; the same native session.
 let from=requests.length;
@@ -332,6 +332,8 @@ assert.equal(binds[1].event,'resume');assert.equal(binds[1].saved.client_session
 assert.equal(msg(sent(from)[0]),'e2');
 assert.equal(sent(from)[0]['x-gw-launcher-session'],'00000000-0000-4000-8000-000000000001');
 assert.equal(sent(from)[0]['x-session-affinity'],affinity);
+// Sent no selection, it ran on the default.
+assert.equal(sent(from)[0]['agent-model-selection'],'default');
 result.secondTurn=true;
 // A request made while access is revoked is refused visibly: the run stops
 // before it sends, to the gateway or to Pi's own provider in its place.

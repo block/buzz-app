@@ -18,6 +18,7 @@ import {
 } from "./claude";
 import type { AgentStore } from "../../features/agents/store";
 import type { GatewayBinding } from "../../features/agents/gateway/contract";
+import type { SelectedPick } from "../../features/agents/model-routes";
 
 /** A conversation's process stops after this long without a message or its
  * own activity, such as background work. */
@@ -109,11 +110,11 @@ type DeliveryOptions = Readonly<{
   current?: () => boolean;
   refresh?: (fresh?: boolean) => Promise<string>;
   fresh?: () => Promise<string>;
-  pick?: TurnPick;
+  pick?: TurnChoice;
   /** Chooses `pick` for a turn this message starts, asked once a process
    * would take it as a new turn (`Delivery.route`); a steer asks nothing.
    * Undefined sends nothing. */
-  route?: () => Promise<TurnPick | undefined>;
+  route?: () => Promise<SelectedPick | undefined>;
   /** The thread whose history was supplied to a shared channel session. */
   contextRoot?: string;
   /** Rejects a turn the current settings can't start, asked after every
@@ -121,15 +122,21 @@ type DeliveryOptions = Readonly<{
    * steers on the settings it already runs. */
   admit?: () => Promise<void>;
   /** Sets a new turn's gateway attribution on its process, given the
-   * session's saved binding, and resolves with the binding to keep beside
-   * it. Asked when `admit` is; a steer keeps the running turn's. */
+   * session's saved binding and the turn's pick, and resolves with the
+   * binding to keep beside it. Asked when `admit` is, once a route has
+   * chosen; a steer keeps the running turn's. */
   attribute?: Attribute;
 }> &
   ActivityReceipt;
 
+/** A turn's pick, with how a route chose it when one did. */
+type TurnChoice = TurnPick & Partial<Omit<SelectedPick, keyof TurnPick>>;
 export type Attribute = (
   process: ClaudeProcess,
   saved: unknown,
+  /** The pick the turn runs on; `{}` for a control or one-off turn on the
+   * default. */
+  pick: TurnChoice,
 ) => Promise<GatewayBinding | undefined>;
 
 /** A process `shutdown` can stop and wait for. */
@@ -419,14 +426,15 @@ export class AgentSessions {
         } catch (error) {
           return { ok: false, error: message(error), undelivered: true };
         }
-      if (attribute && !live.process.busy)
-        await this.attribute(key, live, attribute);
-      // Its model route chooses for a new turn only.
+      // Its model route chooses for a new turn only, before its attribution,
+      // which says how the turn's model was chosen.
       if (route && !live.process.busy) {
         const chosen = await route();
         if (!chosen) return { ok: true, undelivered: true };
         pick = chosen;
       }
+      if (attribute && !live.process.busy)
+        await this.attribute(key, live, attribute, pick);
       if (current && !current()) return { ok: true, undelivered: true };
       if (this.disposed)
         return { ok: false, error: "Claude was stopped", undelivered: true };
@@ -451,8 +459,9 @@ export class AgentSessions {
         )
           continue;
       }
+      const { selection: _selection, ...picked } = pick;
       const activity = {
-        ...pick,
+        ...picked,
         ...(activityScope ? { activityScope } : {}),
         ...(step ? { step } : {}),
         ...(action ? { action } : {}),
@@ -569,7 +578,7 @@ export class AgentSessions {
       live = opened;
     }
     if (attribute && !live.process.busy)
-      await this.attribute(key, live, attribute);
+      await this.attribute(key, live, attribute, {});
     // Interrupt may have come while attribution read or wrote settings.
     if (signal?.aborted) return { ok: true, undelivered: true };
     if (this.options.strictResume) {
@@ -641,7 +650,7 @@ export class AgentSessions {
       const text = await abortable(Promise.resolve(prompt()), signal);
       if (text === undefined || this.disposed) return { ok: true };
       if (attribute)
-        await abortable(attribute(live.process, undefined), signal);
+        await abortable(attribute(live.process, undefined, {}), signal);
       return await abortable(live.process.send(text), signal);
     } catch (error) {
       if (signal?.aborted) return { ok: false, error: message(signal.reason) };
@@ -823,13 +832,18 @@ export class AgentSessions {
   }
   /** Applies a new turn's attribution and keeps the binding it ran with,
    * which `touch` saves beside the session. */
-  private async attribute(key: string, live: Live, attribute: Attribute) {
+  private async attribute(
+    key: string,
+    live: Live,
+    attribute: Attribute,
+    pick: TurnChoice,
+  ) {
     const stored = this.options.store.get(key);
     // Only the binding saved beside this very session.
     const saved =
       live.binding ??
       (stored?.id === live.process.sessionId ? stored?.gateway : undefined);
-    const binding = await attribute(live.process, saved);
+    const binding = await attribute(live.process, saved, pick);
     if (binding) live.binding = binding;
   }
   private async answer(

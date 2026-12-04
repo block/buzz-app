@@ -34,7 +34,7 @@ import {
   turnOf,
 } from "../../features/agent-harness/plugin-wake";
 import { compactAt } from "../../features/agents/compact-at";
-import { routeFor } from "../../features/agents/model-routes";
+import { modelSelection, routeFor } from "../../features/agents/model-routes";
 import {
   composeBase,
   sectionsKey,
@@ -152,6 +152,7 @@ import {
   inferenceBundle,
   type Checked,
   type GatewayBinding,
+  type ModelSelection,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import { controlTurn } from "../../features/agents/gateway/forwarding";
@@ -210,6 +211,8 @@ type Request = {
   /** The model and effort the owner picked for this turn. */
   model?: string;
   effort?: string;
+  /** How its route chose them, once it has. */
+  selection?: ModelSelection;
   /** Chooses them as the turn this request starts begins
    * (`Delivery.route`); one that steers asks nothing. */
   route?: Delivery["route"];
@@ -1119,6 +1122,7 @@ export class CodexRuntime {
           const routed = headed(
             bound.binding,
             controlTurn(place, settings.scope),
+            modelSelection({}),
           );
           // Without its context, compaction still runs.
           if (routed.ok) params = routed.value;
@@ -3308,7 +3312,11 @@ export class CodexRuntime {
           "standalone",
         );
         if (!bound.ok) throw new Error(bound.message);
-        const routed = headed(bound.binding, delivery.gateway.turn);
+        const routed = headed(
+          bound.binding,
+          delivery.gateway.turn,
+          modelSelection({}),
+        );
         if (routed.ok) params = routed.value;
         else notice = unattributed(routed.message);
       }
@@ -3608,6 +3616,7 @@ export class CodexRuntime {
           }
           if (chosen.model) request.model = chosen.model;
           if (chosen.effort) request.effort = chosen.effort;
+          request.selection = chosen.selection;
           if (entry.abort.signal.aborted) {
             request.failActivity("Codex was stopped");
             return;
@@ -4253,8 +4262,17 @@ export class CodexRuntime {
       !this.target &&
       gatewayProvider(prepared.providers, gateway.route.gatewayOrigin);
     if (!gateway || !provider) return undefined;
-    return (binding: GatewayBinding, turn: TurnContext): Checked<Params> => {
-      const bundle = inferenceBundle(gateway.route.profile, binding, turn);
+    return (
+      binding: GatewayBinding,
+      turn: TurnContext,
+      selection: ModelSelection,
+    ): Checked<Params> => {
+      const bundle = inferenceBundle(
+        gateway.route.profile,
+        binding,
+        turn,
+        selection,
+      );
       if (!bundle.ok) return bundle;
       return {
         ok: true,
@@ -4394,7 +4412,11 @@ export class CodexRuntime {
           request.unaddressed ? undefined : binding,
         ).binding;
         if (!request.unaddressed) binding = turnBinding;
-        const routed = headed(turnBinding, gateway.turn);
+        const routed = headed(
+          turnBinding,
+          gateway.turn,
+          modelSelection(request),
+        );
         params = routed.ok ? routed.value : plainParams;
         notice = routed.ok
           ? request.gatewayFallback?.notice

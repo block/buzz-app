@@ -58,6 +58,32 @@ export const GATEWAY_ROLES = Object.freeze([
   "thread_id",
 ] as const);
 export type GatewayRole = (typeof GATEWAY_ROLES)[number];
+/** How the model a turn runs on was chosen: the owner picked it
+ * (`user_selected`), a model route chose it for the task (`auto_by_task`) or
+ * for the agent's role (`auto_by_role`), or the harness runs its own default
+ * (`default`). `selector` names the route or mode that chose, when one did:
+ * lowercase letters, digits, `.`, `_` and `-`, at most 64. */
+export const MODEL_SELECTIONS = Object.freeze([
+  "user_selected",
+  "auto_by_task",
+  "auto_by_role",
+  "default",
+] as const);
+export type ModelSelection = Readonly<{
+  selection: (typeof MODEL_SELECTIONS)[number];
+  selector?: string;
+}>;
+/** The per-turn model-selection headers. Unlike the context roles they are
+ * not named by the build's descriptor: every inference request of a turn
+ * carries them under these names, and only Buzz sets them. */
+export const MODEL_SELECTION_HEADER = "agent-model-selection";
+export const MODEL_SELECTOR_HEADER = "agent-model-selector";
+export const MODEL_SELECTION_HEADERS: readonly string[] = Object.freeze([
+  MODEL_SELECTION_HEADER,
+  MODEL_SELECTOR_HEADER,
+]);
+const SELECTOR = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
 /** The build's context header profile: the launcher value, each role's
  * header name and the prefixes reserved to Buzz. Deployed values come only
  * from the build's descriptor; this code has none. */
@@ -78,6 +104,7 @@ export const isReservedHeader = (profile: GatewayProfile, name: string) => {
   const folded = foldHeader(name);
   return (
     Object.values(profile.headers).includes(folded) ||
+    MODEL_SELECTION_HEADERS.includes(folded) ||
     profile.reserved_prefixes.some((prefix) => folded.startsWith(prefix))
   );
 };
@@ -104,6 +131,21 @@ export function turnErrors(turn: unknown): string | undefined {
     return "The turn's message ID isn't 64 lowercase hex";
   if (!nullable(turn.thread_id, isHex64))
     return "The turn's thread ID isn't 64 lowercase hex";
+}
+
+export function selectionErrors(selection: unknown): string | undefined {
+  if (
+    !record(selection) ||
+    !Object.keys(selection).every((key) => SELECTION_KEYS.includes(key)) ||
+    !(MODEL_SELECTIONS as readonly unknown[]).includes(selection.selection)
+  )
+    return "The turn's model selection is malformed";
+  if (
+    selection.selector !== undefined &&
+    (typeof selection.selector !== "string" ||
+      !SELECTOR.test(selection.selector))
+  )
+    return "The turn's model selector isn't a lowercase slug";
 }
 
 /** A new Buzz session UUID: lowercase, hyphenated, version 4. */
@@ -180,17 +222,25 @@ export function parseBinding(saved: unknown): GatewayBinding | undefined {
   });
 }
 
-/** The inference headers for one request of the turn, all or nothing. */
+/** The inference headers for one request of the turn, all or nothing: its
+ * context, then how its model was chosen. */
 export function inferenceBundle(
   profile: GatewayProfile,
   binding: GatewayBinding,
   turn: TurnContext,
+  selection: ModelSelection,
 ): Checked<GatewayHeaders> {
   const parsed = parseBinding(binding);
   if (!parsed) return failed("The Buzz session binding is malformed");
-  const invalid = turnErrors(turn);
+  const invalid = turnErrors(turn) ?? selectionErrors(selection);
   if (invalid) return failed(invalid);
-  return bundle(profile, parsed.client_session_id, parsed.identity, turn);
+  return bundle(
+    profile,
+    parsed.client_session_id,
+    parsed.identity,
+    turn,
+    selection,
+  );
 }
 
 /** Discovery headers for a membership: available identity only, with the
@@ -219,8 +269,9 @@ export function discoveryBundle(
  * added: one authoritative set with no stale Buzz provenance. Untrusted
  * headers are stripped first; the bundle itself is never stripped. Other
  * headers pass through unchanged. The bundle may set only the profile's
- * header names, each lowercase, so a stored bundle carrying a retired or
- * unknown name is refused rather than replayed.
+ * header names and the model-selection headers, each lowercase, so a stored
+ * bundle carrying a retired or unknown name is refused rather than
+ * replayed.
  * Adapters that cannot import this (Pi's host) carry a copy checked against
  * `COMPOSE_VECTORS`. */
 export function composeGatewayHeaders(
@@ -228,7 +279,10 @@ export function composeGatewayHeaders(
   assembled: Readonly<Record<string, string>>,
   bundle: GatewayHeaders,
 ): Record<string, string> {
-  const names: readonly string[] = Object.values(profile.headers);
+  const names: readonly string[] = [
+    ...Object.values(profile.headers),
+    ...MODEL_SELECTION_HEADERS,
+  ];
   for (const name of Object.keys(bundle))
     if (!names.includes(name))
       throw new Error(
@@ -296,6 +350,7 @@ export function bindingAdmits<Reason extends string>(
 const IDENTITY_KEYS = ["agent_pubkey", "community_id", "human_pubkey"];
 const TURN_KEYS = ["channel_id", "message_id", "thread_id"];
 const BINDING_KEYS = ["client_session_id", "identity", "v"];
+const SELECTION_KEYS = ["selection", "selector"];
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
   value !== null &&
@@ -321,12 +376,14 @@ type BundleFields = Readonly<{
   thread_id?: string | null;
 }>;
 /** The wire form: lowercase names, an omitted header for null, the
- * roles' order, and the whole block within its byte budget. */
+ * roles' order then the model selection's, and the whole block within its
+ * byte budget. */
 function bundle(
   profile: GatewayProfile,
   session: string | null,
   identity: GatewayIdentity,
   fields: BundleFields,
+  selection?: ModelSelection,
 ): Checked<GatewayHeaders> {
   const values: Record<GatewayRole, string | null | undefined> = {
     launcher_client: profile.launcher_client,
@@ -338,11 +395,21 @@ function bundle(
     message_id: fields.message_id,
     thread_id: fields.thread_id,
   };
+  type Entry = readonly [string, string | null | undefined];
+  const entries: Entry[] = [
+    ...GATEWAY_ROLES.map(
+      (role): Entry => [profile.headers[role], values[role]],
+    ),
+    ...(selection
+      ? [
+          [MODEL_SELECTION_HEADER, selection.selection] as const,
+          [MODEL_SELECTOR_HEADER, selection.selector] as const,
+        ]
+      : []),
+  ];
   const headers: Record<string, string> = {};
   let bytes = 0;
-  for (const role of GATEWAY_ROLES) {
-    const name = profile.headers[role];
-    const value = values[role];
+  for (const [name, value] of entries) {
     if (value === null || value === undefined) continue;
     const text = String(value);
     // Every value is validated ASCII, so characters are bytes.

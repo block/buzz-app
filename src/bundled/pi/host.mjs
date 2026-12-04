@@ -177,12 +177,17 @@ const PROTOCOLS = {
 const PASS_THROUGH = new Set(["databricks"]);
 /** A header name as the gateway compares it: ASCII lowercase, `_` as `-`. */
 const fold = (name) => name.toLowerCase().replaceAll("_", "-");
+/** The per-turn model-selection headers, which only Buzz sets. Kept in sync
+ * with `MODEL_SELECTION_HEADERS` in `src/features/agents/gateway/contract.ts`. */
+const SELECTION_HEADERS = ["agent-model-selection", "agent-model-selector"];
 /** Whether only Buzz may set `name` under the build's header profile: one
- * of its context headers, or a name under one of its reserved prefixes. */
+ * of its context or model-selection headers, or a name under one of its
+ * reserved prefixes. */
 const reserved = (profile, name) => {
   const folded = fold(name);
   return (
     Object.values(profile.headers).includes(folded) ||
+    SELECTION_HEADERS.includes(folded) ||
     profile.reserved_prefixes.some((prefix) => folded.startsWith(prefix))
   );
 };
@@ -332,7 +337,7 @@ export function composeGateway(profile, assembled, bundle, session) {
   if (typeof session !== "string" || !session)
     throw new Error("Gateway model request has no session");
   if (!profile) throw new Error("Gateway model request has no header profile");
-  const names = Object.values(profile.headers);
+  const names = [...Object.values(profile.headers), ...SELECTION_HEADERS];
   for (const name of Object.keys(bundle ?? {}))
     if (!names.includes(name))
       throw new Error(
@@ -2024,7 +2029,16 @@ export function serve({
   async function bind(
     opened,
     turn,
-    { key, fresh, gatewayTurn, reply, notice, conversation, manual },
+    {
+      key,
+      fresh,
+      gatewayTurn,
+      gatewaySelection,
+      reply,
+      notice,
+      conversation,
+      manual,
+    },
   ) {
     const { request } = turn;
     const { harness } = opened;
@@ -2062,6 +2076,7 @@ export function serve({
                 : "resume",
         saved: key ? doc.places?.[key] : undefined,
         turn: gatewayTurn,
+        ...(gatewaySelection ? { selection: gatewaySelection } : {}),
       });
       if (bound?.ok !== true)
         throw new Error(
@@ -2587,6 +2602,7 @@ export function serve({
       notice,
       refresh,
       gatewayTurn,
+      gatewaySelection,
       ...turn
     }) {
       // Listed as it arrives, so an Interrupt or a Stop that comes while it
@@ -2724,6 +2740,7 @@ export function serve({
             key,
             fresh,
             gatewayTurn,
+            gatewaySelection,
             reply,
             notice,
             conversation: conversation.id,

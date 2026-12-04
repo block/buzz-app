@@ -556,11 +556,16 @@ export function createConfigSync(
 
   /** Confirms asked for in one turn: a connection or set confirms every bound
    * channel at once, so they share one strong read instead of one each. */
-  let confirmBatch: {
+  type Waiter = {
     entry: Bound;
     resolve(events: readonly RelayEvent[]): void;
     reject(error: unknown): void;
-  }[] = [];
+  };
+  let confirmBatch: Waiter[] = [];
+  /** One bound channel's waiters of a turn: they share its answer. */
+  type Group = { entry: Bound; waiters: Waiter[] };
+  /** Aborts a batched read, which no one binding owns, on dispose. */
+  const lifetime = new AbortController();
 
   /** The strong relay-signed metadata and roster read for `entry`, batched
    * with the other confirms of this turn. */
@@ -574,8 +579,21 @@ export function createConfigSync(
   function flushConfirms() {
     const batch = confirmBatch;
     confirmBatch = [];
-    for (let i = 0; i < batch.length; i += CONFIRM_BATCH)
-      void readConfirms(batch.slice(i, i + CONFIRM_BATCH));
+    // Waiters by channel; a retired binding's confirm reads nothing.
+    const byChannel = new Map<string, Group>();
+    for (const waiter of batch) {
+      if (!alive(waiter.entry)) {
+        waiter.resolve([]);
+        continue;
+      }
+      const id = waiter.entry.binding.channel;
+      const group = byChannel.get(id);
+      if (group) group.waiters.push(waiter);
+      else byChannel.set(id, { entry: waiter.entry, waiters: [waiter] });
+    }
+    const groups = [...byChannel.values()];
+    for (let i = 0; i < groups.length; i += CONFIRM_BATCH)
+      void readConfirms(groups.slice(i, i + CONFIRM_BATCH));
   }
 
   /** Addressable by (kind, relay key, d): one current event each, so a page
@@ -588,29 +606,59 @@ export function createConfigSync(
     consistency: "strong",
   });
 
-  async function readConfirms(batch: typeof confirmBatch) {
-    const alone = (item: (typeof batch)[number]) =>
-      snapshot(item.entry, [pairFilter([item.entry.binding.channel])]).then(
-        item.resolve,
-        item.reject,
-      );
-    const [first] = batch;
-    if (batch.length === 1 && first) return alone(first);
-    const channels = [
-      ...new Set(batch.map((item) => item.entry.binding.channel)),
-    ];
+  const answer = (
+    waiters: readonly Waiter[],
+    read: Promise<readonly RelayEvent[]>,
+  ) =>
+    read.then(
+      (events) => {
+        for (const waiter of waiters) waiter.resolve(events);
+      },
+      (error: unknown) => {
+        for (const waiter of waiters) waiter.reject(error);
+      },
+    );
+
+  /** One channel's waiters, read under its binding's own abort signal. */
+  const alone = ({ entry, waiters }: Group) =>
+    void answer(
+      waiters,
+      snapshot(entry, [pairFilter([entry.binding.channel])]),
+    );
+
+  /** A cancelled read (a drop, an access change, dispose) is not retried:
+   * the next connection confirms again. */
+  const cancelled = (error: unknown) =>
+    disposed || readErrorKind(error) === "cancelled";
+
+  async function readConfirms(groups: readonly Group[]) {
+    const [only] = groups;
+    if (groups.length === 1 && only) return alone(only);
+    const waiters = groups.flatMap((group) => group.waiters);
+    const channels = groups.map((group) => group.entry.binding.channel);
+    const read = () =>
+      feed.read([pairFilter(channels)], { signal: lifetime.signal });
     let events: readonly RelayEvent[];
     try {
-      // No one binding's abort may cancel the others' read; a retired
-      // binding's confirm discards its answer.
-      events = await feed.read([pairFilter(channels)], {});
-    } catch {
-      // One failed read must not stale every channel on the page: each is
+      // One retry before splitting, so a passing failure costs one more read,
+      // not one per channel.
+      events = await read().catch((error: unknown) => {
+        if (cancelled(error)) throw error;
+        return read();
+      });
+    } catch (error) {
+      if (cancelled(error)) {
+        for (const waiter of waiters) waiter.reject(error);
+        return;
+      }
+      // One failed read must not stale every channel: each still bound is
       // asked alone, so a failure reaches only the channels it still hits.
-      for (const item of batch) void alone(item);
+      for (const group of groups)
+        if (alive(group.entry)) alone(group);
+        else for (const waiter of group.waiters) waiter.resolve([]);
       return;
     }
-    for (const item of batch) item.resolve(events);
+    for (const waiter of waiters) waiter.resolve(events);
   }
 
   /** Reread which config channels name the owner on each connection, so one
@@ -816,6 +864,7 @@ export function createConfigSync(
     },
     dispose() {
       disposed = true;
+      lifetime.abort();
       for (const entry of bound.values()) entry.abort.abort();
       bound.clear();
       view?.stop();

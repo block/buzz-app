@@ -91,8 +91,11 @@ function controlled(
     discovery: (_filter: ReadFilter): RelayEvent[] => [],
     /** Channels the reader lost: the relay leaves them out of its answer. */
     omitted: new Set<string>(),
-    /** True: a confirm naming several channels fails, as on a timeout. */
-    batchFails: false,
+    /** How many confirms naming several channels fail, with `batchError`. */
+    batchFailures: 0,
+    batchError: new Error("Relay read failed (503)"),
+    /** The signal each confirm naming several channels was read under. */
+    batchSignals: [] as (AbortSignal | undefined)[],
     /** False: the session has no sync capacity left. */
     capacity: true,
   };
@@ -102,15 +105,20 @@ function controlled(
       connections.add(listener);
       return () => connections.delete(listener);
     },
-    read: async ([filter]) => {
+    read: async ([filter], options) => {
       if (!filter) return [];
       reads.push(filter);
       if (filter["#P"]) return state.discovery(filter);
       if (filter["#d"] && filter.kinds?.includes(39000)) {
         // A batched confirm names several channels: `channel` answers from
         // `state`, any other is an active channel the owner is in.
-        if (state.batchFails && filter["#d"].length > 1)
-          throw new Error("Relay read failed (503)");
+        if (filter["#d"].length > 1) {
+          state.batchSignals.push(options?.signal);
+          if (state.batchFailures > 0) {
+            state.batchFailures--;
+            throw state.batchError;
+          }
+        }
         const named = filter["#d"].filter((d) => !state.omitted.has(d));
         const others = named.filter((d) => d !== channel);
         const main = named.includes(channel) ? await state.channel() : [];
@@ -321,35 +329,90 @@ describe("config sync over one NIP-AR sync", () => {
     ]);
   });
 
-  it("a failed batched confirm asks each channel alone", async () => {
-    const { a, sync, relayFeed, problem, roster, store } = await synced();
+  /** Two bound channels, then a reconnect that confirms both in one read.
+   * Returns the confirm reads it sent, as `#d` lists. */
+  async function twoChannels() {
+    const f = await synced();
     const other = "5f0c3a5e-1a1b-4c2d-9e8f-001122334455";
-    const bound = sync.bind([
+    const bound = f.sync.bind([
       { ...binding, subject: keypair().pubkey, channel: other },
     ]);
     await vi.waitFor(() =>
-      expect(relayFeed.view()?.filter["#h"]).toContain(other),
+      expect(f.relayFeed.view()?.filter["#h"]).toContain(other),
     );
-    relayFeed.set("live", [a]);
+    f.relayFeed.set("live", [f.a]);
     await bound;
-    relayFeed.state.batchFails = true;
-    roster.mockClear();
-    const before = relayFeed.reads.length;
-    relayFeed.reconnect();
-    relayFeed.set("loading");
-    relayFeed.set("live", [a]);
-    await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(channel));
-    await vi.waitFor(() => expect(roster).toHaveBeenCalledWith(other));
-    const confirms = relayFeed.reads
-      .slice(before)
-      .filter((f) => f.kinds?.includes(39000) && f["#d"])
-      .map((f) => f["#d"]);
-    // The batched read failed first, then each channel was read alone.
-    expect(confirms[0]).toEqual(expect.arrayContaining([channel, other]));
-    expect(confirms).toContainEqual([channel]);
-    expect(confirms).toContainEqual([other]);
-    expect(problem).not.toHaveBeenCalled();
-    expect(store.instructions(instructions)).toEqual({ ok: true, text: "A" });
+    f.roster.mockClear();
+    const before = f.relayFeed.reads.length;
+    const reconnect = () => {
+      f.relayFeed.reconnect();
+      f.relayFeed.set("loading");
+      f.relayFeed.set("live", [f.a]);
+    };
+    const confirms = () =>
+      f.relayFeed.reads
+        .slice(before)
+        .filter((r) => r.kinds?.includes(39000) && r["#d"])
+        .map((r) => r["#d"]);
+    return { ...f, other, reconnect, confirms };
+  }
+
+  it("a failed batched confirm is tried once more, then asks each channel alone", async () => {
+    const f = await twoChannels();
+    f.relayFeed.state.batchFailures = Number.POSITIVE_INFINITY;
+    f.reconnect();
+    await vi.waitFor(() => expect(f.roster).toHaveBeenCalledWith(channel));
+    await vi.waitFor(() => expect(f.roster).toHaveBeenCalledWith(f.other));
+    const [first, second, ...rest] = f.confirms();
+    expect(first).toEqual(expect.arrayContaining([channel, f.other]));
+    expect(second).toEqual(expect.arrayContaining([channel, f.other]));
+    expect(rest).toHaveLength(2);
+    expect(rest).toContainEqual([channel]);
+    expect(rest).toContainEqual([f.other]);
+    expect(f.problem).not.toHaveBeenCalled();
+    expect(f.store.instructions(instructions)).toEqual({ ok: true, text: "A" });
+  });
+
+  it("a batched confirm that fails once reads no channel alone", async () => {
+    const f = await twoChannels();
+    f.relayFeed.state.batchFailures = 1;
+    f.reconnect();
+    await vi.waitFor(() => expect(f.roster).toHaveBeenCalledWith(channel));
+    await vi.waitFor(() => expect(f.roster).toHaveBeenCalledWith(f.other));
+    expect(f.confirms()).toEqual([
+      expect.arrayContaining([channel, f.other]),
+      expect.arrayContaining([channel, f.other]),
+    ]);
+    expect(f.problem).not.toHaveBeenCalled();
+  });
+
+  it("a cancelled batched confirm is neither retried nor split", async () => {
+    const f = await twoChannels();
+    // The session cancels reads in flight when the connection drops.
+    f.relayFeed.state.batchFailures = Number.POSITIVE_INFINITY;
+    f.relayFeed.state.batchError = Object.assign(new Error("aborted"), {
+      name: "AbortError",
+    });
+    f.reconnect();
+    await vi.waitFor(() => expect(f.confirms()).toHaveLength(1));
+    await flush();
+    expect(f.confirms()).toHaveLength(1);
+    expect(f.roster).not.toHaveBeenCalled();
+  });
+
+  it("dispose cancels a batched confirm in flight", async () => {
+    const f = await twoChannels();
+    const confirm = held<RelayEvent[]>();
+    f.relayFeed.state.channel = () => confirm.promise;
+    f.reconnect();
+    await vi.waitFor(() => expect(f.confirms()).toHaveLength(1));
+    const signal = f.relayFeed.state.batchSignals.at(-1);
+    expect(signal?.aborted).toBe(false);
+    f.sync.dispose();
+    expect(signal?.aborted).toBe(true);
+    confirm.release([metadata(), members()]);
+    await flush();
+    expect(f.roster).not.toHaveBeenCalled();
   });
 
   it("a channel the relay leaves out of a batched confirm stales only its own binding", async () => {

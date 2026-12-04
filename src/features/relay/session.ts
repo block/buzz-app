@@ -181,7 +181,7 @@ import {
   projectEvents,
   type VisibleEvent,
 } from "./projection";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
 
@@ -1447,7 +1447,7 @@ export function createRelaySession(
           (channel, index) => channel === snapshot.channels[index],
         )
           ? snapshot.channels
-          : freezeArray(projected),
+          : publishStable(projected),
       });
       return activityChannelList;
     },
@@ -2913,9 +2913,22 @@ export function createRelaySession(
   function ownsMessages(messages: object): boolean {
     return messages === session.messages;
   }
+  const readArtifactSummaries = transport?.artifactSummaries;
   const session = Object.freeze({
     lifetimeSignal: lifetime.signal,
     artifactIncremental: transport?.artifactIncremental,
+    artifactSummaries: readArtifactSummaries
+      ? ((async (filter, signal, priority) => {
+          const epoch = accessEpoch;
+          const active = AbortSignal.any([signal, lifetime.signal]);
+          active.throwIfAborted();
+          const rows = await readArtifactSummaries(filter, active, priority);
+          active.throwIfAborted();
+          if (closed || epoch !== accessEpoch)
+            throw new DOMException("Stale artifact summary read", "AbortError");
+          return rows;
+        }) satisfies import("./artifact-summaries").ArtifactSummaryReader)
+      : undefined,
     supportsMigrationWrites: true as const,
     memberAdditions,
     presence,
@@ -3548,6 +3561,8 @@ export function createRelaySession(
     },
     /** Whether read() search filters may ask for `search_sort: "newest"`. */
     searchSort: transport?.searchSort === true,
+    /** Whether read() search filters may ask for `search_from: "people" | "agents"`. */
+    searchFrom: transport?.searchFrom === true,
     /** NIP-AR sync: an exact, kept-current set of current artifacts for a
      * filter that names its channels with `#h`. Status `unsupported` means
      * this relay has no sync; use read() with `artifact: "current"` instead.

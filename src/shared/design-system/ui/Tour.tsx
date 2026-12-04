@@ -16,7 +16,6 @@ import {
   PopoverRoot,
   PopoverTitle,
 } from "./Popover";
-import { internal } from "../plugin-props";
 
 export type TourPage = {
   id: string;
@@ -276,7 +275,3 @@ export function Tour({
     </PopoverRoot>
   );
 }
-
-export const plugin = internal(
-  "Introductions take a turn from the tours service.",
-);

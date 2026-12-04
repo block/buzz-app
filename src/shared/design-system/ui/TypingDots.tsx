@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import styles from "./TypingDots.module.css";
-import { internal } from "../plugin-props";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
@@ -76,5 +75,3 @@ export function TypingDots({
     </span>
   );
 }
-
-export const plugin = internal("Not offered to plugins yet.");

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { internal } from "../plugin-props";
 
 /** One sidebar appearance. Hosts retain landmarks, framing, scrolling and behavior. */
 export function SidebarNavigation({
@@ -19,7 +18,3 @@ export function SidebarNavigation({
     </div>
   );
 }
-
-export const plugin = internal(
-  "The app sidebar; plugins add pages through the pages service.",
-);

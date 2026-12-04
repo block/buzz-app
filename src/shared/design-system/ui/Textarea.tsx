@@ -1,6 +1,5 @@
 import { Field as BaseField } from "@base-ui/react/field";
 import type { ComponentProps } from "react";
-import { internal } from "../plugin-props";
 
 export type TextareaProps = Omit<ComponentProps<"textarea">, "className">;
 /** Field.Control supplies the same label/validation behavior as Input. */
@@ -47,5 +46,3 @@ export function Textarea({
     />
   );
 }
-
-export const plugin = internal("Not offered to plugins yet.");

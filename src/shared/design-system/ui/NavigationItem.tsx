@@ -1,6 +1,5 @@
 import { Button as BaseButton } from "@base-ui/react/button";
 import type { ComponentProps, ReactNode } from "react";
-import { internal } from "../plugin-props";
 
 /** One navigation surface for a primary row and independent sibling controls.
  * The primary NavigationItem still owns focus and aria-current. */
@@ -75,7 +74,3 @@ export function NavigationItem({
     </BaseButton>
   );
 }
-
-export const plugin = internal(
-  'Tabs variant="navigation" already renders it with tab semantics.',
-);

@@ -16,7 +16,6 @@ import {
 
 import { Avatar } from "./Avatar";
 import { PreviewCard } from "./PreviewCard";
-import { internal } from "../plugin-props";
 
 /**
  * A reference to a person, agent, channel, message, or link, shown inline in a
@@ -203,5 +202,3 @@ function accessibleKind(kind: ChipKind): string {
   if (kind === "link") return "Link";
   return "Person";
 }
-
-export const plugin = internal("Chips inside the app's composer and editors.");

@@ -1,6 +1,5 @@
 import { Slider as BaseSlider } from "@base-ui/react/slider";
 import type { CSSProperties } from "react";
-import { internal } from "../plugin-props";
 
 export type SliderOption<T extends string> = {
   value: T;
@@ -90,5 +89,3 @@ export function Slider<T extends string>({
     </div>
   );
 }
-
-export const plugin = internal("Not offered to plugins yet.");

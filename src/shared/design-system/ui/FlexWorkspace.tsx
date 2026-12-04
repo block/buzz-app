@@ -8,7 +8,6 @@ import {
 import { useState } from "react";
 import { Button } from "./Button";
 import "../styles/flex-workspace.css";
-import { internal } from "../plugin-props";
 
 /** A separate comparison, preserving FlexLayout's own tabs and docking behavior. */
 export function FlexWorkspace() {
@@ -122,5 +121,3 @@ function FlexWorkspaceLayout() {
     <Layout model={model} factory={emptyPanel} icons={icons} realtimeResize />
   );
 }
-
-export const plugin = internal("A layout experiment for the design viewer.");

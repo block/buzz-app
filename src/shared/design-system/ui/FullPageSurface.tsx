@@ -1,6 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Panel } from "./Panel";
-import { internal } from "../plugin-props";
 
 type FullPageSurfaceProps = {
   children?: ReactNode;
@@ -15,5 +14,3 @@ type FullPageSurfaceProps = {
 export function FullPageSurface({ children, ...props }: FullPageSurfaceProps) {
   return <Panel {...props}>{children}</Panel>;
 }
-
-export const plugin = internal("The host frames plugin pages already.");

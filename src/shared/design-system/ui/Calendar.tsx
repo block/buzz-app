@@ -1,6 +1,5 @@
 import { DayPicker, type DayPickerProps } from "react-day-picker";
 import { CaretLeftIcon, CaretRightIcon } from "../icons";
-import { internal } from "../plugin-props";
 
 /** DayPicker owns date arithmetic, roving focus and calendar keyboard navigation. */
 export function Calendar(props: DayPickerProps) {
@@ -20,5 +19,3 @@ export function Calendar(props: DayPickerProps) {
     />
   );
 }
-
-export const plugin = internal("Not offered to plugins yet.");

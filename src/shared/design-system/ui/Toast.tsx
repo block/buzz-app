@@ -17,7 +17,6 @@ import { XIcon } from "../icons";
 import { focusWithKeyboard } from "../useKeyboardFocusVisibility";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
-import { internal } from "../plugin-props";
 
 const ToastHost = createContext("");
 
@@ -503,7 +502,3 @@ export function useToastNotification() {
     );
   };
 }
-
-export const plugin = internal(
-  "Plugins show notices through the notices service.",
-);

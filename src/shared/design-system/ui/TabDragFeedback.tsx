@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import { internal } from "../plugin-props";
 
 /** Panel Swap's title-only drag treatment. Geometry belongs to the host. */
 export function TabDragFeedback({
@@ -48,5 +47,3 @@ export function TabDragFeedback({
     document.body,
   );
 }
-
-export const plugin = internal("Drag feedback for the app's own tabs.");

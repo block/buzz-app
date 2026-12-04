@@ -1,5 +1,5 @@
-// What plugins may pass to a shared component. Each file in `ui/` exports
-// `plugin`: a prop list made with `pluginProps`, or `internal(reason)`. The
+// What plugins may pass to a shared component. Each file in `ui/` that
+// plugins get exports `plugin`, a prop list made with `pluginProps`. The
 // plugin `ui` service builds its controls from those lists, so a component
 // offers plugins only the props its own file names.
 //
@@ -278,13 +278,6 @@ export function pluginProps<Props>() {
   return <const List extends PluginPropList<Props>>(
     list: List & ListCheck<Props, List>,
   ): List => list;
-}
-
-/** A component that plugins do not get, and why. */
-export type Internal = Readonly<{ internal: string }>;
-
-export function internal(reason: string): Internal {
-  return Object.freeze({ internal: reason });
 }
 
 /** What a list hands its component. */

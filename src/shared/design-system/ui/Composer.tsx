@@ -1,7 +1,6 @@
 import { useId, type FormEventHandler, type ReactNode } from "react";
 import { ArrowUpIcon } from "../icons/index";
 import { IconButton } from "./IconButton";
-import { internal } from "../plugin-props";
 
 export type ComposerProps = {
   value: string;
@@ -100,7 +99,3 @@ export function Composer({
     </form>
   );
 }
-
-export const plugin = internal(
-  "The app's message composer; product features own what it sends.",
-);

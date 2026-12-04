@@ -19,6 +19,7 @@ type Seat = {
   voice: RegisteredAgentType["voice"];
   route: string;
   stop(): Promise<void>;
+  input(samples: number[], source?: string): void;
 };
 
 /** A local call or verified owner participation on another device supplies the call.
@@ -27,11 +28,16 @@ export function createHuddleVoices(
   huddles: Pick<
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
-  > & {
-    trackVoiceTranscript?(call: string, final: Promise<void>): void;
-    voiceAgent?(): string | undefined;
-    endedByOwner?(call: string): boolean;
-  },
+  > &
+    Partial<
+      Pick<
+        Huddles,
+        "openLocalPlayout" | "subscribeLocalMicrophone" | "trackVoiceTranscript"
+      >
+    > & {
+      voiceAgent?(): string | undefined;
+      endedByOwner?(call: string): boolean;
+    },
   agents: Pick<Agents, "snapshot" | "subscribe" | "types" | "reserveVoice">,
   relay: RelayData,
   bridge: HuddleBridge,
@@ -60,14 +66,17 @@ export function createHuddleVoices(
     const callSession = session;
     const remoteCall = huddles.voiceAgent?.() === agent.pubkey;
     let ownerPresent = false;
+    let singleOwnerDevice = false;
     let ownerLeft = false;
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
+    let stopLocalMicrophone: (() => void) | undefined;
     let opening: Promise<void> | undefined;
     let closing: Promise<void> | undefined;
     let starting: Promise<void> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let release: (() => void) | undefined;
+    let localPlayout: ReturnType<Huddles["openLocalPlayout"]>;
     const fail = (error?: unknown) => {
       if (abort.signal.aborted) return;
       void stop();
@@ -81,9 +90,20 @@ export function createHuddleVoices(
       abort.signal,
       fail,
     );
+    function input(samples: number[], source?: string) {
+      if (abort.signal.aborted) return;
+      try {
+        if (source) connection?.input(samples, source);
+        else connection?.input(samples);
+      } catch (error) {
+        fail(error);
+      }
+    }
     function stop() {
       if (closing) return closing;
       abort.abort();
+      localPlayout?.close();
+      stopLocalMicrophone?.();
       clearInterval(heartbeat);
       release?.();
       closing = Promise.allSettled([
@@ -128,20 +148,27 @@ export function createHuddleVoices(
                 return void stop();
               }
               ownerPresent = true;
+              // Native rosters retain one entry per device. The audio bridge
+              // mixes relay frames by pubkey before emitting them to this seat.
+              singleOwnerDevice =
+                event.participants.indexOf(agent.owner) ===
+                event.participants.lastIndexOf(agent.owner);
             }
             // Defense in depth; privacy tests count at the native decode site.
-            if (event.type === "audio" && event.peer === agent.owner) {
-              try {
-                connection?.input(event.samples);
-              } catch (error) {
-                fail(error);
-              }
-            }
+            if (
+              event.type === "audio" &&
+              event.peer === agent.owner &&
+              (!singleOwnerDevice ||
+                !stopLocalMicrophone ||
+                huddles.snapshot().routing?.directAudio === false)
+            )
+              input(event.samples);
           },
           agent.pubkey,
         );
         await opening;
         if (abort.signal.aborted) return;
+        localPlayout = huddles.openLocalPlayout?.(call, agent.pubkey);
         heartbeat = setInterval(() => {
           void bridge.touch(id).catch(fail);
         }, 5000);
@@ -279,16 +306,53 @@ export function createHuddleVoices(
             if (!abort.signal.aborted)
               huddles.voiceThinking(call, agent.pubkey, active);
           },
-          output: sender.send,
+          output: (samples) => {
+            if (abort.signal.aborted) return Promise.resolve();
+            // The owner's local copy avoids the relay round trip. The relay
+            // still carries the same frames to every other device in the room.
+            localPlayout?.play(samples);
+            const current = huddles.snapshot();
+            if (
+              agent.type === "buzz.codex/codex" &&
+              !remoteCall &&
+              current.id === call &&
+              current.phase === "connected" &&
+              current.routing?.agentCrossTalk === true &&
+              current.participants.includes(agent.pubkey) &&
+              current.listening?.includes(agent.pubkey)
+            )
+              for (const seat of seats.values())
+                if (
+                  seat.agent.pubkey !== agent.pubkey &&
+                  seat.agent.type === agent.type &&
+                  seat.call === call &&
+                  current.participants.includes(seat.agent.pubkey)
+                )
+                  seat.input(samples, agent.pubkey);
+            return sender.send(samples);
+          },
         });
         if (abort.signal.aborted) await opened.close();
         else {
           connection = opened;
+          stopLocalMicrophone = huddles.subscribeLocalMicrophone?.(
+            call,
+            (samples) => {
+              if (singleOwnerDevice) input(samples);
+            },
+          );
           huddles.voiceListening(call, agent.pubkey, true);
         }
       })
       .catch(fail);
-    return { call, agent, voice, route, stop };
+    return {
+      call,
+      agent,
+      voice,
+      route,
+      stop,
+      input,
+    };
   }
   function sync() {
     if (disposed) return;

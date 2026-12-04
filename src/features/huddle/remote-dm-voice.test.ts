@@ -196,7 +196,11 @@ function fixture() {
       for (const f of connections) f();
     },
     local(phase: HuddleSnapshot["phase"], liveTranscript = true) {
-      localCall = { ...localCall, phase, routing: { liveTranscript } };
+      localCall = {
+        ...localCall,
+        phase,
+        routing: { directAudio: true, agentCrossTalk: true, liveTranscript },
+      };
       for (const f of local) f();
     },
     audio(sender: string) {

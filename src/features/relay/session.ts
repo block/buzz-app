@@ -90,6 +90,7 @@ import { objectBody } from "./body";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import type {
   ChannelList,
+  ChannelMessage,
   ChannelReadOptions,
   ChannelSummary,
 } from "./contracts";
@@ -112,7 +113,10 @@ import { createEmojiDirectory } from "./emoji-directory";
 import { EMOJI_SET_KIND } from "./emoji";
 import { createProfileDirectory } from "./profile-directory";
 import { createChannelStore, type ChannelStoreOptions } from "./store";
-import { MessageClock } from "./message-order";
+import { compareMessages, MessageClock } from "./message-order";
+import { publicMessageNeighbor } from "../messages/message-grouping";
+import { replySiblingRows } from "../messages/reply-tree";
+import { hasInterveningAgent } from "../agents/request-work";
 import {
   UploadError,
   type UploadedAttachment,
@@ -3229,6 +3233,42 @@ export function createRelaySession(
           ).values(),
         ],
         invocationScope,
+        (channelId, parentId, rootId) => {
+          // Record the break while the sender still has live evidence. A
+          // reader who opens the conversation later may never see the activity.
+          let rows: readonly ChannelMessage[] = [];
+          if (rootId && parentId) {
+            for (const thread of threads) {
+              if (thread.channelId !== channelId) continue;
+              const { root, replies } = thread.view.snapshot();
+              if (!root || (root.id !== rootId && root.threadRootId !== rootId))
+                continue;
+              const siblings = replySiblingRows(replies, root.id, parentId);
+              const tail = siblings?.at(-1);
+              const newest = rows.at(-1);
+              if (
+                siblings &&
+                tail &&
+                (!newest || compareMessages(tail, newest) > 0)
+              )
+                rows = siblings;
+            }
+          } else rows = channels.queries.window(channelId).rows;
+          const previous = publicMessageNeighbor(
+            rows,
+            rows.length,
+            -1,
+            transport?.viewer,
+          );
+          if (!previous || previous.authorId !== transport?.viewer)
+            return undefined;
+          return hasInterveningAgent(
+            activity.queries.snapshot(channelId),
+            previous,
+          )
+            ? previous.id
+            : undefined;
+        },
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

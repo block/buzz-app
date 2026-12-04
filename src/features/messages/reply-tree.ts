@@ -62,3 +62,17 @@ export function replyTree(rows: readonly ChannelMessage[], rootId?: string) {
     },
   };
 }
+
+/** The displayed siblings a new reply to `parentId` joins. */
+export function replySiblingRows(
+  rows: readonly ChannelMessage[],
+  rootId: string,
+  parentId: string,
+) {
+  if (parentId !== rootId && !rows.some((row) => row.id === parentId))
+    return undefined;
+  const { children, parents } = replyTree(rows, rootId);
+  const branch =
+    parentId === rootId ? undefined : (parents.get(parentId) ?? parentId);
+  return children.get(branch);
+}

@@ -1,14 +1,17 @@
 import { isStableArray } from "../../shared/freeze-array.ts";
 import type { WorkStep } from "./local-activity";
 import type { LocalWorkState } from "./local-activity";
-import type { RelaySession } from "../relay/session";
+import type { createAgentActivity } from "./activity";
+import type { ChannelMessage } from "../relay/contracts";
 import {
   requestActivity,
   requestActivityState,
   triggeredAgents,
 } from "./request-activity";
 
-type Snapshot = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
+type Snapshot = ReturnType<
+  ReturnType<typeof createAgentActivity>["queries"]["snapshot"]
+>;
 export type RequestWork = {
   agent: string;
   state: LocalWorkState | ReturnType<typeof requestActivityState>;
@@ -136,5 +139,31 @@ export function requestWork(
         working: snapshot.status === "listening" && state === "working",
       },
     ];
+  });
+}
+
+/** A live response on the preceding message, in the conversation where the
+ * author is following up. A mention can run in a different thread. */
+export function hasInterveningAgent(
+  snapshot: Snapshot,
+  previous: ChannelMessage,
+): boolean {
+  const { channelId, id, authorId, threadRootId } = previous;
+  return requestWork(snapshot, channelId, id).some((entry) => {
+    if (!entry.working || entry.agent === authorId) return false;
+    if (entry.lifecycle)
+      return snapshot.local?.some(
+        (work) =>
+          work.agent === entry.agent &&
+          work.channelId === channelId &&
+          work.messageId === id &&
+          work.state === "working" &&
+          (!work.thread || work.threadRootId === threadRootId),
+      );
+    return entry.turns.some(
+      (turn) =>
+        turn.state === "working" &&
+        (!turn.threadRootId || turn.threadRootId === threadRootId),
+    );
   });
 }

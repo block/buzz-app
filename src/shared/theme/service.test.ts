@@ -119,6 +119,8 @@ it.each([
       contrastError: null,
       density: "default",
       densityError: null,
+      avatarSize: "medium",
+      avatarSizeError: null,
     });
     expect(b.root.dataset.colorMode).toBe(app.snapshot().mode);
     expect(b.meta.setAttribute).toHaveBeenLastCalledWith(
@@ -542,6 +544,32 @@ it.each([
     const app = createAppearance(b.host);
     expect(app.snapshot().density).toBe(density);
     expect(b.root.dataset.messageDensity).toBe(density);
+    app.dispose();
+  },
+);
+
+it.each([
+  [null, "medium"],
+  ["huge", "medium"],
+  ["small", "small"],
+  ["large", "large"],
+] as const)(
+  "bootstrap and service agree on stored profile picture size %j",
+  (stored, size) => {
+    const b = browser();
+    if (stored !== null) b.values.set("buzz-message-avatar-size.v1", stored);
+    runInNewContext(readFileSync("public/appearance-init.js", "utf8"), {
+      localStorage: b.storage,
+      document: b.host.document,
+      matchMedia: b.host.matchMedia,
+    });
+    expect(b.root.dataset.messageAvatarSize).toBe(size);
+    const app = createAppearance(b.host);
+    expect(app.snapshot().avatarSize).toBe(size);
+    app.setAvatarSize(size === "large" ? "small" : "large");
+    expect(b.values.get("buzz-message-avatar-size.v1")).toBe(
+      size === "large" ? "small" : "large",
+    );
     app.dispose();
   },
 );

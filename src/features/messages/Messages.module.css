@@ -218,8 +218,25 @@
   gap: var(--space-2);
   min-width: 0;
 }
+/* The avatar column follows the profile picture size from Appearance. */
+.message,
+.replyBranchSummary {
+  --message-avatar-size: var(--size-control);
+}
+:where(html[data-message-avatar-size="small"])
+  :is(.message, .replyBranchSummary) {
+  --message-avatar-size: var(--size-control-sm);
+}
+:where(html[data-message-avatar-size="large"])
+  :is(.message, .replyBranchSummary) {
+  --message-avatar-size: var(--size-control-lg);
+}
+/* Nested thread replies keep their compact avatar in the small column. */
+.message[data-nested-avatar] {
+  --message-avatar-size: var(--size-control-sm);
+}
 .message {
-  --message-side-space: calc(var(--size-control-sm) + var(--space-2));
+  --message-side-space: calc(var(--message-avatar-size) + var(--space-2));
   width: min(100%, var(--timeline-measure));
   margin-inline: auto;
   position: relative;
@@ -262,11 +279,11 @@
 .nestedAvatar {
   display: grid;
   place-items: center;
-  flex: 0 0 var(--size-control-sm);
-  height: var(--size-control-sm);
+  flex: 0 0 var(--message-avatar-size);
+  height: var(--message-avatar-size);
 }
 .messageGutter {
-  flex: 0 0 var(--size-control-sm);
+  flex: 0 0 var(--message-avatar-size);
 }
 .messageBody {
   display: flex;
@@ -1801,6 +1818,8 @@ button.mediaPreview {
   font-variant-numeric: tabular-nums;
 }
 .mediaReviewThread .message {
+  /* Comments beside media keep the small avatar column. */
+  --message-avatar-size: var(--size-control-sm);
   padding-bottom: var(--space-4);
 }
 .mediaReviewThread .avatar {
@@ -2501,7 +2520,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
 ) > .replyBranchSummary {
   display: flex;
   justify-content: flex-end;
-  margin-inline: 0 calc(var(--size-control-sm) + var(--space-2));
+  /* Clears the avatar of the message that started the branch. */
+  margin-inline: 0 calc(var(--message-avatar-size) + var(--space-2));
 }
 .replyBranch[data-open="true"]:has(
     > .replyBranchMessage > [data-message-id] > [data-viewer-message]
@@ -3051,13 +3071,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 
 .message[data-layout="timeline"],
 .feed .message[data-layout="continuation"] {
-  --message-side-space: calc(var(--size-control-sm) + var(--space-3));
-}
-.message[data-layout="timeline"] .messageGutter {
-  flex-basis: var(--size-control-sm);
-}
-.feed .message[data-layout="continuation"] .messageGutter {
-  flex-basis: var(--size-control-sm);
+  --message-side-space: calc(var(--message-avatar-size) + var(--space-3));
 }
 .text pre {
   text-wrap-style: auto;
@@ -4194,18 +4208,8 @@ html[data-keyboard-navigation] .activityExpansion {
 .agentAvatarGroup {
   position: relative;
   display: block;
-  width: 2.5rem;
-  height: 2.5rem;
-}
-.message:not([data-layout="timeline"]) .agentAvatarGroup {
-  width: 2rem;
-  height: 2rem;
-}
-:where(html[data-message-density="compact"])
-  .message[data-layout]
-  .agentAvatarGroup {
-  width: var(--size-control-sm);
-  height: var(--size-control-sm);
+  width: var(--message-avatar-size);
+  height: var(--message-avatar-size);
 }
 /* Media comments use 24px avatars. Size the slot, not only the image, so
    comment and working-agent avatars share one column in every engine.

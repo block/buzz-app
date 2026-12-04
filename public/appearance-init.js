@@ -74,6 +74,14 @@
     /* Default spacing remains usable without storage. */
   }
   document.documentElement.dataset.messageDensity = density;
+  let avatarSize = "medium";
+  try {
+    const value = localStorage.getItem("buzz-message-avatar-size.v1");
+    if (value === "small" || value === "large") avatarSize = value;
+  } catch {
+    /* Medium pictures remain usable without storage. */
+  }
+  document.documentElement.dataset.messageAvatarSize = avatarSize;
   let scale = 1;
   try {
     const value = Number(localStorage.getItem("buzz-font-scale.v1"));

@@ -60,6 +60,7 @@ import type { SearchGroup } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import { SearchResults } from "./SearchResults";
+import { SUPPLEMENT_WAIT } from "./useSearchSupplements";
 import type { SearchSupplementResult } from "../../features/pages/service";
 import { useSearchMessages } from "./useSearchMessages";
 import { useSearchSettings } from "./SearchSettings";
@@ -12335,6 +12336,78 @@ it.each([
     }
   },
 );
+
+it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "release-chat", "Release", 1700000002, [
+      ["t", "stream"],
+      ["private"],
+      ["t", "buzz.solo"],
+    ]),
+    roster(relay, "release-chat", [viewer.pubkey]),
+    metadata(relay, "release-channel", "release notes", 1700000001),
+    roster(relay, "release-channel", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.search !== undefined)) return [];
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const scope = {
+    viewer: viewer.pubkey,
+    communityOrigin: "wss://relay.test",
+  };
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () => new Promise<SearchSupplementResult>(() => {}),
+  };
+  const openConversation = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="release"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open: vi.fn(),
+        }}
+        openNewMessage={() => {}}
+        openConversation={openConversation}
+      />,
+    );
+    await screen.findByRole("group", { name: "Chats" });
+    await screen.findByRole("group", { name: "Channels" });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    // The plugin might still lead, so Enter waits for it, but not for good.
+    expect(openConversation).not.toHaveBeenCalled();
+    await waitFor(() => expect(openConversation).toHaveBeenCalledOnce(), {
+      timeout: SUPPLEMENT_WAIT + 2000,
+    });
+    expect(openConversation.mock.calls[0]?.[0]).toBe("release-chat");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
 
 it("opens a row of a chosen group at once while a plugin still answers a same-name chat", async () => {
   const relay = keypair();

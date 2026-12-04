@@ -10,6 +10,10 @@ import { relayOrigin } from "../../features/communities/destination";
 
 /** The most rows one supplement shows. */
 export const SUPPLEMENT_LIMIT = 8;
+/** How long search waits for a supplement's answer before it counts as
+ * failed. Enter and Ask wait while a supplement answers, so a plugin that
+ * never answers must not hold them for good. */
+export const SUPPLEMENT_WAIT = 1000;
 const TEXT_LIMIT = 200;
 
 export type PageTarget = Extract<OpenTarget, { kind: "page" }>;
@@ -274,10 +278,14 @@ export function useSearchSupplements({
       if (previous?.entry === entry && previous.run === run) continue;
       previous?.abort();
       const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       runs.current.set(entry.key, {
         entry,
         run,
-        abort: () => controller.abort(),
+        abort: () => {
+          clearTimeout(timer);
+          controller.abort();
+        },
       });
       const generation = generations.current.get(entry.key) ?? 0;
       // A change notice retires this run at once, before React aborts it.
@@ -288,6 +296,7 @@ export function useSearchSupplements({
         answer: Omit<Answer, "entry" | "request" | "generation">,
       ) => {
         if (superseded()) return;
+        clearTimeout(timer);
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -315,6 +324,10 @@ export function useSearchSupplements({
         console.warn(`Search supplement ${entry.key} failed`, error);
         settle({ state: "failed", rows: [] });
       };
+      timer = setTimeout(() => {
+        fail(new Error(`no answer within ${SUPPLEMENT_WAIT} ms`));
+        controller.abort();
+      }, SUPPLEMENT_WAIT);
       try {
         Promise.resolve(
           entry.search(

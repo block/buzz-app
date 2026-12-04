@@ -8,6 +8,7 @@ import type {
 } from "../../features/pages/service";
 import {
   SUPPLEMENT_LIMIT,
+  SUPPLEMENT_WAIT,
   type PageTarget,
   useSearchSupplements,
 } from "./useSearchSupplements";
@@ -209,6 +210,47 @@ it("asks again once when the supplement reports a change, and shows a failure", 
   expect(search).toHaveBeenCalledTimes(2);
   unmount();
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it("counts an answer that never comes as failed, and leaves a prompt one alone", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const requests: SearchSupplementRequest[] = [];
+    const silent = {
+      ...supplement((request) => {
+        requests.push(request);
+        return new Promise<SearchSupplementResult>(() => {});
+      }),
+      key: "example.tasks/silent",
+      id: "silent",
+    };
+    const prompt = supplement(() => ({ items: [] }));
+    const entries = [silent, prompt];
+    const { result } = renderHook(() =>
+      useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+    );
+    await act(async () => {});
+    expect(result.current.map(({ state }) => state)).toEqual([
+      "pending",
+      "ready",
+    ]);
+    await act(async () => {
+      vi.advanceTimersByTime(SUPPLEMENT_WAIT - 1);
+    });
+    expect(result.current[0]?.state).toBe("pending");
+    expect(requests[0]?.signal.aborted).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.map(({ state }) => state)).toEqual([
+      "failed",
+      "ready",
+    ]);
+    expect(requests[0]?.signal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("gives the plugin its own frozen scope and checks rows against the host's", async () => {

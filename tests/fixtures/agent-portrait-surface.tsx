@@ -4,18 +4,23 @@ import { AgentPortrait } from "../../src/bundled/agents/AgentCard";
 import "../../src/shared/styles/globals.css";
 
 const loadedPicture = "https://images.example/custom-agent-portrait.png";
-const brokenPicture = "https://images.example/broken-agent-portrait.png";
+const community = "https://community.example";
+const uploadedPicture = `${community}/media/${"a".repeat(64)}.gif`;
 
 function Fixture() {
   const [picture, setPicture] = useState(loadedPicture);
   return (
     <main style={{ padding: 40 }}>
-      <button type="button" onClick={() => setPicture(brokenPicture)}>
-        Use broken portrait
+      <button type="button" onClick={() => setPicture(uploadedPicture)}>
+        Use portrait with a missing thumbnail
       </button>
       <section aria-label="Custom agent portrait">
         <div style={{ width: 96, height: 96 }}>
-          <AgentPortrait agent={{ name: "Kettle", picture }} />
+          <AgentPortrait
+            agent={{ name: "Kettle", picture }}
+            community={community}
+            animate
+          />
         </div>
       </section>
     </main>

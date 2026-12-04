@@ -1013,10 +1013,13 @@
     color: var(--text-categorical-amber);
   }
 
-  /* Cutout artwork may reveal its host surface; loading and error fallbacks
-     keep the normal avatar fill so initials remain legible. */
+  /* A loaded foreground can cover the still image's fallback. Only visible
+     initials need a filled surface. */
   .buzz-avatar[data-artwork-surface="transparent"]:not(
     :has([data-avatar-fallback])
+  ),
+  .buzz-avatar[data-artwork-surface="transparent"]:has(
+    > img[data-avatar-foreground][data-loaded="true"]
   ) {
     background: transparent;
   }

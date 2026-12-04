@@ -113,9 +113,7 @@ function controlled(
           throw new Error("Relay read failed (503)");
         const named = filter["#d"].filter((d) => !state.omitted.has(d));
         const others = named.filter((d) => d !== channel);
-        const main = named.includes(channel)
-          ? await state.channel()
-          : [];
+        const main = named.includes(channel) ? await state.channel() : [];
         return [
           ...main,
           ...others.flatMap((d) => [metadata([], d), members(undefined, d)]),

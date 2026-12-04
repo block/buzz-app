@@ -1,7 +1,9 @@
+import type { SidebarSectionSource } from "../../features/channel-navigation/sidebar-section-components";
 import type { PluginModule } from "../../plugins/api";
 import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
+import { InboxPriority } from "./InboxPriority";
 import { inboxRouteTarget, isInboxRoute, type InboxRoute } from "./route";
 export const inject = [
   "pages",
@@ -43,6 +45,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
     activity: "mentions",
   });
   open("open-dms", "Open DMs in Activity", "k", 50, { activity: "dms" });
+  ctx.reflect.get("sidebarSections")?.registerSource?.({
+    version: 2,
+    id: "priority",
+    context: "buzz.channels/messages",
+    scope: "header",
+    component: ({ render }) =>
+      render([
+        {
+          id: "priority",
+          title: "Priority activity",
+          defaultPosition: 0,
+          element: <InboxPriority relay={relay} navigator={navigator} />,
+        },
+      ]),
+  } satisfies SidebarSectionSource);
   ctx.pages.register({
     id: "inbox",
     title: "Activity",

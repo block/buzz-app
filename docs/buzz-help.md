@@ -81,7 +81,9 @@ if that desktop app is up and running.
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
   Your agent’s latest message** to **Collapsed**.
-- **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
+- **Left Sidebar**: **Mentions** and **DMs** at the top open the matching
+  unread views in Activity. Their badges count conversations with an unread
+  mention of you or an unread direct message. The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),

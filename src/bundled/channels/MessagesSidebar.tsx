@@ -253,6 +253,7 @@ function ScopedSidebar({
                   );
                   return (
                     <>
+                      {sources("header")}
                       {sources(
                         "solo",
                         (source) =>
@@ -273,7 +274,19 @@ function ScopedSidebar({
                         resizable
                         cards
                         label="Sidebar"
-                        header={header}
+                        header={
+                          <>
+                            {header}
+                            {slots
+                              .filter((slot) => slot.scope === "header")
+                              .map((slot) => (
+                                <SidebarSectionSlotView
+                                  key={slot.key}
+                                  slot={slot}
+                                />
+                              ))}
+                          </>
+                        }
                         footer={footer}
                         {...frame}
                         launchPending={

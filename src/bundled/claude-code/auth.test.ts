@@ -483,16 +483,10 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
-});
-
-it("tells a person whose Claude sign-in expired to sign in again", async () => {
-  store(false);
-  const { spawn } = host(SIGNED_IN);
-  const auth = new ClaudeAuth(spawn);
-  await auth.check();
+  // A sign-in that expired and could not be refreshed names the command.
   const expired =
     "Failed to authenticate: OAuth session expired and could not be refreshed";
-  const explained = auth.explainTurn(expired, "buzz://settings?section=agents");
+  const explained = auth.explainTurn(expired, settings);
   expect(explained).not.toContain(expired);
   expect(explained).toContain("`claude auth login`");
 });

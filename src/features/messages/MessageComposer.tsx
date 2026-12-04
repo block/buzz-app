@@ -4491,6 +4491,7 @@ function Composer({
           className={styles.composer}
           data-composer-surface=""
           data-message-composer=""
+          data-thread={!!threadRootId || undefined}
           data-chat-presentation={chatPresentation || undefined}
           data-file-drag={dragging || undefined}
           data-editing={!!editing.target || undefined}

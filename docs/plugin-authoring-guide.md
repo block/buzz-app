@@ -256,6 +256,25 @@ host commits the audio at each pause and at the end. `status()` reports
 `ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is its
 sign-in or setup UI.
 
+## Add custom emoji without replacing an entry
+
+After the user confirms the name and image, check
+`session.emoji.addSupportsNoReplace === true` before calling
+`session.emoji.add(name, uploadedUrl, { replace: false })`. Older hosts omit
+the capability marker. Keep the add action unavailable on those hosts when
+replacement would be unsafe.
+
+The call uses the normal custom emoji upload and write permissions. It returns
+the normalized shortcode after the host receives publication acknowledgment.
+If the viewer's latest known set already contains that name, the call rejects
+with `code: "emoji_name_taken"` before signing. Other write errors can leave the
+outcome unconfirmed. Check the catalog before offering a retry.
+
+This guard applies to the viewer's own set in the current session. Checks for
+built-in and other members' names are advisory. Concurrent writers in other
+sessions or devices can still race. The ordinary two-argument `add` retains
+its existing replacement behavior.
+
 ## Migration writes
 
 Check `ctx.relay.snapshot().session.supportsMigrationWrites === true` before

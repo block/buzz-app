@@ -354,6 +354,38 @@ it("finds a hosted agent by its owned name and sends without local custody", asy
   expect(t.messages.send).toHaveBeenCalledOnce();
 });
 
+it("asks before the DM opens when a recipient can't open a linked channel", async () => {
+  const t = setup();
+  t.channels.channels = [
+    {
+      id: "pricing",
+      name: "pricing",
+      channelType: "stream",
+      private: true,
+      visibility: "private",
+      members: ["f".repeat(64)],
+    } as ChannelSummary,
+  ];
+  t.mount();
+  await t.user.type(recipient(), "Person 3");
+  await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+  await t.user.type(screen.getByRole("textbox"), "See buzz://channel/pricing");
+  await t.user.click(send());
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Person 3 isn't in pricing.",
+  );
+  await t.user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(t.directMessages.open).not.toHaveBeenCalled();
+  expect(t.messages.send).not.toHaveBeenCalled();
+  await t.user.click(send());
+  await t.user.click(
+    await screen.findByRole("button", { name: "Send anyway" }),
+  );
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send).toHaveBeenCalledOnce();
+});
+
 it("revalidates a hosted recipient when its owned evidence disappears", async () => {
   const t = setup();
   const hosted = t.control.snapshot().agents;

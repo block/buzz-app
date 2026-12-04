@@ -9,6 +9,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 type Pending = {
   links: readonly InaccessibleLink[];
   finish(send: boolean): void;
+  known?: ReadonlyMap<string, string> | undefined;
 };
 
 /** One decision for a captured send whose links some readers can't open.
@@ -22,7 +23,9 @@ export function useInaccessibleLinks(
 ) {
   const [pending, setPending] = useState<Pending>();
   const name = (key: string) =>
-    session.profiles.snapshot().get(key)?.name || `${key.slice(0, 8)}…`;
+    session.profiles.snapshot().get(key)?.name ||
+    pending?.known?.get(key) ||
+    `${key.slice(0, 8)}…`;
   // The first linked channel whose member list can take additions. DMs and
   // Solo chats have none to open.
   const openable = pending?.links.find(
@@ -30,7 +33,12 @@ export function useInaccessibleLinks(
       target.channelType !== "dm" && target.channelType !== "solo",
   )?.target;
   return {
-    prepare(links: readonly InaccessibleLink[], signal: AbortSignal) {
+    prepare(
+      links: readonly InaccessibleLink[],
+      signal: AbortSignal,
+      /** Names the caller already shows, for people without a loaded profile. */
+      known?: ReadonlyMap<string, string>,
+    ) {
       signal.throwIfAborted();
       return new Promise<boolean>((resolve) => {
         const finish = (send: boolean) => {
@@ -40,7 +48,7 @@ export function useInaccessibleLinks(
         };
         const abort = () => finish(false);
         signal.addEventListener("abort", abort, { once: true });
-        setPending({ links, finish });
+        setPending({ links, finish, known });
       });
     },
     dialog: (

@@ -12224,7 +12224,7 @@ it("leaves your own Solo chat links to the sharing prompt and asks only about th
   expect(dialog).not.toHaveTextContent("Solo chat");
 });
 
-it("asks about the link before adding anyone switched on, and closing it adds no one", async () => {
+it("asks about the link for someone switched on to join, before adding them", async () => {
   const h = mount();
   const me = "d".repeat(64);
   const add = vi.fn(async () => {});
@@ -12245,7 +12245,8 @@ it("asks about the link before adding anyone switched on, and closing it adds no
         channelType: "stream",
         private: true,
         visibility: "private",
-        members: [me],
+        // Everyone here can open it; only the person switched on can't.
+        members: [me, second.pubkey],
       },
     ],
   };

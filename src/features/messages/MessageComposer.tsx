@@ -3803,6 +3803,36 @@ function Composer({
         const sharing = new Set(
           linkSharing.handles(chatLinkIds(markdown, channels())),
         );
+        // Those this send adds below read the link too: picked agents in a
+        // Solo chat, agents brought from elsewhere, people switched on.
+        const outsiders = captured.recipients.filter(
+          (person) => !here?.members?.includes(person.pubkey),
+        );
+        const selectable = new Set(
+          session.agentChoices
+            .snapshot()
+            .selectable.map(({ pubkey }) => pubkey),
+        );
+        const elsewhere = new Set(
+          (agents?.joinable() ?? []).map(({ pubkey }) => pubkey),
+        );
+        const joining =
+          !here?.members || !outsiders.length
+            ? []
+            : soloConversation || ownSoloConversation
+              ? outsiders
+                  .filter((person) => selectable.has(person.pubkey))
+                  .map((person) => person.pubkey)
+              : [
+                  ...(here.channelType === "dm"
+                    ? []
+                    : outsiders
+                        .filter((person) => elsewhere.has(person.pubkey))
+                        .map((person) => person.pubkey)),
+                  ...(allowsOutsideMentions(here)
+                    ? outside.joining(outsiders)
+                    : []),
+                ];
         const blocked =
           here && session.viewer
             ? inaccessibleLinks(
@@ -3810,6 +3840,7 @@ function Composer({
                 conversationLinks(markdown).filter((id) => !sharing.has(id)),
                 lookup,
                 session.viewer,
+                joining,
               )
             : [];
         if (blocked.length) {

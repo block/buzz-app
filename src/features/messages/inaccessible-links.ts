@@ -25,20 +25,18 @@ const readers = (channel: ChannelSummary, viewer: string) =>
       ? [viewer, ...channel.participants]
       : undefined;
 
-/** Members of `here` who aren't members of each linked conversation. Says
- * nothing unless both rosters are confirmed, so a prompt is never a guess. An
- * open `here` is skipped: anyone can read it, so no roster names its readers. */
-export function inaccessibleLinks(
-  here: ChannelSummary,
+/** Readers who aren't members of each linked conversation. Says nothing about
+ * a linked conversation unless its roster is confirmed, so a prompt is never a
+ * guess. */
+export function linksUnreachableBy(
+  present: readonly string[],
   linked: readonly string[],
   lookup: (channelId: string) => ChannelSummary | undefined,
   viewer: string,
+  hereId?: string,
 ): readonly InaccessibleLink[] {
-  if (!membersOnly(here)) return [];
-  const present = readers(here, viewer);
-  if (!present) return [];
   return linked.flatMap((id) => {
-    const target = id === here.id ? undefined : lookup(id);
+    const target = id === hereId ? undefined : lookup(id);
     if (!target || !membersOnly(target) || !target.members?.length) return [];
     const inside = new Set(target.members);
     const people = [...new Set(present)].filter(
@@ -46,4 +44,26 @@ export function inaccessibleLinks(
     );
     return people.length ? [{ target, people }] : [];
   });
+}
+
+/** Members of `here`, and anyone this send adds to it, who aren't members of
+ * each linked conversation. Says nothing unless `here`'s roster is confirmed.
+ * An open `here` is skipped: anyone can read it, so no roster names its readers. */
+export function inaccessibleLinks(
+  here: ChannelSummary,
+  linked: readonly string[],
+  lookup: (channelId: string) => ChannelSummary | undefined,
+  viewer: string,
+  joining: readonly string[] = [],
+): readonly InaccessibleLink[] {
+  if (!membersOnly(here)) return [];
+  const present = readers(here, viewer);
+  if (!present) return [];
+  return linksUnreachableBy(
+    [...present, ...joining],
+    linked,
+    lookup,
+    viewer,
+    here.id,
+  );
 }

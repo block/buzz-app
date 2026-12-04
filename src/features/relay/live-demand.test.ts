@@ -21,13 +21,17 @@ function setup() {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let live!: LiveCallbacks;
   const interests = vi.fn();
-  const owner = createRelaySession({
-    ...wire.transport,
-    subscribe(callbacks) {
-      live = callbacks;
-      return { update: interests, prioritize() {}, retry() {}, dispose() {} };
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update: interests, prioritize() {}, retry() {}, dispose() {} };
+      },
     },
-  });
+    // A reconnect's reads start at once, not after their fleet spread.
+    { random: () => 0 },
+  );
   const connected = () =>
     live.state({
       status: "connected",
@@ -333,6 +337,73 @@ it("a named member-added hint confirms only that channel and preserves verified 
     expect(h.interests).toHaveBeenLastCalledWith(["a"], ["a"]);
     expect(h.owner.session.live.snapshot().roster.state).toBe("verified");
     expect(changes).not.toContain("pending");
+    expect(h.wire.pending).toHaveLength(0);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
+it("hints a reconnect replays read from a replica, never the writer, and skip a channel already held", async () => {
+  const h = setup();
+  try {
+    await readyRoster(h);
+    const replay = { phase: "replay" } as const;
+    const withoutConsistency = (
+      filters: readonly { consistency?: unknown }[],
+    ) =>
+      filters.map((filter) => {
+        const { consistency: _routing, ...rest } = filter;
+        return rest;
+      });
+    // A grant in the gap: an exact read, on the default route.
+    h.live.receive([membershipHint(h, "a")], replay);
+    await flush();
+    await flush();
+    expect(h.wire.pending).toHaveLength(1);
+    const exact = h.wire.next();
+    expect(exact.filters.map((filter) => filter.consistency)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(withoutConsistency(exact.filters)).toEqual(
+      withoutConsistency(exactFilters(h, ["a"])),
+    );
+    exact.respond([
+      metadata(h.relay, "a", "Alpha"),
+      roster(h.relay, "a", [h.viewer.pubkey]),
+    ]);
+    await flush();
+    await flush();
+    expect(h.owner.session.channels.get?.("a")?.name).toBe("Alpha");
+    // The overlap re-sends it: the channel is held, nothing is read.
+    h.live.receive([membershipHint(h, "a")], replay);
+    await flush();
+    await flush();
+    expect(h.wire.pending).toHaveLength(0);
+    // A grant the replica does not have yet falls back to a default-routed pass.
+    h.live.receive([membershipHint(h, "b")], replay);
+    await flush();
+    await flush();
+    h.wire.next().respond([]);
+    await flush();
+    await flush();
+    expect(h.wire.pending).toHaveLength(1);
+    const full = h.wire.next();
+    expect(full.filters[0]?.kinds).toEqual([39002]);
+    expect(full.filters[0]?.["#d"]).toBeUndefined();
+    expect(full.filters[0]).not.toHaveProperty("consistency");
+    full.respond([]);
+    await flush();
+    // A removal in the gap refreshes the roster, also without the writer.
+    h.live.receive([membershipHint(h, "a", 44101)], replay);
+    await flush();
+    await flush();
+    expect(h.wire.pending).toHaveLength(1);
+    const removal = h.wire.next();
+    expect(removal.filters[0]?.kinds).toEqual([39002]);
+    expect(removal.filters[0]).not.toHaveProperty("consistency");
+    removal.respond([]);
+    await flush();
     expect(h.wire.pending).toHaveLength(0);
   } finally {
     h.owner.dispose();

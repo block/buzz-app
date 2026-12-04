@@ -136,6 +136,8 @@ function fixture(
     },
   };
   const owner = createRelaySession(transport, {
+    // A reconnect's reads start at once, not after their fleet spread.
+    random: () => 0,
     ...options,
     outboxStorage: storage,
   });

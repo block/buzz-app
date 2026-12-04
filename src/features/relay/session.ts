@@ -121,11 +121,12 @@ import {
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
 import type { ReadTransport } from "./transport";
-import type {
-  LiveGlobal,
-  LiveProvenance,
-  LiveSnapshot,
-  LiveSubscription,
+import {
+  LIVE_RESTART_SPREAD_MS,
+  type LiveGlobal,
+  type LiveProvenance,
+  type LiveSnapshot,
+  type LiveSubscription,
 } from "./live";
 import {
   hasTag,
@@ -272,6 +273,8 @@ export function createRelaySession(
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
     deliveryTimeoutMs?: number;
+    /** In [0, 1): spreads the reads a reconnect owes. For fixtures. */
+    random?: () => number;
   } = {},
 ) {
   let closed = false;
@@ -1612,15 +1615,22 @@ export function createRelaySession(
   let attendDelay = ATTEND_RETRY_MS;
   /** One wait for every channel still unknown, so reads do not multiply. */
   let attendRetry: ReturnType<typeof setTimeout> | undefined;
-  /** Forgets the reads made, and any wait for them, so channels still
-   * unknown are read again; a reconnect or new `attend` also starts the wait
-   * over from `ATTEND_RETRY_MS`. */
-  const retryAttended = (restart = true) => {
+  /** Ends the wait for channels still unknown; the next lookup pass waits
+   * again if any remain. */
+  const cancelAttendRetry = () => {
     if (attendRetry) {
       clearTimeout(attendRetry);
       timers.delete(attendRetry);
       attendRetry = undefined;
     }
+  };
+  /** Forgets the reads made, and any wait for them, so channels still
+   * unknown are read again; a reconnect or new `attend` also starts the wait
+   * over from `ATTEND_RETRY_MS`. A continuous resume keeps them: its replay
+   * carried every change to the channels the viewer reads, so only the wait
+   * before another look is left. */
+  const retryAttended = (restart = true) => {
+    cancelAttendRetry();
     attendChecked.clear();
     if (restart) attendDelay = ATTEND_RETRY_MS;
   };
@@ -3820,16 +3830,28 @@ export function createRelaySession(
    * merges its fresh reads. */
   const hintQueue = new Set<string>();
   const hintReads = new Map<string, AbortController>();
+  /** Queued or in-flight confirmations that only a replayed hint asked for.
+   * The grant behind one is older than the outage the replay spans, so a
+   * replica has it: unlike a live hint's, its read need not hit the writer. */
+  const replayHints = new Set<string>();
+  const strongHints = (ids: Iterable<string>) =>
+    [...ids].some((id) => !replayHints.has(id));
+  const clearHintQueue = () => {
+    hintQueue.clear();
+    for (const id of replayHints)
+      if (!hintReads.has(id)) replayHints.delete(id);
+  };
   let rosterOwesGrants = false;
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
   let rosterTimer: ReturnType<typeof setTimeout> | undefined;
   let strongRosterRefresh = false;
   function refreshRoster(strong = false) {
     if (closed) return;
-    strongRosterRefresh ||= strong || hintQueue.size > 0 || hintReads.size > 0;
+    strongRosterRefresh ||=
+      strong || strongHints(hintQueue) || strongHints(hintReads.keys());
     // The full pass covers every grant still waiting for its exact read.
-    rosterOwesGrants ||= hintQueue.size > 0;
-    hintQueue.clear();
+    rosterOwesGrants ||= strongHints(hintQueue);
+    clearHintQueue();
     if (rosterTimer) return;
     const timer = setTimeout(() => {
       timers.delete(timer);
@@ -3854,6 +3876,7 @@ export function createRelaySession(
     hintQueue.clear();
     for (const controller of new Set(hintReads.values())) controller.abort();
     hintReads.clear();
+    replayHints.clear();
   }
   /** A cache clear, a disconnect or a list that leaves ready drops hints with
    * the rest of the session's reader work, before a queued batch's timer can
@@ -3876,7 +3899,8 @@ export function createRelaySession(
   function settleHintConfirmations(strong = false) {
     const { state } = channels.roster();
     if (state === "pending") {
-      rosterOwesGrants ||= hintQueue.size > 0 || hintReads.size > 0;
+      rosterOwesGrants ||=
+        strongHints(hintQueue) || strongHints(hintReads.keys());
       retireHintConfirmations();
       // A replica pass cannot settle the writer-backed confirmations it retired.
       if (rosterOwesGrants && !strong) refreshRoster(true);
@@ -3886,10 +3910,26 @@ export function createRelaySession(
   const stopHintGuard = channels.queries.subscribeList(() => {
     if (channels.queries.list().status !== "ready") dropHintConfirmations();
   });
-  function confirmMembershipHints(hints: readonly RelayEvent[]) {
+  /** A live hint reads from the writer: it can arrive right after the write
+   * it announces, before a replica has it. A `replay` hint, re-sent after a
+   * reconnect, is older than the outage, so its reads take the default route. */
+  function confirmMembershipHints(
+    hints: readonly RelayEvent[],
+    replay = false,
+  ) {
     for (const hint of hints) {
       const destinations = hint.tags.filter(([name]) => name === "h");
       const id = destinations[0]?.[1];
+      // The replay's overlap re-sends a grant already acted on; the channel's
+      // own replay carries what changed in it since.
+      if (
+        replay &&
+        hint.kind === 44100 &&
+        destinations.length === 1 &&
+        id &&
+        held(id)
+      )
+        continue;
       // Held channels include unarchive/re-add hints; resolve skips them.
       // An exact lookup may extend a ready list, never certify initial discovery.
       // A full pass already scheduled covers every grant in the same burst.
@@ -3901,9 +3941,11 @@ export function createRelaySession(
         channels.queries.list().status !== "ready" ||
         held(id)
       ) {
-        refreshRoster(true);
+        refreshRoster(!replay);
         return;
       }
+      if (!replay) replayHints.delete(id);
+      else if (!hintQueue.has(id) && !hintReads.has(id)) replayHints.add(id);
       hintQueue.add(id);
     }
     if (!hintQueue.size || hintTimer) return;
@@ -3917,10 +3959,15 @@ export function createRelaySession(
   }
   function confirmQueuedHints() {
     const wanted = [...hintQueue].filter((id) => !hintReads.has(id));
+    const strong = strongHints(wanted);
     hintQueue.clear();
-    if (closed || !wanted.length) return;
-    if (channels.queries.list().status !== "ready") {
-      refreshRoster(true);
+    if (
+      closed ||
+      !wanted.length ||
+      channels.queries.list().status !== "ready"
+    ) {
+      for (const id of wanted) replayHints.delete(id);
+      if (!closed && wanted.length) refreshRoster(strong);
       return;
     }
     const cleared = cacheClearEpoch;
@@ -3936,19 +3983,22 @@ export function createRelaySession(
       const intact = () => current() && !controller.signal.aborted;
       void (
         channels.queries.resolve?.(batch, {
-          consistency: "strong",
+          ...(strong ? { consistency: "strong" as const } : {}),
           signal: AbortSignal.any([lifetime.signal, controller.signal]),
         }) ?? Promise.resolve()
       )
         .then(() => {
-          if (intact() && !batch.every(held)) refreshRoster(true);
+          if (intact() && !batch.every(held)) refreshRoster(strong);
         })
         .catch(() => {
-          if (intact()) refreshRoster(true);
+          if (intact()) refreshRoster(strong);
         })
         .finally(() => {
           for (const id of batch)
-            if (hintReads.get(id) === controller) hintReads.delete(id);
+            if (hintReads.get(id) === controller) {
+              hintReads.delete(id);
+              replayHints.delete(id);
+            }
           if (current()) publishLive();
         });
     }
@@ -4058,18 +4108,54 @@ export function createRelaySession(
   // the sidebar page to mount and observe them.
   if (options.warm) void sidebarPreferences.queries.ensure();
   let refreshedGeneration = -1;
+  /** Reads a reconnect owes that no user waits on, started together after one
+   * random delay over the window the relay spreads restarting clients across,
+   * so a fleet does not read at once as it connects. A drop cancels them: the
+   * next connection decides again what it owes. The first connection of a
+   * session has no fleet behind it and reads at once, as does everything a
+   * user asks for. */
+  let reconnectReads: (() => void)[] = [];
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  const random = options.random ?? Math.random;
+  const afterReconnect = (read: () => void) => {
+    const delay = liveGeneration > 0 ? random() * LIVE_RESTART_SPREAD_MS : 0;
+    if (!delay && !reconnectTimer) return read();
+    reconnectReads.push(read);
+    if (reconnectTimer) return;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      reconnectTimer = undefined;
+      const reads = reconnectReads;
+      reconnectReads = [];
+      if (!closed) for (const run of reads) run();
+    }, delay);
+    reconnectTimer = timer;
+    timers.add(timer);
+  };
+  const cancelReconnectReads = () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      timers.delete(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    reconnectReads = [];
+  };
   /** When unread was last asked for a full repair: a connection's first
    * establishment, then the recovery tick's backstop. */
   let unreadRepairedAt = 0;
-  const repairUnread = (covered = false) => {
+  /** `later` spreads a reconnect's repair; the recovery backstop repairs now. */
+  const repairUnread = (covered = false, later?: (run: () => void) => void) => {
     // A covered resume reads no snapshot, so it cannot replace the backstop.
     if (!covered) unreadRepairedAt = Date.now();
-    unread.reconnect(covered);
+    unread.reconnect(covered, later);
   };
   /** Held profiles still need a full read: none has completed since the
    * session started or since the last one was asked for. */
   let profilesOwed = true;
   let profilesRead = 0;
+  /** A roster read was deferred past the connection that owed it and has not
+   * started; a drop that cancelled it leaves it owed. */
+  let rosterDeferred = false;
   /** The full read each global route's establishment may skip. A continuous
    * replay sent every stored change since the last connection heard the
    * relay, so its read is skipped unless an earlier one is still owed. A cut
@@ -4098,11 +4184,26 @@ export function createRelaySession(
     membership: {
       generation: -1,
       // Recovery retries a failed or deferred roster read on its own.
-      owed: () => channels.rosterOwed(),
-      read: () => refreshRoster(),
+      owed: () => rosterDeferred || channels.rosterOwed(),
+      read() {
+        rosterDeferred = true;
+        afterReconnect(() => {
+          rosterDeferred = false;
+          // Unknown attended channels are looked up again with the roster:
+          // one may have turned public meanwhile.
+          if (attendChecked.size) {
+            retryAttended();
+            updateInterests();
+          }
+          refreshRoster();
+        });
+      },
       // The skipped roster read would also have read again the metadata the
-      // drop left unconfirmed; that read stays owed.
-      resumed: () => void channels.confirmMetadata(),
+      // drop left unconfirmed. A channel whose own replay was continuous
+      // settles it without a read (`metadataReplayed`); the rest, as public
+      // previews and channels whose replay was cut, are read once the
+      // channel replays have had their say.
+      resumed: () => afterReconnect(() => void channels.confirmMetadata()),
     },
   };
   /** `continuous` is undefined when the route failed or went unreported. */
@@ -4145,7 +4246,7 @@ export function createRelaySession(
       }
       if (!continuous) invalidateLegacyWorkspaces();
       sidebarPreferences.reconnect(continuous);
-      repairUnread(continuous);
+      repairUnread(continuous, afterReconnect);
       // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
         void (continuous ? reminders?.resume() : reminders?.recover());
@@ -4288,7 +4389,7 @@ export function createRelaySession(
             ([name, value]) => name === "p" && value === transport.viewer,
           ),
       );
-      confirmMembershipHints(hints);
+      confirmMembershipHints(hints, provenance?.phase === "replay");
       // Before anything the batch it re-sends delivers (see `granted`).
       for (const hint of hints)
         if (hint.kind === 44100)
@@ -4416,7 +4517,8 @@ export function createRelaySession(
         liveGeneration++;
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
-        retryAttended();
+        cancelAttendRetry();
+        cancelReconnectReads();
         channelActivity.cancel();
         activityRosterKey = undefined;
         catchups.clear();
@@ -4504,18 +4606,20 @@ export function createRelaySession(
           refreshedGeneration = liveGeneration;
           const timer = setTimeout(() => {
             timers.delete(timer);
-            if (!closed) {
-              agentLibrary.reconnect();
-              activityRosterKey = undefined;
-              refreshChannelActivity();
-              inboxFeed.reconnect();
-              for (const refresh of refreshers) void refresh();
-            }
+            if (!closed)
+              afterReconnect(() => {
+                agentLibrary.reconnect();
+                activityRosterKey = undefined;
+                refreshChannelActivity();
+                inboxFeed.reconnect();
+                for (const refresh of refreshers) void refresh();
+              });
           }, 0);
           timers.add(timer);
         }
         return;
       }
+      const replayed: string[] = [];
       for (const id of typeof channelId === "string"
         ? [channelId]
         : channelId) {
@@ -4532,6 +4636,7 @@ export function createRelaySession(
           error: undefined as string | undefined,
         };
         catchups.set(id, job);
+        if (resumed) replayed.push(id);
         if (resumed && channels.resume(id)) job.state = "verified";
         else {
           channels.catchUpQueued(id);
@@ -4539,6 +4644,9 @@ export function createRelaySession(
           else job.state = "deferred";
         }
       }
+      // A continuous replay of a channel also carried its metadata changes
+      // (39000 is a channel kind), however its window resumed.
+      channels.metadataReplayed(replayed);
       publishLive();
       queueMicrotask(() => void catchUpNext());
     },

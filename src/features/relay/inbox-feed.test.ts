@@ -48,17 +48,21 @@ function setup(attributed = false) {
     calls.push({ filters, pending });
     return pending.promise;
   });
-  const owner = createRelaySession({
-    viewer: viewer.pubkey,
-    relayAuthor: relay.pubkey,
-    ...(attributed ? { archiveAuthority: relay.pubkey } : {}),
-    query,
-    media: () => undefined,
-    subscribe(callbacks) {
-      live = callbacks;
-      return { update() {}, retry() {}, dispose() {} };
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      ...(attributed ? { archiveAuthority: relay.pubkey } : {}),
+      query,
+      media: () => undefined,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
     },
-  });
+    // A reconnect's reads start at once, not after their fleet spread.
+    { random: () => 0 },
+  );
   owners.push(owner);
   const admit = (members: string[], at = 10) =>
     live.receive([

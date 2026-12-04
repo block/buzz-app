@@ -450,6 +450,13 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+The tab also says where the agent's Attention is kept: privately in its
+community, or on this device while it can't move there. Buzz moves an
+agent's Attention to its community by itself, once, and the community's copy is
+the one that counts from then on. It never overwrites what the community
+already holds: if another device moved different Attention there first, the
+agent switches to that and this device's differences are dropped. While it
+loads from the community, its watches and timers wait.
 
 ## Connecting other tools
 

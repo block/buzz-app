@@ -680,6 +680,19 @@ it("asks a key with no sign-in and no saved choice to sign in to Builderlab to b
   expect(host.setBackupChoice).not.toHaveBeenCalled();
 });
 
+it("doesn't offer Back up where this build offers no backup to sign in for", async () => {
+  // No Builderlab URL: the card's back has nothing to show, so neither does the badge.
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+  );
+  await host.settled();
+  await waitFor(() => expect(host.identity.getBackupChoice).toHaveBeenCalled());
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+  expect(badge.queryByRole("button", { name: "Back up" })).toBeNull();
+});
+
 it("reads the saved choice again on each sign-out, never an earlier answer", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   const host = renderBackup(

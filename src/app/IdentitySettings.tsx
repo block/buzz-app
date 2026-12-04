@@ -218,8 +218,12 @@ export function IdentitySettings({
   const declined = managed ? false : saidNo;
   // A key that isn't backed up, whose owner hasn't said no, is asked to sign
   // in where this build's Builderlab sign-in opens from Settings.
+  // The card's back shows the line only for an offered or managed backup.
   const signInToBackUp =
-    waitingForSignIn && declined === false && !!openBuilderlab;
+    (offered || managed) &&
+    waitingForSignIn &&
+    declined === false &&
+    !!openBuilderlab;
   const accountBackup = useBackedUpKey(
     viewer,
     identity,

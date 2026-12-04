@@ -186,6 +186,8 @@ export function createHuddleVoices(
         const opened = await voice({
           agent,
           conversation,
+          ...(transcription === "room" &&
+            conversation.channelId !== room && { huddleChatChannelId: room }),
           ...(launchConversation &&
             launchConversation.channelId === conversation.channelId && {
               launchConversation: {

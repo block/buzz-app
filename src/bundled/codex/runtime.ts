@@ -203,6 +203,8 @@ type Request = {
   agent: AgentHandle;
   settings: Config;
   conversation: Conversation;
+  /** The live Huddle voice seat can use a different conversation for its Codex session. */
+  sessionOrigin?: Conversation;
   /** Presentation scope, independent of the harness session and reply routing. */
   activityScope: string;
   /** A plugin's wake, for which `event` is its local anchor. */
@@ -375,6 +377,7 @@ type Lane = {
     loaded: Loaded;
     signal: AbortSignal;
     origin?: Readonly<{ channelId: string; root?: string }>;
+    chatChannelId?: string;
     restore(): Promise<void>;
     rejectedSpeechClosing?: Promise<void>;
     interruptedSpeech?: VoiceContinuation;
@@ -2483,6 +2486,9 @@ export class CodexRuntime {
           loaded,
           signal,
           ...(inOrigin && { origin: seat.conversation }),
+          ...(seat.huddleChatChannelId && {
+            chatChannelId: seat.huddleChatChannelId,
+          }),
           end(error) {
             this.ending = close();
             void this.ending.catch((failure) =>
@@ -2543,7 +2549,10 @@ export class CodexRuntime {
             !active.stopped &&
             !active.threadId &&
             (settings.scope !== "community" ||
-              (inOrigin && matchesHuddleOrigin(active.reply, channelId, root)))
+              (inOrigin &&
+                (active.reply.conversation.channelId ===
+                  seat.huddleChatChannelId ||
+                  matchesHuddleOrigin(active.reply, channelId, root))))
               ? active
               : undefined;
           if (
@@ -2930,7 +2939,28 @@ export class CodexRuntime {
     const root =
       route?.parent ?? (settings.scope === "channel" ? undefined : toolRoot);
     delivery.signal.throwIfAborted();
-    const conversationKey = scopedKey(settings.scope, channelId, root);
+    const huddleSeat =
+      huddle && !wake && settings.scope !== "community"
+        ? [...(this.entries.get(agent.key)?.lanes.values() ?? [])]
+            .map((lane) => lane.voice)
+            .find(
+              (voice) =>
+                voice?.chatChannelId === channelId && !voice.signal.aborted,
+            )
+        : undefined;
+    const origin = huddleSeat?.origin;
+    const sessionOrigin: Conversation | undefined = origin && {
+      channelId: origin.channelId,
+      name: (await reads.channel(origin.channelId))?.name ?? origin.channelId,
+      ...(settings.scope === "thread" && origin.root
+        ? { root: origin.root }
+        : {}),
+    };
+    const conversationKey = scopedKey(
+      settings.scope,
+      sessionOrigin?.channelId ?? channelId,
+      sessionOrigin ? sessionOrigin.root : root,
+    );
     await rememberCommunitySource(
       this.storage,
       agent.key,
@@ -2945,7 +2975,7 @@ export class CodexRuntime {
             channelId,
             ...(!channel?.dm && sourceRoot ? { root: sourceRoot } : {}),
           },
-          conversation: {
+          conversation: sessionOrigin ?? {
             channelId,
             ...(settings.scope === "community"
               ? { community: true }
@@ -3049,6 +3079,7 @@ export class CodexRuntime {
       scope: reads.scope,
       ...(wake ? { current: delivery.current } : {}),
       event,
+      ...(sessionOrigin && { sessionOrigin }),
       ...(!topLevel
         ? { replyRoot: route?.parent ?? cardParent ?? rootOf(event) }
         : {}),
@@ -3204,6 +3235,11 @@ export class CodexRuntime {
                 active.finished ||
                 active.stopped ||
                 (!communityLane && !request.solo !== !active.reply.solo) ||
+                // Temporary Huddle chat shares the origin's session, but each
+                // conversation must still get its own reply.
+                ((request.sessionOrigin || active.reply.sessionOrigin) &&
+                  request.conversation.channelId !==
+                    active.reply.conversation.channelId) ||
                 (request.model && request.model !== active.model) ||
                 (request.effort && request.effort !== active.effort) ||
                 // A steered request runs under the turn's frozen headers,
@@ -4645,12 +4681,13 @@ export class CodexRuntime {
     voiceInstructions?: string,
   ) {
     const { settings, agent } = request;
+    const conversation = request.sessionOrigin ?? request.conversation;
     // The process host expands ~/… and creates the directory; Codex's RPC needs
     // an absolute path rather than shell-style home notation.
     const { cwd: workspace, home } = await this.conversationPlace(
       request.scope,
       agent.key,
-      request.conversation,
+      conversation,
       settings,
     );
     signal.throwIfAborted();
@@ -4664,7 +4701,7 @@ export class CodexRuntime {
       request,
       request.synced,
       home,
-      request.conversation,
+      conversation,
     );
     const { model, effort, summary, bridge, base, choices } = prepared;
     let { params } = prepared;
@@ -4776,17 +4813,13 @@ export class CodexRuntime {
       signal.throwIfAborted();
       await rpc.request("thread/name/set", {
         threadId: threadId,
-        name: sessionName(agent, request.conversation),
+        name: sessionName(agent, conversation),
       });
       // Only a thread started here has the current sections.
       const sections: Saved["sections"] = fresh
         ? startedSections(base.parts)
         : existing?.sections;
-      const facts = baseFacts(
-        settings,
-        home,
-        sessionPlace(request.conversation),
-      );
+      const facts = baseFacts(settings, home, sessionPlace(conversation));
       return {
         threadId,
         workspace,
@@ -4968,8 +5001,14 @@ export class CodexRuntime {
     let seat: Lane["voice"];
     const isHuddleReply = (reply: Request) =>
       !reply.wake &&
-      seat?.origin !== undefined &&
-      matchesHuddleOrigin(reply, seat.origin.channelId, seat.origin.root);
+      (reply.sessionOrigin !== undefined ||
+        (seat?.origin !== undefined &&
+          (reply.conversation.channelId === seat.chatChannelId ||
+            matchesHuddleOrigin(
+              reply,
+              seat.origin.channelId,
+              seat.origin.root,
+            ))));
     const speechContinuation = (): VoiceContinuation | undefined => {
       if (!adopted || !request.event || !active.threadId) return;
       const { adopted: _adopted, ...rest } = request;
@@ -5013,8 +5052,8 @@ export class CodexRuntime {
       const choices =
         seat &&
         agent.promptSections?.(
-          request.conversation.channelId,
-          request.conversation.root,
+          (request.sessionOrigin ?? request.conversation).channelId,
+          (request.sessionOrigin ?? request.conversation).root,
         );
       if (
         seat &&
@@ -5176,7 +5215,9 @@ export class CodexRuntime {
         active.threadId = threadId;
         // Attention and plugin wakes report through their own explicit sends.
         // Realtime can hand speech into their running turn.
-        postHuddleReply = isHuddleReply(request) && !seat?.signal.aborted;
+        postHuddleReply =
+          isHuddleReply(request) &&
+          (request.sessionOrigin !== undefined || !seat?.signal.aborted);
         const turnParams = {
           threadId: active.threadId,
           input: input(

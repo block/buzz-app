@@ -15625,6 +15625,138 @@ it.each([
   },
 );
 
+it.each([
+  ["channel", "room reply"],
+  ["thread", "room reply"],
+  ["channel", "room then origin"],
+  ["thread", "origin then room"],
+  ["channel", "leave during room reply"],
+] as const)(
+  "keeps Huddle chat with the originating %s session (%s)",
+  async (scope, scenario) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("finish this");
+    const config = { ...(d.config as object), scope };
+    const room = "00000000-0000-0000-0000-000000000002";
+    const origin = "00000000-0000-0000-0000-000000000001";
+    const { list } = f.snapshot.session.channels;
+    f.snapshot.session.channels.list = () => ({
+      ...list(),
+      channels: [
+        ...list().channels,
+        { id: origin, name: "Origin", channelType: "stream" },
+        {
+          id: room,
+          name: "Huddle",
+          channelType: "stream",
+          description: huddleDescription(origin),
+        },
+      ],
+    });
+    const sendTo = (delivery: Delivery, channelId: string) => {
+      if (delivery.trigger.type !== "mention")
+        throw new Error("Expected a mention");
+      delivery.trigger.event.tags =
+        channelId === room
+          ? [["h", room]]
+          : [
+              ["h", origin],
+              ["e", root, "", "reply"],
+            ];
+      return f.runtime.run({ ...delivery, channelId, config });
+    };
+    f.read.mockImplementation((filters) => f.query(filters ?? []));
+    const signal = new AbortController();
+    const connection = await join(f, d, {
+      config,
+      signal: signal.signal,
+      conversation: { channelId: origin, root },
+      huddleChatChannelId: room,
+      resumeOnClose: () => true,
+    });
+    try {
+      const first = scenario === "origin then room" ? origin : room;
+      await sendTo(d, first);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
+      if (scenario === "room then origin" || scenario === "origin then room") {
+        const second = first === room ? origin : room;
+        await sendTo(f.delivery("finish the other request"), second);
+        await f.complete(0, "First conversation answer.");
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+        expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-1" });
+        await f.complete(1, "Second conversation answer.");
+        await vi.waitFor(() =>
+          expect(f.publish).toHaveBeenCalledWith(
+            expect.objectContaining({
+              content: "Second conversation answer.",
+              tags: expect.arrayContaining([["h", second]]),
+            }),
+            expect.any(Function),
+          ),
+        );
+        expect(f.publish).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: "First conversation answer.",
+            tags: expect.arrayContaining([["h", first]]),
+          }),
+          expect.any(Function),
+        );
+        return;
+      }
+      if (scenario === "leave during room reply") signal.abort();
+      f.emit({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "agentMessage",
+            phase: "final_answer",
+            text: "Copper orchard.",
+          },
+        },
+      });
+      await f.complete(0, "");
+      await vi.waitFor(() =>
+        expect(f.publish).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: "Copper orchard.",
+            tags: expect.arrayContaining([["h", room]]),
+          }),
+        ),
+      );
+      if (scenario === "leave during room reply") return;
+      f.events.push({
+        id: "d".repeat(64),
+        pubkey,
+        kind: 9,
+        created_at: 16,
+        content: "Copper orchard.",
+        tags: [["h", room]],
+      });
+      await connection.close();
+      const rejoined = await join(f, d, {
+        config,
+        conversation: { channelId: origin, root },
+        huddleChatChannelId: room,
+        resumeOnClose: () => true,
+      });
+      try {
+        expect(vi.mocked(openVoice).mock.calls.at(-1)?.[8]).toContain(
+          "Copper orchard.",
+        );
+      } finally {
+        await rejoined.close();
+      }
+    } finally {
+      await connection.close();
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("does not auto-post final text when speech joins an Attention turn in a Huddle", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();

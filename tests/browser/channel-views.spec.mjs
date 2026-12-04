@@ -1,4 +1,3 @@
-import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 import {
   closeSettings,
@@ -8,12 +7,18 @@ import {
 } from "./navigation.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 
+const lifecycleChannel = "11111111-1111-4111-8111-111111111111";
+
 test.use({
   pluginFixtures: true,
   productionBroker: true,
   savedSidebar: true,
+  channelLifecycle: true,
   historyCounts: { alpha: 1, beta: 1 },
-  channelLabels: { beta: ["fixture.board"] },
+  channelLabels: {
+    beta: ["fixture.board"],
+    [lifecycleChannel]: ["fixture.board"],
+  },
   video: "on",
 });
 
@@ -71,13 +76,31 @@ test("a labelled channel keeps its native row, opens its plugin view and shows i
   await expect(row("channels")).toHaveAttribute("aria-current", "page");
   await expect(timeline).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("2-plugin-view.png") });
-  // Channel settings open in the host's tab pane beside the view.
-  await openChannelDetails(page);
+  // The host's own menus and dialogs name a channel the view draws by its noun.
+  const lifecycleRow = page.locator(`[data-channel-id="${lifecycleChannel}"]`);
+  await lifecycleRow.click({ button: "right" });
+  await page
+    .getByRole("menu", { name: "Actions for Lifecycle channel" })
+    .getByRole("menuitem", { name: "Archive board", exact: true })
+    .click();
   await expect(
-    page.getByRole("tab", { name: "Channel settings", exact: true }),
+    page.getByRole("dialog", { name: "Archive board: Lifecycle channel" }),
+  ).toBeVisible();
+  await page.screenshot({ path: info.outputPath("3-archive-dialog.png") });
+  await page.keyboard.press("Escape");
+  await row("channels").click();
+  // Its settings open in the host's tab pane beside the view.
+  await page
+    .getByRole("button", { name: "Channel actions", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "View board details", exact: true })
+    .click();
+  await expect(
+    page.getByRole("tab", { name: "Board settings", exact: true }),
   ).toBeVisible();
   await expect(view).toBeVisible();
-  await page.screenshot({ path: info.outputPath("3-settings-beside.png") });
+  await page.screenshot({ path: info.outputPath("4-settings-beside.png") });
 
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
@@ -87,5 +110,5 @@ test("a labelled channel keeps its native row, opens its plugin view and shows i
   await expect(timeline).toBeVisible();
   await expect(view).toHaveCount(0);
   await expect(row("channels")).toHaveAttribute("aria-current", "page");
-  await page.screenshot({ path: info.outputPath("4-plugin-disabled.png") });
+  await page.screenshot({ path: info.outputPath("5-plugin-disabled.png") });
 });

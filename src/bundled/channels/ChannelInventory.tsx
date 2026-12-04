@@ -1812,7 +1812,7 @@ export function ChannelInventory({
         <ChannelLifecycleMenu
           key="lifecycle"
           separator={false}
-          noun={lifecycleNoun(channel)}
+          noun={lifecycleNoun(channel, handoff?.channelViews)}
           channel={channel}
           session={queries}
           disabled={!!lifecycleDialog}

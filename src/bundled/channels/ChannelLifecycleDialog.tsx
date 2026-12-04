@@ -11,13 +11,25 @@ import {
   ToastNotice,
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
+import type { ChannelView } from "../../features/conversation/contracts";
+import type { Contribution } from "../../plugins/contributions";
+import { capitalized, channelNoun } from "./ChannelView";
 
-export type LifecycleNoun = "channel" | "chat";
+/** "channel", "chat", or a channel view's noun. */
+export type LifecycleNoun = string;
 
-/** Solo chats are channels on the relay; people should read them as chats. */
+/** Solo chats are channels on the relay; people should read them as chats.
+ * A channel a plugin draws takes its view's noun. */
 export const lifecycleNoun = (
-  channel: Readonly<{ channelType?: string | undefined }> | undefined,
-): LifecycleNoun => (channel?.channelType === "solo" ? "chat" : "channel");
+  channel:
+    | Readonly<{
+        channelType?: string | undefined;
+        labels?: readonly string[] | undefined;
+      }>
+    | undefined,
+  views?: readonly Contribution<ChannelView>[],
+): LifecycleNoun =>
+  channel?.channelType === "solo" ? "chat" : channelNoun(channel, views);
 
 const details = {
   channel: {
@@ -40,6 +52,13 @@ const details = {
   },
 } as const;
 
+const viewDetails = (noun: string) => ({
+  archive: `Archive this ${noun} for everyone and remove it from the sidebar. Find it in search to unarchive it later.`,
+  unarchive: `Unarchive this ${noun} for everyone and return it to the sidebar.`,
+  delete: `This deletes the ${noun} for everyone. You can’t undo this.`,
+  leave: `Leave this ${noun} and remove it from your sidebar. You may need an invitation to rejoin.`,
+});
+
 function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
   if (action === "hide")
     return {
@@ -49,7 +68,7 @@ function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
       detail:
         "Hide this conversation from your sidebar only. Messages and membership are kept; other participants are not removed.",
     };
-  const Noun = noun === "chat" ? "Chat" : "Channel";
+  const Noun = capitalized(noun);
   const verb = {
     archive: ["Archive", "Archiving", "archived"],
     unarchive: ["Unarchive", "Unarchiving", "unarchived"],
@@ -60,7 +79,9 @@ function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
     pending: `${verb[1]} ${noun}…`,
     done: `${Noun} ${verb[2]}`,
     title: `${verb[0]} ${noun}`,
-    detail: details[noun][action],
+    detail: (noun === "channel" || noun === "chat"
+      ? details[noun]
+      : viewDetails(noun))[action],
   };
 }
 
@@ -124,8 +145,8 @@ export function ChannelLifecycleDialog({
   const description =
     action === "archive" && autoJoin
       ? `${copy.detail} It’s a starter channel, so new members will be added to it again once it’s unarchived. To stop that, turn off Starter channel for new members in Settings first.`
-      : action === "leave" && noun === "channel" && visibility === "public"
-        ? "Leave this channel and remove it from your sidebar."
+      : action === "leave" && noun !== "chat" && visibility === "public"
+        ? `Leave this ${noun} and remove it from your sidebar.`
         : copy.detail;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

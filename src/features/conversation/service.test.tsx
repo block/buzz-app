@@ -464,10 +464,20 @@ it("registers channel views for a label and withdraws them with their plugin", a
           component: Component,
         }),
       ).toThrow("channel label");
+      expect(() =>
+        ctx.conversation.registerChannelView({
+          id: "board",
+          title: "Board",
+          label: "example.board",
+          noun: "Boards!",
+          component: Component,
+        }),
+      ).toThrow("noun");
       ctx.conversation.registerChannelView({
         id: "board",
         title: "Board",
         label: "example.board",
+        noun: "board",
         component: Component,
       });
     },

@@ -827,6 +827,9 @@ Channel settings, tabs and the side pane. Opening the view marks the channel
 read. Links to a message or thread, and forwarding, show the timeline, as does
 a view that throws, until the plugin's next revision. If two views claim a
 label, the first by plugin id, then view id, wins. A label groups channels and grants nothing.
+An optional `noun`, lowercase and singular such as `"list"`, names these
+channels in the host's menus, dialogs and Settings ("Archive list", "List
+settings"); without it, or with the plugin off, they say "channel".
 Check that `registerChannelView` exists first; older hosts show the timeline.
 
 ## Solo draft titles

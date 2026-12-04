@@ -428,6 +428,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           id: "board",
           title: "Board",
           label: "fixture.board",
+          noun: "board",
           component: ({ channel }) => (
             <div style={{ padding: "var(--space-4)" }}>
               <h2>Board for {channel.name}</h2>

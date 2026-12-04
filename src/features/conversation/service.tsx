@@ -649,6 +649,8 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (typeof value.label !== "string" || !value.label.trim())
       throw new Error("A channel view needs a channel label");
+    if (value.noun !== undefined && !/^[a-z][a-z ]{0,23}$/.test(value.noun))
+      throw new Error("A channel view's noun must be a short lowercase word");
     this.channelViewEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {

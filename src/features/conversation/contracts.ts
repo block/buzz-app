@@ -483,6 +483,9 @@ export type ChannelView = Readonly<{
   title: string;
   /** A NIP-CL channel label. Labels group channels; they never grant access. */
   label: string;
+  /** What the host calls these channels in menus, dialogs and Settings, e.g.
+   * "Archive list". Lowercase and singular; defaults to "channel". */
+  noun?: string;
   component: ComponentType<ChannelViewProps>;
 }>;
 /** Read the channel's data through `ctx.relay`; its session is the one shown. */

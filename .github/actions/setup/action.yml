@@ -12,11 +12,11 @@ runs:
   steps:
     # The bin/.*.pkg pins are all symlinks to bin/hermit, so hashFiles sees
     # the same content for every version; key on their names instead.
-    - name: Hash pinned tool versions
+    - name: Hash Hermit pins
       id: pins
       shell: bash
       run: |
-        echo "hermit=$( (ls bin/.*.pkg; cat bin/hermit bin/hermit.hcl) | shasum -a 256 | cut -c1-64)" >> "$GITHUB_OUTPUT"
+        echo "hermit=$(ls bin/.*.pkg | shasum -a 256 | cut -c1-64)" >> "$GITHUB_OUTPUT"
         echo "pnpm=$(cd bin && ls .pnpm-*.pkg)" >> "$GITHUB_OUTPUT"
     # Only main saves caches; other refs restore main's. Per-PR copies of these
     # caches evicted main's release Rust caches within the hour.

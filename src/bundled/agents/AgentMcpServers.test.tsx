@@ -8,8 +8,15 @@ import {
   NOT_OWNERS,
   reportMcpFailures,
 } from "../../features/agents/mcp-servers";
-import type { Agent, AgentType } from "../../features/agents/service";
+import type { ReactNode } from "react";
+import type {
+  Agent,
+  Agents,
+  AgentType,
+  RegisteredAgentType,
+} from "../../features/agents/service";
 import { AgentMcpServers } from "./AgentMcpServers";
+import { AgentTabs } from "./AgentTabs";
 
 const tauri = vi.hoisted(() => ({
   on: false,
@@ -271,4 +278,67 @@ it("keeps the name of a harness server that's turned off in its config, without 
     await screen.findByText("A server already has this name. Choose another."),
   ).toBeInTheDocument();
   expect(setMcp).not.toHaveBeenCalled();
+});
+
+it("saves an MCP server from the host's Settings rows without submitting the harness form", async () => {
+  const save = vi.fn();
+  const setMcp = vi.fn(async () => {});
+  const type = {
+    tabs: [
+      {
+        id: "settings",
+        title: "Settings",
+        role: "settings",
+        splitSettings: true,
+        // Like a plugin built when the host passed its rows in: it renders
+        // them inside its own form.
+        component: ({ settingsContent }: { settingsContent?: ReactNode }) => (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              save();
+            }}
+          >
+            {settingsContent}
+            <button type="submit">Save settings</button>
+          </form>
+        ),
+      },
+    ],
+  } as unknown as RegisteredAgentType;
+  const agents = {
+    subscribe: () => () => {},
+    classifier: () => "unavailable",
+    memberships: () => [],
+    configHistory: () => undefined,
+    addedTabs: () => [],
+    registerTab: () => {},
+    controlAttention: () => {},
+  } as unknown as Agents;
+  render(
+    <AgentTabs
+      agents={agents}
+      agent={agent}
+      type={type}
+      channels={[]}
+      settingsHost={{}}
+      memories={undefined}
+      showSettings
+      settingsContent={
+        <AgentMcpServers
+          agents={{ setMcp }}
+          agent={agent}
+          capability={{ transports: ["stdio"], label: "goose" }}
+          restartAgent={async () => {}}
+        />
+      }
+    />,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Add server" }));
+  await user.type(screen.getByLabelText("Server name"), "jambot");
+  await user.type(screen.getByLabelText("Command"), "/bin/jambot");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(setMcp).toHaveBeenCalledOnce());
+  expect(save).not.toHaveBeenCalled();
 });

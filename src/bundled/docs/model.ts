@@ -326,6 +326,7 @@ export async function readDocHistorySummaries(
   address: DocAddress,
   cursor: string | undefined,
   signal: AbortSignal,
+  limit = DOC_PAGE,
 ) {
   docAddress(address);
   const rows = await read(
@@ -337,7 +338,7 @@ export async function readDocHistorySummaries(
         "#h": [address.channel],
         "#d": [address.id],
         "#type": [DOC_TYPE],
-        limit: DOC_BODY_PAGE,
+        limit,
       },
       ...(cursor === undefined ? {} : { cursor }),
     },
@@ -352,8 +353,7 @@ export async function readDocHistorySummaries(
     )
   )
     throw new Error("History contains an unsupported revision.");
-  const nextCursor =
-    rows.length === DOC_BODY_PAGE ? rows.at(-1)?.cursor : undefined;
+  const nextCursor = rows.length === limit ? rows.at(-1)?.cursor : undefined;
   return {
     revisions: rows.map(docCardFromSummary),
     more: nextCursor !== undefined,

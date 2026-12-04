@@ -310,7 +310,7 @@ export function DocHistoryMenu({
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
-  onSelect(revision: string, offset: number): void;
+  onSelect(revision: string): void;
 }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -377,7 +377,7 @@ export function DocHistoryMenu({
           <MenuItem
             key={revision.revision}
             disabled={busy || !!error}
-            onClick={() => onSelect(revision.revision, offset)}
+            onClick={() => onSelect(revision.revision)}
           >
             <span aria-hidden="true" className="shrink-0">
               <DocAuthor
@@ -473,7 +473,7 @@ export function DocHistory({
   error: string;
   onRestore(revision: Doc): void;
   onClose(): void;
-  selection: { revision?: string; offset?: number };
+  selection: { revision?: string };
   trigger: RefObject<HTMLElement | null>;
 }) {
   const revision = selection.revision;

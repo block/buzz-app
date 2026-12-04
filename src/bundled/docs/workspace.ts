@@ -570,6 +570,7 @@ export function createDocsWorkspace(session: RelaySession) {
                     address,
                     cursor,
                     signal(caller),
+                    DOC_BODY_PAGE,
                   )),
               () => readDocHistory(read, address, offset, signal(caller)),
               caller,

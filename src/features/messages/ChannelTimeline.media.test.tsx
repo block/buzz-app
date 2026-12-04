@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import "../../../tests/sonner-dom";
-import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   act,
@@ -13,7 +11,6 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, type ReactElement, type ReactNode } from "react";
-import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { createRelaySession } from "../relay/session";
 import type { LiveCallbacks } from "../relay/live";
 import type { RelayEvent } from "../relay/events";
@@ -80,7 +77,7 @@ vi.mock("virtua", async () => {
 const viewer = keypair(),
   other = keypair(),
   relay = keypair();
-const target = message(other, "c", "Report me", 1, [
+const target = message(other, "c", "Look", 1, [
   ["imeta", "url https://relay.test/media/a.png", "m image/png"],
 ]);
 const neighbor = message(other, "c", "Neighbor", 2);
@@ -109,7 +106,6 @@ afterEach(() => {
 });
 
 async function mount(
-  publish: (event: RelayEvent) => Promise<void>,
   targetEvent = target,
   initial = [targetEvent, neighbor],
   options: {
@@ -124,7 +120,10 @@ async function mount(
     {
       ...wire.transport,
       ...(options.media ? { media: options.media } : {}),
-      writer: { sign: async (template) => signed(viewer, template), publish },
+      writer: {
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
       subscribe(callbacks) {
         live = callbacks;
         return { update() {}, retry() {}, dispose() {} };
@@ -139,16 +138,14 @@ async function mount(
   await flush();
   const tree = () => (
     <StrictMode>
-      <ToastProvider>
-        <ChannelTimeline
-          channelId="c"
-          scope="viewer"
-          queries={owner.session}
-          window={owner.session.channels.window("c")}
-          onOpenLink={() => false}
-          extensions={options.extensions}
-        />
-      </ToastProvider>
+      <ChannelTimeline
+        channelId="c"
+        scope="viewer"
+        queries={owner.session}
+        window={owner.session.channels.window("c")}
+        onOpenLink={() => false}
+        extensions={options.extensions}
+      />
     </StrictMode>
   );
   const result = render(tree());
@@ -180,7 +177,7 @@ async function mount(
 
 it("keeps an image row mounted while its fullscreen viewer is open, then releases it after restoring focus", async () => {
   const user = userEvent.setup();
-  const h = await mount(async () => {});
+  const h = await mount();
   const row = h.row();
   if (!row) throw new Error("Missing target row");
   const thumbnail = within(row).getByRole("link", {
@@ -213,7 +210,7 @@ it("keeps a row pinned while either playing media or its image viewer remains ac
     ["imeta", "url https://relay.test/media/a.png", "m image/png"],
     ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
   ]);
-  const h = await mount(async () => {}, mixed, [mixed, neighbor], {
+  const h = await mount(mixed, [mixed, neighbor], {
     media: proxied,
   });
   const row = h.row();
@@ -296,7 +293,7 @@ it.each([
     const playing = message(other, "c", "Listen", 1, [
       ["imeta", `url https://relay.test/media/${file}`, `m ${mime}`],
     ]);
-    const h = await mount(async () => {}, playing, [playing, neighbor], {
+    const h = await mount(playing, [playing, neighbor], {
       media: proxied,
       extensions: voiceNotes,
     });
@@ -325,7 +322,7 @@ it("keeps a row mounted while another of its players still plays", async () => {
     ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
     ["imeta", "url https://relay.test/media/a.mp4", "m video/mp4"],
   ]);
-  const h = await mount(async () => {}, both, [both, neighbor], {
+  const h = await mount(both, [both, neighbor], {
     media: proxied,
   });
   const row = h.row();
@@ -354,7 +351,7 @@ it("lets a playing row go when its voice note fails", async () => {
   const failing = message(other, "c", "Listen", 1, [
     ["imeta", "url https://relay.test/media/voice.m4a", "m audio/mp4"],
   ]);
-  const h = await mount(async () => {}, failing, [failing, neighbor], {
+  const h = await mount(failing, [failing, neighbor], {
     media: proxied,
     extensions: voiceNotes,
   });
@@ -408,7 +405,7 @@ it.each([
     const playing = message(other, "c", "Listen", 1, [
       ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
     ]);
-    const h = await mount(async () => {}, playing, [playing, neighbor], {
+    const h = await mount(playing, [playing, neighbor], {
       media: proxied,
       extensions: cards,
     });
@@ -444,7 +441,7 @@ it("lets a playing agents row go when it collapses", async () => {
     ["audience", "agents"],
     ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
   ]);
-  const h = await mount(async () => {}, step, [root, neighbor, step], {
+  const h = await mount(step, [root, neighbor, step], {
     media: proxied,
   });
   fireEvent.click(

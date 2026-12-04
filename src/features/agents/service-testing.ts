@@ -309,6 +309,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
     readsCommunity(id: string | undefined) {
       communityId = id;
     },
+    /** Drops the socket inside the same session, until `recover`. */
+    drop() {
+      status = "retrying";
+      for (const listener of statuses) listener();
+    },
     /** Drops and restores the socket inside the same session, as live.ts does. */
     recover() {
       for (const next of ["retrying", "connected"]) {

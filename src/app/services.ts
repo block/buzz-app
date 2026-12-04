@@ -38,6 +38,7 @@ import { AccountActionsService } from "../features/account-actions/service";
 import { ShortcutsService } from "../features/shortcuts/service";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
+import { CATCH_UP_STAGGER_MS } from "../features/agents/runner";
 import { AgentsService } from "../features/agents/service";
 import { deviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
@@ -194,6 +195,7 @@ export function createServices() {
     decisions,
     undefined,
     deviceSettings(appearance),
+    () => Math.random() * CATCH_UP_STAGGER_MS,
   );
   ctx.effect(() =>
     localAgents.bind({

@@ -236,6 +236,10 @@ const CATCH_UP_RETRY_BASE_MAX_MS = 240_000;
  * seconds that read stays behind now, for events the relay stores late. */
 const CATCH_UP_POLL_MS = 30_000;
 const CATCH_UP_POLL_LAG = 10;
+/** How long after a reconnect an agent's mention catch-up may wait, so the
+ * agents of every client that reconnected at once do not all read together:
+ * each waits a random time up to this. */
+export const CATCH_UP_STAGGER_MS = 10_000;
 
 /** Classifier calls in flight per agent. */
 const CLASSIFY_LIMIT = 32;
@@ -471,6 +475,8 @@ type Runner = {
   activityClaimed?: boolean;
   /** Advances each time attention is seen off, which voids queued watch work. */
   epoch: number;
+  /** The connect its mention catch-up was last held for. */
+  connect?: Connect;
   /** Whether a claim has been answered, so `mayHold` is known rather than
    * assumed. */
   asked?: boolean;
@@ -498,6 +504,14 @@ export type Connection = {
   epoch: number;
   start: number;
   since?: number | undefined;
+};
+/** The last connect of its community that an agent's mention catch-up saw:
+ * after a later one, it starts at `until`, from a timer that wakes it then. */
+type Connect = {
+  connection: Connection;
+  epoch: number;
+  until?: number | undefined;
+  timer?: ReturnType<typeof setTimeout> | undefined;
 };
 /** An agent's community while it is live: one object for as long as its
  * session lasts. */
@@ -577,6 +591,9 @@ export type RunnerMember = Readonly<{
 /** What the runner needs of its host. Each agent it names is a membership,
  * by its key. */
 export type RunnerHost = {
+  /** How many milliseconds an agent's mention catch-up waits after its
+   * community reconnects. Unset, it starts at once. */
+  catchUpStagger?(): number;
   /** Session controls refresh when this copy gains or loses native custody. */
   ownershipChanged?(): void;
   /** A failed watch read set or cleared its retry status. */
@@ -1564,7 +1581,43 @@ export class AgentRunners {
     const pass = this.passes.get(passKey(runner.key, lane));
     return !!pass && !pass.done && !pass.failedAt;
   }
+  /** Whether `runner`'s mention catch-up still waits out its stagger. A
+   * reconnect starts one, a new session or a first look does not (a user
+   * starting an agent is not held), and a drop cancels it: the connect
+   * after it starts its own. */
+  private staggered(runner: Runner, connection: Connection) {
+    const stop = (connect: Connect) => {
+      clearTimeout(connect.timer);
+      delete connect.timer;
+      delete connect.until;
+    };
+    let connect = runner.connect;
+    if (connect?.connection !== connection) {
+      if (connect) stop(connect);
+      connect = runner.connect = { connection, epoch: connection.epoch };
+    } else if (connect.epoch !== connection.epoch) {
+      stop(connect);
+      connect.epoch = connection.epoch;
+      const delay = this.host.catchUpStagger?.() ?? 0;
+      if (delay > 0 && connection.since !== undefined) {
+        connect.until = Date.now() + delay;
+        const held = connect;
+        connect.timer = setTimeout(() => {
+          stop(held);
+          this.catchUp(false);
+        }, delay);
+      }
+    }
+    if (connection.since === undefined) stop(connect);
+    else if (connect.until !== undefined && Date.now() >= connect.until)
+      stop(connect);
+    return connect.until !== undefined;
+  }
   private retire(runner: Runner) {
+    if (runner.connect) {
+      clearTimeout(runner.connect.timer);
+      delete runner.connect;
+    }
     for (const lane of PASSES) {
       const key = passKey(runner.key, lane);
       this.passes.get(key)?.controller.abort();
@@ -2018,6 +2071,10 @@ export class AgentRunners {
       // ticks is not taken as live all along.
       const live =
         community && since !== undefined ? liveOf(community) : undefined;
+      // The mention reads of a reconnect, which every client sends at once,
+      // wait out a random time; a watch's reads are one channel's.
+      const staggered =
+        !!community && this.staggered(runner, community.connection);
       // A mention a read cannot find again need not be remembered: below its
       // stream's checkpoint, with an overlap's margin for the watches' reads.
       const mentioned =
@@ -2104,6 +2161,10 @@ export class AgentRunners {
           continue;
         }
         pass?.controller.abort();
+        if (mentions && staggered) {
+          this.passes.delete(key);
+          continue;
+        }
         const next: Pass = {
           ...(attention && { attention }),
           community,

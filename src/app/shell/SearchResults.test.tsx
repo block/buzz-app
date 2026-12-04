@@ -12294,6 +12294,13 @@ it.each([
       await screen.findByRole("group", { name: "Chats" });
       await screen.findByRole("group", { name: "Channels" });
       expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
+      // Enter with the chat showing, before the plugin answers: it waits
+      // only where the plugin could still take Enter.
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+        key: "Enter",
+      });
+      expect(openConversation).toHaveBeenCalledTimes(opens === "chat" ? 1 : 0);
+      expect(open).not.toHaveBeenCalled();
       await act(async () =>
         answer({
           items: [
@@ -12315,11 +12322,8 @@ it.each([
       // Only the plugin moves, and only past a lone exact chat; the host
       // groups keep their order.
       expect(groupNames().slice(0, 3)).toEqual(order);
-      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-        key: "Enter",
-      });
       if (opens === "plugin") {
-        expect(open).toHaveBeenCalledOnce();
+        await waitFor(() => expect(open).toHaveBeenCalledOnce());
         expect(openConversation).not.toHaveBeenCalled();
       } else {
         expect(openConversation).toHaveBeenCalledOnce();
@@ -12816,6 +12820,158 @@ it("holds Enter and offers no Ask while a plugin still answers, then opens its r
     );
     await waitFor(() => expect(open).toHaveBeenCalledOnce());
     expect(openAsk).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("offers no Ask for a question-like query while a plugin still answers", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    agent = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    query: () => Promise.resolve([]),
+  });
+  const source = owner.session.agentChoices;
+  const picked = { pubkey: agent.pubkey, name: "Aria", managed: true };
+  const choices = {
+    ...source.snapshot(),
+    complete: true,
+    identities: [picked],
+    selectable: [picked],
+    archives: { status: "unavailable", archived: [] },
+  } as ReturnType<typeof source.snapshot>;
+  const session = {
+    ...owner.session,
+    agentChoices: {
+      ...source,
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+      ensure: () => {},
+    },
+  } as typeof owner.session;
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let answer = (_: SearchSupplementResult) => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+  };
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="how do we rotate keys"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open: vi.fn(),
+        }}
+        openNewMessage={vi.fn()}
+        openConversation={vi.fn()}
+        openAsk={vi.fn()}
+        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    expect(screen.queryByRole("group", { name: "Ask Aria" })).toBeNull();
+    await act(async () => answer({ items: [] }));
+    // Once the plugin answers, the question is offered to the agent.
+    await screen.findByRole("group", { name: "Ask Aria" });
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("drops a plugin row chosen while it refreshes once the Filters guide opens", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = {
+    id: "task",
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  };
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const open = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="zebra release"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: "Tasks" });
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await screen.findByRole("group", { name: "Filters" });
+    await act(async () => answer({ items: [row] }));
+    // The row is still there, but the guide the user turned to stays open.
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Filters" })).toBeInTheDocument();
   } finally {
     cleanup();
     owner.dispose();

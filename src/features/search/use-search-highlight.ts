@@ -19,7 +19,9 @@ import {
  * the highlight, a choice, Escape, closing or a change of `within` comes
  * first. A change of `within` also leaves the highlight unmoved. Enter on
  * an action row waits the same way while no result row has arrived, unless
- * the user highlighted that row. The hook draws nothing; rows keep their own markup. */
+ * the user highlighted that row. With `holdFirst`, Enter waits the same way
+ * even on a result row, unless the user highlighted it. The hook draws
+ * nothing; rows keep their own markup. */
 export function useSearchHighlight({
   query,
   keys,
@@ -29,6 +31,7 @@ export function useSearchHighlight({
   highlightEmpty = false,
   wrap = false,
   pending = false,
+  holdFirst = false,
   isAction,
   initial,
   followFirst = false,
@@ -52,6 +55,10 @@ export function useSearchHighlight({
   wrap?: boolean;
   /** A row that should lead may still arrive for this text. */
   pending?: boolean;
+  /** The first row may still give way to another for this text: Enter that
+   * no one moved waits, as for `pending`, then chooses the row first by
+   * then. */
+  holdFirst?: boolean;
   /** Whether a row acts on the search, such as narrowing it, rather than
    * being a result. */
   isAction?: ((key: string) => boolean) | undefined;
@@ -123,8 +130,8 @@ export function useSearchHighlight({
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: choose calls the latest onChoose.
   useEffect(() => {
-    if (open && awaiting === query && !pending) choose(keys[0]);
-  }, [open, awaiting, query, keys[0], pending]);
+    if (open && awaiting === query && !pending && !holdFirst) choose(keys[0]);
+  }, [open, awaiting, query, keys[0], pending, holdFirst]);
   const rowId = (key: string) => `${id}-${key}`;
   /** Highlights a row for the user, which drops a waiting Enter. */
   const select = (key: string, pointer = false) => {
@@ -319,9 +326,8 @@ export function useSearchHighlight({
       const index = keys.indexOf(active);
       if (
         event.key === "Enter" &&
-        pending &&
         !(valid && (selection.moves || selection.pointer)) &&
-        keys.every((key) => isAction?.(key))
+        (holdFirst || (pending && keys.every((key) => isAction?.(key))))
       ) {
         event.preventDefault();
         setAwaiting(query);

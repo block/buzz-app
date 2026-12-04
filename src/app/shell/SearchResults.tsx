@@ -2675,7 +2675,9 @@ export function SearchResults({
     const answer = supplementAnswers.find(
       ({ entry }) => entry === heldPick.entry,
     );
-    if (supplementQuery !== heldPick.query || !answer)
+    // Opening the Filters guide leaves the rows, so a pick held for one of
+    // them is dropped, not deferred.
+    if (guideOpen || supplementQuery !== heldPick.query || !answer)
       return setHeldPick(undefined);
     if (answer.state === "pending") return;
     setHeldPick(undefined);
@@ -2687,8 +2689,8 @@ export function SearchResults({
       supplements?.pagePresentation(row.target)
     )
       choose(row.key, () => supplements?.open(answer.entry, row.target))();
-  }, [heldPick, supplementAnswers, supplementQuery]);
-  const namedGroups = [
+  }, [heldPick, supplementAnswers, supplementQuery, guideOpen]);
+  const markedGroups = [
     {
       label: "Agents",
       tone: "agent" as const,
@@ -2739,41 +2741,36 @@ export function SearchResults({
       best: Math.min(...pages.map((page) => rankOf(page.label, page.key))),
     },
     ...pluginGroups,
-  ]
-    .map(({ exactName, ...group }, index) => {
-      const named = exactName ?? exact(group.best);
-      return {
-        ...group,
-        named,
-        index,
-        lead:
-          named ||
-          (newChats.size > 0 &&
-            (group.label === "Agents" || group.label === "Chats")),
-      };
-    })
-    .map((group, _index, all) => {
-      // A plugin's exact row names one destination it vouches for, so it
-      // takes Enter ahead of a chat with the same exact name. This holds
-      // only when Chats is the sole exact built-in group: any other exact
-      // built-in group keeps the normal exact-group order. Both rows stay,
-      // and the host groups keep their order among themselves.
-      const exactBuiltIns = all.filter(
-        ({ tone, named }) => named && tone !== "plugin",
-      );
-      const [onlyExact, ...otherExact] = exactBuiltIns;
-      const exactChats =
-        onlyExact?.tone === "chat" && !otherExact.length
-          ? onlyExact
-          : undefined;
-      return {
-        ...group,
-        tieOrder:
-          exactChats && group.named && group.tone === "plugin"
-            ? exactChats.index - 0.5 + group.index / (2 * all.length)
-            : group.index,
-      };
-    })
+  ].map(({ exactName, ...group }, index) => {
+    const named = exactName ?? exact(group.best);
+    return {
+      ...group,
+      named,
+      index,
+      lead:
+        named ||
+        (newChats.size > 0 &&
+          (group.label === "Agents" || group.label === "Chats")),
+    };
+  });
+  // A plugin's exact row names one destination it vouches for, so it takes
+  // Enter ahead of a chat with the same exact name. This holds only when
+  // Chats is the sole exact built-in group: any other exact built-in group
+  // keeps the normal exact-group order. Both rows stay, and the host groups
+  // keep their order among themselves.
+  const [onlyExact, ...otherExact] = markedGroups.filter(
+    ({ tone, named }) => named && tone !== "plugin",
+  );
+  const exactChats =
+    onlyExact?.tone === "chat" && !otherExact.length ? onlyExact : undefined;
+  const namedGroups = markedGroups
+    .map((group) => ({
+      ...group,
+      tieOrder:
+        exactChats && group.named && group.tone === "plugin"
+          ? exactChats.index - 0.5 + group.index / (2 * markedGroups.length)
+          : group.index,
+    }))
     .sort(
       (a, b) =>
         Number(b.named) - Number(a.named) ||
@@ -2887,7 +2884,10 @@ export function SearchResults({
     !messagesPending &&
     !pluginPending &&
     !rankedGroups.some((group) => group.destinations.length);
-  const offerAsk = !!parsed.text && (words >= 4 || settledEmpty);
+  // A plugin still answering may yet name the destination, so search offers
+  // no Ask until it does.
+  const offerAsk =
+    !!parsed.text && !pluginPending && (words >= 4 || settledEmpty);
   const resultGroups: readonly SearchGroup[] =
     pickerPrompt || showAmbiguousPicker
       ? [
@@ -3187,6 +3187,10 @@ export function SearchResults({
               group.destinations.some(({ key }) => !isSearchAction(key)),
           )
         }
+        // While a plugin still answers, an exact chat that leads alone may
+        // yet give way to an exact plugin row, so an untouched Enter waits
+        // for the plugin. A row the user highlighted opens at once.
+        holdFirst={!asking && !guideOpen && pluginPending && !!exactChats}
         isAction={isSearchAction}
         // The guide's rows add filters; Tab doesn't complete into them.
         completing={

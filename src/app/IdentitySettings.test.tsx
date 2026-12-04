@@ -114,6 +114,7 @@ const renderBackup = (
   initial: BackupStatus,
   openBuilderlab?: () => void,
   automatic: boolean | null = null,
+  builderlabIdentity?: FederatedIdentity,
 ) => {
   const host = backupHost(initial, automatic);
   render(
@@ -121,6 +122,7 @@ const renderBackup = (
       viewer={viewer}
       identity={host.identity}
       openBuilderlab={openBuilderlab}
+      builderlabIdentity={builderlabIdentity}
     />,
   );
   return host;
@@ -653,17 +655,25 @@ it.each([
   expect(within(badge).queryByRole("button", builderlab)).toBeNull();
 });
 
-// An old key that was never backed up, on a device signed out of Builderlab.
+// An old key that was never backed up, launched signed out of Builderlab:
+// native stays idle, as it does after any launch with no session.
 it("asks a key with no sign-in and no saved choice to sign in to Builderlab to back it up", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   const openBuilderlab = vi.fn();
+  const fi = federatedFixture();
+  fi.publish({ status: "restoring" });
   const host = renderBackup(
-    at(1, { status: "waiting", reason: "no_session" }),
+    at(1, { status: "idle" }),
     openBuilderlab,
+    null,
+    fi.service,
   );
   await host.settled();
   const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
-  expect(badge.getByText(/Backup not confirmed/)).toBeVisible();
+  // A sign-in still being restored may yet start a pass.
+  expect(badge.queryByText(/Backup not confirmed/)).toBeNull();
+  act(() => fi.publish({ status: "signed-out" }));
+  expect(await badge.findByText(/Backup not confirmed/)).toBeVisible();
   const user = userEvent.setup();
   await user.click(await badge.findByRole("button", { name: "Back up" }));
   const message =

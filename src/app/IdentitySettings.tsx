@@ -106,6 +106,39 @@ function useDeclinedBackup(
   return declined && declined.viewer === viewer ? declined.no : undefined;
 }
 
+/**
+ * Native's backup status, with a launch signed out of Builderlab read as a wait
+ * for its sign-in. Native says `no_session` only when a session ends during a
+ * pass; a launch with none stays `idle`, though no pass runs until a sign-in.
+ */
+function useBackupStatus(
+  identity: Identity | undefined,
+  builderlab: FederatedIdentity | undefined,
+) {
+  const native = useSyncExternalStore(
+    identity?.backup.subscribe ?? emptySubscribe,
+    identity?.backup.snapshot ?? emptySnapshot,
+  );
+  const session = useSyncExternalStore(
+    builderlab?.subscribe ?? emptySubscribe,
+    builderlab?.snapshot ?? emptySnapshot,
+  );
+  // Restoring or signing in is not signed out: a pass may be about to run.
+  const signedOut =
+    session?.status === "signed-out" ||
+    session?.status === "reauthentication-required";
+  return useMemo(
+    (): BackupStatus | undefined =>
+      signedOut &&
+      native?.status === "idle" &&
+      native.builderlab &&
+      native.management
+        ? { ...native, status: "waiting", reason: "no_session" }
+        : native,
+    [native, signedOut],
+  );
+}
+
 /** Account lookup is independent of native backup health, but shares its recovery UI. */
 function useBackedUpKey(
   viewer: string | undefined,
@@ -199,10 +232,7 @@ export function IdentitySettings({
   }, [identity]);
   const keyScope = useRef(viewer);
   const [policyError, setPolicyError] = useState(false);
-  const status = useSyncExternalStore(
-    identity?.backup.subscribe ?? emptySubscribe,
-    identity?.backup.snapshot ?? emptySnapshot,
-  );
+  const status = useBackupStatus(identity, builderlabIdentity);
   const candidate = status?.management;
   const management = candidate?.pubkey === viewer ? candidate : undefined;
   const checking = !!identity && !management;

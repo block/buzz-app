@@ -2658,18 +2658,25 @@ export function SearchResults({
   // Ranking and the empty state count the same rows: only those shown.
   const pluginGroups = supplementGroups();
   // A plugin still answering this text may yet bring its group back, so a
-  // chosen group of it is held, by its key, until it does or search stops
-  // waiting for it.
+  // chosen group of it is held, by its key, until it does.
   const pluginsPending = Object.fromEntries(
     (supplements?.entries ?? NO_SUPPLEMENTS).flatMap((entry) => {
       if (!supplementQuery.trim()) return [];
       const answer = supplementAnswers.find((shown) => shown.entry === entry);
-      return answer && !answer.waiting
+      return answer && answer.state !== "pending"
         ? []
         : [[entry.key, `Searching ${entry.title}…`]];
     }),
   );
-  const pluginPending = Object.keys(pluginsPending).length > 0;
+  // Enter and Ask wait for a plugin's answer only for a bounded time, though
+  // its group keeps waiting for the answer itself.
+  const pluginPending = (supplements?.entries ?? NO_SUPPLEMENTS).some(
+    (entry) => {
+      if (!(entry.key in pluginsPending)) return false;
+      const answer = supplementAnswers.find((shown) => shown.entry === entry);
+      return !answer || answer.waiting;
+    },
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: `choose` and `supplements` are read when the answer lands.
   useEffect(() => {
     if (!heldPick) return;

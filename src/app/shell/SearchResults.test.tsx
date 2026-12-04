@@ -13160,6 +13160,108 @@ it("drops a plugin row chosen while it refreshes once the Filters guide opens", 
   }
 });
 
+it("keeps a chosen plugin group in Peek past the Enter wait until its restarted search answers", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = (id: string, label: string) => ({
+    id,
+    label,
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  });
+  let changed = () => {};
+  const asked: { query: string; at: number }[] = [];
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: ({ query }: { query: string }) => {
+      asked.push({ query, at: Date.now() });
+      if (query === "zebra") return { items: [row("a", "Zebra")] };
+      // The first search for the new text stalls; the one a change notice
+      // starts answers after a short lookup.
+      return asked.filter((ask) => ask.query === query).length === 1
+        ? new Promise<SearchSupplementResult>(() => {})
+        : new Promise<SearchSupplementResult>((resolve) =>
+            setTimeout(
+              () => resolve({ items: [row("b", "Zebra release")] }),
+              275,
+            ),
+          );
+    },
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const shown = () =>
+    screen.getByRole("button", { pressed: true }).textContent ?? "";
+  try {
+    const { rerender } = render(results("zebra"));
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    fireEvent.click(screen.getByRole("button", { name: /^Tasks/ }));
+    expect(shown()).toMatch(/^Tasks/);
+    rerender(results("zebra release"));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    const start = asked.find(({ query }) => query === "zebra release")?.at;
+    assert(start !== undefined);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + 750 - Date.now()),
+    );
+    await act(async () => changed());
+    // Enter and Ask stop waiting at the deadline, but the group the user
+    // chose waits for the search still running.
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + SUPPLEMENT_WAIT + 1 - Date.now()),
+    );
+    expect(shown()).toMatch(/^Tasks/);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + 750 + 275 - Date.now()),
+    );
+    expect(shown()).toMatch(/^Tasks/);
+    expect(
+      within(screen.getByRole("group", { name: "Tasks" })).getByRole("option"),
+    ).toHaveTextContent("Zebra release");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("keeps a chosen plugin group in Peek while it answers again for the same text", async () => {
   const relay = keypair();
   const viewer = keypair();

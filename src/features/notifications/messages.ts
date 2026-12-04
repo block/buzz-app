@@ -9,8 +9,8 @@ import type { OpenTarget } from "../navigation/targets";
 import type { IncomingListener } from "../relay/incoming";
 import { relayPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
-import type { NotificationEligibility, NotificationsService } from "./service";
-import { AGENT_MESSAGES, categoryEnabled } from "./preferences";
+import type { NotificationsService } from "./service";
+import { OWN_AGENT_MESSAGES } from "./preferences";
 import { messageNotificationText } from "./content";
 
 const labels = {
@@ -54,20 +54,28 @@ export function localSoloAgentReply(
     return "reply";
   if (candidates.some((item) => item.publishing)) return "pending";
 }
-/** Whether one author's messages may alert while "Messages from agents" is
- * off. "Agent" is the profile's self-declared `isAgent`. An author whose
- * profile is not held is read once, and the alert waits for that read; an
- * author still unknown after it alerts, so a person is never silenced. */
-export function agentSenderGate(
-  profiles: Pick<RelaySession["profiles"], "snapshot" | "ensure">,
+export type MessageSender = "person" | "own-agent" | "other-agent";
+/** Who sent a message, for its alert. "Agent" is the profile's `isAgent`; an
+ * agent is the viewer's when its signed profile's verified owner is the
+ * viewer. A claimed but not yet verified owner waits for verification. An
+ * author whose profile is not held is read once, and the alert waits for that
+ * read; an author still unknown after it is a person, so a person is never
+ * silenced. */
+export function messageSender(
+  profiles: Pick<RelaySession["profiles"], "snapshot" | "ensure" | "owner">,
   author: string,
+  viewer: string,
   /** The read finished without a profile, so nothing else reports it. */
   settled: () => void,
 ) {
   let read: "none" | "reading" | "done" = "none";
-  return (): NotificationEligibility => {
+  return (): MessageSender | "wait" => {
     const profile = profiles.snapshot().get(author);
-    if (profile) return !profile.isAgent;
+    if (profile) {
+      if (!profile.isAgent) return "person";
+      if (profiles.owner?.(author) === viewer) return "own-agent";
+      return profile.ownerPubkey === viewer ? "wait" : "other-agent";
+    }
     if (read === "none") {
       read = "reading";
       const done = () => {
@@ -76,7 +84,7 @@ export function agentSenderGate(
       };
       profiles.ensure([author], "background").then(done, done);
     }
-    return read === "done" ? true : "wait";
+    return read === "done" ? "person" : "wait";
   };
 }
 /** No new subscriptions: this first adapter covers only the selected community. */
@@ -190,9 +198,9 @@ export function bindMessageNotifications(
         )
           continue;
         // Workflow output is the community's, not an agent's.
-        const fromPerson = message.workflowOwnerId
-          ? () => true
-          : agentSenderGate(owned.profiles, message.authorId, () =>
+        const sender = message.workflowOwnerId
+          ? () => "person" as const
+          : messageSender(owned.profiles, message.authorId, viewer, () =>
               notifications.revalidate(),
             );
         void notifications.admit(
@@ -222,13 +230,18 @@ export function bindMessageNotifications(
               if (current === "reply") return false;
               if (current === "pending") return "wait";
             }
-            const sender = categoryEnabled(
-              notifications.snapshot().preferences,
-              AGENT_MESSAGES,
+            // Other people's agents never alert; the viewer's own agents
+            // alert unless "Messages from your agents" is off.
+            const from = sender();
+            if (from === "wait") return "wait";
+            if (
+              from === "other-agent" ||
+              (from === "own-agent" &&
+                notifications.snapshot().preferences.categories[
+                  OWN_AGENT_MESSAGES
+                ] === false)
             )
-              ? true
-              : fromPerson();
-            if (sender !== true) return sender;
+              return false;
             const attention = owned.unread.attention(
               message.channelId,
               message.messageId,
@@ -306,13 +319,11 @@ export function bindMessageNotifications(
         void owned.sidebarPreferences.ensure();
     };
     const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
-    // A sender's profile arriving releases or drops the alerts waiting on it.
-    const stopProfiles = owned.profiles.subscribe(() => {
-      if (
-        !categoryEnabled(notifications.snapshot().preferences, AGENT_MESSAGES)
-      )
-        notifications.revalidate();
-    });
+    // A sender's profile or verified owner arriving releases or drops the
+    // alerts waiting on it.
+    const stopProfiles = owned.profiles.subscribe(() =>
+      notifications.revalidate(),
+    );
     stopPreferences = () => {
       stopSidebar();
       stopProfiles();

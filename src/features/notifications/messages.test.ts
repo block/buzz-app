@@ -13,6 +13,10 @@ import {
   signed,
   flush,
 } from "../relay/testing";
+import { eventDto } from "../relay/events";
+import { createHash } from "node:crypto";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex } from "nostr-tools/utils";
 import { cleanups, setup } from "./messages-testing";
 
 afterEach(async () => {
@@ -531,14 +535,6 @@ it("review: channel revoke/regrant plus history restoration must not revive a pe
 
 it("live message wiring supplies the signed author and body, resolving names at delivery without extra reads", async () => {
   const h = await setup();
-  // With Messages from agents off, an unknown sender's profile is read to
-  // tell agents from people (covered below); this checks name resolution.
-  h.notifications.updatePreferences({
-    categories: {
-      ...h.notifications.snapshot().preferences.categories,
-      "agent-messages": true,
-    },
-  });
   let release!: (permission: "granted") => void;
   h.permission.mockImplementationOnce(
     () =>
@@ -557,8 +553,11 @@ it("live message wiring supplies the signed author and body, resolving names at 
     title: "Pinky mentioned you in #Room",
     body: "Hello Wes",
   });
+  // The one profile read is the sender check (person or whose agent); names
+  // add none.
   expect(h.query.mock.calls.map(([filters]) => filters)).toEqual([
     [{ authors: [h.viewer.pubkey], kinds: [30175, 30177], limit: 200 }],
+    [{ authors: [h.peer.pubkey], kinds: [0], limit: 500 }],
   ]);
 });
 
@@ -1199,32 +1198,51 @@ it("cancels a pending thread notification when metadata marks its room as a Hudd
   expect(h.show).not.toHaveBeenCalled();
 });
 
-it("silences agent senders while Messages from agents is off, its default", async () => {
+/** A kind 0 for `agent` with a NIP-OA auth tag; `signer` defaults to `owner`. */
+function agentProfile(
+  agent: ReturnType<typeof keypair>,
+  owner: ReturnType<typeof keypair>,
+  name: string,
+  signer = owner,
+) {
+  const sig = bytesToHex(
+    schnorr.sign(
+      createHash("sha256").update(`nostr:agent-auth:${agent.pubkey}:`).digest(),
+      signer.secret,
+    ),
+  );
+  // eventDto verifies the signature, as a relay read does, so the profile
+  // directory checks its owner.
+  return eventDto(
+    signed(agent, {
+      kind: 0,
+      content: JSON.stringify({ name, is_agent: true }),
+      tags: [["auth", owner.pubkey, "", sig]],
+    }),
+  );
+}
+
+it("alerts for people and the viewer's agents, never for other people's agents", async () => {
   const h = await setup();
   const person = keypair();
+  const mine = keypair();
   h.emit([
     profile(h.peer, { name: "Bot", is_agent: true }),
+    agentProfile(mine, h.viewer, "Mine"),
     profile(person, { name: "Pat" }),
   ]);
   await flush();
-  h.emit([h.make("@you agent, default")], "live");
-  await flush();
-  expect(h.show).not.toHaveBeenCalled();
-  h.notifications.updatePreferences({
-    categories: {
-      ...h.notifications.snapshot().preferences.categories,
-      "agent-messages": true,
-    },
-  });
-  h.emit([h.make("@you agent, setting on")], "live");
+  h.emit([h.make("@you other agent")], "live");
+  h.emit([h.make("@you own agent", 0, mine)], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Mine mentioned you");
   h.notifications.updatePreferences({
     categories: {
       ...h.notifications.snapshot().preferences.categories,
-      "agent-messages": false,
+      "own-agent-messages": false,
     },
   });
-  h.emit([h.make("@you agent, setting off")], "live");
+  h.emit([h.make("@you own agent, setting off", 0, mine)], "live");
   h.emit([h.make("@you person", 0, person)], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
   expect(h.show.mock.calls[1]?.[0].title).toContain("Pat mentioned you");
@@ -1240,16 +1258,23 @@ it("silences agent senders while Messages from agents is off, its default", asyn
       ),
     ),
   ).toBe(true);
+  await flush();
+  expect(h.show).toHaveBeenCalledTimes(3);
 });
 
-it("drops a waiting alert once its sender's profile says agent", async () => {
+it("does not treat an agent whose owner claim fails verification as the viewer's", async () => {
   const h = await setup();
-  h.notifications.updatePreferences({
-    categories: {
-      ...h.notifications.snapshot().preferences.categories,
-      "agent-messages": false,
-    },
-  });
+  const forger = keypair();
+  h.emit([agentProfile(h.peer, h.viewer, "Claims you", forger)]);
+  await flush();
+  h.emit([h.make("@you forged owner")], "live");
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).not.toHaveBeenCalled();
+});
+
+it("drops a waiting alert once its sender's profile says another person's agent", async () => {
+  const h = await setup();
   let release!: (events: ReturnType<typeof profile>[]) => void;
   h.query.mockImplementationOnce(
     () => new Promise<never[]>((resolve) => (release = resolve as never)),

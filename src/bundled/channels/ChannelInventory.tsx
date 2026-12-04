@@ -114,6 +114,8 @@ import {
   BellIcon,
   BellSlashIcon,
   ChatCircleIcon,
+  ColumnsIcon,
+  ArrowSquareOutIcon,
   FolderSimpleIcon,
   MinusIcon,
   PlusIcon,
@@ -174,6 +176,13 @@ import {
   useWaitingChannels,
 } from "./SidebarUnreadsFirst";
 import { useBestieConversation } from "../../app/shell/bestie-context";
+import {
+  conversationPanes,
+  MAIN_PANE,
+  MAX_CONVERSATION_PANES,
+  NEW_PANE,
+} from "./conversation-panes";
+import { openConversationWindow, outsideWindow } from "./conversation-window";
 
 // Opening a DM quiets its row before read dwell; messages remain unread.
 function conversationUnread(snapshot: UnreadSnapshot) {
@@ -291,7 +300,7 @@ export function ChannelInventory({
   relay,
   navigator,
   agents,
-  target,
+  target: routed,
   queries,
   cached,
   chatsOnly = false,
@@ -345,6 +354,34 @@ export function ChannelInventory({
     () => chatMenus?.snapshot(),
   );
   useChatConversions(queries);
+  // Side-by-side conversations: the focused extra pane is the destination the
+  // sidebar selects and fills, while Messages shows a conversation.
+  const panes = useSyncExternalStore(
+    conversationPanes.subscribe,
+    conversationPanes.snapshot,
+  );
+  const ownPanes = panes.scope === scope;
+  const paneChannel = ownPanes
+    ? panes.extras.find((pane) => pane.id === panes.active)?.channelId
+    : undefined;
+  const target = useMemo<OpenTarget>(
+    () =>
+      paneChannel && routed.kind === "conversation"
+        ? {
+            version: 1,
+            kind: "conversation",
+            channelId: paneChannel,
+            scope: routed.scope,
+          }
+        : routed,
+    [paneChannel, routed],
+  );
+  const openPanes = ownPanes
+    ? [
+        ...(routed.kind === "conversation" ? [routed.channelId] : []),
+        ...panes.extras.map((pane) => pane.channelId),
+      ]
+    : [];
   const rowContributions = useSyncExternalStore(
     contributedRows?.subscribe ?? noSubscription,
     contributedRows?.snapshot ?? noSidebarRows,
@@ -960,6 +997,7 @@ export function ChannelInventory({
       const parts = splitPartition(scope);
       if (!viewer || !parts || relay.snapshot().session !== queries) return;
       clientMetrics.channelIntent(id, window.event);
+      if (conversationPanes.route(scope, id)) return;
       writeView(scope, "selected-channel", id);
       void navigator.open({
         version: 1,
@@ -1353,6 +1391,43 @@ export function ChannelInventory({
     surface?: ChannelMenuSurface,
   ) => {
     const actions: ReactNode[] = [];
+    // An open conversation's item focuses its pane; the focused one has none.
+    if (
+      openPanes.length > 0 &&
+      (openPanes.length < MAX_CONVERSATION_PANES ||
+        openPanes.includes(channel.id)) &&
+      !(target.kind === "conversation" && target.channelId === channel.id)
+    )
+      actions.push(
+        <MenuItem
+          key="open-side-by-side"
+          onClick={() => conversationPanes.open(channel.id)}
+        >
+          <MenuIcon>
+            <ColumnsIcon size={14} />
+          </MenuIcon>
+          Open side by side
+        </MenuItem>,
+      );
+    // Any conversation but the main pane's can pop out into its own window.
+    if (
+      ownPanes &&
+      !(routed.kind === "conversation" && routed.channelId === channel.id)
+    )
+      actions.push(
+        <MenuItem
+          key="open-in-window"
+          onClick={() => {
+            const opened = openConversationWindow();
+            if (opened) conversationPanes.openWindow(channel.id, opened);
+          }}
+        >
+          <MenuIcon>
+            <ArrowSquareOutIcon size={14} />
+          </MenuIcon>
+          Open in new window
+        </MenuItem>,
+      );
     if (!surface && channel.channelType === "solo") {
       actions.push(
         <SoloChatMenuItems
@@ -2115,6 +2190,37 @@ export function ChannelInventory({
     team: (children) => (
       <ChannelSidebarDnd
         writable={placementWritable}
+        // With conversations side by side, a row dropped on one fills it.
+        onOutside={(channelId, point, dropped) => {
+          const pane =
+            panes.extras.length > 0 && point
+              ? document
+                  .elementsFromPoint(point.x, point.y)
+                  .map(
+                    (element) =>
+                      element.closest<HTMLElement>("[data-conversation-pane]")
+                        ?.dataset.conversationPane,
+                  )
+                  .find(Boolean)
+              : undefined;
+          if (!dropped) return conversationPanes.setDropTarget(pane);
+          if (!ownPanes) return;
+          // Released well outside the window, it pops out into its own.
+          if (
+            point &&
+            outsideWindow(point) &&
+            !(routed.kind === "conversation" && routed.channelId === channelId)
+          ) {
+            const opened = openConversationWindow();
+            if (opened) conversationPanes.openWindow(channelId, opened);
+            return;
+          }
+          if (!pane) return;
+          if (pane === NEW_PANE) return void conversationPanes.open(channelId);
+          conversationPanes.focus(pane);
+          if (pane === MAIN_PANE) select(channelId);
+          else conversationPanes.show(pane, channelId);
+        }}
         onMove={(channelId, sectionKey) => {
           if (prepareSoloMove(queries, channelId)) return;
           if (sectionKey === "starred") setChannelStar(channelId, true);

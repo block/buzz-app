@@ -515,13 +515,17 @@ details:not([open]) > summary .sectionChevron {
     )
   );
   position: relative;
+  border-inline-start: 1px solid var(--border-standard);
   grid-column: 2;
   min-width: 0;
   min-height: 0;
   display: grid;
   grid-auto-rows: minmax(0, 1fr);
-  /* Stacked panels are separate cards too. */
-  row-gap: var(--space-1);
+}
+.panelStack
+  > :not([inert], [hidden], [data-panel-resize])
+  ~ :not([inert], [hidden], [data-panel-resize]) {
+  border-block-start: 1px solid var(--border-standard);
 }
 .retainedPanel[hidden] {
   display: none;
@@ -622,7 +626,6 @@ details:not([open]) > summary .sectionChevron {
     inset: 0 0 0 auto;
     width: min(26.25rem, 100%);
     z-index: 2;
-    border-radius: var(--radius-container);
     box-shadow: var(--elevation-dock);
   }
 }
@@ -646,7 +649,6 @@ details:not([open]) > summary .sectionChevron {
     inset: 0 0 0 auto;
     width: min(26.25rem, 100%);
     z-index: 2;
-    border-radius: var(--radius-container);
     box-shadow: var(--elevation-dock);
   }
 }
@@ -660,6 +662,7 @@ details:not([open]) > summary .sectionChevron {
   .panelStack {
     grid-column: 1 / -1;
     width: 100%;
+    border-inline-start: 0;
   }
   .roster {
     font-size: var(--text-caption);
@@ -1240,5 +1243,138 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   .cardRows:not([data-resizing]),
   .cardResize::after {
     transition: none;
+  }
+}
+
+/* Conversations side by side float apart as cards, the sidebar cards' small
+   gap apart, so the shell's joined card steps back (`data-panel-cards`).
+   Each pane is a whole board: its context panels open inside its own card,
+   and the board's container queries read the card's width, so a panel it
+   docks floats over it when it's narrow. Two sit in a row; three or four
+   make a two-by-two grid placed by slot (`data-pane-layout="grid"`), and
+   with three the last cell is a drop zone. */
+.panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.pane {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+  container-type: inline-size;
+}
+.panes[data-panel-cards] > .pane {
+  border-radius: var(--radius-container);
+}
+@media (min-width: 651px) {
+  .panes[data-panes] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+  .panes[data-pane-layout="grid"] {
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+  .panes[data-pane-layout="grid"] > [data-pane-slot="0"] {
+    grid-area: 1 / 1;
+  }
+  .panes[data-pane-layout="grid"] > [data-pane-slot="1"] {
+    grid-area: 1 / 2;
+  }
+  .panes[data-pane-layout="grid"] > [data-pane-slot="2"] {
+    grid-area: 2 / 1;
+  }
+  .panes[data-pane-layout="grid"] > [data-pane-slot="3"] {
+    grid-area: 2 / 2;
+  }
+}
+/* The empty place in a grid of three, for a fourth conversation. */
+.paneDropZone {
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  border: 1px dashed var(--border-standard);
+  color: var(--text-metadata);
+  text-align: center;
+}
+
+/* Among several panes, an unfocused pane folds its composers away: each
+   slides out under the pane's bottom edge as the timeline grows into its
+   place, and leaves the tab order. It stays mounted, keeping its draft. A
+   composer under an open sheet stays put; the sheet covers it. */
+.panes[data-panes]
+  > .pane:not([data-pane-active])
+  :not([data-holds-sheet])
+  > [data-composer-dock] {
+  margin-block-end: calc(-1 * var(--composer-dock-height));
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 var(--space-1h);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-keyboard-navigation]) .panes[data-panes] [data-composer-dock] {
+    transition:
+      margin-block-end var(--duration-settle) var(--easing-enter),
+      opacity var(--duration-state) var(--easing-enter),
+      translate var(--duration-settle) var(--easing-enter),
+      visibility 0s;
+  }
+  html:not([data-keyboard-navigation])
+    .panes[data-panes]
+    > .pane:not([data-pane-active])
+    :not([data-holds-sheet])
+    > [data-composer-dock] {
+    transition:
+      margin-block-end var(--duration-state) var(--easing-enter),
+      opacity var(--duration-fast) var(--easing-enter),
+      translate var(--duration-state) var(--easing-enter),
+      visibility 0s linear var(--duration-state);
+  }
+}
+
+/* Among several panes, an unfocused pane fades its header buttons out, as
+   its composer folds away: only its name stays. Focusing the pane brings
+   them back, and they leave the tab order while hidden. */
+.panes[data-panes]
+  > .pane:not([data-pane-active])
+  [class~="panel-header-actions"] {
+  visibility: hidden;
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-keyboard-navigation])
+    .panes[data-panes]
+    [class~="panel-header-actions"] {
+    transition:
+      opacity var(--duration-state) var(--easing-enter),
+      visibility 0s;
+  }
+  html:not([data-keyboard-navigation])
+    .panes[data-panes]
+    > .pane:not([data-pane-active])
+    [class~="panel-header-actions"] {
+    transition:
+      opacity var(--duration-fast) var(--easing-enter),
+      visibility 0s linear var(--duration-fast);
+  }
+}
+
+.pane[data-pane-drop]::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  inset: 0;
+  background: var(--affordance-selected);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
+}
+/* A narrow window shows only the focused conversation. */
+@media (max-width: 650px) {
+  .panes[data-panes] > .pane:not([data-pane-active]) {
+    display: none;
   }
 }

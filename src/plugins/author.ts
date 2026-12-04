@@ -46,6 +46,12 @@ export type {
 } from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
+export type {
+  DeviceSettings,
+  SettingSchema,
+  SettingState,
+  SettingValue,
+} from "../shared/device-settings";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
   PluginAccordionItem,

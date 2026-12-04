@@ -29,14 +29,3 @@ export const deviceSettings = (appearance: Appearance) =>
     rememberAgentsSetting,
     unreadFirstSetting,
   ]);
-
-export type PluginDeviceSettings = ReturnType<typeof deviceSettings>;
-
-declare module "@deepseek-ai/cordis" {
-  interface Context {
-    /** The same settings to plugins: `list`, `get`, `set` and `subscribe`.
-     * Read with `ctx.reflect.get("deviceSettings")` so older hosts return
-     * `undefined`. */
-    deviceSettings?: PluginDeviceSettings;
-  }
-}

@@ -152,3 +152,12 @@ export function createDeviceSettings(definitions: readonly DeviceSetting[]) {
     },
   });
 }
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    /** Buzz's device settings to plugins: `list`, `get`, `set` and
+     * `subscribe`. Read with `ctx.reflect.get("deviceSettings")` so older
+     * hosts return `undefined`. */
+    deviceSettings?: DeviceSettings;
+  }
+}

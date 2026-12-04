@@ -4552,16 +4552,17 @@ export function createRelaySession(
         if (first) {
           refreshedGeneration = liveGeneration;
           const generation = liveGeneration;
+          // Each of these reads only for what a view shows now, so it reads at
+          // once, outside the reconnect spread, like anything a user asks for.
           const timer = setTimeout(() => {
             timers.delete(timer);
-            if (!closed && generation === liveGeneration)
-              afterReconnect(() => {
-                agentLibrary.reconnect();
-                activityRosterKey = undefined;
-                refreshChannelActivity();
-                inboxFeed.reconnect();
-                for (const refresh of refreshers) void refresh();
-              });
+            if (!closed && generation === liveGeneration) {
+              agentLibrary.reconnect();
+              activityRosterKey = undefined;
+              refreshChannelActivity();
+              inboxFeed.reconnect();
+              for (const refresh of refreshers) void refresh();
+            }
           }, 0);
           timers.add(timer);
         }

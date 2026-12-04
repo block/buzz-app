@@ -485,6 +485,18 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   );
 });
 
+it("tells a person whose Claude sign-in expired to sign in again", async () => {
+  store(false);
+  const { spawn } = host(SIGNED_IN);
+  const auth = new ClaudeAuth(spawn);
+  await auth.check();
+  const expired =
+    "Failed to authenticate: OAuth session expired and could not be refreshed";
+  const explained = auth.explainTurn(expired, "buzz://settings?section=agents");
+  expect(explained).not.toContain(expired);
+  expect(explained).toContain("`claude auth login`");
+});
+
 it("keeps the person's own setup with a device-list key: no key is asked for", async () => {
   const { spawn, started } = host({ loggedIn: true });
   store(false);

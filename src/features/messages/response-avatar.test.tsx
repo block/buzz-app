@@ -3,6 +3,10 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+import {
+  ActivityIndicatorPresentation,
+  useActivityTypingReplacement,
+} from "../conversation/typing-presentation";
 import { createRelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import { MessageRow } from "./MessageRow";
@@ -85,6 +89,17 @@ it.each(["timeline", "thread", "thread title"])(
       },
     );
     function Conversation() {
+      useActivityTypingReplacement(
+        {
+          session,
+          channelId: "channel",
+          threadRootId: thread ? root : undefined,
+          pubkey: agent,
+          requestId: "history",
+          presence: true,
+        },
+        true,
+      );
       const { agents, responding } = useLiveConversationActivity(
         session,
         "channel",
@@ -124,7 +139,11 @@ it.each(["timeline", "thread", "thread title"])(
         </>
       );
     }
-    const view = render(<Conversation />);
+    const view = render(
+      <ActivityIndicatorPresentation>
+        <Conversation />
+      </ActivityIndicatorPresentation>,
+    );
     const animations = () => [
       ...view.container.querySelectorAll('img[src^="blob:avatar-"]'),
     ];
@@ -159,7 +178,28 @@ it.each(["timeline", "thread", "thread title"])(
           '[data-agent-response-preview] [role="img"]',
         )?.parentElement,
       ).toHaveClass("sr-only");
-      live.update([]);
+      // History is showing active work, but the follow-up at this avatar is queued.
+      const covered = {
+        agent,
+        scope: "test",
+        channelId: "channel",
+        threadRootId: root,
+        messageId: "history",
+        state: "working" as const,
+        step: { tool: "Thinking" },
+        startedAt: 1,
+      };
+      const queued = {
+        ...covered,
+        messageId: "request",
+        state: "waiting" as const,
+      };
+      live.update([], { local: [covered, queued] });
+      expect(
+        view.container.querySelector('[data-state="waiting"]'),
+      ).toBeTruthy();
+      expect(animations()).toHaveLength(0);
+      live.update([], { local: [] });
       await waitFor(() => expect(animations()).toHaveLength(0));
       expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
       expect(

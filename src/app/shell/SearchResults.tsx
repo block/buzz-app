@@ -2658,12 +2658,13 @@ export function SearchResults({
   // Ranking and the empty state count the same rows: only those shown.
   const pluginGroups = supplementGroups();
   // A plugin still answering this text may yet bring its group back, so a
-  // chosen group of it is held, by its key, until it does.
+  // chosen group of it is held, by its key, until it does or search stops
+  // waiting for it.
   const pluginsPending = Object.fromEntries(
     (supplements?.entries ?? NO_SUPPLEMENTS).flatMap((entry) => {
       if (!supplementQuery.trim()) return [];
       const answer = supplementAnswers.find((shown) => shown.entry === entry);
-      return answer && answer.state !== "pending"
+      return answer && !answer.waiting
         ? []
         : [[entry.key, `Searching ${entry.title}…`]];
     }),

@@ -253,19 +253,29 @@ it("counts an answer that never comes as failed, and leaves a prompt one alone",
   }
 });
 
-it("keeps the wait for an unchanged search when change notices restart a stalled one", async () => {
+it("keeps the wait for an unchanged search when change notices restart a stalled one, and lets a later answer recover", async () => {
   vi.useFakeTimers();
   try {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const requests: SearchSupplementRequest[] = [];
     let changed = () => {};
-    let answer = false;
+    let recovered = false;
     const entries = [
       supplement(
         (request) => {
           requests.push(request);
-          return answer
-            ? { items: [] }
+          // A recovered index answers on a later timer turn, as a real
+          // lookup would.
+          return recovered
+            ? new Promise<SearchSupplementResult>((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve({
+                      items: [{ id: "a", label: "Release", target: target() }],
+                    }),
+                  25,
+                ),
+              )
             : new Promise<SearchSupplementResult>(() => {});
         },
         (notify) => {
@@ -278,7 +288,7 @@ it("keeps the wait for an unchanged search when change notices restart a stalled
       useSearchSupplements({ entries, query: "rel", scope, hasPage }),
     );
     await act(async () => {});
-    expect(requests).toHaveLength(1);
+    expect(result.current[0]?.waiting).toBe(true);
     await act(async () => {
       vi.advanceTimersByTime(750);
       changed();
@@ -288,40 +298,58 @@ it("keeps the wait for an unchanged search when change notices restart a stalled
     await act(async () => {
       vi.advanceTimersByTime(SUPPLEMENT_WAIT - 751);
     });
-    expect(result.current[0]?.state).toBe("pending");
+    expect(result.current[0]?.waiting).toBe(true);
+    // The wait for this text ends on time, though the newer search still
+    // has its own full time to answer.
     await act(async () => {
       vi.advanceTimersByTime(1);
+    });
+    expect(result.current[0]).toMatchObject({
+      state: "pending",
+      waiting: false,
+    });
+    expect(requests[1]?.signal.aborted).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(750);
     });
     expect(result.current[0]?.state).toBe("failed");
     expect(requests[1]?.signal.aborted).toBe(true);
-    // Later notices find the wait over, so the search fails at once.
+    // Once the plugin recovers, its next search answers normally, and
+    // nothing waits for it meanwhile.
+    recovered = true;
     await act(async () => {
-      vi.advanceTimersByTime(500);
       changed();
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(0);
     });
     expect(requests).toHaveLength(3);
-    expect(result.current[0]?.state).toBe("failed");
-    // A plugin that answers again gets a fresh wait for its next search.
-    answer = true;
+    expect(result.current[0]).toMatchObject({
+      state: "pending",
+      waiting: false,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(25);
+    });
+    expect(requests[2]?.signal.aborted).toBe(false);
+    expect(result.current[0]).toMatchObject({ state: "ready", waiting: false });
+    expect(result.current[0]?.rows.map(({ label }) => label)).toEqual([
+      "Release",
+    ]);
+    // An answer starts a fresh wait for the next search.
+    recovered = false;
     await act(async () => {
       changed();
     });
-    expect(result.current[0]?.state).toBe("ready");
-    answer = false;
-    await act(async () => {
-      changed();
-    });
+    expect(result.current[0]?.waiting).toBe(true);
     await act(async () => {
       vi.advanceTimersByTime(SUPPLEMENT_WAIT - 1);
     });
-    expect(result.current[0]?.state).toBe("pending");
+    expect(result.current[0]?.waiting).toBe(true);
     await act(async () => {
       vi.advanceTimersByTime(1);
     });
-    expect(result.current[0]?.state).toBe("failed");
+    expect(result.current[0]).toMatchObject({
+      state: "failed",
+      waiting: false,
+    });
   } finally {
     vi.useRealTimers();
   }

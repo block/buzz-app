@@ -13,7 +13,8 @@ export const SUPPLEMENT_LIMIT = 8;
 /** How long search waits for a supplement's answer before it counts as
  * failed. Enter and Ask wait while a supplement answers, so a plugin that
  * never answers must not hold them for good. Change notices restart the
- * search but not this wait: it starts again only after an answer. */
+ * search but not the wait for Enter and Ask: that starts again only after an
+ * answer. */
 export const SUPPLEMENT_WAIT = 1000;
 const TEXT_LIMIT = 200;
 
@@ -44,6 +45,9 @@ export type SupplementAnswer = Readonly<{
   state: "pending" | "ready" | "failed";
   rows: readonly SupplementRow[];
   status?: string;
+  /** Whether Enter and Ask still wait for this supplement: it is answering,
+   * and the wait for its answer to this text has not run out. */
+  waiting: boolean;
   /** Whether this answer still belongs to the open query, scope and
    * registration, and no change notice came after its request. A row from an
    * answer that is no longer current must not open. */
@@ -246,13 +250,32 @@ export function useSearchSupplements({
       { entry: RegisteredSearchSupplement; run: string; abort: () => void }
     >(),
   );
-  // When the wait for each supplement's answer to this text ends.
-  const deadlines = useRef(
+  // The wait for each supplement's answer to this text. It outlives the run
+  // that started it, so change notices cannot extend it, and ends early only
+  // when the supplement answers. A wait that ran out is marked `over`.
+  const waits = useRef(
     new Map<
       string,
-      { entry: RegisteredSearchSupplement; request: string; at: number }
+      {
+        entry: RegisteredSearchSupplement;
+        request: string;
+        timer: ReturnType<typeof setTimeout>;
+      }
     >(),
   );
+  const [over, setOver] = useState<
+    ReadonlyMap<string, { entry: RegisteredSearchSupplement; request: string }>
+  >(() => new Map());
+  const endWait = (key: string) => {
+    clearTimeout(waits.current.get(key)?.timer);
+    waits.current.delete(key);
+    setOver((before) => {
+      if (!before.has(key)) return before;
+      const after = new Map(before);
+      after.delete(key);
+      return after;
+    });
+  };
   // biome-ignore lint/correctness/useExhaustiveDependencies: `request` holds the text and scope; each answer is checked against it.
   useEffect(() => {
     const live = new Set(entries.map((entry) => entry.key));
@@ -261,7 +284,7 @@ export function useSearchSupplements({
       if (!live.has(key) || !request) {
         run.abort();
         runs.current.delete(key);
-        deadlines.current.delete(key);
+        endWait(key);
         ended.push(key);
       }
     // An answer outlives its run only while search keeps asking the same
@@ -296,12 +319,21 @@ export function useSearchSupplements({
           controller.abort();
         },
       });
-      const deadline = deadlines.current.get(entry.key);
-      const at =
-        deadline?.entry === entry && deadline.request === request
-          ? deadline.at
-          : Date.now() + SUPPLEMENT_WAIT;
-      deadlines.current.set(entry.key, { entry, request, at });
+      const wait = waits.current.get(entry.key);
+      if (wait?.entry !== entry || wait.request !== request) {
+        endWait(entry.key);
+        waits.current.set(entry.key, {
+          entry,
+          request,
+          timer: setTimeout(
+            () =>
+              setOver((before) =>
+                new Map(before).set(entry.key, { entry, request }),
+              ),
+            SUPPLEMENT_WAIT,
+          ),
+        });
+      }
       const generation = generations.current.get(entry.key) ?? 0;
       // A change notice retires this run at once, before React aborts it.
       const superseded = () =>
@@ -316,7 +348,7 @@ export function useSearchSupplements({
         // A plugin that answers, even with an error, gets a fresh wait for
         // its next search. One that ran out of time does not, so change
         // notices cannot keep Enter and Ask waiting.
-        if (answered) deadlines.current.delete(entry.key);
+        if (answered) endWait(entry.key);
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -344,13 +376,10 @@ export function useSearchSupplements({
         console.warn(`Search supplement ${entry.key} failed`, error);
         settle({ state: "failed", rows: [] }, answered);
       };
-      timer = setTimeout(
-        () => {
-          fail(new Error(`no answer within ${SUPPLEMENT_WAIT} ms`), false);
-          controller.abort();
-        },
-        Math.max(0, at - Date.now()),
-      );
+      timer = setTimeout(() => {
+        fail(new Error(`no answer within ${SUPPLEMENT_WAIT} ms`), false);
+        controller.abort();
+      }, SUPPLEMENT_WAIT);
       try {
         Promise.resolve(
           entry.search(
@@ -383,6 +412,8 @@ export function useSearchSupplements({
     () => () => {
       for (const run of runs.current.values()) run.abort();
       runs.current.clear();
+      for (const wait of waits.current.values()) clearTimeout(wait.timer);
+      waits.current.clear();
     },
     [],
   );
@@ -424,11 +455,16 @@ export function useSearchSupplements({
   });
   return shown.map(({ answer, kept, retired }) => {
     const { entry, generation, request: asked } = answer;
+    // An answer a change notice retired keeps the rows last shown, but its
+    // plugin is answering again.
+    const state = retired ? ("pending" as const) : answer.state;
+    const ended = over.get(entry.key);
     return {
       entry,
-      // An answer a change notice retired keeps the rows last shown, but
-      // its plugin is answering again.
-      state: retired ? ("pending" as const) : answer.state,
+      state,
+      waiting:
+        state === "pending" &&
+        !(ended?.entry === entry && ended.request === asked),
       rows: kept.rows,
       ...(kept.status !== undefined ? { status: kept.status } : {}),
       current: () =>

@@ -224,8 +224,9 @@ your next answer arrives, the rows already shown stay in place. A row chosen
 then opens once that answer arrives, if it still has the row. Your group keeps
 its place even when another group has the same title. Answer within one
 second: a slower answer counts as failed, and search aborts its `signal`.
-Calling the listener asks again but does not restart that second; only an
-answer does.
+Each search gets its own second, but Enter and Ask wait at most one second
+for your answers to the same text: calling the listener does not extend that
+wait. Your next answer starts a fresh one.
 
 Search asks only for plain typed text in a connected community: not in a
 conversation's search, with filters, or with `ask:`. The group ranks with the

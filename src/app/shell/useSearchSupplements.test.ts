@@ -253,6 +253,80 @@ it("counts an answer that never comes as failed, and leaves a prompt one alone",
   }
 });
 
+it("keeps the wait for an unchanged search when change notices restart a stalled one", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const requests: SearchSupplementRequest[] = [];
+    let changed = () => {};
+    let answer = false;
+    const entries = [
+      supplement(
+        (request) => {
+          requests.push(request);
+          return answer
+            ? { items: [] }
+            : new Promise<SearchSupplementResult>(() => {});
+        },
+        (notify) => {
+          changed = notify;
+          return () => {};
+        },
+      ),
+    ];
+    const { result } = renderHook(() =>
+      useSearchSupplements({ entries, query: "rel", scope, hasPage }),
+    );
+    await act(async () => {});
+    expect(requests).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(750);
+      changed();
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.signal.aborted).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(SUPPLEMENT_WAIT - 751);
+    });
+    expect(result.current[0]?.state).toBe("pending");
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current[0]?.state).toBe("failed");
+    expect(requests[1]?.signal.aborted).toBe(true);
+    // Later notices find the wait over, so the search fails at once.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      changed();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(requests).toHaveLength(3);
+    expect(result.current[0]?.state).toBe("failed");
+    // A plugin that answers again gets a fresh wait for its next search.
+    answer = true;
+    await act(async () => {
+      changed();
+    });
+    expect(result.current[0]?.state).toBe("ready");
+    answer = false;
+    await act(async () => {
+      changed();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(SUPPLEMENT_WAIT - 1);
+    });
+    expect(result.current[0]?.state).toBe("pending");
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current[0]?.state).toBe("failed");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("gives the plugin its own frozen scope and checks rows against the host's", async () => {
   const hostScope = { ...scope };
   let asked: SearchSupplementRequest | undefined;

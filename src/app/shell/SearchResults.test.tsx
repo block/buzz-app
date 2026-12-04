@@ -12337,7 +12337,8 @@ it.each([
   },
 );
 
-it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time", async () => {
+it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time, despite change notices", async () => {
+  vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const relay = keypair();
   const viewer = keypair();
@@ -12365,13 +12366,22 @@ it("lets Enter on a lone exact chat go once a plugin that never answers runs out
     viewer: viewer.pubkey,
     communityOrigin: "wss://relay.test",
   };
+  const asked: number[] = [];
+  let changed = () => {};
   const entry = {
     key: "example.tasks/tasks",
     pluginId: "example.tasks",
     revision: "one",
     id: "tasks",
     title: "Tasks",
-    search: () => new Promise<SearchSupplementResult>(() => {}),
+    search: () => {
+      asked.push(Date.now());
+      return new Promise<SearchSupplementResult>(() => {});
+    },
+    subscribe: (notify: () => void) => {
+      changed = notify;
+      return () => {};
+    },
   };
   const openConversation = vi.fn();
   try {
@@ -12392,16 +12402,28 @@ it("lets Enter on a lone exact chat go once a plugin that never answers runs out
         openConversation={openConversation}
       />,
     );
-    await screen.findByRole("group", { name: "Chats" });
-    await screen.findByRole("group", { name: "Channels" });
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    screen.getByRole("group", { name: "Chats" });
+    screen.getByRole("group", { name: "Channels" });
+    expect(asked).toHaveLength(1);
+    const deadline = (asked[0] ?? 0) + SUPPLEMENT_WAIT;
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
-    // The plugin might still lead, so Enter waits for it, but not for good.
+    // The plugin might still lead, so Enter waits for it, but not for good:
+    // a change notice asks again without restarting the wait.
+    for (const at of [deadline - 400, deadline - 100]) {
+      await act(async () => vi.advanceTimersByTimeAsync(at - Date.now()));
+      await act(async () => changed());
+      expect(openConversation).not.toHaveBeenCalled();
+    }
+    expect(asked).toHaveLength(3);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(deadline - 1 - Date.now()),
+    );
     expect(openConversation).not.toHaveBeenCalled();
-    await waitFor(() => expect(openConversation).toHaveBeenCalledOnce(), {
-      timeout: SUPPLEMENT_WAIT + 2000,
-    });
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(openConversation).toHaveBeenCalledOnce();
     expect(openConversation.mock.calls[0]?.[0]).toBe("release-chat");
   } finally {
     cleanup();

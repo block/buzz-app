@@ -12,7 +12,8 @@ import { relayOrigin } from "../../features/communities/destination";
 export const SUPPLEMENT_LIMIT = 8;
 /** How long search waits for a supplement's answer before it counts as
  * failed. Enter and Ask wait while a supplement answers, so a plugin that
- * never answers must not hold them for good. */
+ * never answers must not hold them for good. Change notices restart the
+ * search but not this wait: it starts again only after an answer. */
 export const SUPPLEMENT_WAIT = 1000;
 const TEXT_LIMIT = 200;
 
@@ -245,6 +246,13 @@ export function useSearchSupplements({
       { entry: RegisteredSearchSupplement; run: string; abort: () => void }
     >(),
   );
+  // When the wait for each supplement's answer to this text ends.
+  const deadlines = useRef(
+    new Map<
+      string,
+      { entry: RegisteredSearchSupplement; request: string; at: number }
+    >(),
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: `request` holds the text and scope; each answer is checked against it.
   useEffect(() => {
     const live = new Set(entries.map((entry) => entry.key));
@@ -253,6 +261,7 @@ export function useSearchSupplements({
       if (!live.has(key) || !request) {
         run.abort();
         runs.current.delete(key);
+        deadlines.current.delete(key);
         ended.push(key);
       }
     // An answer outlives its run only while search keeps asking the same
@@ -287,6 +296,12 @@ export function useSearchSupplements({
           controller.abort();
         },
       });
+      const deadline = deadlines.current.get(entry.key);
+      const at =
+        deadline?.entry === entry && deadline.request === request
+          ? deadline.at
+          : Date.now() + SUPPLEMENT_WAIT;
+      deadlines.current.set(entry.key, { entry, request, at });
       const generation = generations.current.get(entry.key) ?? 0;
       // A change notice retires this run at once, before React aborts it.
       const superseded = () =>
@@ -294,9 +309,14 @@ export function useSearchSupplements({
         (generations.current.get(entry.key) ?? 0) !== generation;
       const settle = (
         answer: Omit<Answer, "entry" | "request" | "generation">,
+        answered = true,
       ) => {
         if (superseded()) return;
         clearTimeout(timer);
+        // A plugin that answers, even with an error, gets a fresh wait for
+        // its next search. One that ran out of time does not, so change
+        // notices cannot keep Enter and Ask waiting.
+        if (answered) deadlines.current.delete(entry.key);
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -319,15 +339,18 @@ export function useSearchSupplements({
           rows: [],
         });
       });
-      const fail = (error: unknown) => {
+      const fail = (error: unknown, answered = true) => {
         if (superseded()) return;
         console.warn(`Search supplement ${entry.key} failed`, error);
-        settle({ state: "failed", rows: [] });
+        settle({ state: "failed", rows: [] }, answered);
       };
-      timer = setTimeout(() => {
-        fail(new Error(`no answer within ${SUPPLEMENT_WAIT} ms`));
-        controller.abort();
-      }, SUPPLEMENT_WAIT);
+      timer = setTimeout(
+        () => {
+          fail(new Error(`no answer within ${SUPPLEMENT_WAIT} ms`), false);
+          controller.abort();
+        },
+        Math.max(0, at - Date.now()),
+      );
       try {
         Promise.resolve(
           entry.search(

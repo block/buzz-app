@@ -16,8 +16,8 @@ test.use({
   channelLifecycle: true,
   historyCounts: { alpha: 1, beta: 1 },
   channelLabels: {
-    beta: ["fixture.board"],
-    [lifecycleChannel]: ["fixture.board"],
+    beta: ["fixture.channel-view.board"],
+    [lifecycleChannel]: ["fixture.channel-view.board"],
   },
   video: "on",
 });

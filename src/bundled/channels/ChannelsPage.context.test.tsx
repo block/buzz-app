@@ -2,6 +2,7 @@ import { cachedRoster } from "../../features/relay/testing";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { ChannelNavigationProvider } from "../../features/channel-navigation/ChannelNavigationState";
 import type { ComponentProps, ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -307,19 +308,28 @@ async function channelsPage({
     attempts.set(navigation, lifetime);
     return navigation;
   };
+  const pageView = (navigation: PageNavigation) => (
+    <ChannelsPage
+      extensions={{
+        tools: noContributions,
+        inline: noContributions,
+        ...(channelViews && { channelViews }),
+      }}
+      relay={relay}
+      panels={panels}
+      navigator={navigator}
+      navigation={navigation}
+    />
+  );
   const view = (navigation: PageNavigation) => (
     <ToastProvider>
-      <ChannelsPage
-        extensions={{
-          tools: noContributions,
-          inline: noContributions,
-          ...(channelViews && { channelViews }),
-        }}
-        relay={relay}
-        panels={panels}
-        navigator={navigator}
-        navigation={navigation}
-      />
+      {channelViews ? (
+        <ChannelNavigationProvider relay={relay} channelViews={channelViews}>
+          {pageView(navigation)}
+        </ChannelNavigationProvider>
+      ) : (
+        pageView(navigation)
+      )}
     </ToastProvider>
   );
   let shown: PageNavigation | undefined;
@@ -427,6 +437,7 @@ it("draws and reads a labelled channel through its plugin view until a destinati
     id: "board",
     title: "Board",
     label: "example.board",
+    noun: "board",
     component: ({ channel }) => {
       if (broken) throw new Error("Broken board");
       return <p>Board for {channel.name}</p>;
@@ -484,10 +495,20 @@ it("draws and reads a labelled channel through its plugin view until a destinati
   broken = false;
   publish([{ ...board, revision: "two" }]);
   await screen.findByText("Board for alpha");
+  // The host names the channel by the view's noun.
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Channel actions" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "View board details" }),
+  );
+  await screen.findByRole("tab", { name: /^Board settings/ });
 
   publish([]);
   await vi.waitFor(() => expect(timeline("alpha")).not.toBeNull());
   expect(screen.queryByText("Board for alpha")).toBeNull();
+  expect(
+    screen.getByRole("tab", { name: /^Channel settings/ }),
+  ).toBeInTheDocument();
 });
 
 it("holds the list from the visit's start, then reveals the root beside the thread", async () => {

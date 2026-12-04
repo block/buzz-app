@@ -243,46 +243,50 @@ it.each([true, false])(
   },
 );
 
-it("retains the settings tab close control when an archive action remounts", () => {
-  const view = mount(fixture().relay);
-  const content = (archived: boolean) => (
-    <PanelWorkspace
-      value="settings"
-      select={() => {}}
-      items={[
-        {
-          id: "settings",
-          label: "Channel settings",
-          close: () => {},
-          content: (
-            <aside aria-label="Channel settings">
-              <button type="button">Canvas</button>
-              <button key={String(archived)} type="button">
-                {archived ? "Unarchive channel" : "Archive channel"}
-              </button>
-            </aside>
-          ),
-        },
-      ]}
-    />
-  );
-  const panel = render(content(false));
-  const trigger = panel.getByRole("button", { name: "Archive channel" });
-  const close = panel.getByRole("button", {
-    name: "Close Channel settings tab",
-  });
-  act(() =>
-    view.result.current.openLifecycle(
-      { id: "channel", name: "Channel" },
-      "archive",
-      trigger,
-    ),
-  );
-  panel.rerender(content(true));
-  expect(trigger.isConnected).toBe(false);
-  expect(view.result.current.lifecycleDialog?.focusFallback).toBe(close);
-  expect(close.isConnected).toBe(true);
-});
+it.each([
+  ["Channel settings", "Close Channel settings tab"],
+  ["Board settings", "Close Board settings tab"],
+])(
+  "retains the %s tab close control when an archive action remounts",
+  (label, closeName) => {
+    const view = mount(fixture().relay);
+    const content = (archived: boolean) => (
+      <PanelWorkspace
+        value="settings"
+        select={() => {}}
+        items={[
+          {
+            id: "settings",
+            label,
+            close: () => {},
+            content: (
+              <aside aria-label="Channel settings">
+                <button type="button">Canvas</button>
+                <button key={String(archived)} type="button">
+                  {archived ? "Unarchive channel" : "Archive channel"}
+                </button>
+              </aside>
+            ),
+          },
+        ]}
+      />
+    );
+    const panel = render(content(false));
+    const trigger = panel.getByRole("button", { name: "Archive channel" });
+    const close = panel.getByRole("button", { name: closeName });
+    act(() =>
+      view.result.current.openLifecycle(
+        { id: "channel", name: "Channel" },
+        "archive",
+        trigger,
+      ),
+    );
+    panel.rerender(content(true));
+    expect(trigger.isConnected).toBe(false);
+    expect(view.result.current.lifecycleDialog?.focusFallback).toBe(close);
+    expect(close.isConnected).toBe(true);
+  },
+);
 
 it("publishes sidebar actions to a sibling menu and retires them with the session", () => {
   const h = fixture();

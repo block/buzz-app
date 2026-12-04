@@ -19,10 +19,10 @@ permissions:
 
 concurrency:
   # Pull requests share a group per branch, so a new push cancels the old run.
-  # Every other run gets its own commit's group: one group for all of main
-  # would let each merge cancel the run still waiting before it, leaving
-  # commits untested.
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Every other run gets a group per event and commit: one group for all of
+  # main would let each merge cancel the run still waiting before it, and a
+  # manual run could replace a commit's push run, leaving commits untested.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

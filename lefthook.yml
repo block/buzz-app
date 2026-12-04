@@ -34,7 +34,8 @@ pre-commit:
 commit-msg:
   jobs:
     - name: signoff
-      run: 'git interpret-trailers --if-exists doNothing --trailer "Signed-off-by: $(git var GIT_COMMITTER_IDENT | sed ''s/ [0-9]* [+-][0-9]*$//'')" --in-place {1}'
+      script: signoff.sh
+      runner: sh
 pre-push:
   # Lefthook shares one cached stdin reader between jobs; serialize so every
   # lane receives the complete ref list.

@@ -55,9 +55,9 @@ export function useSearchHighlight({
   wrap?: boolean;
   /** A row that should lead may still arrive for this text. */
   pending?: boolean;
-  /** The first row may still give way to another for this text: Enter that
-   * no one moved waits, as for `pending`, then chooses the row first by
-   * then. */
+  /** The first row may still give way to another for this text: Enter on
+   * the automatic highlight waits, as for `pending`, then chooses the row
+   * first by then. With no row highlighted, Enter does nothing. */
   holdFirst?: boolean;
   /** Whether a row acts on the search, such as narrowing it, rather than
    * being a result. */
@@ -210,8 +210,10 @@ export function useSearchHighlight({
     move(down: boolean) {
       if (keys.length) select(step(down));
     },
-    /** Highlight nothing until the keyboard, pointer or query picks a row. */
-    clear: () =>
+    /** Highlight nothing until the keyboard, pointer or query picks a row.
+     * An Enter waiting for its row is dropped too. */
+    clear: () => {
+      setAwaiting(undefined);
       setSelection((previous) => ({
         ...previous,
         query,
@@ -220,7 +222,8 @@ export function useSearchHighlight({
         resting: "",
         cleared: true,
         untouched: false,
-      })),
+      }));
+    },
     listId: id,
     rowId,
     /** Spread on the search field. */
@@ -327,7 +330,8 @@ export function useSearchHighlight({
       if (
         event.key === "Enter" &&
         !(valid && (selection.moves || selection.pointer)) &&
-        (holdFirst || (pending && keys.every((key) => isAction?.(key))))
+        ((holdFirst && index >= 0) ||
+          (pending && keys.every((key) => isAction?.(key))))
       ) {
         event.preventDefault();
         setAwaiting(query);

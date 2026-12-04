@@ -289,8 +289,10 @@ export function SearchChoices({
   /** A row that should lead may still arrive, so Enter before any row
    * waits until it has. */
   pending?: boolean;
-  /** The first row may still give way to another for this text, so Enter
-   * that no one moved waits like `pending`, even with rows showing. */
+  /** The first row of Top results may still give way to another for this
+   * text, so Enter that no one moved waits like `pending`, even with rows
+   * showing. One group shown whole keeps its order, so its Enter never
+   * waits. */
   holdFirst?: boolean;
   /** Whether a row acts on the search rather than being a result, so Enter
    * on it can wait for `pending` like Enter before any row. */
@@ -504,7 +506,7 @@ export function SearchChoices({
     },
     open,
     pending,
-    holdFirst,
+    holdFirst: holdFirst && !scoped,
     isAction,
     highlightEmpty,
     followFirst: !!peek?.ranked,

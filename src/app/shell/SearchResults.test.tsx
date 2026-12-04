@@ -12336,6 +12336,93 @@ it.each([
   },
 );
 
+it("opens a row of a chosen group at once while a plugin still answers a same-name chat", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "release-chat", "Release", 1700000002, [
+      ["t", "stream"],
+      ["private"],
+      ["t", "buzz.solo"],
+    ]),
+    roster(relay, "release-chat", [viewer.pubkey]),
+    metadata(relay, "release-channel", "release notes", 1700000001),
+    roster(relay, "release-channel", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.search !== undefined)) return [];
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const scope = {
+    viewer: viewer.pubkey,
+    communityOrigin: "wss://relay.test",
+  };
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    // The plugin never answers: no Enter here may wait for it.
+    search: () => new Promise<SearchSupplementResult>(() => {}),
+  };
+  const open = vi.fn();
+  const openConversation = vi.fn();
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={openConversation}
+    />
+  );
+  try {
+    const { rerender } = render(results("rele"));
+    await screen.findByRole("group", { name: "Channels" });
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
+        "button",
+        { name: /^Channels/ },
+      ),
+    );
+    expect(
+      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
+        "button",
+        { name: /^Channels/ },
+      ),
+    ).toHaveAttribute("aria-pressed", "true");
+    // Typing on keeps Channels chosen. The exact chat would wait for the
+    // plugin in Top results, but no plugin row can lead this group.
+    rerender(results("release"));
+    await screen.findByRole("option", { name: /^release notes/ });
+    expect(screen.queryByRole("group", { name: "Chats" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openConversation).toHaveBeenCalledOnce();
+    expect(openConversation.mock.calls[0]?.[0]).toBe("release-channel");
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("keeps each plugin's group apart and drops rows whose page is gone", async () => {
   const relay = keypair();
   const viewer = keypair();

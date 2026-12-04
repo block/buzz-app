@@ -37,6 +37,7 @@ import {
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
 import {
+  distinctRecipients,
   hasDraftContent,
   mentionDraft,
   type MentionDraft,
@@ -586,7 +587,9 @@ export function NewMessage({
           session.viewer,
           ...recipients.map((person) => person.pubkey),
         ]);
-        const tagged = draft.recipients.map((person) => person.pubkey);
+        const tagged = distinctRecipients(draft.recipients).map(
+          (person) => person.pubkey,
+        );
         const mentions = tagged.filter((key) => members.has(key));
         const messageId = sendWithOwnerMentions(
           session,

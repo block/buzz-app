@@ -667,7 +667,7 @@ export function createRelaySession(
   function abandonAccess(commit: () => void) {
     deferAccessNotifications(() => {
       batchLocal = undefined;
-      // A later grant must not bring back evidence from the abandoned start.
+      // Keep a later grant from reusing the abandoned chat's recent events.
       purgeRecent(visibility());
       // Losing a pending chat's provisional access does not retire other reads
       // or writes. Only the observed projections need to recheck what they hold.

@@ -510,6 +510,9 @@ export type Connection = {
 type Connect = {
   connection: Connection;
   epoch: number;
+  /** Whether it saw this connection connected: only a connect after that is
+   * a reconnect, not the first one. */
+  live: boolean;
   until?: number | undefined;
   timer?: ReturnType<typeof setTimeout> | undefined;
 };
@@ -1582,9 +1585,9 @@ export class AgentRunners {
     return !!pass && !pass.done && !pass.failedAt;
   }
   /** Whether `runner`'s mention catch-up still waits out its stagger. A
-   * reconnect starts one, a new session or a first look does not (a user
-   * starting an agent is not held), and a drop cancels it: the connect
-   * after it starts its own. */
+   * reconnect starts one, a new session, a first look, or the connection's
+   * first connect does not (a user starting an agent is not held), and a
+   * drop cancels it: the connect after it starts its own. */
   private staggered(runner: Runner, connection: Connection) {
     const stop = (connect: Connect) => {
       clearTimeout(connect.timer);
@@ -1594,11 +1597,15 @@ export class AgentRunners {
     let connect = runner.connect;
     if (connect?.connection !== connection) {
       if (connect) stop(connect);
-      connect = runner.connect = { connection, epoch: connection.epoch };
+      connect = runner.connect = {
+        connection,
+        epoch: connection.epoch,
+        live: false,
+      };
     } else if (connect.epoch !== connection.epoch) {
       stop(connect);
       connect.epoch = connection.epoch;
-      const delay = this.host.catchUpStagger?.() ?? 0;
+      const delay = connect.live ? (this.host.catchUpStagger?.() ?? 0) : 0;
       if (delay > 0 && connection.since !== undefined) {
         connect.until = Date.now() + delay;
         const held = connect;
@@ -1609,8 +1616,11 @@ export class AgentRunners {
       }
     }
     if (connection.since === undefined) stop(connect);
-    else if (connect.until !== undefined && Date.now() >= connect.until)
-      stop(connect);
+    else {
+      connect.live = true;
+      if (connect.until !== undefined && Date.now() >= connect.until)
+        stop(connect);
+    }
     return connect.until !== undefined;
   }
   private retire(runner: Runner) {

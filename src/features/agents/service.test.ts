@@ -307,6 +307,8 @@ async function setup({
   sessions = undefined as AgentType<Config>["sessions"],
   /** How long agents' mention catch-up waits after a reconnect. */
   catchUpStagger = undefined as (() => number) | undefined,
+  /** Whether the session's socket is still connecting when it is bound. */
+  connecting = false,
 } = {}) {
   const ctx = new Context();
   let settled = false;
@@ -334,7 +336,7 @@ async function setup({
     },
     settled: () => settled,
   });
-  const fake = fakeRelay();
+  const fake = fakeRelay(undefined, connecting ? "connecting" : "connected");
   const second = fakeRelay("https://other.example.test");
   const client = fakeCommunities(fake, second);
   const native = fakeNative(identities);
@@ -487,6 +489,7 @@ async function setup({
     reload: fake.reload,
     recover: fake.recover,
     drop: fake.drop,
+    establish: fake.establish,
     unrouted: fake.unrouted,
     learned: fake.learned,
     opened: fake.opened,
@@ -14264,6 +14267,29 @@ it("starts each agent's mention catch-up a random time after a reconnect, and a 
     await vi.waitFor(() =>
       expect(heard(run)).toEqual(["missed", "missed while down"]),
     );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not hold a connection's first connect for the stagger", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  try {
+    const { service, run, history, establish } = await setup({
+      identities: [echo],
+      catchUpStagger: () => 8_000,
+      connecting: true,
+    });
+    // The agent's binding is installed while the socket is still connecting.
+    await service.save(bot, { attentionEnabled: true, attention: chat });
+    await vi.advanceTimersByTimeAsync(2_000);
+    history.push(
+      eventDto(message(author, "other", "first", nowSeconds(), [["p", bot]])),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    establish();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(heard(run)).toEqual(["first"]));
   } finally {
     vi.useRealTimers();
   }

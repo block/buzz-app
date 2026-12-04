@@ -381,8 +381,32 @@ it("treats plain-JS values of the wrong type as absent", async () => {
           null,
           { label: 5 },
           { label: "Go", onSelect: "x", disabled: 1 },
+          { kind: "unknown", label: "Later" },
         ],
       }),
+      h(loose.Tabs, {
+        label: "Views",
+        value: 3,
+        variant: "glass",
+        items: [
+          null,
+          { value: 1, label: "One" },
+          { value: "two", label: "Two" },
+        ],
+      }),
+      h(loose.Select, {
+        label: "Sound",
+        value: "a",
+        options: [{ value: "a", label: "A" }, { value: 2 }],
+        name: 5,
+      }),
+      h(loose.Avatar, { alt: "Ada", src: 7, size: "huge", status: "busy" }),
+      h(loose.CountBadge, { count: "3", label: 3 }),
+      h(loose.Tooltip, { content: "Hint", side: "left" }, "Plain text"),
+      h(loose.PreviewCard, { trigger: "Ada", side: 1 }, "Card"),
+      h(loose.EmptyState, { title: "Nothing yet", level: 2 }),
+      h(loose.LoadingRegion, { pending: "yes", label: "Loading" }, "Body"),
+      h(loose.SettingsGroupExpand, { open: "yes" }, "Hidden"),
     ),
   );
   const go = screen.getByRole("button", { name: "Go" });
@@ -396,8 +420,183 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   expect(alerts).not.toBeChecked();
   expect(screen.getByRole("switch", { name: "Sync" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Two",
+  ]);
+  expect(screen.getByRole("combobox", { name: "Sound" })).toHaveTextContent(
+    "A",
+  );
+  expect(screen.getByRole("img", { name: "Ada" })).toBeInTheDocument();
+  expect(screen.getByText("Plain text")).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { level: 3, name: "Nothing yet" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Body").closest("[aria-busy]")).toHaveAttribute(
+    "aria-busy",
+    "false",
+  );
   const item = await screen.findByRole("menuitem");
   expect(item).toHaveAccessibleName("Go");
   expect(item).not.toHaveAttribute("aria-disabled");
   await user.click(item);
+});
+
+it("lets a plugin build a settings page from host controls", async () => {
+  const ui = pluginUi;
+  const Tabs = ui.Tabs ?? fail("Tabs was not provided");
+  const Select = ui.Select ?? fail("Select was not provided");
+  const RadioGroup = ui.RadioGroup ?? fail("RadioGroup was not provided");
+  const Checkbox = ui.Checkbox ?? fail("Checkbox was not provided");
+  const SettingsGroup = ui.SettingsGroup ?? fail("no SettingsGroup");
+  const PreferenceRow = ui.PreferenceRow ?? fail("no PreferenceRow");
+  const reset = vi.fn();
+  const user = userEvent.setup();
+  function Settings() {
+    const [tab, setTab] = useState("general");
+    const [sound, setSound] = useState("chime");
+    const [density, setDensity] = useState("comfortable");
+    const [digest, setDigest] = useState(false);
+    const [alerts, setAlerts] = useState(true);
+    return h(Tabs, {
+      label: "Settings",
+      value: tab,
+      onValueChange: setTab,
+      items: [
+        {
+          value: "general",
+          label: "General",
+          panel: h(
+            SettingsGroup,
+            null,
+            h(PreferenceRow, {
+              title: "Alerts",
+              controlId: "alerts",
+              trailing: h(ui.Switch, {
+                id: "alerts",
+                "aria-label": "Alerts",
+                checked: alerts,
+                onCheckedChange: setAlerts,
+              }),
+            }),
+            h(PreferenceRow, { title: "Reset", onClick: reset }),
+          ),
+        },
+        {
+          value: "sounds",
+          label: "Sounds",
+          panel: h(
+            "div",
+            null,
+            h(Select, {
+              label: "Sound",
+              value: sound,
+              onValueChange: setSound,
+              options: [
+                { value: "chime", label: "Chime" },
+                { value: "pop", label: "Pop" },
+              ],
+            }),
+            h(RadioGroup, {
+              "aria-label": "Density",
+              value: density,
+              onValueChange: setDensity,
+              options: [
+                { value: "comfortable", label: "Comfortable" },
+                { value: "compact", label: "Compact" },
+              ],
+            }),
+            h(Checkbox, {
+              label: "Daily digest",
+              checked: digest,
+              onCheckedChange: setDigest,
+            }),
+          ),
+        },
+      ],
+    });
+  }
+  render(h(Settings));
+
+  await user.click(screen.getByRole("switch", { name: "Alerts" }));
+  expect(screen.getByRole("switch", { name: "Alerts" })).not.toBeChecked();
+  await user.click(screen.getByRole("button", { name: "Reset" }));
+  expect(reset).toHaveBeenCalledExactlyOnceWith();
+
+  await user.click(screen.getByRole("tab", { name: "Sounds" }));
+  expect(screen.getByRole("tab", { name: "Sounds" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const sound = screen.getByRole("combobox", { name: "Sound" });
+  expect(sound).toHaveTextContent("Chime");
+  await user.click(sound);
+  await user.click(await screen.findByRole("option", { name: "Pop" }));
+  await vi.waitFor(() => expect(sound).toHaveTextContent("Pop"));
+
+  const compact = screen.getByRole("radio", { name: "Compact" });
+  await user.click(compact);
+  expect(compact).toBeChecked();
+  expect(screen.getByRole("radiogroup", { name: "Density" })).toBeVisible();
+  const digest = screen.getByRole("checkbox", { name: "Daily digest" });
+  await user.click(digest);
+  expect(digest).toBeChecked();
+});
+
+it("lets a host menu hold toggles, a choice and a submenu", async () => {
+  const Menu = pluginUi.Menu ?? fail("Menu was not provided");
+  const moved = vi.fn();
+  const user = userEvent.setup();
+  function View() {
+    const [unread, setUnread] = useState(false);
+    const [sort, setSort] = useState("newest");
+    return h(Menu, {
+      label: "View",
+      items: [
+        {
+          kind: "checkbox",
+          label: "Unread only",
+          checked: unread,
+          onCheckedChange: setUnread,
+        },
+        { kind: "separator" },
+        {
+          kind: "radio",
+          label: "Sort",
+          value: sort,
+          onValueChange: setSort,
+          options: [
+            { value: "newest", label: "Newest" },
+            { value: "oldest", label: "Oldest" },
+          ],
+        },
+        {
+          kind: "submenu",
+          label: "Move to",
+          items: [{ label: "Archive", onSelect: () => moved("archive") }],
+        },
+      ],
+    });
+  }
+  render(h(View));
+  const trigger = screen.getByRole("button", { name: "View" });
+  await user.click(trigger);
+  const unread = await screen.findByRole("menuitemcheckbox", {
+    name: "Unread only",
+  });
+  await user.click(unread);
+  // A toggle keeps the menu open.
+  expect(unread).toHaveAttribute("aria-checked", "true");
+  await user.click(screen.getByRole("menuitemradio", { name: "Oldest" }));
+  expect(screen.getByRole("menuitemradio", { name: "Oldest" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  expect(screen.getByRole("separator")).toBeInTheDocument();
+  screen.getByRole("menuitem", { name: "Move to" }).focus();
+  await user.keyboard("{ArrowRight}");
+  const archive = await screen.findByRole("menuitem", { name: "Archive" });
+  await vi.waitFor(() => expect(archive).toHaveFocus());
+  await user.keyboard("{Enter}");
+  expect(moved).toHaveBeenCalledExactlyOnceWith("archive");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 });

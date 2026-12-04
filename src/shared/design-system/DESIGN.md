@@ -113,6 +113,11 @@ fits, add one with both light and dark values. Tailwind's stock palette is
 removed, and older names such as `text-tertiary` are aliases kept for existing
 callers. Opacity is not how you reach a subtler colour: add the step instead.
 
+External plugins render in Buzz's own document, so every token is in scope,
+but only the `core` roles in `tokens/registry.ts` are a stable contract for
+them. Plugins get components through the `ui` service, never by copying
+these classes or `data-*` attributes.
+
 ## Type
 
 Use complete type roles such as `text-body`, `text-caption` and

@@ -1,14 +1,27 @@
 // Hands plugins the host's own controls. Each wrapper forwards only the props in
 // `contract.ts`, so plugins (usually plain JS) cannot come to depend on internal
 // variants or on Base UI's event details.
-import { isValidElement, type ReactNode, type RefObject, useRef } from "react";
+import {
+  type AriaAttributes,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+  useRef,
+} from "react";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
+import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { Field } from "../../shared/design-system/ui/Field";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   MenuCheckboxItem,
   MenuGroup,
@@ -25,14 +38,38 @@ import {
   MenuSubmenuTrigger,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
+import { Radio, RadioGroup } from "../../shared/design-system/ui/RadioGroup";
+import { Select, type SelectGroup } from "../../shared/design-system/ui/Select";
+import {
+  SettingsGroup,
+  SettingsGroupExpand,
+} from "../../shared/design-system/ui/SettingsGroup";
 import { Switch } from "../../shared/design-system/ui/Switch";
+import { Tabs, type TabItem } from "../../shared/design-system/ui/Tabs";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import type {
+  PluginAvatarProps,
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginCheckboxProps,
+  PluginCountBadgeProps,
   PluginDialogProps,
+  PluginEmptyStateProps,
   PluginFieldProps,
   PluginInputProps,
+  PluginLoadingRegionProps,
   PluginMenuProps,
+  PluginPreferenceRowProps,
+  PluginPreviewCardProps,
+  PluginRadioGroupProps,
+  PluginSelectProps,
+  PluginSettingsGroupExpandProps,
+  PluginSettingsGroupProps,
   PluginSwitchProps,
+  PluginTabsProps,
+  PluginTooltipProps,
   PluginUi,
 } from "./contract";
 
@@ -224,6 +261,71 @@ function menuItems(items: unknown): ReactNode[] {
     }
   });
 }
+/** The prop only when set, for host props that cannot take `undefined`. */
+const optional = <Key extends string, Value>(
+  key: Key,
+  value: Value | undefined,
+) =>
+  (value === undefined ? {} : { [key]: value }) as Partial<Record<Key, Value>>;
+
+/** Plain-JS lists may hold anything; keep only the objects. */
+const records = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (item): item is Record<string, unknown> =>
+          typeof item === "object" && item !== null,
+      )
+    : [];
+
+/**
+ * Anchored hints attach handlers and a ref to their trigger. A plugin's own
+ * component may drop both, so anything but a native element gets a span.
+ */
+function anchorable(
+  node: unknown,
+): ReactElement<Pick<AriaAttributes, "aria-describedby">> {
+  return isValidElement<Pick<AriaAttributes, "aria-describedby">>(node) &&
+    typeof node.type === "string" ? (
+    node
+  ) : (
+    <span>{node as ReactNode}</span>
+  );
+}
+
+function selectOptions(value: unknown): SelectGroup["options"] {
+  return records(value).flatMap((option) => {
+    const value = str(option.value);
+    const label = str(option.label);
+    if (value === undefined || label === undefined) return [];
+    return [
+      {
+        value,
+        label,
+        description: option.description as ReactNode,
+        disabled: option.disabled === true,
+      },
+    ];
+  });
+}
+
+const sizes = ["tiny", "compact", "small", "default", "large", "fill"] as const;
+const surfaces = [
+  "subtle",
+  "panel",
+  "accent",
+  "categorical-purple",
+  "categorical-blue",
+  "categorical-green",
+  "categorical-amber",
+] as const;
+const tabVariants = [
+  "panel",
+  "segmented",
+  "segmented-icons",
+  "capsule",
+  "navigation",
+  "chrome",
+] as const;
 
 /**
  * Provided as a plain frozen object, not a Cordis `Service`: a service proxies
@@ -361,6 +463,248 @@ export const pluginUi: PluginUi = Object.freeze({
           {menuItems(items)}
         </MenuPopup>
       </MenuRoot>
+    );
+  },
+  Avatar: (props: PluginAvatarProps) => {
+    const alt = str(props.alt) ?? "";
+    return (
+      <Avatar
+        src={str(props.src)}
+        alt={alt}
+        fallback={str(props.fallback) ?? alt}
+        size={oneOf(props.size, sizes) ?? "default"}
+        shape={oneOf(props.shape, ["circle", "squircle"]) ?? "circle"}
+        fallbackSurface={oneOf(props.surface, surfaces) ?? "subtle"}
+        statusBadge={oneOf(props.status, ["online", "away", "offline"])}
+        statusBadgeSize={
+          oneOf(props.statusSize, ["default", "small"]) ?? "default"
+        }
+      />
+    );
+  },
+  Badge: (props: PluginBadgeProps) => (
+    <Badge tone={oneOf(props.tone, ["neutral", "success"]) ?? "neutral"}>
+      {props.children}
+    </Badge>
+  ),
+  CountBadge: (props: PluginCountBadgeProps) => (
+    <CountBadge
+      count={Number.isFinite(props.count) ? props.count : 0}
+      label={str(props.label) ?? ""}
+      placement={oneOf(props.placement, ["row", "corner"]) ?? "row"}
+    />
+  ),
+  Tabs: (props: PluginTabsProps) => {
+    const onValueChange = fn(props.onValueChange);
+    const tabs = records(props.items).flatMap((tab) => {
+      const value = str(tab.value);
+      const label = str(tab.label);
+      if (value === undefined || label === undefined) return [];
+      const onClose = fn(tab.onClose);
+      const item: TabItem<string> = {
+        value,
+        label,
+        icon: isValidElement(tab.icon) ? tab.icon : undefined,
+        trailing: tab.trailing as ReactNode,
+        disabled: tab.disabled === true,
+        onClose: onClose && (() => onClose()),
+      };
+      return [{ item, panel: tab.panel as ReactNode }];
+    });
+    const panels = tabs.some(({ panel }) => panel !== undefined);
+    return (
+      <Tabs
+        items={tabs.map(({ item }) => item)}
+        value={str(props.value) ?? null}
+        onValueChange={(value) => onValueChange?.(value)}
+        label={str(props.label) ?? ""}
+        variant={oneOf(props.variant, tabVariants) ?? "panel"}
+        orientation={
+          oneOf(props.orientation, ["horizontal", "vertical"]) ?? "horizontal"
+        }
+        size={oneOf(props.size, ["sm", "md"]) ?? "md"}
+        trailingAction={props.trailingAction}
+        {...optional(
+          "renderPanel",
+          panels
+            ? (value: string) =>
+                tabs.find(({ item }) => item.value === value)?.panel
+            : undefined,
+        )}
+      />
+    );
+  },
+  Tooltip: (props: PluginTooltipProps) => (
+    <Tooltip
+      content={props.content}
+      hint={oneOf(props.hint, ["helpful", "familiar"]) ?? "helpful"}
+      side={oneOf(props.side, ["top", "right", "bottom"]) ?? "top"}
+    >
+      {anchorable(props.children)}
+    </Tooltip>
+  ),
+  PreviewCard: (props: PluginPreviewCardProps) => (
+    <PreviewCard
+      trigger={anchorable(props.trigger)}
+      side={oneOf(props.side, ["top", "right", "bottom", "left"]) ?? "bottom"}
+      align={oneOf(props.align, ["start", "center", "end"]) ?? "start"}
+      {...optional("aria-label", str(props["aria-label"]))}
+    >
+      {props.children}
+    </PreviewCard>
+  ),
+  Select: (props: PluginSelectProps) => {
+    const onValueChange = fn(props.onValueChange);
+    const grouped = records(props.groups);
+    const groups: SelectGroup[] =
+      grouped.length > 0
+        ? grouped.map((group) => ({
+            label: str(group.label) ?? "",
+            separator: group.separator === true,
+            options: selectOptions(group.options),
+          }))
+        : [{ label: "", options: selectOptions(props.options) }];
+    return (
+      <Select
+        label={str(props.label) ?? ""}
+        value={str(props.value) ?? ""}
+        groups={groups}
+        onValueChange={(value) => onValueChange?.(value)}
+        variant={
+          oneOf(props.variant, ["field", "preference", "compact"]) ?? "field"
+        }
+        description={props.description}
+        error={props.error}
+        disabled={props.disabled === true}
+        {...optional("placeholder", str(props.placeholder))}
+        {...optional("name", str(props.name))}
+      />
+    );
+  },
+  Checkbox: (props: PluginCheckboxProps) => {
+    const onCheckedChange = fn(props.onCheckedChange);
+    return (
+      <Checkbox
+        label={props.label}
+        checked={bool(props.checked)}
+        defaultChecked={bool(props.defaultChecked)}
+        onCheckedChange={
+          onCheckedChange && ((checked: boolean) => onCheckedChange(checked))
+        }
+        indeterminate={props.indeterminate === true}
+        disabled={props.disabled === true}
+        size={oneOf(props.size, ["sm", "md"]) ?? "md"}
+        name={str(props.name)}
+        id={str(props.id)}
+      />
+    );
+  },
+  RadioGroup: (props: PluginRadioGroupProps) => {
+    const name = str(props["aria-label"]) ?? "";
+    const onValueChange = fn(props.onValueChange);
+    const variant =
+      oneOf(props.variant, ["default", "card", "tile", "row"]) ?? "default";
+    const size = oneOf(props.size, ["sm", "md"]) ?? "md";
+    return (
+      // Each Radio is a Field item, so the group needs a Field; its label stays
+      // for assistive technology only, as the group's name.
+      <Field label={name} labelVisibility="hidden" nativeLabel={false}>
+        <RadioGroup<string>
+          aria-label={name}
+          value={str(props.value)}
+          defaultValue={str(props.defaultValue)}
+          onValueChange={
+            onValueChange &&
+            ((value: unknown) => {
+              if (typeof value === "string") onValueChange(value);
+            })
+          }
+          disabled={props.disabled === true}
+          name={str(props.name)}
+          size={size}
+        >
+          {records(props.options).map((option) => {
+            const value = str(option.value);
+            if (value === undefined) return null;
+            return (
+              <Radio
+                key={value}
+                value={value}
+                label={option.label as ReactNode}
+                description={option.description as ReactNode}
+                disabled={option.disabled === true}
+                variant={variant}
+                size={size}
+              />
+            );
+          })}
+        </RadioGroup>
+      </Field>
+    );
+  },
+  SettingsGroup: (props: PluginSettingsGroupProps) => (
+    <SettingsGroup
+      layout={oneOf(props.layout, ["rows", "form", "cards"]) ?? "rows"}
+    >
+      {props.children}
+    </SettingsGroup>
+  ),
+  SettingsGroupExpand: (props: PluginSettingsGroupExpandProps) => (
+    <SettingsGroupExpand open={props.open === true}>
+      {props.children}
+    </SettingsGroupExpand>
+  ),
+  PreferenceRow: (props: PluginPreferenceRowProps) => {
+    const onClick = fn(props.onClick);
+    const shared = {
+      title: props.title,
+      subtitle: props.subtitle,
+      icon: props.icon,
+      trailing: props.trailing,
+      tone: oneOf(props.tone, ["default", "danger"]) ?? "default",
+      disabled: props.disabled === true,
+    };
+    return onClick ? (
+      <PreferenceRow
+        {...shared}
+        onClick={() => onClick()}
+        loading={props.loading === true}
+        aria-label={str(props["aria-label"])}
+      />
+    ) : (
+      <PreferenceRow
+        {...shared}
+        feedback={props.feedback}
+        {...optional("controlId", str(props.controlId))}
+      />
+    );
+  },
+  EmptyState: (props: PluginEmptyStateProps) => (
+    <EmptyState
+      title={str(props.title) ?? ""}
+      description={props.description}
+      icon={props.icon}
+      action={props.action}
+      level={props.level === 4 ? 4 : 3}
+      frame={props.frame === "none" ? "none" : "card"}
+    />
+  ),
+  LoadingRegion: (props: PluginLoadingRegionProps) => {
+    const children = props.children;
+    return (
+      <LoadingRegion
+        pending={props.pending === true}
+        label={props.label}
+        feedback={props.feedback}
+        statusVisibility={
+          oneOf(props.statusVisibility, ["visible", "screen-reader"]) ??
+          "visible"
+        }
+      >
+        {typeof children === "function"
+          ? (showPending: boolean) => children(showPending)
+          : children}
+      </LoadingRegion>
     );
   },
 });

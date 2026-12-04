@@ -48,10 +48,16 @@ export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
+  PluginAvatarProps,
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginCheckboxProps,
+  PluginCountBadgeProps,
   PluginDialogProps,
+  PluginEmptyStateProps,
   PluginFieldProps,
   PluginInputProps,
+  PluginLoadingRegionProps,
   PluginMenuAction,
   PluginMenuCheckbox,
   PluginMenuGroup,
@@ -61,7 +67,17 @@ export type {
   PluginMenuRadioGroup,
   PluginMenuSeparator,
   PluginMenuSubmenu,
+  PluginPreferenceRowProps,
+  PluginPreviewCardProps,
+  PluginRadioGroupProps,
+  PluginSelectOption,
+  PluginSelectProps,
+  PluginSettingsGroupExpandProps,
+  PluginSettingsGroupProps,
   PluginSwitchProps,
+  PluginTab,
+  PluginTabsProps,
+  PluginTooltipProps,
   PluginUi,
 } from "../features/plugin-ui/contract";
 export type {

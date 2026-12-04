@@ -615,7 +615,7 @@ function tabsOf(props: RawProps) {
 
 export const plugin = pluginProps<ComponentProps<typeof Tabs<string>>>()({
   items: derive(["items"], (props) => tabsOf(props).map(({ item }) => item)),
-  // With any `panel`, the host renders every tab's panel.
+  // With any `panel`, every tab gets a panel; only the selected one mounts.
   renderPanel: derive(["items"], (props) => {
     const tabs = tabsOf(props);
     return tabs.some(({ panel }) => panel !== undefined)
@@ -633,7 +633,6 @@ export const plugin = pluginProps<ComponentProps<typeof Tabs<string>>>()({
     "navigation",
     "chrome",
   ).or("panel"),
-  orientation: oneOf("horizontal", "vertical").or("horizontal"),
   size: oneOf("sm", "md").or("md"),
   trailingAction: node,
 });

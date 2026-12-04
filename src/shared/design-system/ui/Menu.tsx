@@ -324,14 +324,47 @@ const rowText = (label: string, description: string | undefined) =>
   );
 
 /**
+ * Keys that stay put when items are inserted or reordered: a repeated
+ * identity adds its occurrence, so even duplicates never collide.
+ */
+function stableKeys() {
+  const seen = new Map<string, number>();
+  return (...identity: unknown[]) => {
+    const id = JSON.stringify(identity);
+    const count = seen.get(id) ?? 0;
+    seen.set(id, count + 1);
+    return JSON.stringify([...identity, count]);
+  };
+}
+
+/**
  * Maps plugin items onto the host's menu parts. An item of an unknown `kind`
  * is dropped, so a plugin written for a newer host degrades instead of showing
  * a choice that does nothing. Keys are unique only among siblings.
  */
 function pluginItems(value: unknown): ReactNode[] {
+  // Key by kind and label so an insert above keeps an open submenu and the
+  // focus inside it. An unlabelled group or radio group goes by its first
+  // labelled child; only separators, notes and items with neither use their
+  // position.
+  const keyOf = stableKeys();
   return records(value).map((entry, index) => {
     const kind = entry.kind ?? "action";
     const text = str(entry.label);
+    const firstChild =
+      kind === "group" || kind === "radio"
+        ? records(kind === "group" ? entry.items : entry.options)
+            .map((child) => str(child.label))
+            .find((label) => label !== undefined)
+        : undefined;
+    const key =
+      kind === "separator" || kind === "note"
+        ? JSON.stringify([kind, index])
+        : text !== undefined
+          ? keyOf(kind, text)
+          : firstChild !== undefined
+            ? keyOf(kind, null, firstChild)
+            : JSON.stringify([kind, index]);
     const description = str(entry.description);
     const disabled = entry.disabled === true;
     switch (kind) {
@@ -340,7 +373,7 @@ function pluginItems(value: unknown): ReactNode[] {
         const select = fn(entry.onSelect);
         return (
           <MenuItem
-            key={`action:${text}`}
+            key={key}
             label={text}
             tone={entry.tone === "destructive" ? "danger" : "default"}
             disabled={disabled}
@@ -355,7 +388,7 @@ function pluginItems(value: unknown): ReactNode[] {
         const change = fn(entry.onCheckedChange);
         return (
           <MenuCheckboxItem
-            key={`checkbox:${text}`}
+            key={key}
             label={text}
             checked={entry.checked === true}
             onCheckedChange={change && ((checked) => change(checked))}
@@ -367,9 +400,10 @@ function pluginItems(value: unknown): ReactNode[] {
       }
       case "radio": {
         const change = fn(entry.onValueChange);
+        const optionKey = stableKeys();
         return (
           <MenuRadioGroup
-            key={`radio:${text ?? index}`}
+            key={key}
             value={str(entry.value) ?? ""}
             onValueChange={(value: unknown) => {
               if (typeof value === "string") change?.(value);
@@ -385,7 +419,7 @@ function pluginItems(value: unknown): ReactNode[] {
               if (value === undefined || label === undefined) return null;
               return (
                 <MenuRadioItem
-                  key={value}
+                  key={optionKey(value)}
                   value={value}
                   label={label}
                   disabled={choice.disabled === true}
@@ -399,7 +433,7 @@ function pluginItems(value: unknown): ReactNode[] {
       }
       case "group":
         return (
-          <MenuGroup key={`group:${text ?? index}`}>
+          <MenuGroup key={key}>
             {text !== undefined && <MenuGroupLabel>{text}</MenuGroupLabel>}
             {pluginItems(entry.items)}
           </MenuGroup>
@@ -407,7 +441,7 @@ function pluginItems(value: unknown): ReactNode[] {
       case "submenu": {
         if (text === undefined) return null;
         return (
-          <MenuSubmenu key={`submenu:${text}`}>
+          <MenuSubmenu key={key}>
             <MenuSubmenuTrigger label={text} disabled={disabled}>
               {text}
             </MenuSubmenuTrigger>
@@ -418,13 +452,11 @@ function pluginItems(value: unknown): ReactNode[] {
         );
       }
       case "separator":
-        // biome-ignore lint/suspicious/noArrayIndexKey: A separator has no identity beyond position.
-        return <MenuSeparator key={`separator:${index}`} />;
+        return <MenuSeparator key={key} />;
       case "note": {
         const note = str(entry.text);
         return note === undefined ? null : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: Notes may repeat; position is their identity.
-          <MenuNote key={`note:${index}`}>{note}</MenuNote>
+          <MenuNote key={key}>{note}</MenuNote>
         );
       }
       default:

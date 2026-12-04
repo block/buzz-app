@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -603,12 +603,16 @@ it("lets a host menu hold toggles, a choice and a submenu", async () => {
   const Menu = pluginUi.Menu ?? fail("Menu was not provided");
   const moved = vi.fn();
   const user = userEvent.setup();
+  let addFirst = () => {};
   function View() {
     const [unread, setUnread] = useState(false);
     const [sort, setSort] = useState("newest");
+    const [first, setFirst] = useState(false);
+    addFirst = () => setFirst(true);
     return h(Menu, {
       label: "View",
       items: [
+        ...(first ? [{ label: "Refresh", onSelect: () => {} }] : []),
         {
           kind: "checkbox",
           label: "Unread only",
@@ -653,6 +657,10 @@ it("lets a host menu hold toggles, a choice and a submenu", async () => {
   await user.keyboard("{ArrowRight}");
   const archive = await screen.findByRole("menuitem", { name: "Archive" });
   await vi.waitFor(() => expect(archive).toHaveFocus());
+  // An entry arriving above keeps the open submenu and its highlight.
+  act(() => addFirst());
+  expect(screen.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
+  expect(archive).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(moved).toHaveBeenCalledExactlyOnceWith("archive");
   await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -687,7 +695,14 @@ it("lets a plugin build a page with search, options and a confirmation", async (
         title: "Reminders",
         actions: h(
           Popover,
-          { "aria-label": "Filters", icon: h("svg") },
+          {
+            label: "Filter",
+            "aria-label": "Filters",
+            icon: h("svg"),
+            // Empty values add no title or description to the popup.
+            title: "",
+            description: false,
+          },
           h(SwitchPreferenceRow, {
             label: "Show done",
             description: "Include finished reminders",
@@ -768,6 +783,9 @@ it("lets a plugin build a page with search, options and a confirmation", async (
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
 
   await user.click(screen.getByRole("button", { name: "Filters" }));
+  // The popup takes the trigger's name.
+  const filters = await screen.findByRole("dialog", { name: "Filters" });
+  expect(filters).not.toHaveAttribute("aria-describedby");
   const done = await screen.findByRole("switch", { name: "Show done" });
   expect(done).toHaveAccessibleDescription("Include finished reminders");
   await user.click(done);

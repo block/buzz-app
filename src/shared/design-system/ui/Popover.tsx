@@ -135,8 +135,15 @@ export function PopoverDescription(
   );
 }
 
-const titled = (title: unknown) =>
-  title !== undefined && title !== null && title !== false;
+/** Whether a title or description renders anything. */
+const shown = (value: unknown): boolean => {
+  const content = node(value);
+  if (Array.isArray(content)) return content.some(shown);
+  if (typeof content === "string") return content.trim() !== "";
+  return (
+    content !== undefined && content !== null && typeof content !== "boolean"
+  );
+};
 
 /**
  * A plugin's popover: its root's state and its popup. The adapter makes the
@@ -151,18 +158,18 @@ export const plugin = pluginProps<
   side: oneOf("top", "right", "bottom", "left").or("bottom"),
   align: oneOf("start", "center", "end").or("start"),
   size: oneOf("compact", "default", "wide", "fit").or("default"),
-  // A title names the popup itself.
+  // A title names the popup itself; otherwise it takes the trigger's name.
   "aria-label": derive(["title", "label", "aria-label"], (props) =>
-    titled(props.title)
+    shown(props.title)
       ? undefined
-      : (str(props.label) ?? str(props["aria-label"])),
+      : (str(props["aria-label"]) ?? str(props.label)),
   ),
   children: derive(["title", "description", "children"], (props) => {
     const { title, description } = props;
     return (
       <>
-        {titled(title) && <PopoverTitle>{node(title)}</PopoverTitle>}
-        {description !== undefined && description !== null && (
+        {shown(title) && <PopoverTitle>{node(title)}</PopoverTitle>}
+        {shown(description) && (
           <PopoverDescription>{node(description)}</PopoverDescription>
         )}
         {node(props.children)}

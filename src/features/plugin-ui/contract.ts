@@ -250,7 +250,11 @@ export type PluginTab = Readonly<{
   disabled?: boolean | undefined;
   /** Shows a close button; Delete and middle-click close it too. */
   onClose?: (() => void) | undefined;
-  /** The tab's content. With any `panel`, the host renders every tab's panel. */
+  /**
+   * The tab's content. With any `panel`, the host gives every tab a panel but
+   * mounts only the selected one; keep state that must survive a switch in
+   * the plugin.
+   */
   panel?: ReactNode;
 }>;
 
@@ -264,7 +268,8 @@ export type PluginTabsProps = Readonly<{
   /**
    * Default `panel`, an underline for a plain surface. `segmented` and
    * `segmented-icons` are filters on an opaque surface; `capsule` is outlined
-   * pills; `navigation` is a vertical list; `chrome` belongs on the app gradient.
+   * pills; `navigation` is a scrolling header-height strip; `chrome` belongs on
+   * the app gradient.
    */
   variant?:
     | "panel"
@@ -274,8 +279,6 @@ export type PluginTabsProps = Readonly<{
     | "navigation"
     | "chrome"
     | undefined;
-  /** Default `horizontal`. */
-  orientation?: "horizontal" | "vertical" | undefined;
   /** Default `md`. Only segmented tracks change size. */
   size?: "sm" | "md" | undefined;
   /** A node after the list, such as an add button. */
@@ -287,7 +290,13 @@ export type PluginTabsProps = Readonly<{
  * For a `ui.Button`, pass `title` instead.
  */
 export type PluginTooltipProps = Readonly<{
-  /** A native element such as `<button>`; anything else is wrapped in a `<span>`. */
+  /**
+   * A native element such as `<button>`; anything else, including every `ui.*`
+   * control, is wrapped in a `<span>`. Only a native focusable element gets a
+   * hint that is both announced and keyboard-reachable: a wrapped control's
+   * hint describes the span, so screen readers don't read it, and text, a
+   * `Badge` or a `ValueChip` can't be focused, so keyboard users never see it.
+   */
   children: ReactNode;
   content: ReactNode;
   /** Default `helpful`. `familiar` waits longer, for a hint people know. */
@@ -301,7 +310,12 @@ export type PluginTooltipProps = Readonly<{
  * never takes focus; keep the trigger's own action complete without it.
  */
 export type PluginPreviewCardProps = Readonly<{
-  /** A native element such as `<a>`; anything else is wrapped in a `<span>`. */
+  /**
+   * A native element such as `<a>`; anything else, including every `ui.*`
+   * control, is wrapped in a `<span>`. Focusing any focusable trigger opens
+   * the card, including a wrapped `ui.*` control, but text, a `Badge` or a
+   * `ValueChip` can't be focused, so keyboard users never see it.
+   */
   trigger: ReactNode;
   children?: ReactNode;
   /** Default `bottom`. */

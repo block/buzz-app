@@ -6,21 +6,14 @@
 }
 /* Mirrors a received message: the avatar column, then the byline and text. */
 .message {
-  --preview-avatar-size: var(--size-control);
   display: flex;
   align-items: flex-end;
   gap: var(--space-2);
   min-width: 0;
 }
-.message[data-avatar-size="small"] {
-  --preview-avatar-size: var(--size-control-sm);
-}
-.message[data-avatar-size="large"] {
-  --preview-avatar-size: var(--size-control-lg);
-}
 .avatar {
   display: grid;
-  flex: 0 0 var(--preview-avatar-size);
+  flex: 0 0 var(--size-message-avatar);
   place-items: center;
 }
 .body {
@@ -32,10 +25,6 @@
 .name {
   padding-inline-start: var(--space-4);
   color: var(--text-standard);
-  font-size: var(--text-body-sm);
-  font-weight: var(--type-weight-medium);
-  line-height: var(--text-body-sm--line-height);
-  letter-spacing: var(--text-body-sm--letter-spacing);
   overflow-wrap: anywhere;
 }
 .text {
@@ -46,9 +35,6 @@
   border-radius: var(--radius-lg);
   background: var(--surface-message);
   color: var(--text-standard);
-  font-size: var(--text-message);
-  line-height: var(--text-message--line-height);
-  letter-spacing: var(--text-message--letter-spacing);
 }
 /* Compact is a flat list: the avatar starts the group beside the name. */
 .message[data-message-density="compact"] {

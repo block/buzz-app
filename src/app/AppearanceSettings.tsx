@@ -415,9 +415,9 @@ export function AppearanceSettings({
           <SettingsGroup>
             <PreferenceRow
               title="Profile picture size"
-              trailing={
+              trailing={(labelProps) => (
                 <Slider
-                  label="Profile picture size"
+                  {...labelProps}
                   value={avatarSize}
                   options={[
                     { value: "small", label: "Small" },
@@ -428,7 +428,7 @@ export function AppearanceSettings({
                     appearance.setAvatarSize(parseMessageAvatarSize(value))
                   }
                 />
-              }
+              )}
             />
             <AppearanceAvatarPreview
               size={avatarSize}

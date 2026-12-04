@@ -20,12 +20,7 @@ export function AppearanceAvatarPreview({
 }) {
   return (
     <figure className={styles.preview} aria-hidden="true">
-      <div
-        className={styles.message}
-        data-message-density={density}
-        data-avatar-size={size}
-        inert
-      >
+      <div className={styles.message} data-message-density={density} inert>
         <span className={styles.avatar}>
           <Avatar
             src={picture}
@@ -35,8 +30,10 @@ export function AppearanceAvatarPreview({
           />
         </span>
         <div className={styles.body}>
-          <span className={styles.name}>{name}</span>
-          <p className={styles.text}>
+          <span className={`${styles.name} text-body-sm font-medium`}>
+            {name}
+          </span>
+          <p className={`${styles.text} text-message`}>
             This is how your picture appears beside your messages.
           </p>
         </div>

@@ -9,21 +9,28 @@ export type SliderOption<T extends string> = {
 /** A choice among a few ordered steps, such as sizes, shown as a slider.
  * Base UI owns dragging and keyboard behavior; the current step's name is
  * shown beside the track and announced as the value. */
+type SliderProps<T extends string> = {
+  /** At least two steps, smallest first. */
+  options: readonly SliderOption<T>[];
+  value: T;
+  disabled?: boolean;
+  onValueChange(value: T): void;
+  "aria-describedby"?: string | undefined;
+} & (
+  | { label: string; "aria-labelledby"?: never }
+  /** A visible title elsewhere, such as a PreferenceRow's, names the control. */
+  | { label?: never; "aria-labelledby": string }
+);
+
 export function Slider<T extends string>({
   label,
   options,
   value,
   disabled,
   onValueChange,
-}: {
-  /** Names the control for assistive technology. */
-  label: string;
-  /** At least two steps, smallest first. */
-  options: readonly SliderOption<T>[];
-  value: T;
-  disabled?: boolean;
-  onValueChange(value: T): void;
-}) {
+  "aria-labelledby": labelledBy,
+  "aria-describedby": describedBy,
+}: SliderProps<T>) {
   const last = Math.max(options.length - 1, 1);
   const index = Math.max(
     options.findIndex((option) => option.value === value),
@@ -59,6 +66,8 @@ export function Slider<T extends string>({
             <BaseSlider.Thumb
               className="buzz-slider-thumb"
               aria-label={label}
+              aria-labelledby={labelledBy}
+              aria-describedby={describedBy}
               getAriaValueText={(_formatted, step) =>
                 options[Math.round(step)]?.label ?? ""
               }

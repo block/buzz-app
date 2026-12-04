@@ -205,7 +205,11 @@ export type MessageRowProps = {
   quickControls?: ReactNode;
   overflowItems?: ReactNode;
   layout?: "timeline" | "thread" | "continuation";
+  /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
   compactAvatar?: boolean;
+  /** The small avatar in every density, for rows beside other content such
+   * as media comments. */
+  smallAvatar?: boolean;
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
@@ -332,6 +336,7 @@ function MessageRowContent({
   participantProfiles,
   layout = "timeline",
   compactAvatar = false,
+  smallAvatar = false,
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext = false,
@@ -1011,7 +1016,7 @@ function MessageRowContent({
     ));
   // Nested thread replies keep a smaller avatar; every other row follows the
   // profile picture size from Appearance.
-  const nestedAvatar = compactAvatar && !flat;
+  const nestedAvatar = smallAvatar || (compactAvatar && !flat);
   const avatarSize = nestedAvatar ? "small" : MESSAGE_AVATAR[pictureSize];
   const authorName = (
     <>

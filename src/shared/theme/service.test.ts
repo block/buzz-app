@@ -566,13 +566,30 @@ it.each([
     expect(b.root.dataset.messageAvatarSize).toBe(size);
     const app = createAppearance(b.host);
     expect(app.snapshot().avatarSize).toBe(size);
-    app.setAvatarSize(size === "large" ? "small" : "large");
-    expect(b.values.get("buzz-message-avatar-size.v1")).toBe(
-      size === "large" ? "small" : "large",
-    );
+    expect(b.root.dataset.messageAvatarSize).toBe(size);
     app.dispose();
   },
 );
+
+it("keeps the profile picture size active on storage failure, retries, and follows other windows", () => {
+  const b = browser();
+  const app = createAppearance(b.host);
+  b.storage.setItem.mockImplementationOnce(() => {
+    throw new Error("denied");
+  });
+  app.setAvatarSize("large");
+  expect(b.root.dataset.messageAvatarSize).toBe("large");
+  expect(app.snapshot().avatarSizeError).not.toBeNull();
+  app.setAvatarSize("large");
+  expect(b.values.get("buzz-message-avatar-size.v1")).toBe("large");
+  expect(app.snapshot().avatarSizeError).toBeNull();
+  b.values.set("buzz-message-avatar-size.v1", "small");
+  b.change("buzz-message-avatar-size.v1");
+  expect(b.root.dataset.messageAvatarSize).toBe("small");
+  app.dispose();
+  app.setAvatarSize("large");
+  expect(b.root.dataset.messageAvatarSize).toBe("small");
+});
 
 it("keeps density active on storage failure, retries, and follows other windows", () => {
   const b = browser();

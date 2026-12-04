@@ -24201,7 +24201,7 @@ it.each([
         serveMcp,
       } as unknown as import("../host/service").Host);
       const owner = f.ctx.extend({
-        pluginOwner: { id: "buzz.agents", revision: "one" },
+        pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
       });
       expect(f.service.canConnectExternal(bot)).toBe(false);
       await expect(
@@ -24294,8 +24294,20 @@ it.each(["community selection", "reconnect", "identity", "runtime", "revoke"])(
     } as unknown as import("../host/service").Host);
     await f.service.create({ type: "example/echo", name: "Echo" });
     await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
-    const owner = f.ctx.extend({
+    // Any plugin can name the agents plugin's id; only the bundled one counts.
+    const forged = f.ctx.extend({
       pluginOwner: { id: "buzz.agents", revision: "one" },
+    });
+    await expect(
+      forged.agents.connectExternal(
+        bot,
+        new AbortController().signal,
+        () => {},
+        ["agent"],
+      ),
+    ).rejects.toThrow("Authorize external apps in Buzz.");
+    const owner = f.ctx.extend({
+      pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
     });
     const controller = new AbortController();
     const admitted = vi.fn();
@@ -24424,7 +24436,7 @@ describe("full external agent access", () => {
     await f.service.create({ type: "example/echo", name: "Echo" });
     await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
     const owner = f.ctx.extend({
-      pluginOwner: { id: "buzz.agents", revision: "one" },
+      pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
     });
     const server = await owner.agents.connectExternal(
       bot,

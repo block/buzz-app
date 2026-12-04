@@ -5600,7 +5600,10 @@ export class AgentsService extends Service implements Agents {
     connected: () => void,
     scopes: readonly ExternalScope[],
   ) {
-    if (this.ctx.pluginOwner?.id !== "buzz.agents")
+    // Only the bundled agents plugin: a plugin can name any owner id through
+    // `ctx.extend`, and the run handle below carries host-only capabilities.
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || owner.id !== "buzz.agents")
       throw new Error("Authorize external apps in Buzz.");
     const host = this.ctx.host;
     if (!host?.serveMcp)

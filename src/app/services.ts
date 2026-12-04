@@ -69,7 +69,7 @@ import { PanelsService } from "../features/panels/service";
 import { BackdropsService } from "../features/backdrops/service";
 import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
-import { pluginUi } from "../features/plugin-ui/service";
+import { createPluginUi } from "../features/plugin-ui/service";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
@@ -136,7 +136,6 @@ export function createServices() {
   const backdrops = new BackdropsService(ctx);
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
-  ctx.provide("ui", pluginUi);
   const settings = deviceSettings(appearance);
   provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
@@ -182,6 +181,11 @@ export function createServices() {
     builderlabPhone(firstRunFederatedIdentity, identity),
   );
   const relay = communities.relay;
+  // Views that read a community, such as `UserStatus`, use the host's session.
+  ctx.provide(
+    "ui",
+    createPluginUi(() => relay),
+  );
   const artifactStorage = new ArtifactStorageService(ctx);
   provideArtifactStoreSync(ctx, artifactStorage);
   // Expose v2 only with the complete label/projection/frame/Destination/guard slice.

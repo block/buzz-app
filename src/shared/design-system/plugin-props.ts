@@ -134,6 +134,10 @@ export const node = validator<ReactNode>((value) =>
 export const element = validator<ReactElement>((value) =>
   isValidElement(value) ? value : undefined,
 );
+/** A person's or agent's public key, as 64 lowercase hex digits. */
+export const pubkey = validator<string>((value) =>
+  typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : undefined,
+);
 /** A list of strings, or nothing when it is not one. */
 export const strings = validator<readonly string[], string[] | undefined>(
   (value) =>

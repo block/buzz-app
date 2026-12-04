@@ -9,12 +9,14 @@ import {
   type ReactElement,
   type RefObject,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import {
   type ContractCheck,
   type PluginPropRecord,
   type RawProps,
+  num,
   readPluginProps,
   str,
 } from "../../shared/design-system/plugin-props";
@@ -66,6 +68,10 @@ import {
   MenuTrigger,
   plugin as menu,
 } from "../../shared/design-system/ui/Menu";
+import {
+  NavigationItem,
+  plugin as navigationItem,
+} from "../../shared/design-system/ui/NavigationItem";
 import {
   PanelHeader,
   plugin as panelHeader,
@@ -119,6 +125,23 @@ import {
   ValueChip,
   plugin as valueChip,
 } from "../../shared/design-system/ui/ValueChip";
+import {
+  IdentityRow,
+  plugin as identityRow,
+} from "../../shared/identity/IdentityRow";
+import {
+  RelativeTime,
+  plugin as relativeTime,
+} from "../../shared/relative-timestamp";
+import {
+  MessageListRow,
+  plugin as messageListRow,
+} from "../messages/MessageListRow";
+import type { RelayData } from "../relay/service";
+import {
+  UserStatusDisplay,
+  plugin as userStatus,
+} from "../user-status/StatusDisplay";
 import type {
   PluginAccordionProps,
   PluginAlertDialogProps,
@@ -132,15 +155,19 @@ import type {
   PluginEmptyStateProps,
   PluginFieldProps,
   PluginIconButtonProps,
+  PluginIdentityRowProps,
   PluginInputProps,
   PluginKeyboardShortcutProps,
   PluginLoadingRegionProps,
   PluginMenuProps,
+  PluginMessageListRowProps,
+  PluginNavigationItemProps,
   PluginPanelHeaderProps,
   PluginPopoverProps,
   PluginPreferenceRowProps,
   PluginPreviewCardProps,
   PluginRadioGroupProps,
+  PluginRelativeTimeProps,
   PluginSearchFieldProps,
   PluginSelectProps,
   PluginSettingsGroupExpandProps,
@@ -151,6 +178,7 @@ import type {
   PluginTabsProps,
   PluginTooltipProps,
   PluginUi,
+  PluginUserStatusProps,
   PluginValueChipProps,
 } from "./contract";
 
@@ -275,6 +303,16 @@ const openAlertDialog = adapt<PluginAlertDialogProps, "open">()(
 );
 const radioGroupProps = checked<PluginRadioGroupProps>()(radioGroup);
 const iconButtonProps = checked<PluginIconButtonProps>()(iconButton);
+// Each renders nothing without the one value it shows.
+const identity = adapt<PluginIdentityRowProps>()(IdentityRow, identityRow);
+const moment = adapt<PluginRelativeTimeProps>()(RelativeTime, relativeTime);
+const userStatusProps = checked<PluginUserStatusProps>()(
+  userStatus.UserStatusDisplay,
+);
+
+/** The current community's relay, read through the host's own session. */
+export type PluginUiRelay = Pick<RelayData, "snapshot" | "subscribe">;
+const noRelay = () => () => {};
 
 /** Freezes the controls, each named in DevTools by its key: `adapt` gives a
  * control no name of its own. A `true` is a feature flag, such as `menuItemKinds`. */
@@ -286,12 +324,8 @@ function named<Controls extends Record<string, ComponentType<never> | true>>(
   return Object.freeze(controls);
 }
 
-/**
- * Provided as a plain frozen object, not a Cordis `Service`: a service proxies
- * each function it returns anew, and a component type that changes identity on
- * every read would remount on every render. Keys are the public names.
- */
-export const pluginUi: PluginUi = named({
+// Each control in `pluginUi` below, but `UserStatus`, which reads a community.
+const controls = {
   Button: adapt<PluginButtonProps>()(Button, button),
   Input: adapt<PluginInputProps>()(Input, input),
   Field: adapt<PluginFieldProps>()(Field, field),
@@ -307,7 +341,7 @@ export const pluginUi: PluginUi = named({
       />
     );
   },
-  menuItemKinds: true,
+  menuItemKinds: true as const,
   Menu: (props: PluginMenuProps) => (
     <MenuRoot>
       <MenuTrigger
@@ -403,4 +437,51 @@ export const pluginUi: PluginUi = named({
     SwitchPreferenceRow,
     switchPreferenceRow,
   ),
-});
+  MessageListRow: adapt<PluginMessageListRowProps>()(
+    MessageListRow,
+    messageListRow,
+  ),
+  NavigationItem: adapt<PluginNavigationItemProps>()(
+    NavigationItem,
+    navigationItem.NavigationItem,
+  ),
+  IdentityRow: (props: PluginIdentityRowProps) =>
+    identityRow.pubkey.read(props, "pubkey") ? identity(props) : null,
+  RelativeTime: (props: PluginRelativeTimeProps) => {
+    const time = num(props.time);
+    return time !== undefined && !Number.isNaN(new Date(time * 1000).getTime())
+      ? moment(props)
+      : null;
+  },
+};
+
+/**
+ * Provided as a plain frozen object, not a Cordis `Service`: a service proxies
+ * each function it returns anew, and a component type that changes identity on
+ * every read would remount on every render. Keys are the public names.
+ *
+ * `relay` gives the views that read a community, such as `UserStatus`, the
+ * host's current session; plugins never pass one. Without it they render
+ * nothing.
+ */
+export function createPluginUi(
+  relay: () => PluginUiRelay | undefined = () => undefined,
+): PluginUi {
+  return named({
+    ...controls,
+    UserStatus: function PluginUserStatus(props: PluginUserStatusProps) {
+      const source = relay();
+      const session = useSyncExternalStore(
+        source?.subscribe ?? noRelay,
+        () => source?.snapshot().session,
+      );
+      const host = readPluginProps(userStatusProps, props);
+      return session && host.userId ? (
+        <UserStatusDisplay {...host} session={session} />
+      ) : null;
+    },
+  });
+}
+
+/** The controls without a community, as on a host that has none. */
+export const pluginUi: PluginUi = createPluginUi();

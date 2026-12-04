@@ -117,15 +117,22 @@ External plugins render in Buzz's own document, so every token is in scope,
 but only the `core` roles in `tokens/registry.ts` are a stable contract for
 them. Plugins get components through the `ui` service, never by copying
 these classes or `data-*` attributes. Parts that only fill another control
-stay internal: `NavigationItem` reaches plugins through `Tabs
-variant="navigation"`, and `ChoiceRow` lays out rows the host's `Menu` and
-`Select` already draw.
+stay internal: `ChoiceRow` lays out rows the host's `Menu` and `Select`
+already draw. `NavigationItem` is offered on its own for a plugin's sidebar or
+list; the plugin says which row is `selected`, since no router knows its
+views.
 
 A component file in `ui/` that plugins get exports `plugin`, the list of
 props plugins may pass, made with `pluginProps` from `plugin-props.ts`. To
 offer a component, give it a list, add its props to
 `features/plugin-ui/contract.ts` and its control to the `ui` service.
 The compiler checks that the list and the contract agree.
+
+Buzz's composite views, such as `MessageListRow` and `IdentityRow`, live with
+their features and follow the same rule in their own files. Offer a
+composite only when it works from plain props, or reads through the host's own
+session, which the `ui` service supplies itself. Keep it from plugins when it
+needs the router, app-only state, or acts as the viewer, such as starting a DM.
 
 ## Type
 

@@ -12224,6 +12224,58 @@ it("leaves your own Solo chat links to the sharing prompt and asks only about th
   expect(dialog).not.toHaveTextContent("Solo chat");
 });
 
+it("asks about the link before adding anyone switched on, and closing it adds no one", async () => {
+  const h = mount();
+  const me = "d".repeat(64);
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "launch",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: [me, second.pubkey],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: [me],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: me,
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+    memberAdditions: { add },
+  });
+  pasteText(h.input(), "Notes: buzz://channel/pricing ");
+  act(() => h.commands().insertMention(first));
+  fireEvent.click(addSwitch("Honey"));
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "isn't in pricing.",
+  );
+  expect(add).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await act(async () => {});
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(await screen.findByRole("button", { name: "Send anyway" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).toHaveBeenCalledWith("channel", first.pubkey);
+});
+
 it("keeps the draft when the link prompt is closed", async () => {
   const h = mount();
   const list = {

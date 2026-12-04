@@ -90,7 +90,10 @@ function ThemePickerSpecimen() {
   return <ThemePicker value={value} onValueChange={setValue} />;
 }
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
-import { Slider } from "../../../../src/shared/design-system/ui/Slider";
+import {
+  Slider,
+  type SliderOption,
+} from "../../../../src/shared/design-system/ui/Slider";
 import { PreferenceRow } from "../../../../src/shared/design-system/ui/PreferenceRow";
 import { Select } from "../../../../src/shared/design-system/ui/Select";
 import { SwitchPreferenceRow } from "../../../../src/shared/design-system/ui/SwitchPreferenceRow";
@@ -1954,15 +1957,16 @@ function InlineChipSpecimen() {
 const LONG_MODEL =
   "claude-sonnet-5-5-extended-context-thinking-preview-2026-10";
 
-const SLIDER_SIZES = [
+type SliderSize = "small" | "medium" | "large";
+
+const SLIDER_SIZES: readonly SliderOption<SliderSize>[] = [
   { value: "small", label: "Small" },
   { value: "medium", label: "Medium" },
   { value: "large", label: "Large" },
-] as const;
+];
 
 function SliderSpecimen() {
-  const [size, setSize] =
-    useState<(typeof SLIDER_SIZES)[number]["value"]>("medium");
+  const [size, setSize] = useState<SliderSize>("medium");
   return (
     <SpecimenFrame
       code={`<div className="divide-y divide-line">
@@ -1999,7 +2003,7 @@ function SliderSpecimen() {
         <PreferenceRow
           title="Profile picture size"
           trailing={(labelProps) => (
-            <Slider
+            <Slider<SliderSize>
               {...labelProps}
               value={size}
               options={SLIDER_SIZES}

@@ -65,6 +65,7 @@ import type {
   ComposerAnnotator,
   ComposerAnnotatorProps,
   InlineRenderer,
+  LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
 import { bundledContribution } from "../../plugins/provenance";
@@ -2384,6 +2385,7 @@ it("attaches the picked files that fit and names an empty one", async () => {
     name: "Could not attach 1 of 5 files",
   });
   expect(notice).toHaveAccessibleDescription("cloud-placeholder.png is empty.");
+  // The chips fade in.
   for (const name of names)
     await waitFor(() =>
       expect(
@@ -2588,9 +2590,12 @@ it.each([
       expect(chipErrors()).toEqual([`setup.exe: ${failure.message}`]),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Retry setup.exe" }),
-    ).toBeVisible();
+    // The chips fade in.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Retry setup.exe" }),
+      ).toBeVisible(),
+    );
   },
 );
 
@@ -3261,7 +3266,9 @@ it("offers emoji catalog refresh after an attachment publication fails preparati
     expect(h.owner.session.emoji.snapshot().status).toBe("ready"),
   );
   expect(h.input()).toHaveValue("caption :party:");
-  expect(within(h.form()).getByText("emoji.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("emoji.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -3708,7 +3715,9 @@ it("identifies failed filenames through retry and removal when service errors ma
   await waitFor(() =>
     expect(within(h.form()).queryByText("one.txt")).not.toBeInTheDocument(),
   );
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -3742,7 +3751,9 @@ it("retains successful attachment uploads after a later file fails and retries o
   await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
-  expect(within(h.form()).getByText(/Uploading/)).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText(/Uploading/)).toBeVisible(),
+  );
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
   expect(h.uploadCalls[2]?.file.name).toBe("retry.txt");
@@ -4121,7 +4132,9 @@ it("cancels the newest background send, restores its draft and leaves older send
   expect(h.uploadCalls[1]?.signal.aborted).toBe(true);
   expect(h.uploadCalls[0]?.signal.aborted).toBe(false);
   await waitFor(() => expect(h.input()).toHaveValue("second"));
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
   expect(
     screen.getByRole("button", { name: "Cancel upload to #General" }),
   ).toBeVisible();
@@ -4165,7 +4178,9 @@ it.each([
     h.uploadCalls[0]?.result.resolve(uploadDescriptor());
   });
   await waitFor(() => expect(h.input()).toHaveValue("caption"));
-  expect(within(h.form()).getByText("notes.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("notes.txt")).toBeVisible(),
+  );
   expect(
     screen.getByRole("dialog", { name: "Upload to #General failed" }),
   ).toBeVisible();
@@ -4854,7 +4869,7 @@ it("restores an attachment draft instead of publishing when compaction starts du
   await waitFor(() =>
     expect(h.input()).toHaveValue("keep this caption@Honey "),
   );
-  expect(screen.getByText("waiting.txt")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("waiting.txt")).toBeVisible());
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.send()).toHaveAttribute("aria-disabled", "true");
   act(() => agents.setSessionState("idle"));
@@ -8090,6 +8105,67 @@ it("sends channel messages and thread replies through real form and keyboard eve
   expect(h.messages.send).toHaveBeenCalledTimes(1);
   expect(h.onSend.mock.calls).toEqual([["channel-id"], ["reply-id"]]);
   expect(h.input()).toHaveValue("");
+});
+
+it("previews a draft's links for renderers that opt in and sends a removed one asking for no preview", async () => {
+  const web = {
+    id: "web",
+    key: "test/web",
+    pluginId: "test",
+    revision: "1",
+    title: "Web",
+    order: 100,
+    drafts: true,
+    matches: (url: string) => url.startsWith("https://"),
+    component: ({ url, dismiss }) => (
+      <button type="button" onClick={() => void dismiss?.()}>
+        Remove {url}
+      </button>
+    ),
+  } as Contribution<LinkPreviewRenderer>;
+  const approvals = {
+    id: "approvals",
+    key: "test/approvals",
+    pluginId: "test",
+    revision: "1",
+    title: "Approvals",
+    matches: (url: string) => url.startsWith("https://approve.example/"),
+    component: () => <button type="button">Approve</button>,
+  } as Contribution<LinkPreviewRenderer>;
+  const noTools: readonly Contribution<ComposerTool>[] = [];
+  const noInline: readonly Contribution<InlineRenderer>[] = [];
+  const previews = [web, approvals];
+  const h = mount({
+    extensions: {
+      tools: { snapshot: () => noTools, subscribe: () => () => {} },
+      inline: { snapshot: () => noInline, subscribe: () => () => {} },
+      linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
+    },
+  });
+  await h.user.type(
+    h.input(),
+    "see https://example.com/a and https://approve.example/1 now",
+  );
+  await h.user.click(
+    await screen.findByRole("button", {
+      name: "Remove https://example.com/a",
+    }),
+  );
+  // The approvals card waits for the sent message, and the web card behind it
+  // doesn't stand in for it.
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(h.input()).toHaveValue(
+    "see <https://example.com/a> and https://approve.example/1 now",
+  );
+  expect(h.input()).toHaveFocus();
+  expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "see <https://example.com/a> and https://approve.example/1 now",
+    [],
+    [],
+  );
 });
 
 it("sends with Ctrl+Enter and adds lines with Enter once that is chosen", async () => {

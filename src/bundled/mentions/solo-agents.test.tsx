@@ -3992,6 +3992,7 @@ it("keeps still-matching directory people across the inline host's per-keystroke
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
     endKeys: MENTION_END_KEYS,
+    style: "person",
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),

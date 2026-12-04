@@ -24,6 +24,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { Contribution } from "../../plugins/contributions";
+import { isBundledContribution } from "../../plugins/provenance";
 import type {
   ComposerCompletion,
   ComposerCompletionProps,
@@ -38,6 +39,7 @@ import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { IdentityMarks } from "./IdentityMarks";
 import {
   completionEndKeys,
+  completionStyle,
   completionResult,
   matchCompletion,
   type CompletionMatch,
@@ -351,10 +353,10 @@ function OwnedCompletion({
   ): boolean | "typed";
 }) {
   const id = useId();
-  const compact = provider.pluginId === "buzz.emoji";
-  const mention = provider.pluginId === "buzz.mentions";
-  const channel = provider.pluginId === "buzz.channels";
-  const named = mention || channel;
+  const style = completionStyle(provider.style);
+  const compact = style === "emoji";
+  const channel = style === "channel";
+  const named = style === "person" || channel;
   // Typing one of the provider's end keys accepts its verified exact match
   // (spaceId): Space after a name, closing punctuation after a mention, the
   // closing colon after an emoji shortcode.
@@ -789,8 +791,9 @@ function OwnedCompletion({
                         // Only the name ellipsizes; the agent mark stays visible.
                         <span className={styles.nameRow}>
                           <span className={styles.name}>{item.label}</span>
-                          {mention &&
+                          {style === "person" &&
                             source.provider === provider &&
+                            isBundledContribution(provider) &&
                             item.edit.mention && (
                               <IdentityMarks
                                 registry={identityMarks}

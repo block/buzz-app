@@ -3663,40 +3663,123 @@ it("wakes on a reply in a thread it started only by a mention or a watch", async
   ]);
 });
 
-it("publishes an agent's reply in a chat its owner is still starting once the start lands", async () => {
-  const { service, run, emit, native, session } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  let land = () => {};
-  const starting = new Promise<void>((resolve) => {
-    land = resolve;
-  });
-  vi.spyOn(session.channelWrites, "starting").mockImplementation((id) =>
-    id === channel ? starting : undefined,
-  );
-  let replied = false;
-  run.mockImplementationOnce(async ({ agent }) => {
-    await agent.publish({ kind: 9, content: "hi", tags: [["h", channel]] });
-    replied = true;
-  });
-  emit({
-    events: [
-      event("m", {
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
-      }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  await settle();
-  expect(await published(native, 9)).toEqual([]);
-  land();
-  await vi.waitFor(() => expect(replied).toBe(true));
-  expect(await published(native, 9)).toHaveLength(1);
-});
+it.each([
+  "ordinary",
+  "checked",
+  "withdrawn",
+  "host-refused",
+  "turn-ended",
+  "caller-retires-host",
+] as const)(
+  "keeps %s tool publication guarded across channel startup",
+  async (mode) => {
+    const { service, run, emit, native, session, ctx } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, { attentionEnabled: true });
+    const entered = runnerGate();
+    const starting = runnerGate();
+    const completed = runnerGate<
+      { event: Awaited<ReturnType<BuzzClient["publish"]>> } | { error: unknown }
+    >();
+    let current = true;
+    let hostLive = true;
+    let released = false;
+    const turn = new AbortController();
+    const hostEnded = new Error("Community ended");
+    vi.spyOn(session.channelWrites, "starting").mockImplementation((id) => {
+      if (id !== channel) return undefined;
+      entered.resolve();
+      return starting.promise;
+    });
+    run.mockImplementationOnce(async ({ agent }) => {
+      const client = appClient(agent, {
+        read: vi.fn(),
+        memories: async () => ({ entries: [], partial: false }),
+        signal: turn.signal,
+        check: () => {
+          if (!hostLive) throw hostEnded;
+        },
+      });
+      const message = { kind: 9, content: "hi", tags: [["h", channel]] };
+      try {
+        await callSessionTool(client, { channel }, "example_publish", {}, [
+          {
+            name: "example_publish",
+            description: "Publish a pending message",
+            inputSchema: { type: "object" },
+            call: async (toolClient) => {
+              if (mode === "ordinary") {
+                completed.resolve({ event: await toolClient.publish(message) });
+              } else {
+                assert(
+                  toolClient.publishChecked,
+                  "Checked publication is unsupported",
+                );
+                completed.resolve({
+                  event: await toolClient.publishChecked(message, () => {
+                    if (mode === "caller-retires-host" && released)
+                      hostLive = false;
+                    return current;
+                  }),
+                });
+              }
+              return "published";
+            },
+          },
+        ]);
+      } catch (error) {
+        completed.resolve({ error });
+      }
+    });
+    emit({
+      events: [
+        event("m", {
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    try {
+      await Promise.race([
+        entered.promise,
+        completed.promise.then((result) => {
+          throw "error" in result
+            ? result.error
+            : new Error("Published before channel startup completed");
+        }),
+      ]);
+      expect(await published(native, 9)).toEqual([]);
+      if (mode === "withdrawn") current = false;
+      if (mode === "host-refused") hostLive = false;
+      if (mode === "turn-ended") turn.abort(hostEnded);
+      released = true;
+      starting.resolve();
+      const result = await completed.promise;
+      if (mode === "ordinary" || mode === "checked") {
+        expect(result).toMatchObject({ event: { pubkey: bot, content: "hi" } });
+        expect(await published(native, 9)).toEqual([
+          expect.objectContaining({ pubkey: bot, content: "hi" }),
+        ]);
+      } else {
+        expect(result).toEqual({
+          error:
+            mode === "withdrawn"
+              ? expect.objectContaining({
+                  message: "Publication is no longer current",
+                })
+              : hostEnded,
+        });
+        expect(await published(native, 9)).toEqual([]);
+      }
+    } finally {
+      starting.resolve();
+      await ctx.fiber.dispose();
+    }
+  },
+);
 
 it.each(["dm", "huddle"] as const)(
   "retains supported %s reply placement in local evidence",

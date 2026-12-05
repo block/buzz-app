@@ -69,7 +69,7 @@ it("does not advertise upload support on read-only or unsupported connections", 
 });
 
 it.each([false, true])(
-  "uploads once, builds attachment-only root/reply (%s), and retries the same signed event",
+  "uploads once, builds an attachment-only root/broadcast reply (%s), and retries the same signed event",
   async (reply) => {
     const upload = vi.fn(async () => attachment);
     const h = setup(upload);
@@ -84,7 +84,18 @@ it.each([false, true])(
     expect(h.publish).not.toHaveBeenCalled();
     const root = "b".repeat(64);
     const id = reply
-      ? h.session.messages.reply("c", root, "", [other.pubkey], [result])
+      ? h.session.messages.reply(
+          "c",
+          root,
+          "",
+          [other.pubkey],
+          [result],
+          root,
+          [],
+          {},
+          undefined,
+          true,
+        )
       : h.session.messages.send("c", "", [other.pubkey], [result]);
     await vi.waitFor(() =>
       expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("failed"),
@@ -101,7 +112,10 @@ it.each([false, true])(
       `x ${attachment.sha256}`,
       "filename notes.pdf",
     ]);
-    if (reply) expect(first.tags).toContainEqual(["e", root, "", "reply"]);
+    if (reply) {
+      expect(first.tags).toContainEqual(["e", root, "", "reply"]);
+      expect(first.tags).toContainEqual(["broadcast", "1"]);
+    }
     h.session.messages.retry(id);
     await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
     expect(h.publish.mock.calls[1]?.[0]).toEqual(first);

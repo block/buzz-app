@@ -182,6 +182,9 @@ if that desktop app is up and running.
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
   Previews that support drafts appear above the message box once you pause
   typing; their × sends the link as `<…>`.
+- **Thread replies.** Check **Also send to #channel** before sending a reply to
+  show it in the main channel feed too. It stays one message in its original
+  thread; the box resets after sending.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a

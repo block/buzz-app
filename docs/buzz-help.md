@@ -608,5 +608,6 @@ started with, plus `%USERPROFILE%\.local\bin`.
 - DMs hold up to nine people; agents don't count.
 - No one can remove a person from a DM, but anyone in it can remove any agent.
 - 10 attachments per message. Paste long text as a file.
+- Still images above 25 million pixels are resized to fit before upload.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.

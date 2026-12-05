@@ -260,7 +260,11 @@
    `.panel` in components.css) on the window's tint, and the controls around
    them use the tint's quiet fills, as the header's do. */
 .cards {
-  height: 100%;
+  block-size: calc(
+    100% +
+    var(--sidebar-scroll-overhang, 0px) +
+    var(--sidebar-bottom-overhang, 0px)
+  );
   min-height: 0;
   --affordance-panel-hover: var(--affordance-backdrop-hover);
   /* Every card, Favorites included, sits this gap from the next, tighter than

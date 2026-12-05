@@ -413,6 +413,7 @@
   }
   .shell-content {
     @apply relative flex h-full min-h-0 min-w-0 flex-1;
+    --sidebar-pane-gap: var(--space-1);
     container-type: inline-size;
   }
   .shell-sidebar,
@@ -420,7 +421,7 @@
     @apply flex min-h-0 shrink-0;
     /* The sidebar sits on the window's tint, a small gap from the
        conversation's card, tighter than the panel gap at the app's edge. */
-    margin-inline-end: var(--space-1);
+    margin-inline-end: var(--sidebar-pane-gap, var(--space-1));
     /* Coupled to the sidebar's persisted pixel width and resize limits. */
     width: 260px;
     min-width: 220px;

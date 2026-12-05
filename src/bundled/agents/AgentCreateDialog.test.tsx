@@ -2572,10 +2572,18 @@ it("saves an untouched animated avatar as it was, never repainting it to a still
   const picture = `${relay}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(
     `${relay}/media/${"b".repeat(64)}.png`,
   )}`;
+  // A stable snapshot: a fresh array each call would loop the store.
+  const noSources: never[] = [];
   const onSave = vi.fn().mockResolvedValue(undefined);
   render(
     <AgentCreateDialog
-      agents={{ create: vi.fn() } as unknown as Agents}
+      agents={
+        {
+          create: vi.fn(),
+          subscribe: () => () => {},
+          avatarSources: () => noSources,
+        } as unknown as Agents
+      }
       types={[echo]}
       community={relay}
       onClose={vi.fn()}

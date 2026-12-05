@@ -14,6 +14,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -36,7 +37,11 @@ import activityStyles from "../../features/agents/ActivityRows.module.css";
 import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview } from "../inbox/InboxRow";
+import { incompletePreview, rowPreview } from "../inbox/InboxRow";
+import {
+  PreviewText,
+  withMentionedIds,
+} from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -47,6 +52,7 @@ const workingDuration = (startedAt: number, now: number) => {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds % 60}s`;
 };
 const noSubscribe = () => () => {};
+const noMentions = { content: "", mentions: [] };
 
 function ActivityRow({
   item,
@@ -90,7 +96,8 @@ function ActivityRow({
     session.inboxFeed.snapshot,
     session.inboxFeed.snapshot,
   );
-  const preview = incompletePreview(feed, [previewId]) ?? item.preview;
+  const incomplete = incompletePreview(feed, [previewId]);
+  const descriptionId = useId();
   const isAgent =
     agents.includes(item.authorId) ||
     !!profile?.isAgent ||
@@ -119,7 +126,9 @@ function ActivityRow({
       >
         <NavigationItem
           type="button"
-          aria-label={`Open unread ${noun} from ${name}: ${preview}`}
+          aria-label={`Open unread ${noun} from ${name}`}
+          // The preview as shown, so its mention chips read by their names.
+          aria-describedby={descriptionId}
           onClick={onOpen}
           icon={
             item.workflowOwnerId ? (
@@ -146,7 +155,16 @@ function ActivityRow({
                   {shortRelativeTimestamp(item.createdAt)}
                 </span>
               </span>
-              <span className={styles.activityItemPreview}>{preview}</span>
+              <span id={descriptionId} className={styles.activityItemPreview}>
+                {incomplete ?? (
+                  <PreviewText
+                    text={rowPreview(item.preview)}
+                    mentions={item.previewMentions ?? noMentions}
+                    session={session}
+                    channelId={item.channelId}
+                  />
+                )}
+              </span>
             </span>
           }
           trailing={
@@ -276,6 +294,28 @@ export function ChannelActivityPopover({
   useEffect(() => {
     if (!hasActivity && open) actions.current?.close();
   }, [hasActivity, open]);
+  // While open, read the people its rows name: authors and the identities
+  // their previews bind, also for rows that arrive or fold while it is open.
+  const rows = [...mentions, ...items];
+  const profileIds =
+    open && unread
+      ? JSON.stringify(
+          withMentionedIds(
+            rows.map(
+              ({ authorId, workflowOwnerId }) => workflowOwnerId ?? authorId,
+            ),
+            rows.flatMap(({ previewMentions }) =>
+              previewMentions ? [previewMentions] : [],
+            ),
+          ),
+        )
+      : "";
+  useEffect(() => {
+    if (!profileIds) return;
+    void session.profiles
+      .ensure(JSON.parse(profileIds) as string[], "background")
+      .catch(() => {});
+  }, [session, profileIds]);
   const stale = unread > 0 && snapshot.freshness === "stale";
   // Row actions close through Base UI so its hover/press state resets; the
   // sidebar trigger stays mounted after the navigation they start.
@@ -317,20 +357,6 @@ export function ChannelActivityPopover({
           handoff.current = false;
           setNow(Date.now());
         }
-        if (next && unread)
-          void session.profiles
-            .ensure(
-              [
-                ...new Set(
-                  [...mentions, ...items].map(
-                    ({ authorId, workflowOwnerId }) =>
-                      workflowOwnerId ?? authorId,
-                  ),
-                ),
-              ],
-              "background",
-            )
-            .catch(() => {});
       }}
     >
       <PopoverTrigger

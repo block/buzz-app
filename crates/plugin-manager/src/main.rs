@@ -422,6 +422,7 @@ fn init(directory: &Path, id: &str, name: &str) -> Result<()> {
         api_version: 1,
         min_buzz_version: None,
         description: None,
+        homepage: None,
         discovery: None,
         updates: None,
         host: None,

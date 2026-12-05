@@ -393,7 +393,7 @@ test("scrolling a long update review keeps its heading readable", async ({
   await button(page, "Add").click();
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
   await button(page, "Find plugins").click();
-  await button(page, "Install plugin").click();
+  await button(page, "Install").click();
   await expectOnlySettings(page);
   await button(page, "View Counter playground details").click();
   await page.evaluate(() => {
@@ -903,11 +903,11 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await expect(
     page.getByRole("radio", { name: /Example two/ }),
   ).toHaveAccessibleDescription("/plugins/example/dist · example.two");
-  await expect(button(page, "Install plugin")).toHaveCount(0);
+  await expect(button(page, "Install")).toHaveCount(0);
   await expect(button(page, "Continue")).toBeDisabled();
-  await expect(
-    page.getByRole("region", { name: "Computer access" }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Capabilities" })).toHaveCount(
+    0,
+  );
   await page.getByRole("radio", { name: /Example two/ }).check();
   await expect(page.getByRole("radio", { name: /Example two/ })).toBeChecked();
   await expect(
@@ -923,18 +923,13 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     .getByRole("dialog")
     .screenshot({ path: info.outputPath("plugin-choose-light.png") });
   await button(page, "Continue").click();
-  await expect(page.getByRole("dialog")).toHaveAccessibleName(
-    /^Review .+ access$/,
-  );
-  await expect(page.getByRole("dialog")).toHaveAccessibleDescription(
-    "Only install code you trust.",
-  );
+  await expect(page.getByRole("dialog")).toHaveAccessibleName(/^Install .+\?$/);
   await expect(
     page.getByRole("region", { name: "Skipped folders" }),
   ).toHaveCount(0);
   await expect(page.getByRole("radio")).toHaveCount(0);
   await expect(
-    page.getByRole("region", { name: "Computer access" }),
+    page.getByRole("region", { name: "Capabilities" }),
   ).toBeVisible();
   await button(page, "Back").click();
   await expect(page.getByRole("radio", { name: /Example two/ })).toBeChecked();
@@ -950,11 +945,10 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await expect(
     page.getByRole("heading", { name: "Example two", level: 3 }),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole("switch", { name: "Enable plugin" }),
-  ).toBeChecked();
-  await page.getByRole("switch", { name: "Enable plugin" }).uncheck();
-  await button(page, "Install plugin").click();
+  await button(page, "More install options").click();
+  await page
+    .getByRole("menuitem", { name: "Install without enabling" })
+    .click();
   await expectOnlySettings(page);
   await expect(
     page.getByRole("heading", { name: "Example two", level: 3 }),
@@ -1073,8 +1067,8 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   ).toBeVisible();
   await accessDialog.getByRole("button", { name: /^Computer access/ }).click();
   await expect(
-    accessDialog.getByRole("region", { name: "Plugin safety" }),
-  ).toContainText("Plugins aren’t sandboxed");
+    accessDialog.getByText(/^Buzz does not sandbox plugins/),
+  ).toBeVisible();
   await accessDialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(button(page, "More plugin actions")).toBeFocused();
   await button(page, "Close plugin details").click();
@@ -1420,7 +1414,7 @@ test("checked-in local examples activate and work independently", async ({
       .getByRole("radio", { name: new RegExp(sample.manifest.name) })
       .check();
     await button(page, "Continue").click();
-    await button(page, "Install plugin").click();
+    await button(page, "Install").click();
     await expectOnlySettings(page);
     await expect(pluginAction(page, sample.manifest.name)).toHaveAccessibleName(
       `Disable ${sample.manifest.name}`,
@@ -1464,7 +1458,7 @@ test("Retry recovers installed activation without installing or enabling again",
   await openPlugins(page, app.origin);
   await button(page, "Add").click();
   await button(page, "Browse plugin folder").click();
-  await button(page, "Install plugin").click();
+  await button(page, "Install").click();
   await expectOnlySettings(page);
   await button(page, "View Retry example details").click();
   const pane = page.getByRole("complementary", {
@@ -1538,9 +1532,7 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
   const dialog = page
     .getByRole("dialog")
     .and(page.locator('[aria-modal="true"]'));
-  await expect(dialog).toHaveAccessibleName(
-    "Review Retry plugin Plugin access",
-  );
+  await expect(dialog).toHaveAccessibleName("Install Retry plugin?");
   await expect(dialog.getByRole("radio")).toHaveCount(0);
   await expect(
     dialog.getByText("Choose a plugin folder", { exact: true }),
@@ -1557,9 +1549,9 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
       "Review a local plugin and its computer access before installation.",
       { exact: true },
     ),
-  ).toHaveCount(0);
+  ).toBeVisible();
   await expect(
-    dialog.getByRole("region", { name: "Computer access" }),
+    dialog.getByRole("region", { name: "Capabilities" }),
   ).toBeVisible();
   await expect(dialog.getByText(/^Folder:/)).toHaveCount(0);
   await expect(
@@ -1573,43 +1565,39 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
     dialog.getByRole("button", { name: "Back", exact: true }),
   ).toBeFocused();
   await expect(
-    dialog.getByRole("button", { name: "Install plugin", exact: true }),
+    dialog.getByRole("button", { name: "Install", exact: true }),
   ).toHaveAttribute("data-variant", "prominent");
   await expect(
     dialog.getByRole("region", { name: "Skipped folders" }),
   ).toHaveCount(0);
-  const access = dialog.getByRole("region", { name: "Computer access" });
+  const access = dialog.getByRole("region", { name: "Capabilities" });
   await expect(access.getByText("Run python3")).toBeVisible();
-  const summaryList = access.getByRole("region", { name: "Declared scopes" });
   const computer = access.getByRole("button", { name: /^Computer access/ });
   await expect(access.getByRole("button").first()).toHaveText(
     /Computer access/,
   );
   await expect(computer).toHaveAttribute("aria-expanded", "false");
   await computer.click();
-  await expect(
-    access.getByRole("region", { name: "Plugin safety" }),
-  ).toBeVisible();
-  await expect(
-    access.getByRole("region", { name: "Plugin safety" }),
-  ).toContainText("Plugins aren’t sandboxed");
+  const sandbox = access.getByText(/^Buzz does not sandbox plugins/);
+  await expect(sandbox).toBeVisible();
   await dialog.screenshot({
     path: info.outputPath("computer-access-expanded.png"),
   });
   await computer.click();
-  await expect(
-    access.getByRole("region", { name: "Plugin safety" }),
-  ).toHaveCount(0);
+  await expect(sandbox).toBeHidden();
   await expect(access.getByText(/Inspect exact commands/)).toHaveCount(0);
-  await expect(summaryList.getByRole("button")).toHaveCount(2);
-  await expect(summaryList).toContainText("Connect to https://api.example.com");
-  await expect(access.getByText(/^Command status:/)).toHaveCount(0);
+  await expect(access).toContainText("Connect to https://api.example.com");
+  await expect(
+    access.getByRole("region", { name: "Command status details" }),
+  ).toHaveCount(0);
   const details = access.getByRole("button", {
     name: /^Run python3/,
   });
   await details.focus();
   await details.press("Enter");
-  await expect(access.getByText(/^Command status:/)).toBeVisible();
+  await expect(
+    access.getByRole("region", { name: "Command status details" }),
+  ).toBeVisible();
   const script = access.getByLabel("Argument 2").locator("code");
   expect(await script.textContent()).toBe(
     "print('plugin status')\n".repeat(80),
@@ -1699,7 +1687,9 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
   await expect(details).toHaveAttribute("aria-expanded", "false");
   // Pointer expansion uses the shared height transition and Motion content fade.
   await details.click();
-  const panel = summaryList.locator(".buzz-accordion-panel").first();
+  const panel = details
+    .locator("xpath=ancestor::*[contains(@class, 'buzz-accordion-item')][1]")
+    .locator(".buzz-accordion-panel");
   await expect(panel).toHaveCSS("transition-property", "height");
   await expect(panel.locator(":scope > div")).toHaveCSS("opacity", "1");
   await expect(codeRegion).toBeVisible();
@@ -1727,11 +1717,9 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
     window.importInstallError =
       "Publisher mismatch. Choose a package from the installed publisher.";
   });
-  await dialog
-    .getByRole("button", { name: "Install plugin", exact: true })
-    .click();
+  await dialog.getByRole("button", { name: "Install", exact: true }).click();
   await expect(
-    dialog.getByRole("button", { name: "Install plugin", exact: true }),
+    dialog.getByRole("button", { name: "Install", exact: true }),
   ).toBeDisabled();
   await page.evaluate(() => window.rejectInstall());
   await expect(dialog.getByRole("alert")).toContainText("Publisher mismatch");
@@ -1760,13 +1748,13 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
     dialog.getByRole("region", { name: "Plugin import preview" }),
   ).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: "Install plugin", exact: true }),
+    dialog.getByRole("button", { name: "Install", exact: true }),
   ).toBeFocused();
   await page.evaluate(() => {
     window.importInstallError = null;
   });
   await dialog
-    .getByRole("button", { name: "Install plugin", exact: true })
+    .getByRole("button", { name: "Install", exact: true })
     .press("Enter");
   await expectOnlySettings(page);
   await expect(pluginAction(page, "Retry plugin")).toHaveAccessibleName(
@@ -1804,7 +1792,7 @@ for (const source of ["folder", "git"]) {
       await page.getByLabel("Git or GitHub repository").fill("example/plugins");
       await button(page, "Find plugins").click();
     } else await button(page, "Browse plugin folder").click();
-    await button(page, "Install plugin").click();
+    await button(page, "Install").click();
     await expectOnlySettings(page);
     await button(page, "View Recovery details").click();
     await page.evaluate(() => {
@@ -1878,12 +1866,12 @@ for (const mode of ["Light", "Dark"]) {
     );
     await page.goto(app.origin);
     const review = page.getByRole("dialog", {
-      name: "Review Linked plugin Plugin access",
+      name: "Install Linked plugin?",
       exact: true,
     });
     await expect(review).toBeVisible();
     await expect(
-      page.getByRole("region", { name: "Computer access" }),
+      page.getByRole("region", { name: "Capabilities" }),
     ).toBeVisible();
     await review.getByRole("button", { name: "Back", exact: true }).click();
     const dialog = page.getByRole("dialog", {
@@ -1911,12 +1899,12 @@ for (const mode of ["Light", "Dark"]) {
     await page.evaluate((link) => window.deliverPluginLink(link), link);
     await expect(review).toBeVisible();
     const install = page.getByRole("button", {
-      name: "Install plugin",
+      name: "Install",
       exact: true,
     });
     await expect(install).toBeVisible();
     await expect(
-      page.getByRole("region", { name: "Computer access" }),
+      page.getByRole("region", { name: "Capabilities" }),
     ).toBeVisible();
     expect(
       await page.evaluate(() =>
@@ -1991,7 +1979,7 @@ test("a linked preview can close during acquisition and a later link still opens
   await expect(loading).toBeVisible();
   await page.evaluate(() => window.resolveImport());
   const review = page.getByRole("dialog", {
-    name: "Review Linked Plugin access",
+    name: "Install Linked?",
     exact: true,
   });
   await expect(review).toBeVisible();
@@ -2037,7 +2025,7 @@ for (const source of ["folder", "git"]) {
       await page.getByLabel("Git or GitHub repository").fill("example/plugins");
       await button(page, "Find plugins").click();
     } else await button(page, "Browse plugin folder").click();
-    await button(page, "Install plugin").click();
+    await button(page, "Install").click();
     await expectOnlySettings(page);
     // Observe initial discovery before changing the source. This also proves
     // the real app mounted the background owner, independently of Settings.
@@ -2119,7 +2107,7 @@ test("a background Git update refreshes an already open details pane", async ({
   await button(page, "Add").click();
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
   await button(page, "Find plugins").click();
-  await button(page, "Install plugin").click();
+  await button(page, "Install").click();
   await expectOnlySettings(page);
   await button(page, "View Refresh example details").click();
   const pane = page.getByRole("complementary", {
@@ -2230,14 +2218,15 @@ test("a recommended plugin URL installs the pinned artifact without Git", async 
     .getByRole("button", { name: "Review and install example.artifact" })
     .click();
   const review = page.getByRole("dialog", {
-    name: "Review Artifact Plugin access",
+    name: "Install Artifact?",
     exact: true,
   });
-  await expect(review).toContainText(`SHA-256: ${artifactSha}`);
+  await expect(review.getByRole("img", { name: "Verified" })).toHaveAttribute(
+    "title",
+    new RegExp(artifactSha),
+  );
   await expect(review).toContainText("Recommended by Example Org");
-  await review
-    .getByRole("button", { name: "Install plugin", exact: true })
-    .click();
+  await review.getByRole("button", { name: "Install", exact: true }).click();
   await expect(review).toBeHidden();
   await expect(recommended).toBeHidden();
   await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
@@ -2275,7 +2264,7 @@ test("a recommended plugin URL whose download doesn't match its SHA-256 never in
     `The downloaded plugin has SHA-256 ${artifactSha}, not the expected ${pinned}`,
   );
   await expect(
-    review.getByRole("button", { name: "Install plugin" }),
+    review.getByRole("button", { name: "Install", exact: true }),
   ).toHaveCount(0);
   expect(await importCalls(page)).toEqual([
     {
@@ -2295,15 +2284,18 @@ test("an artifact link reviews and installs the pinned URL", async ({
   await servesArtifact(page);
   await page.goto(app.origin);
   const review = page.getByRole("dialog", {
-    name: "Review Artifact Plugin access",
+    name: "Install Artifact?",
     exact: true,
   });
   await expect(review).toContainText("Requested by A link");
-  await expect(review).toContainText(artifactUrl);
-  await expect(review).toContainText(`SHA-256: ${artifactSha}`);
-  await review
-    .getByRole("button", { name: "Install plugin", exact: true })
-    .click();
+  await expect(
+    review.getByRole("link", { name: "Raw contents" }),
+  ).toHaveAttribute("href", artifactUrl);
+  await expect(review.getByRole("img", { name: "Verified" })).toHaveAttribute(
+    "title",
+    new RegExp(artifactSha),
+  );
+  await review.getByRole("button", { name: "Install", exact: true }).click();
   await expect(review).toBeHidden();
   await settingsDialog(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
@@ -2352,12 +2344,10 @@ test("a new pinned URL link updates a URL installation without Git discovery", a
   await servesArtifact(page);
   await page.goto(app.origin);
   const review = page.getByRole("dialog", {
-    name: "Review Artifact Plugin access",
+    name: "Install Artifact?",
     exact: true,
   });
-  await review
-    .getByRole("button", { name: "Install plugin", exact: true })
-    .click();
+  await review.getByRole("button", { name: "Install", exact: true }).click();
   await expect(review).toBeHidden();
   const next = "b".repeat(64);
   await page.evaluate(
@@ -2767,7 +2757,7 @@ async function installedDocumentReader(page, app, { clipGuide = false } = {}) {
   await openPlugins(page, app.origin);
   await button(page, "Add").click();
   await button(page, "Browse plugin folder").click();
-  await button(page, "Install plugin").click();
+  await button(page, "Install").click();
   await expectOnlySettings(page);
   await closeSettings(page);
   await openPage(page, "Documents");
@@ -3802,7 +3792,7 @@ installOnlyTest.describe("install-only recommendations", () => {
       await openRecommendedPlugins(page, app.origin);
       await button(page, "Review and install example.artifact").click();
       const review = page.getByRole("dialog", {
-        name: "Review Artifact Plugin access",
+        name: "Install Artifact?",
         exact: true,
       });
       await expect(review).toBeVisible();
@@ -3811,7 +3801,7 @@ installOnlyTest.describe("install-only recommendations", () => {
           ({ command }) => command === "plugin_import_install",
         ),
       ).toEqual([]);
-      await button(review, "Install plugin").click();
+      await button(review, "Install").click();
       await expect(review).toBeHidden();
       await expect(
         button(page, "Review and install example.artifact"),

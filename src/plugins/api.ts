@@ -11,6 +11,8 @@ export type PluginManifest = Readonly<{
    * Buzz refuses to install the plugin or update to it. */
   minBuzzVersion?: string;
   description?: string;
+  /** An https:// page about the plugin, such as its source or README. */
+  homepage?: string;
   /** Support Git update notices. The user's saved choice overrides this default. */
   updates?: Readonly<{ defaultEnabled: boolean }>;
   /** Author-supplied browsing metadata. It never grants host capabilities. */

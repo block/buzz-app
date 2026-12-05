@@ -2075,9 +2075,7 @@ it("keeps an earlier visit's details when an import finishes after Back", async 
   toggle("Codex");
   visit("plugins", { entryId: "p1", pluginId: "buzz.github" });
   visit("plugins", { entryId: "p2", pluginImport: imported });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Install" }));
   visit("plugins", { entryId: "p1", pluginId: "buzz.github", traversal: true });
   // The finished install closes a visit that is no longer shown.
   await act(async () => finish(true));
@@ -3505,19 +3503,14 @@ it("allows Add to install while an independent folder check is pending, includin
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Browse plugin folder" }),
   );
-  await within(dialog).findByRole("button", { name: "Install plugin" });
+  await within(dialog).findByRole("button", { name: "Install" });
   fixture.external.revision = "cli-reloaded";
   act(fixture.publish);
   await act(async () => {
     for (const finish of finishes) finish({ revision: "current" });
   });
   expect(discard).not.toHaveBeenCalled();
-  fireEvent.click(
-    within(dialog).getByRole("switch", { name: "Enable plugin" }),
-  );
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
   await waitFor(() =>
     expect(installImport).toHaveBeenCalledExactlyOnceWith("add", "dist"),
   );
@@ -3613,9 +3606,9 @@ it("recommends managed plugins in Settings and points to them from navigation", 
     }),
   );
   const dialog = await screen.findByRole("dialog", {
-    name: "Review Managed Plugin access",
+    name: "Install Managed?",
   });
-  await within(dialog).findByRole("button", { name: "Install plugin" });
+  await within(dialog).findByRole("button", { name: "Install" });
   expect(git).toHaveBeenCalledWith(
     "https://example.com/plugins",
     "v1",
@@ -4671,11 +4664,11 @@ it("reviews a requested plugin artifact in place of the add dialog and cancels i
     market,
   );
   const dialog = await screen.findByRole("dialog", {
-    name: "Review Artifact Plugin access",
+    name: "Install Artifact?",
   });
   expect(
-    await within(dialog).findByText(`SHA-256: ${"d".repeat(64)}`),
-  ).toBeVisible();
+    await within(dialog).findByRole("img", { name: "Verified" }),
+  ).toHaveAttribute("title", expect.stringContaining("d".repeat(64)));
   expect(screen.queryByRole("dialog", { name: "Add a plugin" })).toBeNull();
   expect(git).not.toHaveBeenCalled();
   view.unmount();

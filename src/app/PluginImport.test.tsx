@@ -461,7 +461,7 @@ it("shows exact declared access and changes before an enabled update", async () 
   );
   expect(scopes.getByText("Run a program on your computer.")).toBeVisible();
   expect(scopes.getByText(/account’s full access/)).toBeVisible();
-  expect(scopes.getAllByText(/HTTPS requests to this address/)).toHaveLength(3);
+  expect(scopes.getAllByText(/HTTPS requests to this URL/)).toHaveLength(3);
   expect(scopes.getByText(/Buzz’s local MCP server/)).toBeVisible();
   expect(screen.getByText(/beyond these declarations/)).toBeVisible();
   expect(
@@ -604,16 +604,12 @@ it.each([
     expect(screen.queryByText("example.plugin", { exact: true })).toBeNull();
     expect(screen.queryByText(/^Source:/)).toBeNull();
     expect(screen.queryByText(/^Commit:/)).toBeNull();
-    expect(
-      screen.getByRole("region", { name: "Computer access" }),
-    ).toBeVisible();
+    expect(screen.getByRole("region", { name: "Capabilities" })).toBeVisible();
     expect(screen.queryByText(/^Folder:/)).toBeNull();
     expect(
       screen.queryByRole("region", { name: "Skipped folders" }),
     ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Install plugin" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Install" })).toBeEnabled();
   },
 );
 
@@ -669,15 +665,15 @@ it("separates choosing from access review and restores the chosen folder on Back
   ).toBeVisible();
 
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
-  expect(screen.queryByRole("region", { name: "Computer access" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Capabilities" })).toBeNull();
   await user.click(radios[1] as HTMLElement);
   expect(installImport).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(
     screen.queryByRole("heading", { name: "Example", level: 3 }),
   ).toBeNull();
-  expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Capabilities" })).toBeVisible();
   expect(screen.queryByRole("radio")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Back" }));
   const restored = screen.getAllByRole("radio");
@@ -686,7 +682,7 @@ it("separates choosing from access review and restores the chosen folder on Back
   expect(discard).not.toHaveBeenCalled();
   await user.click(restored[0] as HTMLElement);
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  await user.click(screen.getByRole("button", { name: "Install plugin" }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
   expect(installImport).toHaveBeenCalledExactlyOnceWith("steps", ".");
 });
 
@@ -946,7 +942,7 @@ it("replaces Add with an error view and returns to the retained preview for retr
   fireEvent.click(screen.getByRole("button", { name: "Browse plugin folder" }));
   const dialog = screen.getByRole("dialog");
   const install = await within(dialog).findByRole("button", {
-    name: "Install plugin",
+    name: "Install",
   });
   expect(within(dialog).queryByRole("radio")).toBeNull();
   expect(within(dialog).queryByText("Choose a plugin folder")).toBeNull();
@@ -967,7 +963,7 @@ it("replaces Add with an error view and returns to the retained preview for retr
   const back = within(dialog).getByRole("button", { name: "Back" });
   expect(back).toHaveFocus();
   fireEvent.click(back);
-  const retry = within(dialog).getByRole("button", { name: "Install plugin" });
+  const retry = within(dialog).getByRole("button", { name: "Install" });
   expect(retry).toHaveFocus();
   expect(
     within(dialog).getByRole("region", { name: "Plugin import preview" }),
@@ -978,11 +974,9 @@ it("replaces Add with an error view and returns to the retained preview for retr
     "Persistence failed",
   );
   fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
   expect(
-    within(dialog).getByRole("button", { name: "Install plugin" }),
+    within(dialog).getByRole("button", { name: "Install" }),
   ).toBeDisabled();
   finish(true);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1056,7 +1050,7 @@ it("shows a rejected dropped candidate's warning beside a usable sibling preview
   });
   const warning = await screen.findByText(/bad:.*limit/);
   expect(warning).toBeVisible();
-  expect(screen.getByRole("button", { name: "Install plugin" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Install" })).toBeEnabled();
   expect(files).toHaveBeenCalledWith("plugins", [
     { path: "good/manifest.json", text: "{}" },
     { path: "good/plugin.js", text: "{}" },
@@ -1162,10 +1156,18 @@ it.each([true, false])(
     await user.click(
       screen.getByRole("button", { name: "Browse plugin folder" }),
     );
-    const toggle = await screen.findByRole("switch", { name: "Enable plugin" });
-    expect(toggle).toBeChecked();
-    if (!enabled) await user.click(toggle);
-    await user.click(screen.getByRole("button", { name: "Install plugin" }));
+    const install = await screen.findByRole("button", { name: "Install" });
+    if (enabled) await user.click(install);
+    else {
+      await user.click(
+        screen.getByRole("button", { name: "More install options" }),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", {
+          name: "Install without enabling",
+        }),
+      );
+    }
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(manager.installImport).toHaveBeenCalledExactlyOnceWith("new", ".");
     if (enabled)
@@ -1230,7 +1232,9 @@ it("limits pane updates to the selected plugin without modifying the source prev
   await user.click(await screen.findByRole("button", { name: "Update" }));
   const update = await screen.findByRole("button", { name: "Update" });
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("switch", { name: "Enable plugin" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "More install options" }),
+  ).toBeNull();
   await user.click(update);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(manager.installImport).toHaveBeenCalledExactlyOnceWith(
@@ -1662,7 +1666,7 @@ it("opens installed details instead of adding another source", async () => {
     await screen.findByText(/This plugin is already installed/),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
   expect(screen.queryByText(/This plugin will stay disabled/)).toBeNull();
   expect(manager.installImport).not.toHaveBeenCalled();
   expect(manager.change).not.toHaveBeenCalled();
@@ -1720,9 +1724,7 @@ it("keeps install review stable while the saved catalog arrives before enabling"
   );
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
   fireEvent.click(screen.getByRole("button", { name: "Browse plugin folder" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Install" }));
   await waitFor(() => expect(change).toHaveBeenCalled());
   view.rerender(
     <PluginImport
@@ -1745,7 +1747,7 @@ it("keeps install review stable while the saved catalog arrives before enabling"
     />,
   );
   expect(screen.getByRole("status")).toHaveTextContent("Installing plugin…");
-  expect(screen.getByRole("switch", { name: "Enable plugin" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Install" })).toBeVisible();
   expect(screen.queryByText(/This plugin is already installed/)).toBeNull();
   expect(screen.queryByText(/Reading plugin folders/)).toBeNull();
   finish(true);
@@ -2487,7 +2489,7 @@ it.each(["acquisition", "authorization"])(
       fireEvent.click(
         screen.getByRole("button", { name: "Browse plugin folder" }),
       );
-      await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+      await screen.findByRole("dialog", { name: /^Install .+\?$/ });
       await act(async () => {
         release();
         await gate;
@@ -2495,7 +2497,7 @@ it.each(["acquisition", "authorization"])(
       await waitFor(() => expect(checkGit).toHaveBeenCalledOnce());
       expect(imports.git).not.toHaveBeenCalled();
       expect(imports.discard).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
       await waitFor(() =>
         expect(manager.installImport).toHaveBeenCalledWith(
           "add-preview",
@@ -2616,12 +2618,12 @@ it("previews a linked Git source once and waits for install confirmation", async
     source.reference,
   );
   expect(installImport).not.toHaveBeenCalled();
-  const install = await screen.findByRole("button", { name: "Install plugin" });
+  const install = await screen.findByRole("button", { name: "Install" });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     source.repository,
     source.reference,
   );
-  expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Capabilities" })).toBeVisible();
   expect(installImport).not.toHaveBeenCalled();
   await userEvent.click(install);
   await waitFor(() =>
@@ -2679,13 +2681,19 @@ it.each([true, false])(
       />,
     );
     const install = await screen.findByRole("button", {
-      name: "Install plugin",
+      name: "Install",
     });
-    if (!enabled)
+    if (enabled) await userEvent.click(install);
+    else {
       await userEvent.click(
-        screen.getByRole("switch", { name: "Enable plugin" }),
+        screen.getByRole("button", { name: "More install options" }),
       );
-    await userEvent.click(install);
+      await userEvent.click(
+        await screen.findByRole("menuitem", {
+          name: "Install without enabling",
+        }),
+      );
+    }
     expect(manager.installImport).toHaveBeenCalledTimes(1);
     view.rerender(
       <PluginImport
@@ -2744,7 +2752,7 @@ it("keeps a late close bound to the replaced import", async () => {
     />,
   );
   const review = await screen.findByRole("dialog", {
-    name: /^Review .+ access$/,
+    name: /^Install .+\?$/,
   });
   fireEvent.keyDown(review, { key: "Escape" });
   expect(manager.imports?.discard).toHaveBeenCalledTimes(1);
@@ -2759,13 +2767,11 @@ it("keeps a late close bound to the replaced import", async () => {
       }}
     />,
   );
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   await act(async () => finish());
   expect(firstClosed).toHaveBeenCalledTimes(1);
   expect(secondClosed).not.toHaveBeenCalled();
-  expect(
-    screen.getByRole("dialog", { name: /^Review .+ access$/ }),
-  ).toBeVisible();
+  expect(screen.getByRole("dialog", { name: /^Install .+\?$/ })).toBeVisible();
 });
 
 it("waits for an occupied native acquisition slot and previews the latest link", async () => {
@@ -2817,7 +2823,7 @@ it("waits for an occupied native acquisition slot and previews the latest link",
       candidates: rememberedPreview.candidates.slice(0, 1),
     }),
   );
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git.mock.calls.map(([repository]) => repository)).toEqual([
     "https://example.com/first.git",
     "https://example.com/latest.git",
@@ -2893,7 +2899,7 @@ it.each(["Escape", "Close"])(
           }}
         />,
       );
-      await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+      await screen.findByRole("dialog", { name: /^Install .+\?$/ });
       expect(git).toHaveBeenCalledTimes(2);
     } finally {
       finish({ ...rememberedPreview, candidates: [] });
@@ -2927,7 +2933,7 @@ it("keeps a manual acquisition protected after returning from a linked preview",
   );
   try {
     const review = await screen.findByRole("dialog", {
-      name: /^Review .+ access$/,
+      name: /^Install .+\?$/,
     });
     await userEvent.click(within(review).getByRole("button", { name: "Back" }));
     const dialog = screen.getByRole("dialog", { name: "Add a plugin" });
@@ -3056,7 +3062,7 @@ it("prefills a requested source, reads nothing until Find, and installs only aft
   expect(dialog).toHaveTextContent("Pinned to commit 0123456789ab");
   expect(git).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git).toHaveBeenCalledWith(
     "https://example.com/plugins.git",
     "v1",
@@ -3068,7 +3074,7 @@ it("prefills a requested source, reads nothing until Find, and installs only aft
   );
   expect(installImport).not.toHaveBeenCalled();
   expect(settled).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
   await waitFor(() => expect(settled).toHaveBeenCalledWith(7, "installed"));
   expect(installImport).toHaveBeenCalledWith("requested-token", ".");
   expect(change).toHaveBeenCalledWith("enable", "example.requested");
@@ -3093,10 +3099,8 @@ it("shows the native refusal when the reference no longer resolves to the pinned
     undefined,
     { commit: pinned },
   );
-  expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
-  expect(
-    screen.queryByRole("dialog", { name: /^Review .+ access$/ }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: /^Install .+\?$/ })).toBeNull();
   expect(installImport).not.toHaveBeenCalled();
   expect(settled).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -3145,7 +3149,7 @@ it("attempts a retired request's release once when discard fails, and retries on
   expect(harness.discard).toHaveBeenCalledOnce();
   expect(harness.settled).not.toHaveBeenCalled();
   for (const install of screen.queryAllByRole("button", {
-    name: "Install plugin",
+    name: "Install",
   }))
     expect(install).toBeDisabled();
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
@@ -3159,7 +3163,7 @@ it("passes no commit for an unpinned request", async () => {
   const { git, element } = requestedHarness(requestedPreview(pinned), {});
   render(element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git).toHaveBeenCalledWith("https://example.com/plugins.git", "v1");
   expect(screen.getByRole("dialog")).not.toHaveTextContent(
     "matches the requested commit",
@@ -3172,9 +3176,9 @@ it("selects the requested folder directly and refuses a repository without it", 
   });
   const view = render(found.element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(screen.getByRole("dialog")).toHaveTextContent("Commit 0123456789ab");
-  fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
   await waitFor(() =>
     expect(found.installImport).toHaveBeenCalledWith(
       "requested-token",
@@ -3348,9 +3352,7 @@ it("reports a confirmed install's real outcome after its review unmounts mid-ins
   const { harness, requests, outcome, view, finish } =
     confirmedThenUnmounted(true);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Install" }));
   await waitFor(() => expect(harness.installImport).toHaveBeenCalledOnce());
   view.unmount();
   await act(async () => {
@@ -3367,9 +3369,7 @@ it("keeps a confirmed install's outcome when a link replaces its importer mid-in
   const { harness, requests, outcome, view, finish } =
     confirmedThenUnmounted(true);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Install" }));
   await waitFor(() => expect(harness.installImport).toHaveBeenCalledOnce());
   const request = requests.snapshot();
   view.rerender(
@@ -3423,9 +3423,7 @@ it("refuses an unconfirmed request when a link has already opened the importer",
 it("cancels a confirmed request whose install fails after its review unmounts", async () => {
   const { harness, outcome, view, finish } = confirmedThenUnmounted(false);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Install plugin" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Install" }));
   await waitFor(() => expect(harness.installImport).toHaveBeenCalledOnce());
   view.unmount();
   await act(async () => finish());
@@ -3526,11 +3524,11 @@ it("refuses a fetched commit that differs from the requested one even if native 
   render(element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
   const dialog = await screen.findByRole("dialog", {
-    name: /^Review .+ access$/,
+    name: /^Install .+\?$/,
   });
   expect(dialog).toHaveTextContent("not at the commit that was requested");
   expect(dialog).not.toHaveTextContent("matches the requested commit");
-  expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
   expect(installImport).not.toHaveBeenCalled();
   expect(settled).not.toHaveBeenCalled();
 });
@@ -3541,11 +3539,11 @@ it("accepts the requested commit however native cases it", async () => {
   );
   render(element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(screen.getByRole("dialog")).toHaveTextContent(
     "matches the requested commit",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
   await waitFor(() => expect(installImport).toHaveBeenCalled());
 });
 
@@ -3559,7 +3557,7 @@ it("shows where the install was opened from, and hides the folder source while a
   ).toBeNull();
   expect(within(dialog).queryByText("Drop a plugin folder here")).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(screen.getByRole("dialog")).toHaveTextContent(
     "Opened from Market (example.market).",
   );
@@ -3624,7 +3622,7 @@ it("carries a pinned commit through the signed community branch", async () => {
   );
   render(element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(authorizeGit).toHaveBeenCalledWith("https://example.com/plugins.git");
   expect(git).toHaveBeenCalledWith(
     "https://example.com/plugins.git?signed",
@@ -3673,7 +3671,7 @@ it("pins a linked source to its commit and installs the linked folder", async ()
     { commit: pinned, path: "plugins/b" },
   );
   render(element);
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",
     "v1",
@@ -3684,7 +3682,7 @@ it("pins a linked source to its commit and installs the linked folder", async ()
     "Commit 0123456789ab (matches the requested commit, verified on v1)",
   );
   expect(installImport).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
   await waitFor(() =>
     expect(installImport).toHaveBeenCalledExactlyOnceWith(
       "requested-token",
@@ -3700,11 +3698,11 @@ it("refuses a linked source whose fetched commit differs from the pin", async ()
   );
   render(element);
   const dialog = await screen.findByRole("dialog", {
-    name: /^Review .+ access$/,
+    name: /^Install .+\?$/,
   });
   expect(dialog).toHaveTextContent("not at the commit that was requested");
   expect(dialog).not.toHaveTextContent("matches the requested commit");
-  expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
   expect(installImport).not.toHaveBeenCalled();
 });
 
@@ -3728,7 +3726,7 @@ it("locks a pinned link's source and keeps the pin when Find is retried", async 
   });
   render(element);
   const review = await screen.findByRole("dialog", {
-    name: /^Review .+ access$/,
+    name: /^Install .+\?$/,
   });
   fireEvent.click(within(review).getByRole("button", { name: "Back" }));
   const dialog = await screen.findByRole("dialog", { name: "Add a plugin" });
@@ -3751,7 +3749,7 @@ it("locks a pinned link's source and keeps the pin when Find is retried", async 
 it("leaves an unconstrained link editable and unpinned", async () => {
   const { git, element } = linkedHarness(requestedPreview(null), {});
   render(element);
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",
     "v1",
@@ -3893,7 +3891,9 @@ it("reviews a pinned link to the installed plugin's source as an update instead 
   );
   expect(dialog).not.toHaveTextContent("This plugin will stay disabled.");
   expect(dialog).not.toHaveTextContent("Future updates will follow");
-  expect(screen.queryByRole("switch", { name: "Enable plugin" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "More install options" }),
+  ).toBeNull();
   expect(screen.queryByRole("button", { name: "Open in Buzz" })).toBeNull();
   expect(installImport).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Update" }));
@@ -3972,7 +3972,7 @@ it("refuses a pinned link update from another repository or folder than the inst
     );
     expect(screen.getByRole("button", { name: "Open in Buzz" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Install plugin" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
     expect(installImport).not.toHaveBeenCalled();
     view.unmount();
   }
@@ -4045,9 +4045,9 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
     ],
   );
   render(element);
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
   await waitFor(() => expect(installImport).toHaveBeenCalledOnce());
   expect(change).toHaveBeenCalledWith("enable", "example.requested");
 });
@@ -4182,7 +4182,7 @@ it("shows a link's folder as read-only and sends it with the pinned commit", asy
     { commit: pinned, path: "plugins/b" },
   );
   render(element);
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  await screen.findByRole("dialog", { name: /^Install .+\?$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",
     "v1",

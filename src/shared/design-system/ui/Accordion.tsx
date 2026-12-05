@@ -31,7 +31,8 @@ export function Accordion({
     | "popout"
     | "navigation"
     | "activity"
-    | "section";
+    | "section"
+    | "list";
   headingLevel?: 2 | 3;
   /** Preserve local form state while its panel is collapsed. */
   keepMounted?: boolean;

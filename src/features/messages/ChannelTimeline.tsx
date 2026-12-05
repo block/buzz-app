@@ -42,6 +42,8 @@ import {
   type ReactNode,
 } from "react";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
+import { channelTiming } from "../telemetry/ui";
+import { TelemetryVisibleRows } from "../telemetry/VisibleRows";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
@@ -2960,6 +2962,9 @@ function Timeline({
                     renderMessage(row)
                   )}
                 </ActivityExpansion>
+                {channelTiming.isPending(queries, channelId) && (
+                  <TelemetryVisibleRows owner={queries} channel={channelId} />
+                )}
               </Fragment>
             );
           })}

@@ -46,6 +46,18 @@ export type {
 } from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
+export type { Telemetry } from "../features/telemetry/service";
+export type {
+  TelemetryTopics,
+  RequestInfo,
+  RequestOperation,
+  RequestOutcome,
+  RequestEvent,
+  LivePhaseEvent,
+  UiTimingEvent,
+  TraceContext,
+  TraceContextProvider,
+} from "../features/telemetry/events";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
   PluginButtonProps,

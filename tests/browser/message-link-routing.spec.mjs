@@ -542,6 +542,7 @@ test.describe("Inline thread placement", () => {
     page,
     app,
   }) => {
+    await page.clock.install();
     await page.addInitScript(() => {
       const key = "buzzodz.plugins.v1";
       const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
@@ -600,26 +601,35 @@ test.describe("Inline thread placement", () => {
         exact: true,
       }),
     ).toBeFocused();
-    await activate(
-      side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
-    );
+    const offered = [
+      {
+        scope: scope(app),
+        channelId: "alpha",
+        messageId: linked.id,
+        threadRootId: linkedRoot.id,
+      },
+    ];
+    // Ownership is the question here, not root latency: paused, the reader's
+    // root-proof hold cannot expire under host load while the real proof and
+    // provider run. The reveal waits for frames, so resume before checking it.
+    try {
+      await pauseClock(page);
+      await activate(
+        side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
+      );
+      await expect.poll(() => offers(page)).toEqual(offered);
+    } finally {
+      await page.clock.resume();
+    }
     await expect(side.locator(row(page, linked.id))).toBeVisible();
-    await expect
-      .poll(() => offers(page))
-      .toEqual([
-        {
-          scope: scope(app),
-          channelId: "alpha",
-          messageId: linked.id,
-          threadRootId: linkedRoot.id,
-        },
-      ]);
+    await expect.poll(async () => (await state(page)).status).toBe("opened");
     await expect(
       sheet(page).getByText("Inline thread", { exact: true }),
     ).toBeVisible();
     await dismiss(page);
     await expect(sheet(page)).toHaveCount(0);
     await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+    expect(await offers(page)).toEqual(offered);
   });
 
   test("closing an inline thread cancels the pending offer and retires its visit", async ({

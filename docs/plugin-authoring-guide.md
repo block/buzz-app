@@ -353,12 +353,59 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only).
 - `files: true` enables `ctx.host.readFile` and `ctx.host.resolveDirectory`.
 
-`host.secrets` declares credential slots, each with an `id`, a `label` and the request policy it's for. Users save values in your plugin's details in Settings; your plugin never receives or sets one, and Buzz doesn't add them to requests yet. On desktop, `ctx.host.secrets` offers:
+`host.secrets` declares credential slots, each with an `id`, a `label` and the request policy it's for. Your plugin asks the user to enter a value in Buzz's own form, and users can also save one in your plugin's details in Settings; your plugin never receives or sets one. Buzz adds a saved value to the requests that name its slot:
+
+```json
+"host": {
+  "networkOrigins": ["https://api.example.com"],
+  "secrets": [{
+    "id": "api", "label": "API key", "origins": ["https://api.example.com"],
+    "header": "Authorization", "scheme": "Bearer",
+    "methods": ["GET", "POST"], "pathPrefixes": ["/v1/"]
+  }]
+}
+```
+
+```ts
+const items = await ctx.host.request({ url: "https://api.example.com/v1/items", secretSlot: "api" });
+```
+
+- The request must match the slot exactly: origin, method and directory, written plainly. Dot segments, doubled slashes, encoded separators, semicolons in the path (plain or encoded) and fragments are refused, and so is a header the slot sets, `Host` or `Cookie`. Buzz checks the URL as written; it can't know how a server rewrites paths.
+- Buzz sends it once: no redirects, retries or request without the credential. `requestOnce` works the same way, with its usual POST and `callId`.
+- Only uncompressed UTF-8 text responses up to 16 MiB come back (`text/*`, JSON, XML or form data, declaring no charset, UTF-8 or US-ASCII). Buzz removes `Set-Cookie` and credential headers and replaces plain and percent-encoded echoes of the value, and base64 echoes of a value of 8 bytes or more, with `[REDACTED]`. Other answers are discarded. This is a finite check for a server you trust, not a way to hide the value from it.
+- An error ending in "outcome unknown" means the request may have reached the server. Don't send it again unless repeating it is safe. "Nothing was sent" means it wasn't.
+
+On desktop, `ctx.host.secrets` offers:
 
 - `await ctx.host.secrets.status(slot)` returns `"saved"`, `"missing"` or `"unreadable"` for one of your declared slots. `"saved"` means stored, not that it works. A failure rejects; it never reports `"missing"`.
-- `await ctx.host.secrets.openSettings(slot)` opens your plugin's details at that slot. The user chooses whether to set it.
+- `ctx.host.secrets.entryButton(slot, { label, disabled?, onResult })` returns a host button to render, such as **Connect**. Only the user's own click, Enter or Space on it opens Buzz's form for that slot, one at a time; a held key never opens another. Making or rendering it opens nothing. Once the form closes, `onResult` gets `{ outcome: "saved" }`, `{ outcome: "cancelled" }` or `{ outcome: "error", error }`, once, while your plugin and that button still stand for the slot. `"saved"` means stored, not that the provider accepts it. An error is never a cancellation and may follow a save, so check `status` rather than assume either. The callback only reports: it can't open another form, and Buzz doesn't wait for what you start from it. Check what you need before rendering it, not after a click.
+- `await ctx.host.secrets.clear(slot)` deletes that slot's saved value, for an explicit Disconnect. It also retires your plugin's running credential requests, so it can be refused as busy, and a request already sent finishes with "outcome unknown". It doesn't revoke anything at the provider.
+- `await ctx.host.secrets.openSettings(slot)` opens your plugin's details at that slot. The user chooses whether to set it. Offer it for recovery, such as an unreadable credential.
 
-Both refuse an undeclared slot and work only while your plugin is running. Other plugins run in the same window, so this keeps honest plugins apart; it doesn't hide which slots exist. Buzz's native commands aren't limited this way: plugin code that calls them directly can check, open, clear or reset any plugin's credentials, though never read or save a value.
+Older Buzz versions lack `entryButton` and `clear`, so check for them, and offer Settings instead:
+
+```ts
+const secrets = ctx.host.secrets;
+const ui = ctx.reflect.get("ui");
+return typeof secrets?.entryButton === "function"
+  ? secrets.entryButton("api", {
+      label: "Connect",
+      disabled: connecting,
+      onResult(result) {
+        if (result.outcome === "saved") void connect().catch(showError);
+        else if (result.outcome === "error") showError(result.error);
+      },
+    })
+  : React.createElement(
+      ui?.Button ?? "button",
+      { onClick: () => void secrets?.openSettings("api").catch(showError) },
+      "Open Settings",
+    );
+```
+
+Settings never reports a result: the user may or may not set it there.
+
+All of them refuse an undeclared slot and work only while your plugin is running. Other plugins run in the same window, so this keeps honest plugins apart; it doesn't hide which slots exist. Buzz's native commands aren't limited this way: plugin code that calls them directly can check, open, clear or reset any plugin's credentials, though never read or save a value.
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 

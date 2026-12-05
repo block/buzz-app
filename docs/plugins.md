@@ -77,10 +77,14 @@ publishers. Manage the file with `buzzodz plugin trust`.
 
 ### Saved credentials
 
-A plugin can declare credential slots in `host.secrets`. Each enabled plugin's
-details in Settings list them with **Set**, **Replace** and **Clear**. Buzz stores
-the values but doesn't add them to requests yet, so "Saved" means stored under the
-slot's current policy, not that the credential works.
+A plugin can declare credential slots in `host.secrets`. The plugin can show a
+host button that opens entry for one when the user activates it, and can clear
+it for a Disconnect. Each enabled plugin's
+details in Settings also list them with **Set**, **Replace** and **Clear**, for
+recovery or a plugin that doesn't ask. Buzz adds a
+value only to the plugin's requests that name its slot and match its origin,
+method and directory, then removes echoes of it from the text response. "Saved"
+means stored under the slot's current policy, not that the provider accepts it.
 
 The value is typed into a separate private window that Buzz opens itself. It
 loads only its own built page, with no plugins, app code or network access, and
@@ -118,8 +122,14 @@ any key; that metadata is only checked for shape until a row is decrypted.
   absent. Only an explicit reset clears it. Reading never creates a key.
 - Changing a slot's request policy, disabling, uninstalling or recovering a
   plugin removes its saved values before the change applies. Changing only a
-  label keeps them. While any credential is in use, plugin management may
-  briefly report it's busy, even for an unrelated plugin.
+  label keeps them. While a credential is in use, including during its whole
+  request, saving, Clear, Reset and plugin management report that it's busy,
+  even for an unrelated plugin. Settings can still show every status. At most
+  four requests run at once.
+- A plugin change, page reload, sign-out, Clear or Reset before a request is
+  handed to the network stops it, and nothing is sent. After that, Buzz stops
+  waiting for the response and discards it, so the credential is free again; the
+  outcome is unknown and nothing is undone.
 - Sign out removes the departing identity's key and vault on the next launch,
   before the rest of sign-out; other identities are left alone. Sign out and
   erase removes every identity's vault in that build. The sign-out is recorded

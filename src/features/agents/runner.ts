@@ -134,8 +134,10 @@ import {
   type Interrupted,
   type InterruptedMention,
   type InterruptedTurns,
+  interruptedBySwitch,
   interruptedMentionOf,
   interruptedNative,
+  switchedEntry,
 } from "./interrupted";
 import type { DeviceSettings } from "../../shared/device-settings";
 import {
@@ -411,6 +413,8 @@ type Runner = {
    * a reload in place no longer holds its custody. */
   changed?: true;
   controller: AbortController;
+  /** Ends its turns, but not its Attention commands, when aborted. */
+  turns: AbortController;
   /** Events waiting to run in each lane, mentions first; due timers are found
    * when a run starts instead. */
   readonly queues: Record<Lane, Job[]>;
@@ -977,6 +981,10 @@ export class AgentRunners {
       Object.keys(this.left).filter((key) => !this.resuming.has(key)),
     );
   }
+  /** Whether a change of harness stopped some of `key`'s interrupted turns. */
+  interruptedBySwitch(key: AgentKey) {
+    return Object.values(this.left[key] ?? {}).some(interruptedBySwitch);
+  }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
   interruptedTurns(key: AgentKey): Readonly<Record<string, string>> {
@@ -1033,8 +1041,7 @@ export class AgentRunners {
       ) {
         runner.protectionRevision = identity.protectionRevision ?? 0;
         if (!this.host.ready(identity.key)) runner.changed = true;
-        runner.controller.abort();
-        runner.controller = new AbortController();
+        this.endRuns(runner);
         runner.type = type;
         void this.drain(runner);
       }
@@ -1059,8 +1066,7 @@ export class AgentRunners {
       else if (!live && this.reloads.has(runner.key)) {
         // A reload that settles without its community ends the turns it kept
         // before custody goes, so no other copy takes over one still running.
-        runner.controller.abort();
-        runner.controller = new AbortController();
+        this.endRuns(runner);
       }
       if (
         runner.queues.mention.length ||
@@ -1436,13 +1442,20 @@ export class AgentRunners {
       );
     return change();
   }
-  /** Runs `change` while a change of type holds the agent's idle runners, in
+  /** Runs `change` while a change of type holds the agent's runners, in
    * every community it is in, as its type is theirs: no turn starts
-   * meanwhile, and their queues resume after. Refused while a turn is
-   * working, and unless this copy of the app holds the agent. */
-  retype<T>(key: AgentKey, name: string, change: () => Promise<T>) {
+   * meanwhile, and their queues resume after. Refused unless this copy of
+   * the app holds the agent, and while a turn is working unless `interrupts`,
+   * when `change` may end them with `stopTurns`. */
+  retype<T>(
+    key: AgentKey,
+    name: string,
+    change: () => Promise<T>,
+    interrupts = false,
+  ) {
     return this.hold(key, change, {
       busy: () => `${name} is answering; change its type when it finishes`,
+      interrupts,
       absent:
         "This agent is not running in this copy of Buzz. Change its provider in the Buzz app that runs it.",
       changing: `${name}'s provider is already changing`,
@@ -1466,6 +1479,15 @@ export class AgentRunners {
       call: true,
     });
   }
+  /** Stops the turns the agent is working on, in every community it is in. */
+  stopTurns(key: AgentKey) {
+    const pubkey = this.runners.get(key)?.member.pubkey;
+    for (const runner of this.runners.values())
+      if (runner.member.pubkey === pubkey && runner.working) {
+        runner.turns.abort();
+        runner.turns = new AbortController();
+      }
+  }
   private inCall(pubkey: string) {
     return [...this.runners.values()].some(
       (runner) => runner.member.pubkey === pubkey && this.seats.has(runner.key),
@@ -1480,6 +1502,7 @@ export class AgentRunners {
       changing: string;
       elsewhere: string;
       call?: boolean;
+      interrupts?: boolean;
     }>,
   ): Promise<T> {
     const runner = this.runners.get(key);
@@ -1487,7 +1510,7 @@ export class AgentRunners {
       (other) => other.member.pubkey === runner?.member.pubkey,
     );
     const busy = () =>
-      held.some((other) => other.working) ||
+      (!refusals.interrupts && held.some((other) => other.working)) ||
       (!!refusals.call && !!runner && this.inCall(runner.member.pubkey));
     if (busy()) throw new Error(refusals.busy(runner?.member.pubkey ?? ""));
     if (!runner) throw new Error(refusals.absent);
@@ -1532,6 +1555,7 @@ export class AgentRunners {
       type,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
+      turns: new AbortController(),
       queues: { mention: [], watch: [] },
       running: false,
       rates: {
@@ -1564,6 +1588,11 @@ export class AgentRunners {
   private passUnderway(runner: Runner, lane: PassLane) {
     const pass = this.passes.get(passKey(runner.key, lane));
     return !!pass && !pass.done && !pass.failedAt;
+  }
+  /** Stops the runner's turns and kept handles, leaving it ready for more. */
+  private endRuns(runner: Runner) {
+    runner.controller.abort();
+    runner.controller = new AbortController();
   }
   private retire(runner: Runner) {
     for (const lane of PASSES) {
@@ -2160,12 +2189,24 @@ export class AgentRunners {
       return;
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
-    const channels = interruptedChannels(left);
-    const ids = Object.keys(channels);
+    const switched = new Set(
+      Object.keys(left).filter((id) => interruptedBySwitch(left[id])),
+    );
+    let channels = interruptedChannels(left);
+    // A harness that can't resume its own turns still takes those a change of
+    // harness stopped, as new turns.
     if (!runner.type.resumes) {
-      this.host.abandonFollowUps?.(agent, channels);
-      return this.unmark(runner.key, ids);
+      const unresumable = Object.fromEntries(
+        Object.entries(channels).filter(([id]) => !switched.has(id)),
+      );
+      this.host.abandonFollowUps?.(agent, unresumable);
+      this.unmark(runner.key, Object.keys(unresumable));
+      channels = Object.fromEntries(
+        Object.entries(channels).filter(([id]) => switched.has(id)),
+      );
     }
+    const ids = Object.keys(channels);
+    if (!ids.length) return;
     this.host.resumeFollowUps?.(agent, channels);
     const { signal } = community.controller;
     const { connection } = community;
@@ -2226,13 +2267,14 @@ export class AgentRunners {
             epoch,
           });
         }
-        if (retry.length)
+        if (retry.length) {
           this.left = {
             ...this.left,
             [runner.key]: Object.fromEntries(
               retry.map((id) => [id, left[id] ?? ""]),
             ),
           };
+        }
         // A turn's own run forgets it when it settles.
         const kept = new Set<string>();
         // Oldest first, as they were sent: a later correction stays last.
@@ -2263,7 +2305,12 @@ export class AgentRunners {
           ),
         );
         this.host.abandonFollowUps?.(agent, forgotten);
-        this.unmark(runner.key, Object.keys(forgotten));
+        // A harness that can't resume saves none of its turns, so a stopped
+        // turn it takes as new is forgotten once queued.
+        this.unmark(runner.key, [
+          ...Object.keys(forgotten),
+          ...(runner.type?.resumes ? [] : kept),
+        ]);
       },
       (error) => {
         this.left = { ...this.left, [runner.key]: left };
@@ -2277,6 +2324,18 @@ export class AgentRunners {
       ...this.turns,
       [key]: { ...this.turns[key], [id]: entry },
     });
+  }
+  /** Keeps the saved turn `id` that a change of harness stopped for the owner
+   * to resume or forget, as one the app left working. */
+  private leave(key: AgentKey, id: string) {
+    const saved = this.turns[key]?.[id];
+    if (saved === undefined) return;
+    const entry = switchedEntry(saved);
+    // Saved too, so it is offered again after a reload.
+    void this.mark(key, id, entry);
+    this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
+    // Asked again, though the owner resumed earlier turns.
+    this.resuming.delete(key);
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
     const { [key]: turns = {}, ...rest } = this.turns;
@@ -3619,19 +3678,23 @@ export class AgentRunners {
     runner.busy.add(lane);
     this.noteWorking();
     if (job.trigger.type === "source") this.sourceJobs.set(job, agent.key);
-    const lifetime = runner.controller.signal;
+    const lifetime = AbortSignal.any([
+      runner.controller.signal,
+      runner.turns.signal,
+    ]);
     const signal = AbortSignal.any([
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
     const anchor = conversationWake(job.trigger, "");
     this.showWork(runner, job, anchor);
-    const handle = this.handleFor(runner, agent, true, job.work);
+    const handle = this.handleFor(runner, agent, true, job.work, lifetime);
     const destination = !addressed(job.trigger) ? anchor : undefined;
     const working = this.working(
       runner,
       anchor ? { ...job, trigger: anchor, channelId: anchor.channel } : job,
       agent,
+      lifetime,
     );
     const trigger = job.trigger;
     const named =
@@ -4109,9 +4172,9 @@ export class AgentRunners {
     agent: Agent,
     run = false,
     work?: ReturnType<LocalAgentActivity["begin"]>,
-  ): AgentHandle {
     // Taken now, as a type change replaces the controller.
-    const lifetime = runner.controller.signal;
+    lifetime = runner.controller.signal,
+  ): AgentHandle {
     const protection = this.host.protection?.(agent);
     const settings = run ? this.host.settings?.() : undefined;
     const workspaces = run ? this.host.workspaces?.(agent) : undefined;
@@ -4429,6 +4492,7 @@ export class AgentRunners {
     runner: Runner,
     { trigger, channelId, nativePlacement, work }: Job,
     agent: Agent,
+    lifetime: AbortSignal,
   ) {
     work?.started();
     // A plugin wake types where it posts: its thread, a Solo chat, or the
@@ -4482,13 +4546,11 @@ export class AgentRunners {
         async (pulse) => this.require().publish(runner.member, pulse),
         at
           ? Promise.resolve("topLevel" in at)
-          : this.host
-              .soloChat(agent, channel, runner.controller.signal)
-              .then((flat) => {
-                if (wake && !wakeLands(wake, flat))
-                  throw new Error("The wake has no conversation here");
-                return flat || wake?.topLevel === true;
-              }),
+          : this.host.soloChat(agent, channel, lifetime).then((flat) => {
+              if (wake && !wakeLands(wake, flat))
+                throw new Error("The wake has no conversation here");
+              return flat || wake?.topLevel === true;
+            }),
         placed,
         at?.channel ?? channel,
         runner.typing,
@@ -4496,14 +4558,14 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
-    const lifetime = runner.controller.signal;
+    const halted = runner.turns.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
       stopped = resolve;
     });
     runner.working++;
     this.noteWorking();
-    const stop = () => {
+    const stop = (switched = false) => {
       if (holds < 0) return;
       holds = -1;
       stopped();
@@ -4511,11 +4573,13 @@ export class AgentRunners {
       runner.working--;
       this.noteWorking();
       typing?.();
-      if (resumable) this.unmark(runner.key, [resumable]);
+      if (!resumable) return;
+      if (switched) this.leave(runner.key, resumable);
+      else this.unmark(runner.key, [resumable]);
     };
     const abort = () => {
       work?.remove();
-      stop();
+      stop(halted.aborted && !runner.controller.signal.aborted);
     };
     lifetime.addEventListener("abort", abort, { once: true });
     const release = (result?: unknown) => {

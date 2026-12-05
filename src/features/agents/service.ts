@@ -2140,6 +2140,9 @@ export type Agents = {
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];
+  /** Whether a change of harness stopped some of an `interrupted` agent's
+   * turns, rather than Buzz closing or reloading. */
+  interruptedBySwitch(agent: Agent): boolean;
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -2238,12 +2241,15 @@ export type Agents = {
   /** Makes it an agent of `type` in every community it is in, keeping its
    * identity and attention. Its new config is the type's defaults with
    * whatever the old type carries and the new one adopts, or the reviewed
-   * destination draft; returns what of the old config stayed behind.
-   * Refused mid-turn. */
+   * destination draft, saved against the `base` its preview showed; returns
+   * what of the old config stayed behind. Once it can save, it stops any turn
+   * the agent is working on, in every community, leaving the mentions it
+   * stopped `interrupted` for the owner to resume. */
   retype(
     agent: AgentKey,
     type: string,
     change?: Readonly<{ config: unknown }>,
+    base?: ConfigBase,
   ): Promise<readonly (keyof Carry)[]>;
   /** Stops it for good, leaves its channels and archives it in its
    * community, and only then deletes its record, key and settings. When that
@@ -5432,6 +5438,8 @@ export class AgentsService extends Service implements Agents {
     this.runners.dismissInterrupted(this.interruptedKeys());
     this.update();
   };
+  interruptedBySwitch = (agent: Agent) =>
+    this.runners.interruptedBySwitch(agent.key);
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
     Object.entries(this.runners.interruptedTurns(agent.key)).map(
@@ -7461,12 +7469,14 @@ export class AgentsService extends Service implements Agents {
       key,
       type,
       ({ adopted }) => (change ? change.config : adopted),
-      { reviewed: !!change, base, onRevision },
+      { reviewed: !!change, base, onRevision, interrupts: true },
     );
   }
   /** `retype`, with the new type's config from the plan made inside the
    * change; `configure` may throw to leave the type as it is. A reviewed
-   * change saves against the `base` its editor opened. */
+   * change saves against the `base` its editor opened. With `interrupts` it
+   * stops the agent's working turns instead of waiting for them, once the
+   * change holds the agent and its `base` is still current. */
   private async changeType(
     key: AgentKey,
     type: string,
@@ -7475,8 +7485,10 @@ export class AgentsService extends Service implements Agents {
       reviewed = false,
       base,
       onRevision,
+      interrupts = false,
     }: Readonly<{
       reviewed?: boolean;
+      interrupts?: boolean;
       base?: ConfigBase | undefined;
       onRevision?: ((side: Side, revision: string) => void) | undefined;
     }> = {},
@@ -7516,15 +7528,27 @@ export class AgentsService extends Service implements Agents {
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
     };
-    return this.runners.retype(key, identity.name, () =>
-      this.typeChange(identity, retyped),
+    const interrupt = () => {
+      if (base && "instructions" in base)
+        this.refuseStaleInstructions(identity, base.instructions ?? null);
+      this.typePublication(identity, type, base);
+      this.runners.stopTurns(key);
+    };
+    return this.runners.retype(
+      key,
+      identity.name,
+      () =>
+        this.typeChange(identity, retyped, interrupts ? interrupt : undefined),
+      interrupts,
     );
   }
   /** Runs a change of `identity`'s type once its home's attach in flight
-   * settles, with no attach of it anywhere until the change ends. */
+   * settles, with no attach of it anywhere until the change ends; `retiring`
+   * runs just before its old type is retired. */
   private async typeChange<T>(
     identity: AgentIdentity,
     change: () => Promise<T>,
+    retiring?: () => void,
   ): Promise<T> {
     const { pubkey } = identity;
     if (this.retyping.has(pubkey))
@@ -7540,6 +7564,7 @@ export class AgentsService extends Service implements Agents {
           throw new Error(
             "The protected runtime cannot safely change its type",
           );
+        retiring?.();
         for (const member of this.identities)
           if (member.pubkey === pubkey && !member.deleted)
             await previous?.retire?.(member.key);
@@ -7554,6 +7579,37 @@ export class AgentsService extends Service implements Agents {
       this.update();
     }
   }
+  /** Refuses a change reviewed against the synced instructions `revision`
+   * once they have a newer head here. */
+  private refuseStaleInstructions(
+    identity: AgentIdentity,
+    revision: string | null,
+  ) {
+    const bound = this.configBinding(identity).instructions;
+    if (!bound || !isSynced(this.configStore, bound)) return;
+    if ((this.configStore.state(bound.subject).head?.id ?? null) !== revision)
+      throw new Error(
+        "The agent’s instructions changed while changing harnesses.",
+      );
+  }
+  /** The synced settings head and home community that saving them as `type`'s
+   * publishes against, or undefined when there is nothing to publish; throws
+   * what that save would refuse. */
+  private typePublication(
+    identity: AgentIdentity,
+    type: string,
+    base?: ConfigBase,
+  ) {
+    const settings = this.configBinding(identity).settings;
+    if (!settings || !isSynced(this.configStore, settings)) return undefined;
+    const head = this.configStore.state(settings.subject).head;
+    if (base && (head?.id ?? null) !== (base.settings ?? null))
+      throw new Error("The agent’s settings changed while changing harnesses.");
+    if (head && settingsType(head) === type) return undefined;
+    const live = this.communityConfigs.get(this.configHome(identity));
+    if (!live) throw new Error("Connect to the community to change its type");
+    return { head, live };
+  }
   /** Saves synced settings as `type`'s, unless they already are. */
   private async publishType(
     identity: AgentIdentity,
@@ -7563,14 +7619,9 @@ export class AgentsService extends Service implements Agents {
     onRevision?: (side: Side, revision: string) => void,
   ) {
     await this.checkExecutionType(identity.pubkey, type);
-    const settings = this.configBinding(identity).settings;
-    if (!settings || !isSynced(this.configStore, settings)) return;
-    const head = this.configStore.state(settings.subject).head;
-    if (base && (head?.id ?? null) !== (base.settings ?? null))
-      throw new Error("The agent’s settings changed while changing harnesses.");
-    if (head && settingsType(head) === type) return;
-    const live = this.communityConfigs.get(this.configHome(identity));
-    if (!live) throw new Error("Connect to the community to change its type");
+    const publication = this.typePublication(identity, type, base);
+    if (!publication) return;
+    const { head, live } = publication;
     const saved = await live.save(
       this.configAgent({ ...identity, type }, config),
       config,

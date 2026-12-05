@@ -3,6 +3,23 @@ import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { forwardBody, snapshotMessage } from "../relay/forwarded-message";
 import { splitPartition } from "../relay/partition";
+import { parseBuzzLink } from "../navigation/buzz-links";
+
+/** A lone message link can opt into the existing permission-checked forward flow.
+ * Like navigation, links bind to this community; clipboard HTML grants no access. */
+export function messageLinkReference(text: string, scope: string) {
+  const url = text.trim();
+  if (!/^buzz:\/\//i.test(url) || /\s/.test(url)) return;
+  const link = parseBuzzLink(url);
+  const origin = splitPartition(scope)?.communityOrigin;
+  if (link?.format !== "legacy" || !link.messageId || !origin) return;
+  return forwardReference({
+    version: 1,
+    origin,
+    channelId: link.channelId,
+    id: link.messageId,
+  });
+}
 
 export type ForwardReference = {
   version: 1;

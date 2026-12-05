@@ -25,7 +25,11 @@ import type {
   NavigationSnapshot,
 } from "../features/navigation/controller";
 import { isBuiltInSettingsSection } from "./settings-sections";
-import { linkedPage, linkedPageTarget } from "../features/pages/plugin-link";
+import {
+  linkedPage,
+  linkedPageTarget,
+  pluginLinkProblem,
+} from "../features/pages/plugin-link";
 import { offerMessageLink } from "../features/pages/message-link";
 
 const channelsKey = "buzz.channels/channels";
@@ -296,6 +300,10 @@ export function useAppNavigation(
     linked,
     failure,
   ]);
+  const linkProblem =
+    pluginLink && failure === "unavailable" && !turnedOff
+      ? pluginLinkProblem(pluginLink, plugins)
+      : undefined;
   const owner = useMemo(
     () => ({ attempt: state.attempt, page, waiting, failure }),
     [state.attempt, page, waiting, failure],
@@ -733,6 +741,7 @@ export function useAppNavigation(
     failure,
     /** The installed, turned-off plugin whose page or link failed. */
     turnedOff,
+    linkProblem,
     selected: pageKey ?? target.kind,
     /** The connection is down, including a settled refusal. */
     offline: !failure && offline,

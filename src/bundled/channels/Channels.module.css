@@ -233,7 +233,7 @@
   margin-inline-start: calc(-1 * var(--space-1h));
 }
 .unreadEdge[data-edge="above"] {
-  top: var(--space-3);
+  top: calc(var(--space-3) + var(--unread-edge-top-offset, 0px));
 }
 .unreadEdge[data-edge="below"] {
   bottom: var(--space-3);
@@ -1249,9 +1249,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 }
 .subnavHost:empty {
   display: none;
-}
-nav:has(> .subnavHost:not(:empty)) ~ .unreadEdge {
-  visibility: hidden;
 }
 /* The subnav: the card itself, filling the list's second page
    (SidebarListPage), with the card's own surface and padding. */

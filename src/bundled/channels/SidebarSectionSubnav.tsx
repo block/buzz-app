@@ -185,6 +185,7 @@ function CardPage({
       <div
         ref={edges}
         className={styles.cardPageRows}
+        data-sidebar-page-rows=""
         data-scroll-fade="scrolled"
       >
         {children}

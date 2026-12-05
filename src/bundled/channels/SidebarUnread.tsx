@@ -55,11 +55,16 @@ type EdgeTarget = {
 };
 type Edges = { above: EdgeTarget[]; below: EdgeTarget[] };
 
+function unreadScrollport(list: HTMLElement) {
+  return list.querySelector<HTMLElement>("[data-sidebar-page-rows]") ?? list;
+}
+
 /** Geometry over rendered unread destinations, not another unread store. */
 function unreadEdges(list: HTMLElement): Edges {
   const edges: Edges = { above: [], below: [] };
   const visible = new Set<string>();
   const viewport = list.getBoundingClientRect();
+  const isCardPage = list.hasAttribute("data-sidebar-page-rows");
   if (!list.clientHeight || !viewport.width) return edges;
   const rows = new Set<HTMLButtonElement>();
   // Only conversations that need you earn a cue; ordinary backlog stays bold.
@@ -68,7 +73,9 @@ function unreadEdges(list: HTMLElement): Edges {
     if (row) rows.add(row);
   }
   for (const row of rows) {
-    const channelId = row.getAttribute("data-channel-id");
+    const channelId =
+      row.dataset.channelId ??
+      (isCardPage ? row.dataset.soloChannelId : undefined);
     if (!channelId) continue;
     // A collapsed section represents its hidden rows at the summary.
     const closed = row
@@ -141,9 +148,24 @@ export function SidebarUnread({
       if (captureScrollAnchor) captureScrollAnchor.current = anchor.capture;
     }
     let frame = 0;
+    let upperOffset = 0;
     const measure = () => {
       frame = 0;
-      const next = unreadEdges(viewport);
+      const scrollport = unreadScrollport(viewport);
+      const top =
+        scrollport === viewport
+          ? 0
+          : scrollport.getBoundingClientRect().top -
+            viewport.getBoundingClientRect().top;
+      if (top !== upperOffset) {
+        upperOffset = top;
+        upperCue.current?.style.setProperty(
+          "--unread-edge-top-offset",
+          `${top}px`,
+        );
+        schedulePosition();
+      }
+      const next = unreadEdges(scrollport);
       setEdges((previous) =>
         (["above", "below"] as const).every(
           (edge) =>
@@ -279,10 +301,10 @@ export function SidebarUnread({
               !target.hasAttribute("data-moving"),
           ),
         );
-        schedule();
       }
+      if (records.some(({ target }) => viewport.contains(target))) schedule();
     });
-    mutations.observe(rows, {
+    mutations.observe(viewport, {
       subtree: true,
       childList: true,
       characterData: true,
@@ -310,18 +332,22 @@ export function SidebarUnread({
         });
       }
     }
-    const scrolled = () => {
-      anchor?.scrolled();
+    const scrolled = (event: Event) => {
+      if (event.target === viewport) anchor?.scrolled();
       schedule();
     };
-    viewport.addEventListener("scroll", scrolled, { passive: true });
+    // Scroll events from the open page are captured by the shared list.
+    viewport.addEventListener("scroll", scrolled, {
+      passive: true,
+      capture: true,
+    });
     schedule();
     return () => {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(positionFrame);
       resize.disconnect();
       mutations.disconnect();
-      viewport.removeEventListener("scroll", scrolled);
+      viewport.removeEventListener("scroll", scrolled, true);
       if (anchor) {
         anchor.dispose();
         if (captureScrollAnchor) captureScrollAnchor.current = undefined;
@@ -335,11 +361,13 @@ export function SidebarUnread({
       cue?.removeAttribute("data-lifted");
       cue?.removeAttribute("data-preview-limit");
       upper?.removeAttribute("data-preview-limit");
+      upper?.style.removeProperty("--unread-edge-top-offset");
     };
   }, [list, floatingAction, adjustScrollAnchor, captureScrollAnchor]);
   const reveal = (edge: keyof Edges) => {
-    const viewport = list.current;
-    if (!viewport) return;
+    const listViewport = list.current;
+    if (!listViewport) return;
+    const viewport = unreadScrollport(listViewport);
     // Recheck at activation: unread/roster changes may precede the queued frame.
     const targets = unreadEdges(viewport)[edge];
     const target = edge === "above" ? targets.at(-1) : targets[0];
@@ -354,12 +382,13 @@ export function SidebarUnread({
       else heading?.click();
     }
     requestAnimationFrame(() => {
+      if (!viewport.isConnected || !row.isConnected) return;
       const rect = row.getBoundingClientRect();
       viewport.scrollTop +=
         rect.top -
         viewport.getBoundingClientRect().top -
         (viewport.clientHeight - rect.height) / 2;
-      captureScrollAnchor?.current?.();
+      if (viewport === listViewport) captureScrollAnchor?.current?.();
       // Continue keyboard navigation at the revealed row, not the start of the
       // roster. Its existing focus preparation still applies; focus is not selection.
       row.focus({ preventScroll: true });

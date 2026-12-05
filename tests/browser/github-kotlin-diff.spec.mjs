@@ -4,7 +4,78 @@ import { watchPageErrors } from "./page-errors.mjs";
 
 let fixtures;
 test.beforeAll(async () => {
-  fixtures = await previewFixtures(["tests/fixtures/github-kotlin-diff.html"]);
+  fixtures = await previewFixtures([
+    "tests/fixtures/github-kotlin-diff.html",
+    "tests/fixtures/github-pull-changes.html",
+  ]);
+});
+
+test.use({ video: "on" });
+
+test.describe("GitHub file review in an inline sheet", () => {
+  test("file headers scroll under the sheet actions and Viewed stays checked in the side panel", async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 500, height: 690 });
+    await page.goto(
+      `${fixtures.origin}/tests/fixtures/github-pull-changes.html?inline&ghMs=0`,
+    );
+    const sheet = page.getByRole("dialog", { name: "GitHub" });
+    const title = sheet.locator("header").getByText("GitHub", { exact: true });
+    const path = "browser-host/channel-commands.mjs";
+    await sheet.getByRole("tab", { name: /^Changes/ }).click();
+    const collapse = sheet.getByRole("button", { name: `Collapse ${path}` });
+    const viewed = sheet.getByRole("checkbox", { name: `Viewed: ${path}` });
+    await expect(viewed).toBeVisible();
+    const file = sheet.getByRole("region", { name: path, exact: true });
+    await expect(file.locator("diffs-container pre")).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath("github-file-expanded.png"),
+    });
+    const start = await title.boundingBox();
+    await collapse.evaluate((button) => {
+      const scroller = button.closest("[data-panel-content-heading]");
+      const top =
+        button.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top;
+      scroller.scrollTop += top + button.getBoundingClientRect().height;
+    });
+    await expect(collapse).not.toBeInViewport();
+    await expect(file).toBeInViewport();
+    expect((await title.boundingBox()).y).toBeCloseTo(start.y, 0);
+    await expect(title).toBeInViewport();
+    await page.screenshot({
+      path: testInfo.outputPath("github-file-scrolled.png"),
+    });
+
+    await collapse.focus();
+    await collapse.press("Enter");
+    const expand = sheet.getByRole("button", { name: `Expand ${path}` });
+    await expect(expand).toBeFocused();
+    await expect(file).toHaveCount(0);
+    await expect(viewed).not.toBeChecked();
+    await expand.press("Space");
+    await page.evaluate(() => {
+      document.documentElement.dataset.colorMode = "dark";
+      document.documentElement.style.fontSize = "125%";
+    });
+    await page.setViewportSize({ width: 940, height: 780 });
+    await viewed.focus();
+    await viewed.press("Space");
+    await expect(viewed).toBeChecked();
+    await expect(file).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath("github-file-viewed.png"),
+    });
+    await sheet.getByRole("button", { name: "Move to side panel" }).click();
+    const side = page.getByRole("complementary", { name: "GitHub" });
+    await expect(
+      side.getByRole("checkbox", { name: `Viewed: ${path}` }),
+    ).toBeChecked();
+    await expect(
+      side.getByRole("button", { name: `Expand ${path}` }),
+    ).toBeVisible();
+  });
 });
 test.afterAll(() => fixtures?.close());
 

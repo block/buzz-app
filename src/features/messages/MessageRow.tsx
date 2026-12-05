@@ -164,7 +164,7 @@ export type MessageRowProps = {
   recordedActivity?: ActivityRowPresentation | undefined;
   representedAgents?: readonly string[] | undefined;
   repliedAgents?: readonly string[] | undefined;
-  stoppedRequest?: ChannelMessage | undefined;
+  repliedRequest?: ChannelMessage | undefined;
   staticMentions?: boolean | undefined;
   getThreadRoot?: (() => ChannelMessage | undefined) | undefined;
   session?: RelaySession | undefined;
@@ -342,7 +342,7 @@ function MessageRowContent({
   stackNext = false,
   representedAgents,
   repliedAgents,
-  stoppedRequest,
+  repliedRequest,
   alignViewer = true,
 
   mediaMode = "inline",
@@ -1397,7 +1397,7 @@ function MessageRowContent({
         placement="response"
         representedAgents={representedAgents}
         repliedAgents={repliedAgents}
-        stoppedRequest={stoppedRequest}
+        repliedRequest={repliedRequest}
         messageLayout={layout}
         session={session}
         scope={scope}
@@ -1986,7 +1986,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       layout="continuation"
       stackPrevious
       stackNext
-      renderMessage={(message, trigger) =>
+      renderMessage={(message, trigger, { response }) =>
         failure ? (
           <div data-message-id={row.id} data-message-notice="execution-failure">
             <ActivityDisclosure
@@ -2016,6 +2016,9 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
             >
               {message}
             </ActivityDisclosure>
+            {/* A retry's live work stays visible while the notice is collapsed;
+             * expanded, it renders with the message instead. */}
+            {!open && response}
           </div>
         ) : (
           <div

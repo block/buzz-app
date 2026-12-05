@@ -1,3 +1,4 @@
+import { SCOPED_CODEX_RELEASE, scopedCodexArgs } from "./scoped-config";
 // Buzz's own Codex home and how its copy of Codex starts, in place of
 // `codex.sh`: the same steps behind the same process names, over the host's
 // file commands, on every OS.
@@ -384,6 +385,46 @@ export class CodexLauncher {
    * declared. */
   readonly spawn: Spawn = async (id, options) => {
     switch (id) {
+      case "scoped-app-server": {
+        if (
+          this.host.windows ||
+          (await this.host.managed.current("codex")) !== SCOPED_CODEX_RELEASE
+        )
+          throw new Error(
+            "This Codex installation has no verified Attention tool inventory.",
+          );
+        const { shared } = await this.prepare();
+        const root = await this.host.privateFolder("codex-attention-home");
+        const home = await this.host.resolveDirectory(
+          join(root, crypto.randomUUID()),
+        );
+        const cleanup = () =>
+          this.host.deletePrivate(home).catch(() => undefined);
+        try {
+          await this.host.link(
+            join(shared, "auth.json"),
+            join(home, "auth.json"),
+          );
+          const process = await this.codex(
+            home,
+            ["app-server", ...scopedCodexArgs],
+            { ...options, cwd: home, args: [], version: SCOPED_CODEX_RELEASE },
+            {
+              CODEX_HOME: home,
+              CODEX_SQLITE_HOME: home,
+              HOME: home,
+              XDG_CONFIG_HOME: home,
+              BUZZ_CREDENTIAL_PROVIDER: null,
+              CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1",
+            },
+          );
+          void process.exited.then(cleanup, cleanup);
+          return process;
+        } catch (error) {
+          await cleanup();
+          throw error;
+        }
+      }
       case "codex":
       case "app-server": {
         const { home } = await this.prepare();

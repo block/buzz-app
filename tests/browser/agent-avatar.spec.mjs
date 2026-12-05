@@ -20,9 +20,18 @@ test("custom agent portraits reveal loaded artwork without clearing fallback sur
       await route.fulfill({ path: portraitPath, contentType: "image/png" });
     },
   );
-  await page.route(
-    "https://images.example/broken-agent-portrait.png",
-    (route) => route.abort(),
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/api/relay/register", (route) =>
+    route.fulfill({ json: {} }),
+  );
+  await page.route("**/api/relay/**.thumb.webp", (route) => route.abort());
+  await page.route("**/api/relay/**.gif", (route) =>
+    route.fulfill({
+      path: fileURLToPath(
+        new URL("../fixtures/attachment-media/animated.gif", import.meta.url),
+      ),
+      contentType: "image/gif",
+    }),
   );
   await page.goto("/tests/fixtures/agent-portrait-surface.html");
   const surface = page
@@ -44,8 +53,20 @@ test("custom agent portraits reveal loaded artwork without clearing fallback sur
   await expect(fallback).toHaveCount(0);
   await expect(surface).toHaveCSS("background-color", transparent);
 
-  await page.getByRole("button", { name: "Use broken portrait" }).click();
+  await page
+    .getByRole("button", { name: "Use portrait with a missing thumbnail" })
+    .click();
   await expect(fallback).toHaveText("K");
+  await expect(surface).not.toHaveCSS("background-color", transparent);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const animation = surface.locator(
+    'img[data-avatar-foreground][data-loaded="true"]',
+  );
+  await expect(animation).toBeVisible();
+  await expect(surface).toHaveCSS("background-color", transparent);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(animation).toHaveCount(0);
+  await expect(fallback).toBeVisible();
   await expect(surface).not.toHaveCSS("background-color", transparent);
 });
 

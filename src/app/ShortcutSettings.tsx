@@ -8,6 +8,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -15,6 +16,7 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "../shared/design-system/ui/Button";
 import {
+  resolveBindings,
   sameBinding,
   type KeyBinding,
   type NormalizedShortcut,
@@ -210,6 +212,13 @@ function useShortcutGroups({
   );
   const owners = useSyncExternalStore(plugins.subscribe, plugins.snapshot);
   const sendWithModEnter = useSendWithModEnterPreference();
+  // The dispatcher's own resolution, so this page shows exactly what fires.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The registries and overrides read here are the snapshots above.
+  const resolved = useMemo(
+    () =>
+      resolveBindings(shortcuts.bindingRows(), (key) => bindings.resolve(key)),
+    [shortcuts, bindings, host, contributed, overrides],
+  );
 
   const row = (
     key: string,
@@ -221,6 +230,9 @@ function useShortcutGroups({
     fixed: readonly KeyBinding[] = [],
   ): Row => {
     const override = overrides[key];
+    const current = resolved.get(key);
+    const chords =
+      current?.effective ?? (override ? [override] : shortcut.binding);
     return {
       key,
       title: shortcut.title,
@@ -230,7 +242,7 @@ function useShortcutGroups({
       local,
       defaults: shortcut.binding,
       override,
-      effective: override ? [...fixed, override] : shortcut.binding,
+      effective: override ? [...fixed, ...chords] : chords,
     };
   };
   // Group ids are namespaced so a plugin whose manifest id is "buzz" or "host"
@@ -649,8 +661,10 @@ function ShortcutRow({
                 onCapture={onCapture}
                 onCancel={onCancel}
               />
-            ) : (
+            ) : row.effective.length ? (
               <ShortcutChords chords={row.effective} apple={apple} />
+            ) : (
+              <span className="text-body-sm text-subtle">Not set</span>
             )}
             {!row.readOnly && (
               <IconButton

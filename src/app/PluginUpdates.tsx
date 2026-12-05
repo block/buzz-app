@@ -22,9 +22,19 @@ import {
   updateFailure,
   updateSourceKey,
 } from "../plugins/updates";
+import {
+  recordUpdateNotice,
+  setUpdateNoticeInterval,
+  updateNoticeWait,
+  useUpdateNoticeInterval,
+  useUpdateNoticeSchedule,
+  type UpdateNoticeInterval,
+} from "../plugins/update-notice-preference";
 import type { AppServices } from "./services";
 import { Button } from "../shared/design-system/ui/Button";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
+import { Select } from "../shared/design-system/ui/Select";
+import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
   MenuItem,
@@ -431,11 +441,72 @@ export function PluginUpdates({
       setChecking((ids) => ids.filter((item) => item !== id));
     }
   };
+  // Automatic notices are throttled; the menu and Settings list every update.
+  const schedule = useUpdateNoticeSchedule();
+  const [admitted, setAdmitted] = useState<Admissions>(() => new Map());
+  const [due, setDue] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice, the end of the wait or the end of a check admits again.
+  useEffect(() => {
+    if (!store) return;
+    const status = store.capability.getSnapshot().status;
+    const next = new Map<string, PluginUpdate>();
+    for (const [id, shown] of admitted) {
+      const current = updates.find((update) => update.id === id);
+      // A notice the person acts on follows the candidate its refresh found.
+      if (
+        current?.candidate &&
+        !store.hidden(current) &&
+        (pendingUpdate?.id === id || action?.id === id)
+      )
+        next.set(id, current);
+      // A check, a new store, a failed check or a refused review can drop the
+      // candidate until the next check. The notice stays only while the
+      // plugin keeps the same target; a check that finds no release ends it.
+      else if (
+        !current?.candidate &&
+        (current?.error || status === "checking" || status === "stale") &&
+        !store.hidden(shown) &&
+        sameTarget(shown, installedTarget(plugins, id))
+      )
+        next.set(id, shown);
+    }
+    const waiting: PluginUpdate[] = [];
+    for (const update of updates) {
+      if (!update.candidate || store.hidden(update) || next.has(update.id))
+        continue;
+      if (onScreen(admitted, store, update)) next.set(update.id, update);
+      else waiting.push(update);
+    }
+    const wait = waiting.length ? updateNoticeWait() : 0;
+    // A check publishes each plugin's result as it arrives. Admit them as one
+    // batch when the check ends, so the first doesn't hold back the rest.
+    if (waiting.length && !wait && status !== "checking") {
+      for (const update of waiting) next.set(update.id, update);
+      recordUpdateNotice();
+    }
+    if (!sameAdmissions(admitted, next)) setAdmitted(next);
+    if (!wait) return;
+    const timer = setTimeout(() => setDue((count) => count + 1), wait);
+    return () => clearTimeout(timer);
+  }, [
+    store,
+    updates,
+    state,
+    queueRevision,
+    pendingUpdate,
+    action,
+    admitted,
+    schedule,
+    due,
+  ]);
   const visibleUpdates = updates.filter(
     (update) =>
       // A failed check stays on its Settings row.
       update.candidate &&
-      (!store?.hidden(update) || pendingUpdate?.id === update.id) &&
+      ((!!store &&
+        !store.hidden(update) &&
+        onScreen(admitted, store, update)) ||
+        pendingUpdate?.id === update.id) &&
       update.id !== action?.id,
   );
   const notices =
@@ -594,6 +665,61 @@ export function PluginUpdates({
   );
 }
 
+type Admissions = ReadonlyMap<string, PluginUpdate>;
+const noticeKey = (update: PluginUpdate) =>
+  JSON.stringify([
+    updateSourceKey(update.source),
+    update.candidate?.revision,
+    update.candidate?.publisher ?? null,
+  ]);
+type Target = Pick<
+  PluginUpdate,
+  "installedRevision" | "installedPublisher" | "source" | "updateChoice"
+>;
+/** What the plugin runs and where it checks, from the catalog. */
+const installedTarget = (
+  plugins: PluginManager,
+  id: string,
+): Target | undefined => {
+  const { configuration } = plugins.snapshot();
+  const plugin =
+    configuration.status === "ready"
+      ? configuration.catalog.plugins.find((item) => item.manifest.id === id)
+      : undefined;
+  const source = pluginUpdateSource(plugins, id);
+  return plugin && source
+    ? {
+        installedRevision: plugin.revision,
+        installedPublisher: plugin.publisher ?? null,
+        source,
+        updateChoice: plugin.updateChecks ?? null,
+      }
+    : undefined;
+};
+const sameTarget = (a: Target, b: Target | undefined) =>
+  !!b &&
+  a.installedRevision === b.installedRevision &&
+  a.installedPublisher === b.installedPublisher &&
+  updateSourceKey(a.source) === updateSourceKey(b.source) &&
+  a.updateChoice === b.updateChoice;
+/** A plugin's notice, once shown, takes its newer releases in place until
+ * Later hides it. A release for a changed target (installed release, source
+ * or check choice) waits for the next interval. */
+const onScreen = (
+  admitted: Admissions,
+  store: Updates,
+  update: PluginUpdate,
+) => {
+  const shown = admitted.get(update.id);
+  return (
+    !!shown &&
+    sameTarget(shown, update) &&
+    (noticeKey(shown) === noticeKey(update) || !store.hidden(shown))
+  );
+};
+const sameAdmissions = (a: Admissions, b: Admissions) =>
+  a.size === b.size && [...b].every(([id, update]) => a.get(id) === update);
+
 const automaticKey = (change: ManagedChange) =>
   `${change.id}:${change.revision}`;
 
@@ -720,5 +846,35 @@ export function PluginUpdateFailure({
         </details>
       )}
     </div>
+  );
+}
+
+const noticeChoices: readonly {
+  value: UpdateNoticeInterval;
+  label: string;
+}[] = [
+  { value: "1h", label: "Every hour" },
+  { value: "2h", label: "Every 2 hours" },
+  { value: "4h", label: "Every 4 hours" },
+  { value: "1d", label: "Once a day" },
+];
+
+/** How often automatic plugin update notices may appear on this device. */
+export function PluginUpdateNoticeSetting() {
+  const interval = useUpdateNoticeInterval();
+  return (
+    <SettingsGroup>
+      <Select
+        variant="preference"
+        label="Update notices"
+        description="A new plugin update pops up at most this often. The Plugins menu lists every available update."
+        value={interval}
+        groups={[{ label: "Update notices", options: noticeChoices }]}
+        onValueChange={(value) => {
+          const choice = noticeChoices.find((item) => item.value === value);
+          if (choice) setUpdateNoticeInterval(choice.value);
+        }}
+      />
+    </SettingsGroup>
   );
 }

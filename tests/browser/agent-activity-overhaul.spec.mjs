@@ -15,6 +15,107 @@ test.use({
   developmentReact: true,
 });
 
+test("a different speaker's visible activity restores the next message's author", async ({
+  page,
+  app,
+}) => {
+  const author = generateSecretKey();
+  const other = generateSecretKey();
+  const agents = [
+    { pubkey: getPublicKey(author), name: "Message author" },
+    { pubkey: getPublicKey(other), name: "Other agent" },
+  ];
+  await page.route("**/agent-library", (route) =>
+    route.fulfill({ json: { definitions: [], identities: agents } }),
+  );
+  app.serveProfile(author, { name: agents[0].name, is_agent: true });
+  app.serveProfile(other, { name: agents[1].name, is_agent: true });
+  await open(page, app);
+  await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
+  const timeline = page.getByRole("region", {
+    name: "Channel message history",
+  });
+  const root = app.histories
+    .get("primary/alpha")
+    .find((entry) => entry.content.startsWith("Thread root"));
+  const rootRow = timeline.locator(`[data-message-id="${root.id}"]`);
+  await rootRow.hover();
+  await rootRow.getByRole("button", { name: /^View thread:/ }).click();
+  const thread = page.getByRole("region", { name: "Thread messages" });
+  await expect(thread).toBeVisible();
+
+  for (const [surface, view, extraTags] of [
+    ["channel", timeline, []],
+    [
+      "thread",
+      thread,
+      [
+        ["e", root.id, "", "root"],
+        ["e", root.id, "", "reply"],
+      ],
+    ],
+  ]) {
+    const time = Math.floor(Date.now() / 1000) - 2;
+    const send = (content, created_at) => {
+      const entry = finalizeEvent(
+        { kind: 9, content, created_at, tags: [["h", "alpha"], ...extraTags] },
+        author,
+      );
+      app.relay.publish("primary", entry);
+      return view.locator(`[data-message-id="${entry.id}"]`);
+    };
+    const request = send(`First ${surface} message`, time);
+    const requestId = await request.getAttribute("data-message-id");
+    const followUp = send(`Second ${surface} message`, time + 1);
+    const byline = followUp.getByRole("button", {
+      name: agents[0].name,
+      exact: true,
+    });
+    const avatar = request.getByRole("button", {
+      name: `View ${agents[0].name} profile`,
+      exact: true,
+    });
+    const activity = request.getByRole("region", {
+      name: "Agent activity on this message",
+    });
+    const report = (key, kind, seq) =>
+      app.observer(
+        {
+          kind,
+          seq,
+          timestamp: new Date().toISOString(),
+          channelId: "alpha",
+          sessionId: surface,
+          turnId: `${surface}-${getPublicKey(key)}`,
+          payload:
+            kind === "turn_started" ? { triggeringEventIds: [requestId] } : {},
+        },
+        key,
+      );
+
+    await expect(followUp).toBeVisible();
+    await expect(byline).toHaveCount(0);
+    await expect(avatar).toHaveCount(0);
+    report(author, "turn_started", 1);
+    await expect(
+      activity.getByText(agents[0].name, { exact: true }),
+    ).toBeVisible();
+    await expect(byline).toHaveCount(0);
+    report(author, "turn_completed", 2);
+    await expect(activity).toHaveCount(0);
+    report(other, "turn_started", 1);
+    await expect(
+      activity.getByText(agents[1].name, { exact: true }),
+    ).toBeVisible();
+    await expect(byline).toBeVisible();
+    await expect(avatar).toBeVisible();
+    report(other, "turn_completed", 2);
+    await expect(activity).toHaveCount(0);
+    await expect(byline).toHaveCount(0);
+    await expect(avatar).toHaveCount(0);
+  }
+});
+
 // Native focus and virtual-list scroll anchoring need the real conversation.
 test("removing a reaction from a tall message preserves the reading position", async ({
   page,

@@ -67,6 +67,7 @@ import styles from "./ActivityAccessory.module.css";
 import messageStyles from "../../features/messages/Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 import { AgentResponsePreview } from "../../features/messages/AgentResponsePreview";
+import { useResponseSpeaker } from "../../features/messages/response-boundaries";
 import { RemoteAgentHint } from "../../features/messages/RemoteAgentHint";
 import { remoteWorkDetail } from "../../features/agents/execution-location";
 
@@ -347,8 +348,8 @@ function MessageWork(
   useEffect(() => {
     if (idle) onIdle();
   }, [idle, onIdle]);
-  if (!bubble.length) return null;
   const primary = bubble[0];
+  useResponseSpeaker(primary?.agent);
   if (!primary) return null;
   const compact = bubble.every(settledOutcome);
   return (

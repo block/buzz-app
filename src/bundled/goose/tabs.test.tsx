@@ -2171,6 +2171,19 @@ describe("Recommended", () => {
     ).toBeInTheDocument();
   });
 
+  it("tells a provider that follows goose's default from one the agent picked", async () => {
+    const row = async (provider: string) => {
+      settings({ ...DEFAULT_CONFIG, provider, model: "own" });
+      const trigger = screen.getByRole("combobox", { name: "Provider" });
+      await waitFor(() => expect(trigger).toHaveTextContent("Databricks"));
+      // The whole row: its title, the line under it and the trigger's value.
+      const text = trigger.closest(".buzz-preference-row")?.textContent;
+      cleanup();
+      return text;
+    };
+    expect(await row("")).not.toBe(await row("databricks"));
+  });
+
   it("never returns to Recommended when a manual choice is the default", async () => {
     // Marked here, but a model chosen elsewhere synced in: Custom.
     const { save, user } = settings({

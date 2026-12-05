@@ -535,7 +535,9 @@ export function createTabs({
                   ? {
                       description: `Set up ${provider.name} on the Settings tab.`,
                     }
-                  : {})}
+                  : rows && !value.provider && fallback
+                    ? { description: "Via Goose's default" }
+                    : {})}
             groups={[
               {
                 label: "",

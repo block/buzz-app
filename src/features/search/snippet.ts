@@ -8,7 +8,9 @@ export function searchTerms(text: string): string[] {
   const parts = text.split('"');
   parts.forEach((part, index) => {
     if (index % 2) {
-      if (part.trim()) terms.push(part.trim().toLowerCase());
+      // A phrase after a word-initial `-` is excluded, not searched for.
+      const excluded = /(^|\s)-$/.test(parts[index - 1] ?? "");
+      if (part.trim() && !excluded) terms.push(part.trim().toLowerCase());
       return;
     }
     for (const word of part.split(/\s+/)) {

@@ -5,11 +5,9 @@ const marked = (text: string, positions: readonly number[]) =>
   [...text].filter((_, index) => positions.includes(index)).join("");
 
 it("searches words and phrases, not exclusions or OR", () => {
-  expect(searchTerms('remote agent -staging OR "pull request"')).toEqual([
-    "pull request",
-    "remote",
-    "agent",
-  ]);
+  expect(
+    searchTerms('remote agent -staging -"code review" OR "pull request"'),
+  ).toEqual(["pull request", "remote", "agent"]);
 });
 
 it("highlights word starts only", () => {

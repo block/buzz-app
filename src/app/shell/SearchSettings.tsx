@@ -42,6 +42,13 @@ function matchSection(label: string, needle: string) {
   return found && found.rank <= MatchRank.wordRuns ? found : undefined;
 }
 
+/** A match rank that leaves out letters merely in order, which turn up all
+ * over long prose such as a plugin's description. */
+function wordRank(label: string, needle: string) {
+  const rank = matchRank(label, needle);
+  return rank !== undefined && rank <= MatchRank.words ? rank : undefined;
+}
+
 function controlDestination(
   key: string,
   label: string,
@@ -223,7 +230,7 @@ export function useSearchSettings({
             const rank = Math.min(
               matchRank(plugin.manifest.name, needle) ?? Infinity,
               (matchRank(category, needle) ?? Infinity) + 1,
-              (matchRank("plugins " + plugin.manifest.description, needle) ??
+              (wordRank("plugins " + plugin.manifest.description, needle) ??
                 Infinity) + 2,
             );
             if (!Number.isFinite(rank)) return [];

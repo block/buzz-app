@@ -1468,15 +1468,17 @@ export function SearchResults({
   const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
   const conversationRanks = new Map<string, MatchRank | undefined>();
   /** How a conversation's name matches, or for a group DM, its members'
-   * names: a looser match (`MatchRank.words`) than any match on its name.
+   * names: a looser match (`MatchRank.words`) than any word match on its
+   * name.
    * Ranked once per conversation per render. */
   const conversationRank = (channel: ChannelSummary) => {
     if (conversationRanks.has(channel.id))
       return conversationRanks.get(channel.id);
     let rank = rankName(names.get(channel.id) ?? channel.name);
     const aliases = memberNames.get(channel.id);
+    // Letters merely in order on the name are looser than words on members'.
     if (
-      rank === undefined &&
+      (rank === undefined || rank > MatchRank.words) &&
       aliases &&
       typedWords.length &&
       typedWords.every((word) =>
@@ -1518,9 +1520,20 @@ export function SearchResults({
     rank: MatchRank | undefined,
     key: string,
     archived?: boolean,
-  ) =>
-    searchOrder(usage, picked, { key, rank: rank ?? MatchRank.words + 1 }) +
-    (archived ? 0.5 : 0);
+  ) => {
+    const order = searchOrder(usage, picked, {
+      key,
+      rank: rank ?? MatchRank.inOrder + 1,
+    });
+    // Usage never lifts letters merely in order past a word match, such as a
+    // group DM found by its members' names; an exact name or the viewer's own
+    // choice for this text (below 0) still leads.
+    const capped =
+      rank === MatchRank.inOrder && order >= 0
+        ? Math.max(order, MatchRank.words + 0.25)
+        : order;
+    return capped + (archived ? 0.5 : 0);
+  };
   const rankOf = (label: string, key: string, archived?: boolean) =>
     orderOf(rankName(label), key, archived);
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */

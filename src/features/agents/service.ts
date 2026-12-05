@@ -184,7 +184,7 @@ import { migrateAgentStorage } from "./migrate-storage";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
 import { agentStorage, executionStorage, type AgentStore } from "./state";
-import { Service, type Context } from "@deepseek-ai/cordis";
+import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import type { ComponentType, ReactNode } from "react";
@@ -2717,6 +2717,19 @@ const routable = (agent: Pick<Agent, "place" | "executionBinding">) =>
 const wssOf = (origin: string) =>
   relayOrigin(origin).replace(/^https:/, "wss:");
 
+/** Each agents service's runners. Not a field: cordis hands plugins a proxy
+ * that reads any data property, and the runners make run handles that hold
+ * host-only capabilities such as the device settings registry. Not `#private`
+ * either: methods a plugin calls run with cordis's proxy as `this`. */
+const agentRunners = new WeakMap<object, AgentRunners>();
+const runnersOf = (service: object): AgentRunners => {
+  const self =
+    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
+  const runners = agentRunners.get(self);
+  if (!runners) throw new Error("This agents service has no runners");
+  return runners;
+};
+
 export class AgentsService extends Service implements Agents {
   private readonly sessionAdmissions;
   readonly invocationSubthreads = true as const;
@@ -2763,7 +2776,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "This runtime cannot safely change its execution provider",
       );
-    await this.runners.retype(key, member.name, () =>
+    await runnersOf(this).retype(key, member.name, () =>
       this.typeChange(member, async () => {
         await this.executions.bind(this.ctx, key, member.type, binding);
       }),
@@ -2892,7 +2905,6 @@ export class AgentsService extends Service implements Agents {
   private reloaded = new Map<AgentKey, RelaySession>();
   /** The local memberships gateway routing was last told about. */
   private gatewayKeys = new Set<AgentKey>();
-  private readonly runners: AgentRunners;
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
@@ -2988,8 +3000,10 @@ export class AgentsService extends Service implements Agents {
     /** Which artifact types an agent has synced, from its config channel
      * binding. Unset, every agent starts `local`. */
     private readonly bindingFor?: (agent: Agent) => ConfigBinding,
-    /** The Buzz settings on this device that agents' runs can change. */
-    private readonly deviceSettings?: DeviceSettings,
+    /** The Buzz settings on this device that agents' runs can change. Only
+     * the run handle below reaches it: cordis hands plugins a proxy that
+     * reads any property, so it is no field. */
+    deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
     this.sessionAdmissions = createSessionAdmissions(
@@ -3098,7 +3112,7 @@ export class AgentsService extends Service implements Agents {
             throw new Error(
               "This runtime cannot safely change protection while Buzz is open",
             );
-          await this.runners.retype(agent.key, agent.name, async () => {
+          await runnersOf(this).retype(agent.key, agent.name, async () => {
             if (policy !== null)
               for (const member of members)
                 if (await this.executions.inspect(member.key))
@@ -3124,7 +3138,7 @@ export class AgentsService extends Service implements Agents {
     );
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
-    this.runners = new AgentRunners({
+    const runners = new AgentRunners({
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       routeConversation: (
@@ -3867,7 +3881,7 @@ export class AgentsService extends Service implements Agents {
         const session = this.bindingOf(agent)?.session;
         return session && channelTabs(session, ctx.navigation);
       },
-      settings: () => this.deviceSettings,
+      settings: () => deviceSettings,
       bestie: (agent) => {
         const binding = this.bindingOf(agent);
         return binding && defaultAgentControl(binding.session, binding.scope);
@@ -3955,9 +3969,10 @@ export class AgentsService extends Service implements Agents {
           title,
         ).catch((error) => console.warn("Couldn't name the Solo chat", error)),
     });
+    agentRunners.set(this, runners);
     if (native)
       ctx.effect(() =>
-        bindKeepAwake(this.runners, (hold) => native.keepAwake(hold)),
+        bindKeepAwake(runnersOf(this), (hold) => native.keepAwake(hold)),
       );
     ctx.effect(() => {
       const running = new Map<Contribution<AttentionProducer>, () => void>();
@@ -4045,10 +4060,10 @@ export class AgentsService extends Service implements Agents {
       this.updateClassifier();
       // Wakes each runner, which starts any timer that is due.
       const tick = setInterval(() => {
-        this.runners.tick();
+        runnersOf(this).tick();
         this.reconnect();
         this.announce();
-        this.runners.catchUp(true);
+        runnersOf(this).catchUp(true);
       }, TIMER_TICK_MS);
       return () => {
         clearInterval(tick);
@@ -4056,7 +4071,7 @@ export class AgentsService extends Service implements Agents {
         this.listed++;
         for (const stop of stops) stop();
         for (const origin of [...this.bound.keys()]) this.unbind(origin);
-        this.runners.clear();
+        runnersOf(this).clear();
         this.presence.clear();
         // Clear what is shown without reconciling, which would make new runners.
         this.state = Object.freeze({
@@ -4145,7 +4160,7 @@ export class AgentsService extends Service implements Agents {
       ...(voice
         ? {
             voice: (seat: AgentVoicePipe) =>
-              this.runners.openVoice(seat, voice, pluginId),
+              runnersOf(this).openVoice(seat, voice, pluginId),
           }
         : {}),
     } as unknown as HostedAgentType);
@@ -4683,7 +4698,7 @@ export class AgentsService extends Service implements Agents {
   }
   reserveVoice(key: AgentKey) {
     this.bundledCaller("reserveVoice");
-    return this.runners.reserveVoice(key);
+    return runnersOf(this).reserveVoice(key);
   }
   async restartAgent(pubkey: string) {
     this.bundledCaller("restartAgent");
@@ -4704,7 +4719,7 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           "An agent on another execution target can't be restarted here",
         );
-    await this.runners.restart(agent.key, agent.name, async () => {
+    await runnersOf(this).restart(agent.key, agent.name, async () => {
       for (const member of members) await type.retire?.(member.key);
     });
   }
@@ -4961,7 +4976,7 @@ export class AgentsService extends Service implements Agents {
       if (!this.ctx.pluginOwner)
         throw new Error("Only an installed plugin connects as an agent");
       options.signal.throwIfAborted();
-      const handle = this.runners.handle(key);
+      const handle = runnersOf(this).handle(key);
       if (!handle) throw new Error("This agent is not running here");
       const host = this.ctx.host;
       if (!host?.serveMcp)
@@ -5048,7 +5063,7 @@ export class AgentsService extends Service implements Agents {
       const host = this.ctx.host;
       if (!host?.spawn)
         throw new Error("Agent commands require a desktop process host");
-      const handle = this.runners.handle(key);
+      const handle = runnersOf(this).handle(key);
       if (!handle) throw new Error("This agent is not running here");
       if (handle.protection)
         throw new Error(
@@ -5057,7 +5072,7 @@ export class AgentsService extends Service implements Agents {
       const connectionSource = ownerReads(this.relay(key), pubkeyOf(key));
       if (!connectionSource)
         throw new Error("The agent's community is not connected");
-      const current = this.runners.attentionCommandCurrent(key);
+      const current = runnersOf(this).attentionCommandCurrent(key);
       const spawn = host.spawn.bind(host);
       return spawnAgentCommand(
         {
@@ -5197,7 +5212,7 @@ export class AgentsService extends Service implements Agents {
       {
         completed: (key, object) =>
           sourceCompleted(this.records[key]?.sourceRuns, object),
-        finish: (key, object) => this.runners.completeSource(key, object),
+        finish: (key, object) => runnersOf(this).completeSource(key, object),
         emit: (key, object, text, current) => {
           const agent = this.state.running.find((agent) => agent.key === key);
           if (
@@ -5211,7 +5226,7 @@ export class AgentsService extends Service implements Agents {
           this.history(key, object, [
             { at: Math.floor(Date.now() / 1000), text: text.slice(-2000) },
           ]);
-          this.runners.wakeSource(
+          runnersOf(this).wakeSource(
             key,
             {
               type: "source",
@@ -5231,8 +5246,8 @@ export class AgentsService extends Service implements Agents {
       sources.reconcile(
         this.attentionProvider(source),
         source,
-        this.state.running.filter(({ key }) => this.runners.runs(key)),
-        (key) => this.runners.transitioning(key),
+        this.state.running.filter(({ key }) => runnersOf(this).runs(key)),
+        (key) => runnersOf(this).transitioning(key),
       );
     const unsubscribe = this.subscribe(update);
     update();
@@ -5257,7 +5272,7 @@ export class AgentsService extends Service implements Agents {
   });
   readonly supportsGuardedWake = true as const;
   canDeliverMention(key: AgentKey): boolean {
-    return !!this.ready(key) && this.runners.runs(key);
+    return !!this.ready(key) && runnersOf(this).runs(key);
   }
   async deliverMention(
     key: AgentKey,
@@ -5288,7 +5303,7 @@ export class AgentsService extends Service implements Agents {
       typeof options.note === "string" && options.note.trim()
         ? options.note.trim().slice(0, PLACEMENT_NOTE_LIMIT)
         : undefined;
-    return this.runners.deliverMention(key, signed, channel, note);
+    return runnersOf(this).deliverMention(key, signed, channel, note);
   }
   wake(key: AgentKey, wake: AgentWake): void;
   wake(
@@ -5304,7 +5319,7 @@ export class AgentsService extends Service implements Agents {
     const owner = this.ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin wakes an agent");
     const trigger = this.pluginWake(wake, { plugin: owner.id });
-    if (options === undefined) return this.runners.wakeIn(key, trigger);
+    if (options === undefined) return runnersOf(this).wakeIn(key, trigger);
     if (typeof options?.current !== "function")
       throw new Error("A guarded wake needs a current predicate");
     // Validate before returning a Promise, as with the wake arguments.
@@ -5348,7 +5363,7 @@ export class AgentsService extends Service implements Agents {
       );
     };
     try {
-      return await this.runners.wakeGuarded(
+      return await runnersOf(this).wakeGuarded(
         key,
         trigger,
         { ...(signal ? { signal } : {}), current: isCurrent },
@@ -5365,7 +5380,7 @@ export class AgentsService extends Service implements Agents {
     wake: AgentWake,
     source: Readonly<{ plugin: string } | { from: HandoffSource }>,
   ) {
-    this.runners.wakeIn(key, this.pluginWake(wake, source));
+    runnersOf(this).wakeIn(key, this.pluginWake(wake, source));
   }
   private pluginWake(
     { channel, root, topLevel, text }: AgentWake,
@@ -5425,16 +5440,16 @@ export class AgentsService extends Service implements Agents {
     };
   };
   resumeInterrupted = () => {
-    this.runners.resumeInterrupted(this.interruptedKeys());
+    runnersOf(this).resumeInterrupted(this.interruptedKeys());
     this.update();
   };
   dismissInterrupted = () => {
-    this.runners.dismissInterrupted(this.interruptedKeys());
+    runnersOf(this).dismissInterrupted(this.interruptedKeys());
     this.update();
   };
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
-    Object.entries(this.runners.interruptedTurns(agent.key)).map(
+    Object.entries(runnersOf(this).interruptedTurns(agent.key)).map(
       ([id, channelId]) => {
         const channels = this.bindingOf(agent)?.session.channels;
         return {
@@ -5449,7 +5464,7 @@ export class AgentsService extends Service implements Agents {
   readInterrupted = async (agent: Agent, signal: AbortSignal) => {
     const session = this.bindingOf(agent)?.session;
     if (!session) throw new Error(`${agent.name}'s community isn't connected`);
-    const ids = Object.keys(this.runners.interruptedTurns(agent.key));
+    const ids = Object.keys(runnersOf(this).interruptedTurns(agent.key));
     const events = await session.readRemote([{ ids, limit: ids.length }], {
       signal,
       fresh: true,
@@ -5464,10 +5479,10 @@ export class AgentsService extends Service implements Agents {
     this.state.agents.find((agent) => agent.pubkey === pubkey);
   handle(key: AgentKey) {
     const owner = this.ctx.pluginOwner;
-    return owner && this.runners.handle(key, owner.id);
+    return owner && runnersOf(this).handle(key, owner.id);
   }
   canConnectExternal(key: AgentKey) {
-    const handle = this.runners.handle(key);
+    const handle = runnersOf(this).handle(key);
     return (
       externalMcpEnabled(this.communities.snapshot().selected) &&
       !!handle &&
@@ -5480,7 +5495,10 @@ export class AgentsService extends Service implements Agents {
     connected: () => void,
     scopes: readonly ExternalScope[],
   ) {
-    if (this.ctx.pluginOwner?.id !== "buzz.agents")
+    // Only the bundled agents plugin: a plugin can name any owner id through
+    // `ctx.extend`, and the run handle below carries host-only capabilities.
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || owner.id !== "buzz.agents")
       throw new Error("Authorize external apps in Buzz.");
     const host = this.ctx.host;
     if (!host?.serveMcp)
@@ -5488,7 +5506,7 @@ export class AgentsService extends Service implements Agents {
     // A run's handle: the app acts as the agent itself, with its settings,
     // plugin requests and handoff, not as a plugin acting through it. Its
     // wakes say they came from the app, not from the agent's conversations.
-    const run = this.runners.handle(key, undefined, true);
+    const run = runnersOf(this).handle(key, undefined, true);
     if (!run)
       throw new Error("This agent is not running in this copy of Buzz.");
     // Workspace filing is for local turns, not an external app's run authority.
@@ -5638,7 +5656,7 @@ export class AgentsService extends Service implements Agents {
     }
   }
   note(key: AgentKey, channelId: string, text: string, root?: string) {
-    return this.runners.note(key, channelId, text, root);
+    return runnersOf(this).note(key, channelId, text, root);
   }
   relay = (key: AgentKey) => {
     const origin = originOf(this.agent(key)?.relay ?? "");
@@ -5666,7 +5684,7 @@ export class AgentsService extends Service implements Agents {
         async (filters) => {
           const current = () => {
             if (
-              !this.runners.runs(key) ||
+              !runnersOf(this).runs(key) ||
               this.bindingOf(agent) !== binding ||
               !this.liveMember(key)
             )
@@ -6776,7 +6794,7 @@ export class AgentsService extends Service implements Agents {
       return this.exclusive(key, () => this.saveHosted(key, change));
     if (!this.native) throw new Error("No such agent on this device");
     const { pubkey } = identity;
-    if (change.config !== undefined && this.runners.transitioning(key))
+    if (change.config !== undefined && runnersOf(this).transitioning(key))
       throw new Error(`${identity.name}'s provider is already changing`);
     const name = change.name?.trim();
     if (name === "") throw new Error("Name the agent");
@@ -6988,8 +7006,8 @@ export class AgentsService extends Service implements Agents {
     if (
       !agent ||
       (agent.protection && type?.protection !== true) ||
-      !this.runners.runs(key) ||
-      this.runners.transitioning(key)
+      !runnersOf(this).runs(key) ||
+      runnersOf(this).transitioning(key)
     )
       return "unavailable";
     return (
@@ -7016,7 +7034,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "Use session controls in the Buzz app that runs this agent.",
       );
-    await this.runners.control(key, async () => {
+    await runnersOf(this).control(key, async () => {
       const current = shown();
       if (current?.type !== agent.type || !this.types().includes(type))
         throw new Error("The agent's harness changed. Try again.");
@@ -7516,7 +7534,7 @@ export class AgentsService extends Service implements Agents {
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
     };
-    return this.runners.retype(key, identity.name, () =>
+    return runnersOf(this).retype(key, identity.name, () =>
       this.typeChange(identity, retyped),
     );
   }
@@ -7636,7 +7654,7 @@ export class AgentsService extends Service implements Agents {
       !type ||
       type === identity.type ||
       this.followedType.get(identity.pubkey) === head.id ||
-      this.runners.transitioning(identity.key) ||
+      runnersOf(this).transitioning(identity.key) ||
       // The change running now calls `update` as it ends.
       this.retyping.has(identity.pubkey)
     )
@@ -7655,8 +7673,8 @@ export class AgentsService extends Service implements Agents {
       this.typeChange(identity, () => this.applyType(identity, type, adopted));
     // The copy that runs it holds its runners while its type changes.
     void (
-      this.runners.runs(identity.key)
-        ? this.runners.retype(identity.key, identity.name, exclusive)
+      runnersOf(this).runs(identity.key)
+        ? runnersOf(this).retype(identity.key, identity.name, exclusive)
         : exclusive()
     ).catch(failed);
   }
@@ -7684,9 +7702,9 @@ export class AgentsService extends Service implements Agents {
       identity.deleting ||
       this.harnessChecked.has(pubkey) ||
       // Only the copy that holds the agent changes it, so two never do.
-      !this.runners.runs(key) ||
-      this.runners.transitioning(key) ||
-      this.runners.answering(key) ||
+      !runnersOf(this).runs(key) ||
+      runnersOf(this).transitioning(key) ||
+      runnersOf(this).answering(key) ||
       this.retyping.has(pubkey) ||
       // Every harness plugin is registered, and a bundled one has given
       // this launch's setup, before the pick.
@@ -7729,7 +7747,7 @@ export class AgentsService extends Service implements Agents {
     if (
       members.some(
         (member) =>
-          Object.keys(this.runners.interruptedTurns(member.key)).length > 0,
+          Object.keys(runnersOf(this).interruptedTurns(member.key)).length > 0,
       )
     )
       return;
@@ -7822,7 +7840,7 @@ export class AgentsService extends Service implements Agents {
       })
       .catch(() => {
         // One that started answering meanwhile is tried again when it's done.
-        if (this.runners.answering(key)) this.harnessChecked.delete(pubkey);
+        if (runnersOf(this).answering(key)) this.harnessChecked.delete(pubkey);
         // Its errors can name the agent; this line names nothing.
         console.warn("An agent on Automatic kept its harness this launch");
       });
@@ -9078,7 +9096,7 @@ export class AgentsService extends Service implements Agents {
         else {
           this.changing.delete(key);
           // Its timers waited for this change, saved or failed.
-          this.runners.wake(key);
+          runnersOf(this).wake(key);
         }
       }
     });
@@ -9902,7 +9920,7 @@ export class AgentsService extends Service implements Agents {
     if (connected) Object.assign(connection, { epoch: 1, since });
     const heard = (agent: Agent) => originOf(agent.relay) === origin;
     const stopEvents = session.subscribeLive(
-      (batch) => this.runners.dispatch(batch, heard, since),
+      (batch) => runnersOf(this).dispatch(batch, heard, since),
       { replay: true },
     );
     const stopStatus = session.live.subscribe(() => {
@@ -9918,11 +9936,11 @@ export class AgentsService extends Service implements Agents {
         void this.moveTeams(origin);
       }
       connected = now;
-      this.runners.catchUp(false);
+      runnersOf(this).catchUp(false);
     });
     // A roster the relay confirms decides the events held for it.
     const stopRosters = session.channels.subscribeList?.(() =>
-      this.runners.releaseHeld(heard),
+      runnersOf(this).releaseHeld(heard),
     );
     return () => {
       stopEvents();
@@ -9995,7 +10013,7 @@ export class AgentsService extends Service implements Agents {
       ),
       ...this.listedAgents(selected),
     ];
-    this.runners.reconcile(
+    runnersOf(this).reconcile(
       identities
         .filter((identity) => !identity.deleting)
         .map(({ key, pubkey, relay, type, owner, protectionRevision }) => ({
@@ -10009,10 +10027,10 @@ export class AgentsService extends Service implements Agents {
       new Map(this.types().map((type) => [type.key, type])),
     );
     this.syncGateway(identities);
-    const left = this.runners.interrupted();
+    const left = runnersOf(this).interrupted();
     // Only the copy that holds an agent may resume or forget its turns.
     const interrupted = running.filter(
-      (agent) => left.has(agent.key) && this.runners.runs(agent.key),
+      (agent) => left.has(agent.key) && runnersOf(this).runs(agent.key),
     );
     const same = (next: readonly Agent[], prior: readonly Agent[]) =>
       next.length === prior.length &&
@@ -10046,7 +10064,7 @@ export class AgentsService extends Service implements Agents {
       }
     }
     // A community reloading in place keeps its agents held meanwhile.
-    this.runners.resume(
+    runnersOf(this).resume(
       new Set(
         running
           .filter((agent) => this.bindingOf(agent) || this.reloading(agent.key))
@@ -10054,7 +10072,7 @@ export class AgentsService extends Service implements Agents {
       ),
     );
     this.announce();
-    this.runners.catchUp(false);
+    runnersOf(this).catchUp(false);
     this.attend(running);
     for (const [origin, config] of this.communityConfigs)
       void config.attach(
@@ -10087,7 +10105,7 @@ export class AgentsService extends Service implements Agents {
     for (const agent of running) {
       const channels = this.bindingOf(agent);
       const ids = channels && wanted.get(channels);
-      if (!ids || !agent.attentionEnabled || !this.runners.runs(agent.key))
+      if (!ids || !agent.attentionEnabled || !runnersOf(this).runs(agent.key))
         continue;
       for (const { value } of Object.values(agent.attention))
         if (value.type === "event" && value.enabled && value.channels !== "all")
@@ -10113,7 +10131,7 @@ export class AgentsService extends Service implements Agents {
     const online = new Map<string, Set<string>>();
     for (const agent of this.state.running) {
       const origin = originOf(agent.relay);
-      if (origin && this.bindingOf(agent) && this.runners.runs(agent.key))
+      if (origin && this.bindingOf(agent) && runnersOf(this).runs(agent.key))
         online.set(origin, (online.get(origin) ?? new Set()).add(agent.pubkey));
     }
     for (const origin of this.presence.keys())
@@ -10145,7 +10163,7 @@ export class AgentsService extends Service implements Agents {
       const was = new Set(
         [...(prior?.online ?? [])].filter((pubkey) => {
           const key = keyOf(pubkey);
-          return next.has(pubkey) || !key || !this.runners.yielded(key);
+          return next.has(pubkey) || !key || !runnersOf(this).yielded(key);
         }),
       );
       if (prior && was.size < prior.online.size)
@@ -10194,7 +10212,7 @@ export class AgentsService extends Service implements Agents {
   }
   private notify() {
     const failures = this.state.running.flatMap((agent) =>
-      this.runners.watchReadFailures(agent),
+      runnersOf(this).watchReadFailures(agent),
     );
     const prior = this.state.watchReadFailures;
     if (

@@ -22,6 +22,7 @@ import type { ComposerInputElement } from "../messages/composer-dom";
 import type { ComposerSnapshot } from "../messages/mention-draft";
 import { channelQuery } from "../../bundled/channels/channel-query";
 import { bundledContribution } from "../../plugins/provenance";
+import styles from "./Completions.module.css";
 import * as markdown from "../relay/message-content";
 
 afterEach(() => {
@@ -35,6 +36,7 @@ const providers: Contribution<ComposerCompletion>[] = [
     id: "channel-typeahead",
     key: "buzz.channels/channel-typeahead",
     pluginId: "buzz.channels",
+    style: "channel",
     revision: "1",
     title: "Channel",
     match: ({ text, start }) => channelQuery(text, start),
@@ -128,9 +130,12 @@ function mountPeople(
     replace = () => true,
     tokens,
     identityMarks = [],
+    style = "person",
   }: {
     items?: readonly object[];
     bundled?: boolean;
+    /** null: no declared style. */
+    style?: ComposerCompletion["style"] | null;
     replace?: () => boolean | "typed";
     tokens?: readonly { start: number; end: number }[];
     identityMarks?: Contribution<IdentityMark>[];
@@ -155,6 +160,7 @@ function mountPeople(
     pluginId,
     revision: "1",
     title: "People",
+    ...(style ? { style } : {}),
     match: ({ text, start }) =>
       text.startsWith("@") ? { start: 0, end: start, query: "h" } : null,
     component: function People({ publish }) {
@@ -214,7 +220,7 @@ const peopleItems = [
   },
 ];
 it("marks and announces agents and shows their manager in mention completion", async () => {
-  mountPeople("buzz.mentions");
+  mountPeople("buzz.mentions", { bundled: true });
   expect(
     await screen.findByRole("option", {
       name: /^Honey\s*Agent\s*Managed by Wes$/,
@@ -234,6 +240,7 @@ it("draws identity marks after a mentioned person's name, containing a broken on
   const seen: unknown[] = [];
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   mountPeople("buzz.mentions", {
+    bundled: true,
     items: [
       ...peopleItems,
       {
@@ -286,7 +293,28 @@ it("ignores the agent flag from providers outside the bundled people providers",
   expect(
     await screen.findByRole("option", { name: /^Honey\s*Managed by Wes$/ }),
   ).not.toBeNull();
+  expect(screen.queryByText("Agent")).toBeNull();
 });
+it.each([
+  ["emoji", { compact: "true" }],
+  ["person", { mention: "true" }],
+  ["channel", { mention: "true", channel: "true" }],
+  [null, {}],
+] as const)(
+  "draws a plugin provider's popup in its declared style (%s)",
+  async (style, data) => {
+    mountPeople("acme.people", { style });
+    const option = await screen.findByRole("option", { name: /Hannah/ });
+    const popup = option.closest("section");
+    expect({ ...popup?.dataset }).toEqual(data);
+    // Only the channel style shows the key that picks the highlighted row.
+    expect(!!screen.queryByText("Enter")).toBe(style === "channel");
+    // The name truncates alone in the person and channel rows.
+    expect(!!option.querySelector(`.${styles.nameRow}`)).toBe(
+      style === "person" || style === "channel",
+    );
+  },
+);
 
 const folder = { kind: "folder", id: "/notes", label: "@notes" };
 it.each([

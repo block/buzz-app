@@ -157,6 +157,7 @@ const completions: readonly Contribution<ComposerCompletion>[] = [
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
     endKeys: MENTION_END_KEYS,
+    style: "person",
     revision: "preview",
     title: "Mention",
     order: -10,

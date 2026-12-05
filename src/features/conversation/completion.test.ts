@@ -10,6 +10,7 @@ import { chosenWorkspace, workspaceEdit } from "./workspace-completion";
 import type { Contribution } from "../../plugins/contributions";
 import type { PluginModule } from "../../plugins/api";
 import type { PluginInfo } from "../../plugins/types";
+import { bundledContribution } from "../../plugins/provenance";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
 const observation = { revision: 1, text: "@hi", start: 3, end: 3 };
@@ -139,9 +140,11 @@ it("a trigger that starts inside a resolved chip is not an open query; later tri
   ).toBe("mentions");
 });
 
-it("keeps the agent mark only when a provider sets it to true", () => {
+it("keeps the agent mark only when a bundled provider sets it to true", () => {
   const mention = { pubkey: "a".repeat(64), name: "Fizz" };
-  const result = completionResult({
+  const people = provider("people", 0, 3);
+  bundledContribution(people);
+  const published = {
     items: [
       { id: "agent", label: "Fizz", agent: true, edit: { mention } },
       { id: "person", label: "Fizz", edit: { mention } },
@@ -152,12 +155,16 @@ it("keeps the agent mark only when a provider sets it to true", () => {
         edit: { mention },
       },
     ],
-  });
-  expect(result.items.map((item) => item.agent)).toEqual([
-    true,
-    undefined,
-    undefined,
-  ]);
+  };
+  expect(
+    completionResult(published, people).items.map((item) => item.agent),
+  ).toEqual([true, undefined, undefined]);
+  // A plugin could otherwise badge anyone as an agent.
+  expect(
+    completionResult(published, provider("plugin", 0, 3)).items.map(
+      (item) => item.agent,
+    ),
+  ).toEqual([undefined, undefined, undefined]);
 });
 
 it("copies and freezes batch recipients without allowing malformed or oversized edits", () => {

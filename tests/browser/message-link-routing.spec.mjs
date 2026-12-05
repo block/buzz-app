@@ -542,6 +542,7 @@ test.describe("Inline thread placement", () => {
     page,
     app,
   }) => {
+    await page.clock.install();
     await page.addInitScript(() => {
       const key = "buzzodz.plugins.v1";
       const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
@@ -600,26 +601,35 @@ test.describe("Inline thread placement", () => {
         exact: true,
       }),
     ).toBeFocused();
-    await activate(
-      side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
-    );
+    // Give the side tab's relay read time to prove the linked root: keep the
+    // offer's deadline paused until the provider has seen it.
+    await pauseClock(page);
+    try {
+      await activate(
+        side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
+      );
+      await expect
+        .poll(() => offers(page))
+        .toEqual([
+          {
+            scope: scope(app),
+            channelId: "alpha",
+            messageId: linked.id,
+            threadRootId: linkedRoot.id,
+          },
+        ]);
+    } finally {
+      await page.clock.resume();
+    }
     await expect(side.locator(row(page, linked.id))).toBeVisible();
-    await expect
-      .poll(() => offers(page))
-      .toEqual([
-        {
-          scope: scope(app),
-          channelId: "alpha",
-          messageId: linked.id,
-          threadRootId: linkedRoot.id,
-        },
-      ]);
     await expect(
       sheet(page).getByText("Inline thread", { exact: true }),
     ).toBeVisible();
     await dismiss(page);
     await expect(sheet(page)).toHaveCount(0);
     await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+    // Neither the retained inline reader nor the decline offers it again.
+    expect(await offers(page)).toHaveLength(1);
   });
 
   test("closing an inline thread cancels the pending offer and retires its visit", async ({

@@ -321,6 +321,9 @@ if that desktop app is up and running.
   goes with the account or workspace (OAuth sign-in, or a credential from a
   workspace with access). Goose agents on a direct Anthropic API key will need
   Goose support for short-lived credentials after 2026-12-15.
+- If Codex downloads but its setup test finds an expired or rejected sign-in,
+  choose **Sign in** in the setup dialog. Buzz signs in with the downloaded
+  copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz

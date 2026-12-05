@@ -1,4 +1,5 @@
 import { createHuddleVoices } from "../huddle/voice";
+import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
 import { forwardRef, lazy, memo } from "react";
@@ -55,6 +56,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import {
+  afterAll,
   afterEach,
   assert,
   beforeAll,
@@ -558,6 +560,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+});
+// Services the tests leave running can still log a failed background step
+// after the last test; one reaching Vitest as its worker closes fails the run.
+afterAll(() => {
+  for (const level of ["log", "info", "warn", "error", "debug"] as const)
+    vi.spyOn(console, level).mockImplementation(() => {});
 });
 
 it("creates an agent in the community shown, with its type's defaults, and publishes its profile", async () => {
@@ -1429,6 +1437,17 @@ it("keeps a team's imported members when the team cannot be saved, and changes n
   expect(service.find(carrow)).toBeDefined();
   expect(storage.getItem("buzz.agents.teams.v1")).toBe(stored);
   expect(service.snapshot().teams).toEqual(teams);
+});
+
+it("saves MCP servers without config sync for a type with no synced settings", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const list: McpList = { servers: [], enabledInherited: ["tools"] };
+  await service.setMcp(bot, list);
+  expect(
+    (service.find(bot)?.config as { mcpServers?: unknown } | undefined)
+      ?.mcpServers,
+  ).toEqual(list);
 });
 
 it.each(["edit", "delete"])(

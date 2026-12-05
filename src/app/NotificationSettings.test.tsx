@@ -493,6 +493,54 @@ it("the permission check never sends the automatic request; the next window focu
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(asked()).toHaveLength(1);
 });
+it("opens System Settings for denied alerts and refreshes permission on return", async () => {
+  const ctx = new Context();
+  contexts.push(ctx);
+  const runtime = new PluginRuntime(ctx, async () => ({ apply() {} }));
+  ctx.effect(() => () => runtime.dispose());
+  const permission = vi.fn(
+    async (): Promise<NotificationPermission> => "denied",
+  );
+  const openSettings = vi.fn(async () => {});
+  const service = new NotificationsService(
+    ctx,
+    provideNavigation(ctx).navigation,
+    {
+      label: "macOS",
+      permission,
+      requestPermission: async () => "denied",
+      openSettings,
+      show: async () => {},
+      dispose() {},
+    },
+  );
+  await service.refreshPermission();
+  render(<NotificationSettings notifications={service} />, {
+    wrapper: ToastProvider,
+  });
+  const user = userEvent.setup();
+  const action = screen.getByRole("button", { name: "Open System Settings" });
+  await user.click(action);
+  expect(openSettings).toHaveBeenCalledOnce();
+  expect(screen.getByRole("status")).toHaveTextContent("Notifications are off");
+
+  openSettings.mockRejectedValueOnce(new Error("Launcher failed"));
+  await user.click(action);
+  expect(
+    await screen.findByText(/Couldn’t open System Settings/),
+  ).toBeVisible();
+  await user.click(action);
+  expect(screen.getByRole("status")).toHaveTextContent("Notifications are off");
+
+  permission.mockResolvedValue("granted");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(
+    screen.queryByRole("button", { name: "Open System Settings" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/Notifications are off/)).not.toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Desktop alerts" })).toBeChecked();
+});
+
 it("repeated identical permission failures retain feedback without leaving Settings", async () => {
   const ctx = new Context();
   contexts.push(ctx);

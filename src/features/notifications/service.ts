@@ -98,6 +98,8 @@ export type NotificationSnapshot = Readonly<{
   preferencesError: string | null;
   platform: string;
   systemManaged: boolean;
+  /** The host can open this app's page in the system's notification settings. */
+  systemSettings: boolean;
   developmentPaused: boolean;
 }>;
 
@@ -154,6 +156,7 @@ export class NotificationsService extends Service implements Notifications {
       requesting: false,
       platform: platform.label,
       systemManaged: platform.systemManaged ?? false,
+      systemSettings: platform.openSettings !== undefined,
       developmentPaused: import.meta.env.VITE_BUZZ_NOTIFICATIONS_PAUSED === "1",
     });
     ctx.effect(() => {
@@ -395,6 +398,11 @@ export class NotificationsService extends Service implements Notifications {
       this.publish({ requesting: false });
     }
     return this.permissionRequest ?? Promise.resolve();
+  }
+  /** Only opens the page: the person turns notifications on there, and the
+   * window focus on their way back reads the new status. */
+  async openSystemSettings() {
+    await this.platform.openSettings?.();
   }
   /** Sends the one automatic system prompt per device. Its caller has a
    * status the OS itself just reported as not yet asked. A person who is not

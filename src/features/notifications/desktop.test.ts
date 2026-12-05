@@ -15,6 +15,7 @@ const sdk = vi.hoisted(() => ({
   permission: vi.fn(async (_args: unknown) => "enabled"),
   bannerPermission: vi.fn(async () => "granted"),
   bannerRequest: vi.fn(async () => "granted"),
+  openSettings: vi.fn(async () => {}),
   indicator: vi.fn(async (_args: unknown) => {}),
 }));
 const native = vi.hoisted(() => ({ value: true }));
@@ -26,6 +27,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "notification_permission_state")
       return sdk.bannerPermission();
     if (command === "request_notification_access") return sdk.bannerRequest();
+    if (command === "open_notification_settings") return sdk.openSettings();
     if (command === "unread_indicator_set") return sdk.indicator(args);
     throw new Error(`Unexpected native command: ${command}`);
   },
@@ -208,6 +210,18 @@ it("an automatic request nobody answers leaves Delivery showing denied, with no 
       createElement(NotificationSettings, { notifications: service }),
     ),
   ).not.toContain("Allow notifications");
+});
+
+it("macOS denied Delivery opens this app's notification settings through the native bridge", async () => {
+  sdk.bannerPermission.mockResolvedValue("denied");
+  const { service } = setup();
+  await flush();
+  expect(service.snapshot()).toMatchObject({
+    permission: "denied",
+    systemSettings: true,
+  });
+  await service.openSystemSettings();
+  expect(sdk.openSettings).toHaveBeenCalledOnce();
 });
 
 it("Allow lights the Dock dot even when a Dock read sent during the prompt answers denied afterwards", async () => {
@@ -498,6 +512,10 @@ it.each(["Win32", "Linux x86_64"])(
     await flush();
     await service.indicator.request();
     expect(sdk.permission).not.toHaveBeenCalled();
+    // No page in the system's settings to open, so nothing is sent for one.
+    expect(service.snapshot().systemSettings).toBe(false);
+    await service.openSystemSettings();
+    expect(sdk.openSettings).not.toHaveBeenCalled();
     // Entry with a usable device record and a focused window sends nothing.
     service.setEntered(true);
     await flush();

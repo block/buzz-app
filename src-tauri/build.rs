@@ -301,6 +301,7 @@ fn main() {
             "notification_show",
             "notification_permission_state",
             "request_notification_access",
+            "open_notification_settings",
             "dock_permission",
             "unread_indicator_set",
             "keep_awake_set",

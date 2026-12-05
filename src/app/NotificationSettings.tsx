@@ -7,7 +7,13 @@ import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { Select } from "../shared/design-system/ui/Select";
 import { UnreadIndicatorSettings } from "./UnreadIndicatorSettings";
 import { usePermissionCheck } from "./usePermissionCheck";
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { NotificationsService } from "../features/notifications/service";
 import type { NotificationCategory } from "../features/notifications/preferences";
 import {
@@ -90,8 +96,21 @@ export function NotificationSettings({
     notifications.snapshot,
   );
   const { preferences, permission } = state;
-  // Only a read: the one automatic system prompt belongs to entering the app
-  // and to a window focus, never to this button.
+  const canOpenSystemSettings = permission === "denied" && state.systemSettings;
+  const [settingsOpenFailed, setSettingsOpenFailed] = useState(false);
+  useEffect(() => {
+    if (!canOpenSystemSettings || !preferences.enabled) {
+      setSettingsOpenFailed(false);
+    }
+  }, [canOpenSystemSettings, preferences.enabled]);
+  function openSystemSettings() {
+    setSettingsOpenFailed(false);
+    void notifications
+      .openSystemSettings()
+      .catch(() => setSettingsOpenFailed(true));
+  }
+  // Manual permission checks only read. The automatic prompt runs on entry
+  // or window focus.
   const [checking, checkPermission] = usePermissionCheck(() =>
     notifications.refreshPermission({ ask: false }),
   );
@@ -131,12 +150,17 @@ export function NotificationSettings({
       stopPreview();
   }, [active, preferences, stopPreview]);
   const desktopAlertsEnabled = !state.developmentPaused && preferences.enabled;
+  const deniedStatus = canOpenSystemSettings
+    ? settingsOpenFailed
+      ? "Couldn’t open System Settings. Open Notifications in System Settings to turn on alerts."
+      : "Notifications are off. Turn them on in System Settings."
+    : "Notifications are off. Turn them on in your browser or system settings.";
   const permissionStatus = state.developmentPaused
     ? "Notifications are paused by your local development setting. Remove BUZZ_DEV_NOTIFICATIONS=0 from .env.local and restart the dev server to resume normal behavior. Your saved alert choices are unchanged."
     : state.requesting
       ? "Waiting for system permission…"
       : permission === "denied"
-        ? "Notifications are off. Turn them on in your browser or system settings."
+        ? deniedStatus
         : permission === "unsupported"
           ? "This build can’t show system notifications."
           : permission === "default"
@@ -217,9 +241,15 @@ export function NotificationSettings({
                         variant="link"
                         disabled={state.requesting}
                         loading={checking}
-                        onClick={checkPermission}
+                        onClick={
+                          canOpenSystemSettings
+                            ? openSystemSettings
+                            : checkPermission
+                        }
                       >
-                        Check permission
+                        {canOpenSystemSettings
+                          ? "Open System Settings"
+                          : "Check permission"}
                       </Button>
                     </div>
                   )}

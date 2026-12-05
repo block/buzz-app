@@ -986,6 +986,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         notifications::macos::notification_permission_state,
         #[cfg(target_os = "macos")]
         notifications::macos::request_notification_access,
+        #[cfg(target_os = "macos")]
+        notifications::macos::open_notification_settings,
         deep_link_take,
         deep_link_watch,
         dock_permission,

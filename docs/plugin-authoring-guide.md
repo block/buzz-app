@@ -91,7 +91,7 @@ Each line is the main call. Read the types for every field.
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
-| `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
+| `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. For a caller-owned WebRTC peer, use `ctx.speech.connect(offer, signal)` when available. To be a provider, use `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
 | `pluginInstaller` (optional) | Inspect one installed plugin package digest | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no Channels conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
@@ -275,9 +275,14 @@ page's local state when the same page and route return.
 
 ## Speech providers
 
-The host owns speech to text end to end: the microphone, a WebRTC peer
-connection with one audio track and an `oai-events` data channel, the
-transcript, pauses and the end of a listen. A provider only answers the call.
+With `ctx.speech.listen`, Buzz owns the microphone, a WebRTC peer connection
+with one audio track and an `oai-events` data channel, and transcript delivery.
+With `ctx.speech.connect`, your plugin owns the peer, its tracks and channels,
+and transcript delivery. Check that `ctx.speech.connect` exists before using it.
+Pass a `SpeechOffer` with the peer's SDP and optional community and session limit,
+plus an abort signal. Buzz routes the offer to the selected provider
+and returns its answer without opening the microphone. A provider answers the
+offer in either flow.
 `ctx.speech.registerProvider({ id, label, description, status, subscribe,
 connect, Settings? })` adds it to Settings > Speech to text, and the user
 chooses it there. Builderlab is the default; audio never goes to a provider

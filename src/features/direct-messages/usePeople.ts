@@ -23,6 +23,22 @@ export const recipientView = ({
   ...(isAgent === true ? { isAgent: true } : {}),
 });
 
+/** For display only, never persisted: the current profile's name (unless it
+ * is relay-verified, which withVerifiedNames applies) and picture over the
+ * facts a recipient was chosen or restored with. A saved or opened-from
+ * recipient has no picture of its own. */
+export function withCurrentProfile<T extends Recipient>(
+  person: T,
+  current: Profile | undefined,
+): T {
+  if (!current) return person;
+  return {
+    ...person,
+    ...(current.verified ? {} : { name: current.name }),
+    ...(current.picture ? { picture: current.picture } : {}),
+  };
+}
+
 type PeopleState = {
   session: RelaySession;
   query: string;

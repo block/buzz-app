@@ -1,17 +1,22 @@
 import { resolveForward, type ResolvedForward } from "./resolve-forward";
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery } from "../relay/outbox";
+import type { EventData } from "../relay/events";
 import { ownSolo } from "../solo/labels";
 import { archivedMention } from "./mention-admission";
 import type { FollowUpMessage } from "./follow-up-storage";
 import { signMessageTokens } from "./message-tokens";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
+import { soloAskBlocked, soloAskHeld } from "./solo-ask";
 
 /** Recreated after restart; no composer closures or old membership authority. */
 export function followUpMessage(
   session: RelaySession,
   message: FollowUpMessage,
   source?: Pick<ResolvedForward, "row" | "name">,
+  /** Called with a Solo ask's event as the Outbox admits it, before it can be
+   * saved or sent. A throw queues nothing. */
+  prepared?: (event: EventData) => void,
 ) {
   return {
     ready() {
@@ -30,6 +35,8 @@ export function followUpMessage(
           message.forward,
           new AbortController().signal,
         );
+      // The read carries the chat's signed visibility with its roster, so an
+      // unchanged two-person roster can't hide that a Solo chat was opened up.
       const channel = await session.channelWrites.refreshMembership(
         message.channelId,
       );
@@ -37,6 +44,13 @@ export function followUpMessage(
         throw new Error(
           "A queued recipient is no longer a member of this chat.",
         );
+      // A question asked from another channel goes only to a chat that is
+      // still private to the viewer and the agent, read from the roster just
+      // fetched. Otherwise it stays queued, with the reason.
+      const blocked =
+        message.soloAsk &&
+        soloAskBlocked(session, channel, message.soloAsk.agent);
+      if (blocked) throw new Error(blocked);
     },
     publish(recovery?: OutboxRecovery) {
       const channel = session.channels
@@ -44,6 +58,11 @@ export function followUpMessage(
         .channels.find((row) => row.id === message.channelId);
       if (!channel || channel.archived || channel.readOnly)
         throw new Error("This chat is no longer available for sending.");
+      // The last check before it goes out, whether it waited or not.
+      const blocked =
+        message.soloAsk &&
+        soloAskBlocked(session, channel, message.soloAsk.agent);
+      if (blocked) throw new Error(blocked);
       if (
         !ownSolo(channel, session.viewer) ||
         message.recipients.some(
@@ -85,8 +104,25 @@ export function followUpMessage(
               ? signMessageTokens(message.tokens, send)
               : send();
           }
-          if (message.tokens?.length)
-            return signMessageTokens(message.tokens, () =>
+          // A Solo ask is dispatched only while its chat stays private to
+          // the viewer and the agent, in every attempt after this one too.
+          const base = message.soloAsk
+            ? soloAskHeld(session, message.channelId, message.soloAsk.agent)
+            : undefined;
+          const held =
+            base && prepared
+              ? {
+                  ...base,
+                  prepared: {
+                    before(event: EventData) {
+                      base.prepared.before(event);
+                      prepared(event);
+                    },
+                  },
+                }
+              : base;
+          if (message.tokens?.length || held)
+            return signMessageTokens(message.tokens ?? [], () =>
               session.messages.send(
                 message.channelId,
                 message.text,
@@ -95,6 +131,7 @@ export function followUpMessage(
                 recovery,
                 message.references,
                 message.picks,
+                held,
               ),
             );
           if (

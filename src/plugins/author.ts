@@ -145,6 +145,7 @@ export type {
   IdentityMark,
   OutgoingMessage,
   SendGate,
+  SoloAskHandoff,
   TargetOpener,
 } from "../features/conversation/contracts";
 export type { RelayData, RelaySnapshot } from "../features/relay/service";

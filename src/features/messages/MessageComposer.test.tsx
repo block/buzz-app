@@ -65,6 +65,8 @@ import type {
   ComposerAnnotator,
   ComposerAnnotatorProps,
   InlineRenderer,
+  SendGate,
+  SoloAskHandoff,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
@@ -78,14 +80,36 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
-import type { Outbox, OutgoingEvent } from "../relay/outbox";
+import { undoAgentAdd } from "./agent-add-undo";
+import {
+  createOutbox,
+  OLD_EVENT_NOT_FOUND,
+  PublishNotSent,
+  PublishRejected,
+  type Outbox,
+  type OutgoingEvent,
+} from "../relay/outbox";
+import { replyTarget, setReplyTarget, threadDraftKey } from "./reply-target";
+import { followUpQueue } from "./follow-up-queue";
+import { followUpMessage } from "./follow-up-message";
+import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
+import {
+  stableDecode,
+  stableRetry,
+  stableShowsRetry,
+} from "../relay/outbox-stable-reader-testing";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
-import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import {
+  blankDraft,
+  MessageComposer,
+  type MessageComposerProps,
+  pendingAskCount,
+} from "./MessageComposer";
 import { ThreadPanel } from "./ThreadPanel";
 import {
   ClaimMainDraft,
@@ -96,6 +120,14 @@ import {
   useReplyHold,
 } from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
+import { releaseHeldAsk } from "./solo-ask-held";
+import { keepQuestions, keptAt } from "./kept-questions";
+import { recordSoloAskDelivery } from "./solo-ask-delivery";
+import {
+  installWebLocks,
+  reachableText,
+  removeWebLocks,
+} from "./solo-ask-testing";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -111,8 +143,12 @@ import {
   signed,
   threadWindowQuery,
 } from "../relay/testing";
-import type { EventTemplate } from "nostr-tools";
-import type { RelayEvent } from "../relay/events";
+import { getEventHash, type EventTemplate } from "nostr-tools";
+import { eventDto, type RelayEvent } from "../relay/events";
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex } from "nostr-tools/utils";
 import type {
   ChannelMessage,
   ChannelSummary,
@@ -168,6 +204,63 @@ vi.mock(
   () => import("./solo-model-picks-storage-testing"),
 );
 
+// Pass-through recorders: toasts still render where a test mounts a
+// ToastProvider; tests read what each toast said and offered.
+const toasts = vi.hoisted(() => ({
+  shown: [] as {
+    title: string;
+    tone: string;
+    action?: { label: string; onClick(): void };
+  }[],
+}));
+vi.mock("../../shared/design-system/ui/Toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../shared/design-system/ui/Toast")
+    >();
+  return {
+    ...actual,
+    useToastNotification: () => {
+      const notify = actual.useToastNotification();
+      return (...args: Parameters<typeof notify>) => {
+        const [title, tone, action] = args;
+        toasts.shown.push({ title, tone, ...(action ? { action } : {}) });
+        return notify(...args);
+      };
+    },
+  };
+});
+vi.mock("./agent-add-undo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-add-undo")>();
+  return { ...actual, undoAgentAdd: vi.fn(actual.undoAgentAdd) };
+});
+
+// A controlled owner verifier: while a test holds it, each profile owner
+// check waits for the test to settle it; otherwise the real check runs.
+const ownerVerifier = vi.hoisted(() => ({
+  held: false,
+  calls: [] as {
+    pubkey: string;
+    resolve: (owner: string | undefined) => void;
+    reject: (reason: unknown) => void;
+  }[],
+}));
+vi.mock("../agents/owner-attestation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/owner-attestation")>();
+  return {
+    ...actual,
+    checkedAttestedOwner: (
+      event: Parameters<typeof actual.checkedAttestedOwner>[0],
+    ) =>
+      ownerVerifier.held
+        ? new Promise<string | undefined>((resolve, reject) =>
+            ownerVerifier.calls.push({ pubkey: event.pubkey, resolve, reject }),
+          )
+        : actual.checkedAttestedOwner(event),
+  };
+});
+
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -205,7 +298,26 @@ const resourceRoute = {
 } as const;
 const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
+/** How many questions this page waits on, before the test: only what a test
+ * leaves behind counts against it. */
+let askBaseline = 0;
+/** No question of this test is still waited on by the page. */
+const noPendingAsks = () =>
+  waitFor(() => expect(pendingAskCount()).toBe(askBaseline));
+/** Member roles that have already been read, for a send whose addition
+ * offers Undo: no Viewing-only agent is involved. */
+const settledRoles = () => {
+  const ready = { status: "ready" as const, authority: { roles: {} } };
+  return {
+    snapshot: () => ready,
+    subscribe: () => () => {},
+    refresh: async () => {},
+  };
+};
+
 beforeEach(() => {
+  askBaseline = pendingAskCount();
+  toasts.shown.length = 0;
   localStorage.clear();
   sessionStorage.clear();
   forgetSoloModelPicks();
@@ -231,6 +343,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const owner of owners.splice(0)) owner.dispose();
+  ownerVerifier.held = false;
+  ownerVerifier.calls.length = 0;
   Reflect.deleteProperty(navigator, "locks");
   vi.unstubAllGlobals();
   delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
@@ -648,7 +762,7 @@ function mount(
      * `seeking` mounts it while the reader still looks for the target. */
     remount(seeking = false) {
       known = !seeking;
-      view.rerender(<></>);
+      view.rerender(<div />);
       view.rerender(tree());
     },
     setRows(next: readonly ChannelMessage[]) {
@@ -2073,22 +2187,44 @@ async function mountUploadComposer(
     sourcePrivacy?: "private" | "dm" | "solo" | "public";
     destination?: string;
     mediaTimeSeconds?: number;
+    clearMediaTime?: () => void;
     mediaTargetUrl?: string;
     replyParentId?: string;
     onSend?: MessageComposerProps["onSend"];
+    onOpenLink?: MessageComposerProps["onOpenLink"];
     publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
     emojiRead?: () => Promise<RelayEvent[]>;
-    profiles?: readonly RelayEvent[];
+    /** Profiles the relay returns; a function signs them for the viewer. */
+    profiles?:
+      | readonly RelayEvent[]
+      | ((viewer: ReturnType<typeof keypair>) => readonly RelayEvent[]);
     editable?: boolean;
     media?: (url: string) => string | undefined;
     extensions?: MessageComposerProps["extensions"];
     agents?: Agents;
     /** Channel members besides the viewer; only members can be mentioned. */
     members?: readonly string[];
+    /** Members the roster marks Guest (Viewing only). */
+    guests?: readonly string[];
+    /** The relay can start Solo chats (kind 9007). */
+    soloChats?: boolean;
+    /** The relay takes member additions (kind 9000). */
+    memberAdditions?: boolean;
+    /** The Outbox saves its entries as a device does, for a restart or
+     * another window to read back. */
+    savedOutbox?: boolean;
     defaultMention?: MessageComposerProps["defaultMention"];
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
     huddle?: boolean;
+    /** People the relay's roster shows in the Solo chats it made, besides the
+     * viewer and the agents, as of each read. */
+    soloReaders?: (chat: string) => readonly string[];
+    /** Whether the relay has opened the Solo chats it made to everyone, as of
+     * each read: their signed metadata then drops `private`. */
+    soloOpened?: (chat: string) => boolean;
+    /** Awaited before the relay answers a read of a Solo chat it made. */
+    beforeSoloRead?: () => Promise<void> | undefined;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2100,6 +2236,10 @@ async function mountUploadComposer(
   );
   const viewer = keypair(),
     relay = keypair();
+  const profileEvents =
+    typeof options.profiles === "function"
+      ? options.profiles(viewer)
+      : (options.profiles ?? []);
   const uploadCalls: {
     file: File;
     signal: AbortSignal;
@@ -2113,11 +2253,22 @@ async function mountUploadComposer(
     options.publish ??
       (async (_event: RelayEvent, _signal?: AbortSignal) => {}),
   );
+  const adminPublish = vi.fn(async (_event: RelayEvent) => {});
+  /** Who the relay added to #General for the kind 9000s it was sent. */
+  const granted = () =>
+    publish.mock.calls.flatMap(([event]) =>
+      event.kind === 9000 &&
+      event.tags.some(([t, v]) => t === "h" && v === "channel")
+        ? event.tags.flatMap(([t, v]) => (t === "p" && v ? [v] : []))
+        : [],
+    );
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       scope: "https://relay.example.test",
+      // Solo chats carry labels, which need the relay's channel identity.
+      ...(options.soloChats ? { channelIdentity: true } : {}),
       media: options.media ?? ((url) => url),
       uploadAttachment(file, signal, progress) {
         const result = deferred<ReturnType<typeof uploadDescriptor>>();
@@ -2144,8 +2295,77 @@ async function mountUploadComposer(
             .filter((event) =>
               filters.some((filter) => filter.ids?.includes(event.id)),
             );
+        // A grant the relay was sent is recorded.
+        if (
+          filters.some(
+            (filter) => filter.kinds?.includes(9000) && filter.ids?.length,
+          )
+        )
+          return adminPublish.mock.calls
+            .map(([event]) => event)
+            .filter((event) =>
+              filters.some((filter) => filter.ids?.includes(event.id)),
+            );
+        // The relay makes the Solo chat a kind 9007 names: its creator owns
+        // it and the `p` members join in the create, as agents.
+        if (options.soloChats) {
+          const made = publish.mock.calls
+            .map(([event]) => event)
+            .filter((event) => event.kind === 9007)
+            .flatMap((create) => {
+              const id = create.tags.find(([tag]) => tag === "h")?.[1] ?? "";
+              if (!filters.some((filter) => filter["#d"]?.includes(id)))
+                return [];
+              return [
+                signed(relay, {
+                  kind: 39000,
+                  content: "",
+                  // Metadata that changed is a newer one.
+                  created_at: 1700000001 + (options.soloOpened?.(id) ? 1 : 0),
+                  tags: [
+                    ["d", id],
+                    [
+                      "name",
+                      create.tags.find(([t]) => t === "name")?.[1] ?? "",
+                    ],
+                    ...(options.soloOpened?.(id) ? [] : [["private"]]),
+                    ["t", "stream"],
+                    ...create.tags.filter(([tag]) => tag === "t"),
+                    ["P", create.pubkey],
+                  ],
+                }),
+                signed(relay, {
+                  kind: 39002,
+                  content: "",
+                  // A roster that changed is a newer one.
+                  created_at:
+                    1700000001 + (options.soloReaders?.(id).length ?? 0),
+                  tags: [
+                    ["d", id],
+                    ["p", create.pubkey, "", "owner"],
+                    ...create.tags
+                      .filter(([tag]) => tag === "p")
+                      .map(([, key]) => ["p", key ?? "", "", "bot"]),
+                    ...(options.soloReaders?.(id) ?? []).map((key) => [
+                      "p",
+                      key,
+                      "",
+                      "member",
+                    ]),
+                  ],
+                }),
+              ];
+            })
+            .filter((event) =>
+              filters.some((filter) => filter.kinds?.includes(event.kind)),
+            );
+          if (made.length) {
+            await options.beforeSoloRead?.();
+            return made;
+          }
+        }
         if (filters.some((filter) => filter.kinds?.includes(0)))
-          return [...(options.profiles ?? [])];
+          return [...profileEvents];
         if (
           filters.some((filter) => filter.kinds?.includes(30030)) &&
           options.emojiRead
@@ -2158,12 +2378,36 @@ async function mountUploadComposer(
               : [metadata(relay, "other", "Random", other.time)]
             : filter.kinds?.includes(39002)
               ? [
-                  roster(
-                    relay,
-                    "channel",
-                    [viewer.pubkey, ...(options.members ?? [])],
-                    1700000000,
-                  ),
+                  options.guests?.length
+                    ? signed(relay, {
+                        kind: 39002,
+                        content: "",
+                        created_at: 1700000000,
+                        tags: [
+                          ["d", "channel"],
+                          ...[viewer.pubkey, ...(options.members ?? [])].map(
+                            (key) => ["p", key],
+                          ),
+                          ...options.guests.map((key) => [
+                            "p",
+                            key,
+                            "",
+                            "guest",
+                          ]),
+                        ],
+                      })
+                    : roster(
+                        relay,
+                        "channel",
+                        [
+                          viewer.pubkey,
+                          ...(options.members ?? []),
+                          ...granted(),
+                        ],
+                        1700000000 +
+                          granted().length +
+                          (options.members?.length ?? 0),
+                      ),
                 ]
               : filter.kinds?.includes(39000)
                 ? [
@@ -2189,15 +2433,56 @@ async function mountUploadComposer(
                                     ["t", "stream"],
                                     ["t", "buzz.solo"],
                                   ]
-                                : [],
+                                : // Members can be added to a stream.
+                                  options.memberAdditions
+                                  ? [["t", "stream"]]
+                                  : [],
                         ),
                   ]
                 : [],
         );
       },
-      writer: { kinds: options.editable ? [9, 40003, 5] : [9], sign, publish },
+      writer: {
+        kinds: [
+          9,
+          ...(options.editable ? [40003, 5] : []),
+          ...(options.soloChats ? [9007] : []),
+          ...(options.memberAdditions ? [9000] : []),
+        ],
+        sign,
+        publish,
+      },
+      // A Solo chat makes an agent its owner owns an Admin once it exists.
+      ...(options.soloChats
+        ? {
+            memberAdministration: {
+              sign: async (template: EventTemplate) => signed(viewer, template),
+              publish: adminPublish,
+            },
+          }
+        : {}),
     },
-    { outboxStorage: { load: () => [], save() {} } },
+    {
+      outboxStorage: !options.savedOutbox
+        ? { load: () => [], save() {} }
+        : (() => {
+            // Saved as a real device saves: what a restart, or another window,
+            // would read back.
+            const saved = new Map<string, OutgoingEvent>();
+            return {
+              load: () =>
+                [...saved.values()].map((item) => structuredClone(item)),
+              save(
+                operations: readonly OutgoingEvent[],
+                options?: { retired?: readonly string[] },
+              ) {
+                for (const id of options?.retired ?? []) saved.delete(id);
+                for (const item of operations)
+                  saved.set(item.event.id, structuredClone(item));
+              },
+            };
+          })(),
+    },
   );
   const other = { members: [] as string[], time: 1700000000 };
   /** Changes membership of an unrelated channel; losing it revokes access. */
@@ -2226,16 +2511,21 @@ async function mountUploadComposer(
   let twin: boolean | undefined;
   // Work that runs in the commit that holds the composer.
   let onHeld: (() => (() => void) | undefined) | undefined;
+  // The session the composer is given: replaced when the connection is.
+  let given: typeof owner.session = owner.session;
   const one = (active: boolean, shown: boolean, probe = false) => (
     <StillHeld active={active}>
       <MessageComposer
         shown={shown}
-        session={owner.session}
+        session={given}
         scope={scope}
         channelId={destination}
         channelName={destination === "channel" ? "General" : "Random"}
         {...(options.mediaTimeSeconds !== undefined
           ? { mediaTimeSeconds: options.mediaTimeSeconds }
+          : {})}
+        {...(options.clearMediaTime
+          ? { clearMediaTime: options.clearMediaTime }
           : {})}
         mediaTargetUrl={options.mediaTargetUrl}
         defaultMention={options.defaultMention}
@@ -2249,6 +2539,7 @@ async function mountUploadComposer(
           ? { replyParentId: options.replyParentId }
           : {})}
         {...(options.onSend ? { onSend: options.onSend } : {})}
+        {...(options.onOpenLink ? { onOpenLink: options.onOpenLink } : {})}
       />
       {probe && <InHeldCommit run={onHeld} />}
     </StillHeld>
@@ -2279,9 +2570,11 @@ async function mountUploadComposer(
     form,
     send,
     scope,
+    viewerKey: viewer,
     uploadCalls,
     sign,
     publish,
+    adminPublish,
     otherMembership,
     retargetChannel: (id: string) => {
       destination = id;
@@ -2289,6 +2582,27 @@ async function mountUploadComposer(
     },
     present: (presented: boolean, shown = true) =>
       view.rerender(composer(presented, shown)),
+    /** Closes the composer and mounts a new one for the same draft, as
+     * leaving the conversation and coming back does. */
+    remount: () => {
+      view.rerender(<div />);
+      view.rerender(composer());
+    },
+    /** Mounts the composer on a copy of the session with parts replaced, as
+     * a connection whose agent is busy would show them; returns the copy. */
+    withSession: (override: Partial<typeof owner.session>) => {
+      view.rerender(<div />);
+      given = { ...owner.session, ...override };
+      view.rerender(composer());
+      return given;
+    },
+    /** Closes the composer and mounts one for the same draft on a new
+     * session object, as a replaced connection gives it. */
+    replaceSession: () => {
+      view.rerender(<div />);
+      given = { ...owner.session };
+      view.rerender(composer());
+    },
     hold: (next: boolean, during?: () => (() => void) | undefined) => {
       held = next;
       onHeld = during;
@@ -3186,6 +3500,3932 @@ it.each(["never", "before the failure", "after the failure"])(
     );
   },
 );
+
+it("asks your Viewing-only agent in a Solo chat with the model and effort chosen for it", async () => {
+  const honey = keypair();
+  const snapshot = {
+    status: "ready",
+    agents: [
+      {
+        key: honey.pubkey,
+        pubkey: honey.pubkey,
+        name: "Honey",
+        type: "test/agent",
+      },
+    ],
+  };
+  const models = {
+    current: "fast",
+    models: [
+      {
+        id: "fast",
+        label: "Fast",
+        efforts: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const types = [{ key: "test/agent", models: () => models }];
+  const agents = {
+    find: (pubkey: string) =>
+      snapshot.agents.find((agent) => agent.pubkey === pubkey),
+    joinable: () => [],
+    sessionState: () => "unavailable" as const,
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+  } as unknown as Agents;
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() =>
+            props.insertMention({ pubkey: honey.pubkey, name: "Honey" })
+          }
+        >
+          Mention Honey
+        </button>
+      ),
+    },
+  ];
+  const h = await mountUploadComposer({
+    agents,
+    members: [honey.pubkey],
+    guests: [honey.pubkey],
+    soloChats: true,
+    // Honey's owner attestation, signed by the viewer and read through the
+    // relay's checks.
+    profiles: (viewer) => [
+      eventDto(
+        signed(honey, {
+          kind: 0,
+          created_at: 1700000000,
+          content: JSON.stringify({ name: "Honey", bot: true }),
+          tags: [
+            [
+              "auth",
+              viewer.pubkey,
+              "",
+              bytesToHex(
+                schnorr.sign(
+                  new Uint8Array(
+                    createHash("sha256")
+                      .update(`nostr:agent-auth:${honey.pubkey}:`)
+                      .digest(),
+                  ),
+                  viewer.secret,
+                ),
+              ),
+            ],
+          ],
+        }),
+      ),
+    ],
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([honey.pubkey], "background"),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+  );
+  await userEvent.type(h.input(), "think hard");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Model.*effort/ }),
+  );
+  const slider = await screen.findByLabelText("Effort for Honey's next run");
+  slider.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await userEvent.keyboard("{Escape}");
+  fireEvent.click(h.send());
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Ask in a Solo chat" }),
+  );
+  // Signed now; it publishes behind the chat's create.
+  await waitFor(() =>
+    expect(h.sign.mock.calls.some(([event]) => event.kind === 9)).toBe(true),
+  );
+  const asked = h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags).toEqual(
+    expect.arrayContaining([
+      ["p", honey.pubkey],
+      ["effort", honey.pubkey, "high"],
+    ]),
+  );
+  // It went to the Solo chat, not the channel.
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
+
+/** A composer in #channel where the viewer's own agent Honey is Viewing only,
+ * with the Solo chat the relay makes on request. `ask` mentions Honey, sends
+ * and chooses "Ask in a Solo chat". */
+async function mountViewingOnlyHoney(
+  options: NonNullable<Parameters<typeof mountUploadComposer>[0]> & {
+    /** Send gates, asked as an ordinary send asks them. */
+    gates?: readonly Contribution<SendGate>[];
+    /** Send gates a test changes while the composer runs: read afresh by
+     * every snapshot. */
+    liveGates?: { current: readonly Contribution<SendGate>[] };
+    /** The display name of a plugin, by its id. */
+    pluginName?: (id: string) => string | undefined;
+    /** Honey is run only by an earlier Buzz on this machine until imported. */
+    legacy?: { port(...args: unknown[]): void };
+    /** Honey offers a model and effort to choose for its next run. */
+    tuned?: boolean;
+    /** Honey is not in the channel at all (and the viewer may add it). */
+    outside?: boolean;
+    /** Honey's owner check waits for the test to settle it. */
+    heldOwner?: boolean;
+    /** Kim, a person, is a member of the channel too. */
+    teammate?: boolean;
+  } = {},
+) {
+  const {
+    gates,
+    liveGates,
+    pluginName,
+    legacy,
+    tuned,
+    outside,
+    heldOwner,
+    teammate,
+    ...mount
+  } = options;
+  if (heldOwner) ownerVerifier.held = true;
+  const honey = keypair();
+  const kim = keypair();
+  const here = {
+    key: honey.pubkey,
+    pubkey: honey.pubkey,
+    name: "Honey",
+    type: "test/agent",
+  };
+  const snapshot = {
+    status: "ready",
+    agents: legacy ? ([] as (typeof here)[]) : [here],
+  };
+  const models = {
+    current: "fast",
+    models: [
+      {
+        id: "fast",
+        label: "Fast",
+        efforts: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const types: readonly unknown[] = legacy
+    ? [{ key: "test/agent", title: "Test agent" }]
+    : tuned
+      ? [{ key: "test/agent", models: () => models }]
+      : [];
+  const agents = {
+    find: (pubkey: string) =>
+      snapshot.agents.find((agent) => agent.pubkey === pubkey),
+    joinable: () => [],
+    sessionState: () => "unavailable" as const,
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+    ...(legacy
+      ? {
+          portable: async () => ({
+            agents: [
+              { ...here, source: "installed", relay: "wss://old.example.test" },
+            ],
+            teams: [],
+            warnings: [],
+            here: [],
+          }),
+          port: async (...args: unknown[]) => {
+            legacy.port(...args);
+            snapshot.agents.push(here);
+            return { agent: {} as never, notes: [] };
+          },
+        }
+      : {}),
+  } as unknown as Agents;
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() =>
+            props.insertMention({ pubkey: honey.pubkey, name: "Honey" })
+          }
+        >
+          Mention Honey
+        </button>
+      ),
+    },
+    ...(teammate
+      ? [
+          {
+            id: "teammate",
+            key: "test/teammate",
+            pluginId: "test",
+            revision: "1",
+            title: "Teammate tools",
+            component: (props: ComposerToolProps) => (
+              <button
+                type="button"
+                onClick={() =>
+                  props.insertMention({ pubkey: kim.pubkey, name: "Kim" })
+                }
+              >
+                Mention Kim
+              </button>
+            ),
+          },
+        ]
+      : []),
+  ];
+  // Read on every roster query: a test adds someone here as another window
+  // or person would.
+  const members = [
+    ...(outside ? [] : [honey.pubkey]),
+    ...(teammate ? [kim.pubkey] : []),
+  ];
+  const h = await mountUploadComposer({
+    ...mount,
+    agents,
+    members,
+    ...(outside ? {} : { guests: [honey.pubkey] }),
+    soloChats: true,
+    ...(outside ? { memberAdditions: true } : {}),
+    profiles: (viewer) => [
+      eventDto(
+        signed(honey, {
+          kind: 0,
+          created_at: 1700000000,
+          content: JSON.stringify({ name: "Honey", bot: true }),
+          tags: [
+            [
+              "auth",
+              viewer.pubkey,
+              "",
+              bytesToHex(
+                schnorr.sign(
+                  new Uint8Array(
+                    createHash("sha256")
+                      .update(`nostr:agent-auth:${honey.pubkey}:`)
+                      .digest(),
+                  ),
+                  viewer.secret,
+                ),
+              ),
+            ],
+          ],
+        }),
+      ),
+    ],
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+      ...(gates
+        ? { sendGates: { snapshot: () => gates, subscribe: () => () => {} } }
+        : liveGates
+          ? {
+              sendGates: {
+                snapshot: () => liveGates.current,
+                subscribe: () => () => {},
+              },
+            }
+          : {}),
+      ...(pluginName ? { pluginName } : {}),
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([honey.pubkey], "background"),
+  );
+  await waitFor(() =>
+    heldOwner
+      ? expect(ownerVerifier.calls).toHaveLength(1)
+      : expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+  );
+  const draftStorageKey = `buzz-view.v1:${JSON.stringify([
+    h.scope,
+    options.threadRootId
+      ? threadDraftKey("channel", options.threadRootId)
+      : "draft:channel",
+  ])}`;
+  /** `atClick` runs in the click itself, before the composer reacts. */
+  const choose = async (atClick?: () => void) => {
+    const dialog = await screen.findByRole("dialog", {
+      name: "Honey can’t reply here",
+    });
+    const ask = within(dialog).getByRole("button", {
+      name: "Ask in a Solo chat",
+    });
+    if (atClick) ask.addEventListener("click", atClick);
+    await userEvent.click(ask);
+  };
+  return {
+    members,
+    h,
+    honey,
+    kim,
+    /** Opens the dialog; `choose` then asks in the Solo chat. */
+    draft: async (text: string) => {
+      await userEvent.type(h.input(), text);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      // Edits are saved after a pause in typing; wait for the saved draft.
+      await waitFor(() =>
+        expect(localStorage.getItem(draftStorageKey)).toContain(text),
+      );
+      fireEvent.click(h.send());
+    },
+    choose,
+    draftStorageKey,
+    ask: async (text: string) => {
+      await userEvent.type(h.input(), text);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(h.send());
+      await choose();
+    },
+    /** The question's outbox entry: the kind 9 in the Solo chat. */
+    question: () =>
+      h.owner.session.outbox
+        ?.snapshot()
+        .find(
+          (item) =>
+            item.event.kind === 9 &&
+            !item.event.tags.some(([t, v]) => t === "h" && v === "channel"),
+        ),
+  };
+}
+
+it("asks nothing in a Solo chat where Web Locks don't exist, and leaves the draft as it is", async () => {
+  const w = await mountViewingOnlyHoney();
+  const restore = removeWebLocks();
+  try {
+    await w.ask("are we on Thursday?");
+    expect(
+      await screen.findByText(
+        /Asking in a Solo chat needs a newer system web view/,
+      ),
+    ).toBeVisible();
+    // Nothing made, sent or kept: the question is still the draft.
+    expect(w.h.owner.session.outbox?.snapshot() ?? []).toEqual([]);
+    expect(w.question()).toBeUndefined();
+    expect(w.h.input()).toHaveValue("are we on Thursday?@Honey ");
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+      ),
+    ).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+it("offers a Solo ask for one agent tagged twice, and asks it once", async () => {
+  const w = await mountViewingOnlyHoney();
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // One agent, so the choice is offered for it, not for "these agents".
+  await w.choose();
+  await waitFor(() =>
+    expect(
+      w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.content).toContain("are we on Thursday?");
+});
+
+it("offers the Solo ask for a pasted handle of the viewer's Viewing-only agent", async () => {
+  const w = await mountViewingOnlyHoney();
+  pasteText(w.h.input(), "@Honey are we on Thursday?");
+  // The pasted handle becomes Honey's mention chip, so the send sees Honey.
+  await waitFor(() =>
+    expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1),
+  );
+  fireEvent.click(w.h.send());
+  await w.choose();
+  await waitFor(() =>
+    expect(
+      w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+  expect(asked?.content).toContain("are we on Thursday?");
+});
+
+/** Mentions Honey the way a person does: picked from the tools, or pasted. */
+const mentionHoney = async (
+  w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>,
+  how: "picked" | "pasted",
+) => {
+  if (how === "pasted") pasteText(w.h.input(), "@Honey are we on Thursday?");
+  else {
+    await userEvent.type(w.h.input(), "are we on Thursday?");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+  }
+  await waitFor(() =>
+    expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1),
+  );
+};
+/** Every kind 9 signed or handed to the relay so far. */
+const messagesOut = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) => [
+  ...w.h.sign.mock.calls.map(([event]) => event).filter((e) => e.kind === 9),
+  ...w.h.publish.mock.calls.map(([event]) => event).filter((e) => e.kind === 9),
+];
+const cantReply = () =>
+  screen.queryByRole("dialog", { name: "Honey can’t reply here" });
+
+it.each(["picked", "pasted"] as const)(
+  "holds a %s mention of a Viewing-only agent until its owner proof is checked, then offers the Solo ask",
+  async (how) => {
+    const w = await mountViewingOnlyHoney({ heldOwner: true });
+    await mentionHoney(w, how);
+    fireEvent.click(w.h.send());
+    // Nothing is decided or published while the proof is checked.
+    await waitFor(() => expect(w.h.send()).toBeDisabled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(cantReply()).toBeNull();
+    expect(messagesOut(w)).toEqual([]);
+    expect(w.h.input().textContent).toContain("are we on Thursday?");
+    // The check finds the viewer owns Honey: the person gets the choice.
+    act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+    await w.choose();
+    await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+    const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+    expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+      ["p", w.honey.pubkey],
+    ]);
+    expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+    expect(asked?.content).toContain("are we on Thursday?");
+  },
+);
+
+it("posts to Honey and a teammate in the channel while Honey's owner proof is still checked", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true, teammate: true });
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Kim" }));
+  fireEvent.click(w.h.send());
+  // Two people are addressed, so no Solo or membership choice applies and
+  // nothing waits for Honey's proof, which is never settled here.
+  await waitFor(() =>
+    expect(
+      w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  expect(ownerVerifier.calls).toHaveLength(1);
+  expect(cantReply()).toBeNull();
+  const signed = w.h.sign.mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.kind === 9);
+  expect(signed).toHaveLength(1);
+  expect(signed[0]?.tags).toContainEqual(["h", "channel"]);
+  expect(
+    signed[0]?.tags.filter(([name]) => name === "p").map(([, key]) => key),
+  ).toEqual(expect.arrayContaining([w.honey.pubkey, w.kim.pubkey]));
+});
+
+it("waits for the owner proof of Honey tagged twice, then offers the Solo ask", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // Two tags name one recipient, so Send waits for the proof.
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(cantReply()).toBeNull();
+  expect(messagesOut(w)).toEqual([]);
+  act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+  await w.choose();
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
+
+it("keeps today's flow when the checked proof names a different owner", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "picked");
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  act(() => ownerVerifier.calls[0]?.resolve("e".repeat(64)));
+  // Someone else's agent is posted here, as before; no Solo choice.
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  expect(cantReply()).toBeNull();
+  const posted = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(posted?.tags).toContainEqual(["h", "channel"]);
+  expect(posted?.tags).toContainEqual(["p", w.honey.pubkey]);
+});
+
+it("keeps the draft when the owner check can't finish, and checks again on the next Send", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "pasted");
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  act(() => ownerVerifier.calls[0]?.reject(new Error("check failed")));
+  expect(
+    await screen.findByText(
+      "Buzz couldn’t confirm who owns @Honey, so this wasn’t sent. Send again to try again.",
+    ),
+  ).toBeVisible();
+  expect(messagesOut(w)).toEqual([]);
+  expect(cantReply()).toBeNull();
+  expect(w.h.input().textContent).toContain("are we on Thursday?");
+  expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1);
+  // Send again checks again, and this time the proof verifies.
+  await waitFor(() => expect(w.h.send()).toBeEnabled());
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(ownerVerifier.calls).toHaveLength(2));
+  expect(messagesOut(w)).toEqual([]);
+  act(() => ownerVerifier.calls[1]?.resolve(w.h.viewerKey.pubkey));
+  await w.choose();
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
+
+it("sends nothing for a draft another window replaced while the owner proof was checked", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "picked");
+  await waitFor(() =>
+    expect(localStorage.getItem(w.draftStorageKey)).toContain("Thursday"),
+  );
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  // Another window saves its own draft; no storage event reaches this one.
+  localStorage.setItem(
+    w.draftStorageKey,
+    JSON.stringify("Saved in another window"),
+  );
+  act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /changed elsewhere/,
+  );
+  expect(cantReply()).toBeNull();
+  expect(messagesOut(w)).toEqual([]);
+  expect(
+    sessionStorage.getItem(conflictDraftKey(w.h.scope, "draft:channel")),
+  ).toContain("are we on Thursday?");
+});
+
+it("shows no 'Asked' until the Solo chat's question itself is delivered", async () => {
+  const delivery = deferred<void>();
+  const w = await mountViewingOnlyHoney({
+    publish: async (event) => {
+      if (event.kind === 9) await delivery.promise;
+    },
+  });
+  await w.ask("are we still on for Thursday?");
+  // The chat exists (its create was accepted) and the question is on the wire.
+  await waitFor(() =>
+    expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+  );
+  expect(w.question()?.delivery).toBe("sending");
+  expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+  await act(async () => delivery.resolve());
+  expect(
+    await screen.findByText("Asked Honey in your Solo chat from #General."),
+  ).toBeVisible();
+});
+
+it.each([
+  {
+    name: "a refusal",
+    failure: () => new PublishRejected("restricted: Solo chats are paused."),
+    notice: /Honey didn’t get your question: Buzz refused it\./,
+    delivery: "failed",
+    refused: true,
+  },
+  {
+    name: "a send that never left this device",
+    failure: () => new PublishNotSent("rate-limited: slow down"),
+    notice: /Your question to Honey wasn’t sent\./,
+    delivery: "failed",
+    refused: undefined,
+  },
+  {
+    name: "a send that can't be confirmed",
+    failure: () => new Error("The connection dropped."),
+    notice: /Couldn’t confirm that Honey got your question\./,
+    delivery: "unknown",
+    refused: undefined,
+  },
+])(
+  "does not confirm a Solo ask after $name of the question, and keeps it to retry once",
+  async ({ failure, notice, delivery, refused }) => {
+    let accept = false;
+    const onOpenLink = vi.fn(() => true);
+    const w = await mountViewingOnlyHoney({
+      onOpenLink,
+      publish: async (event) => {
+        // The chat's create is accepted; its question is not.
+        if (event.kind === 9 && !accept) throw failure();
+      },
+    });
+    await w.ask("are we still on for Thursday?");
+    const failed = await screen.findByText(notice);
+    expect(failed).toBeVisible();
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // The failed question stays in the outbox, whose retry resends the same
+    // signed event; the source draft is not given the question twice.
+    const item = w.question();
+    expect(item?.delivery).toBe(delivery);
+    expect(item?.refused).toBe(refused);
+    expect(w.h.input()).toHaveValue("");
+    // The notice opens the Solo chat, where the failed question has Retry.
+    fireEvent.click(
+      within(failed.closest("[role=dialog]") as HTMLElement).getByRole(
+        "button",
+        { name: "Open" },
+      ),
+    );
+    const chat = item?.event.tags.find(([name]) => name === "h")?.[1];
+    expect(onOpenLink).toHaveBeenCalledWith(`buzz://channel/${chat}`);
+    accept = true;
+    const id = item?.event.id as string;
+    act(() => w.h.owner.session.outbox?.retry(id));
+    await waitFor(() =>
+      expect(["accepted", "seen"]).toContain(w.question()?.delivery),
+    );
+    const published = w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter(
+        (event) =>
+          event.kind === 9 &&
+          !event.tags.some(([t, v]) => t === "h" && v === "channel"),
+      );
+    expect(new Set(published.map((event) => event.id))).toEqual(new Set([id]));
+  },
+);
+
+it.each([
+  { refused: false, outcome: "offers Undo once on the posted message" },
+  { refused: true, outcome: "names Honey without Undo and keeps the draft" },
+])(
+  "Add to channel and send from the can't-reply dialog $outcome",
+  async ({ refused }) => {
+    const w = await mountViewingOnlyHoney({ outside: true });
+    if (refused) {
+      // The relay refuses the post itself, after the addition.
+      const { messages } = w.h.owner.session;
+      w.h.withSession({
+        messages: {
+          ...messages,
+          send: () => {
+            throw new Error("restricted: Posting is paused.");
+          },
+        },
+      });
+    }
+    await w.draft("are we still on for Thursday?");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Honey can’t reply here",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Add to channel and send" }),
+    );
+    await waitFor(() =>
+      expect(w.h.publish.mock.calls.map(([event]) => event.kind)).toContain(
+        9000,
+      ),
+    );
+    await waitFor(() => expect(added()).toHaveLength(1));
+    expect(added()[0]).toMatchObject({
+      title: "Added Honey to #General",
+      tone: "success",
+    });
+    if (refused) {
+      expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+      expect(w.h.input().value).toContain("are we still on for Thursday?");
+      expect(added()[0]?.action).toBeUndefined();
+    } else {
+      const posted = await waitFor(() => {
+        const event = w.h.publish.mock.calls
+          .map(([item]) => item)
+          .find(
+            (item) =>
+              item.kind === 9 &&
+              item.tags.some(([t, v]) => t === "h" && v === "channel"),
+          );
+        expect(event).toBeDefined();
+        return event;
+      });
+      expect(added()[0]?.action).toMatchObject({ label: "Undo" });
+      vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+      act(() => added()[0]?.action?.onClick());
+      expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2, 4)).toEqual([
+        "channel",
+        w.honey.pubkey,
+      ]);
+      expect(vi.mocked(undoAgentAdd).mock.calls[0]?.[4]).toMatchObject({
+        messageId: posted?.id,
+      });
+    }
+    await act(async () => {});
+    expect(added()).toHaveLength(1);
+  },
+);
+
+it("offers no Undo from Add to channel and send for an agent someone else added while the dialog was open", async () => {
+  const w = await mountViewingOnlyHoney({ outside: true });
+  await w.draft("are we still on for Thursday?");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Another window adds Honey first: this send grants nothing to take back.
+  w.members.push(w.honey.pubkey);
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Add to channel and send" }),
+  );
+  await waitFor(() =>
+    expect(
+      w.h.publish.mock.calls.some(
+        ([event]) =>
+          event.kind === 9 &&
+          event.tags.some(([t, v]) => t === "h" && v === "channel"),
+      ),
+    ).toBe(true),
+  );
+  await act(async () => {});
+  expect(added()).toEqual([]);
+  expect(undoAgentAdd).not.toHaveBeenCalled();
+});
+
+it("adds nobody to the channel for a draft another window replaced while the dialog was open", async () => {
+  const w = await mountViewingOnlyHoney({ outside: true });
+  await w.draft("are we still on for Thursday?");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Another window saves its own draft; no storage event reaches this one.
+  localStorage.setItem(
+    w.draftStorageKey,
+    JSON.stringify("Saved in another window"),
+  );
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Add to channel and send" }),
+  );
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "The draft changed.",
+  );
+  // The agent was not given access to a channel for a message that isn't sent.
+  expect(w.h.publish.mock.calls.map(([event]) => event.kind)).not.toContain(
+    9000,
+  );
+  expect(w.h.publish.mock.calls.map(([event]) => event.kind)).not.toContain(9);
+});
+
+it("confirms no 'Asked' for a question discarded from the outbox before the relay took it", async () => {
+  const w = await mountViewingOnlyHoney();
+  // The question can't be signed.
+  const sign = w.h.sign.getMockImplementation();
+  w.h.sign.mockImplementation(async (template) => {
+    if (template.kind === 9) throw new Error("The signer is unavailable.");
+    return (sign as NonNullable<typeof sign>)(template);
+  });
+  await w.ask("are we still on for Thursday?");
+  await waitFor(() => expect(w.question()?.delivery).toBe("failed"));
+  // The user discards the failed question from the outbox status.
+  await act(async () =>
+    w.h.owner.session.outbox?.dismiss(w.question()?.event.id as string),
+  );
+  expect(w.question()).toBeUndefined();
+  // The chat was made; nothing ever reached the relay.
+  await act(async () => {});
+  expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+  expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9)).toBe(false);
+});
+
+it("backs up a draft another window replaced as the Solo ask was chosen", async () => {
+  const w = await mountViewingOnlyHoney();
+  await w.draft("are we still on for Thursday?");
+  // Another window saves its own draft just as the choice is made; no storage
+  // event reaches this one, and nothing reads the draft again first.
+  await w.choose(() =>
+    localStorage.setItem(
+      w.draftStorageKey,
+      JSON.stringify("Saved in another window"),
+    ),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /changed elsewhere/,
+  );
+  // Nothing was asked, and the text is backed up so a remount reopens it.
+  expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9007)).toBe(false);
+  expect(
+    sessionStorage.getItem(conflictDraftKey(w.h.scope, "draft:channel")),
+  ).toContain("are we still on for Thursday?");
+});
+
+describe("from a thread while replying to a message", () => {
+  const root = "a".repeat(64),
+    parent = "b".repeat(64);
+  const threadKey = threadDraftKey("channel", root);
+
+  it("links the question to the reply target and clears it, as a send does", async () => {
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.ask("is this still true?");
+    await waitFor(() =>
+      expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+    );
+    const asked = w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0];
+    // The agent reads the message that was meant, in its thread.
+    expect(asked?.content).toContain(
+      `buzz://message?channel=channel&id=${parent}&thread=${root}`,
+    );
+    // "Replying to …" no longer holds for the next message typed here.
+    expect(
+      replyTarget(w.h.owner.session, w.h.scope, threadKey),
+    ).toBeUndefined();
+  });
+
+  it("gives the reply target back with a question whose chat the relay refused", async () => {
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+      publish: async (event) => {
+        if (event.kind === 9007)
+          throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.draft("is this still true?");
+    await w.choose();
+    expect(
+      await screen.findByText(/It’s back in your draft in #General\./),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("is this still true?@Honey "),
+    );
+    expect(replyTarget(w.h.owner.session, w.h.scope, threadKey)).toBe(parent);
+  });
+
+  it("keeps the reply target with a question kept beside a newer draft, and gives it back with Put back in draft", async () => {
+    const refusal = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+      publish: async (event) => {
+        if (event.kind !== 9007) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.ask("is this still true?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The question left the draft, so nothing aims at the reply any more.
+    expect(
+      replyTarget(w.h.owner.session, w.h.scope, threadKey),
+    ).toBeUndefined();
+    await userEvent.type(w.h.input(), "something newer");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "something newer",
+      ),
+    );
+    await act(async () => refusal.resolve());
+    expect(await screen.findByText(/is this still true\?/)).toBeVisible();
+    // Kept, not restored: the question is still aimed at the reply, not the
+    // thread root, once it is put back and asked again.
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("is this still true?@Honey "),
+    );
+    expect(replyTarget(w.h.owner.session, w.h.scope, threadKey)).toBe(parent);
+  });
+
+  it("links the thread root when no message is selected", async () => {
+    const w = await mountViewingOnlyHoney({ threadRootId: root });
+    await w.ask("is this still true?");
+    await waitFor(() =>
+      expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+    );
+    expect(
+      w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0].content,
+    ).toContain(`buzz://message?channel=channel&id=${root}&thread=${root}`);
+  });
+});
+
+describe("a Solo ask and the composer's send gates", () => {
+  const root = "a".repeat(64),
+    parent = "b".repeat(64);
+  type SoloHold = NonNullable<SendGate["soloAsks"]>["hold"];
+  /** A gate that takes Solo questions (and passes ordinary messages). */
+  const gate = (hold: SoloHold): Contribution<SendGate> => ({
+    id: "g",
+    key: "t/g",
+    pluginId: "t",
+    revision: "1",
+    hold: () => false,
+    soloAsks: { version: 1, hold },
+  });
+  /** A gate from before Solo questions: it declares nothing. */
+  const oldGate = (hold: SendGate["hold"]): Contribution<SendGate> => ({
+    id: "old",
+    key: "t/old",
+    pluginId: "t",
+    revision: "1",
+    hold,
+  });
+  const named = (id: string) => (id === "t" ? "Team Notes" : undefined);
+  const created = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
+  /** The Solo chat the relay was asked to make: the plugin is never told it. */
+  const chatOf = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls
+      .map(([event]) => event)
+      .find((event) => event.kind === 9007)
+      ?.tags.find(([name]) => name === "h")?.[1] ?? "";
+  const questions = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls.filter(
+      ([event]) =>
+        event.kind === 9 &&
+        !event.tags.some(
+          ([name, value]) => name === "h" && value === "channel",
+        ),
+    );
+  /** Asks Honey and lets the plugin's gate take the question. */
+  /** Where the gate's plugin keeps the handles it was given, when asked to:
+   * a key of its own in the browser's storage, which Buzz never reads. */
+  const PLUGIN_STORAGE = "fixture.team-notes.handles";
+  const takeAsk = async (
+    options: {
+      video?: boolean;
+      publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
+      ownStorage?: boolean;
+    } = {},
+  ) => {
+    const handoffs: SoloAskHandoff[] = [];
+    let from: RelaySession | undefined;
+    const readers: string[] = [];
+    let opened = false;
+    // Whether the plugin's gate keeps the questions it is shown.
+    const behavior: { take: boolean | { refuse: string } } = { take: true };
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      soloOpened: () => opened,
+      savedOutbox: true,
+      ...(options.publish ? { publish: options.publish } : {}),
+      pluginName: named,
+      gates: [
+        gate((handoff, session) => {
+          handoffs.push(handoff);
+          from = session;
+          if (options.ownStorage)
+            localStorage.setItem(
+              PLUGIN_STORAGE,
+              JSON.stringify([
+                ...JSON.parse(localStorage.getItem(PLUGIN_STORAGE) ?? "[]"),
+                handoff.handle,
+              ]),
+            );
+          return behavior.take;
+        }),
+      ],
+      ...(options.video
+        ? {
+            threadRootId: root,
+            replyParentId: parent,
+            mediaTimeSeconds: 83,
+            mediaTargetUrl: `https://relay.example.test/media/${"c".repeat(64)}.mp4`,
+          }
+        : {}),
+    });
+    await w.ask(
+      options.video ? "what happens here?" : "are we still on for Thursday?",
+    );
+    await waitFor(() => expect(handoffs).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const handoff = handoffs[0] as SoloAskHandoff;
+    return {
+      w,
+      handoff,
+      handoffs,
+      behavior,
+      share: (reader: boolean) => {
+        if (reader) readers.push(keypair().pubkey);
+        else opened = true;
+      },
+      release: (handle = handoff.handle) =>
+        releaseHeldAsk(from as RelaySession, "t", handle),
+    };
+  };
+
+  it("hands a gate that takes Solo questions a handoff that is no message, and holds the question for it beside the draft until it releases the handle", async () => {
+    const { w, handoff, release } = await takeAsk();
+    // The plugin owns the question's sending now, so the draft is cleared.
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    expect(handoff).toEqual({ handle: expect.any(String) });
+    // Not the source channel, where a plugin that publishes it would post it
+    // for everyone there: the chat the user chose to ask in.
+    const chat = chatOf(w);
+    expect(chat).not.toBe("");
+    expect(chat).not.toBe("channel");
+    // Nothing of the question, its chat or its agent is in what the plugin
+    // was shown, and nothing in it is a message `publish` could send.
+    expect(Reflect.ownKeys(handoff)).toEqual(["handle"]);
+    expect(reachableText(handoff)).not.toContain("Thursday");
+    expect(reachableText(handoff)).not.toContain(chat);
+    expect(reachableText(handoff)).not.toContain(w.honey.pubkey);
+    expect(reachableText(handoff)).not.toContain("Honey");
+    expect(reachableText(handoff)).not.toContain("channel");
+    // The chat is made for the question to land in; nothing is sent, and the
+    // person sees who has it, with ways to take it back.
+    await waitFor(() => expect(created(w)).toBe(1));
+    expect(questions(w)).toEqual([]);
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    const create = w.h.sign.mock.calls.find(([e]) => e.kind === 9007)?.[0];
+    expect(create?.tags).toContainEqual(["h", chat]);
+    expect(
+      await screen.findByText(/waiting for Team Notes to send it/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeVisible();
+    // The plugin has it: this page no longer waits on the connection.
+    await noPendingAsks();
+    // Released later by the plugin: it lands in the Solo chat, not the channel.
+    await release();
+    const published = () =>
+      w.h.sign.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9);
+    await waitFor(() => expect(published()).toHaveLength(1));
+    const posted = published();
+    expect(posted[0]?.tags).toContainEqual(["h", chat]);
+    expect(posted[0]?.tags).not.toContainEqual(["h", "channel"]);
+    expect(posted[0]?.content).toContain("are we still on for Thursday?");
+    expect(screen.queryByText(/waiting for Team Notes/)).toBeNull();
+  });
+
+  it.each([
+    { change: "another reader", reader: true },
+    { change: "been opened to everyone, with the same roster", reader: false },
+  ])(
+    "won't send a question a gate took once its Solo chat has $change, and keeps it, waiting, for the person",
+    async ({ reader }) => {
+      const { w, share, release } = await takeAsk();
+      share(reader);
+      await expect(release()).rejects.toThrow(/no longer private/);
+      await act(async () => {});
+      expect(questions(w)).toEqual([]);
+      // Still there to see, copy, put back or discard, and each later try is
+      // checked the same way.
+      expect(
+        await screen.findByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      await expect(release()).rejects.toThrow(/no longer private/);
+      expect(questions(w)).toEqual([]);
+    },
+  );
+
+  it("keeps a gate-held ask out of the Outbox and the saved follow-ups, beside an ordinary message still on the wire that an older Buzz still processes", async () => {
+    const { w, handoff } = await takeAsk({ ownStorage: true });
+    // An ordinary message from a plugin that the relay has not answered: the
+    // relay holds the answer back, so the Outbox keeps it pending.
+    const relay = deferred<void>();
+    w.h.publish.mockImplementationOnce(() => relay.promise);
+    const session = w.h.owner.session;
+    session.messages.send("channel", "Ordinary plugin message", []);
+    const outbox = () => session.outbox?.snapshot() ?? [];
+    await waitFor(() =>
+      expect(
+        outbox().find(
+          (item) => item.event.content === "Ordinary plugin message",
+        )?.delivery,
+      ).toBe("sending"),
+    );
+    const ordinary = outbox().find(
+      (item) => item.event.content === "Ordinary plugin message",
+    ) as OutgoingEvent;
+    // The plugin reloads the handle from its own storage: it is the one Buzz
+    // gave it, and the one Buzz is keeping a question for.
+    const [reloaded, ...more] = JSON.parse(
+      localStorage.getItem(PLUGIN_STORAGE) ?? "[]",
+    ) as string[];
+    expect(more).toEqual([]);
+    expect(reloaded).toBe(handoff.handle);
+    expect(reloaded).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    const handleKey = `buzz-view.v1:${JSON.stringify([w.h.scope, `solo-ask-handle:${reloaded}`])}`;
+    expect(JSON.parse(localStorage.getItem(handleKey) ?? "null")).toEqual({
+      draftKey: "draft:channel",
+      item: expect.any(String),
+    });
+    // The question is in no Outbox record and in no saved follow-up.
+    expect(JSON.stringify(outbox())).not.toContain("are we still on for");
+    expect(stableLoadFollowUps(w.h.scope)).toEqual([]);
+    // The one place it is saved on this device is the kept-question list,
+    // under a key an older Buzz never reads. Neither the handle's index nor
+    // the plugin's own storage holds it.
+    const holders: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i) ?? "";
+      if (localStorage.getItem(key)?.includes("are we still on for"))
+        holders.push(key);
+    }
+    const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    expect(holders).toEqual([keptList]);
+    // Held but not being handed on: no transfer is marked on it.
+    const kept = JSON.parse(localStorage.getItem(keptList) ?? "[]");
+    expect(kept).toHaveLength(1);
+    expect(kept[0].held.handle).toBe(handoff.handle);
+    expect(kept[0].held.transfer).toBeUndefined();
+    // An older Buzz restores both Outbox entries as `unknown`, the accepted
+    // chat creation as well as the pending ordinary message, and may retry
+    // the ordinary message; it finds nothing of the question to send.
+    const creation = outbox().find((item) => item.event.kind === 9007);
+    expect(creation?.delivery).toBe("accepted");
+    expect(stableDecode(creation as OutgoingEvent).delivery).toBe("unknown");
+    expect(stableDecode(ordinary).delivery).toBe("unknown");
+    expect(stableShowsRetry(ordinary)).toBe(true);
+    expect(stableRetry(ordinary)).toEqual({ result: "sent" });
+    // This build restores the same rows the same way, and publishes nothing
+    // for them: the creation row waits as `unknown`, apart from the question.
+    const published = vi.fn(async () => {});
+    const {
+      outbox: restored,
+      ready,
+      dispose,
+    } = createOutbox(
+      session.viewer as string,
+      {
+        kinds: [9, 9007],
+        sign: async () => {
+          throw new Error("A restored row is not signed again.");
+        },
+        publish: published,
+      },
+      { load: () => structuredClone(outbox()), save() {} },
+    );
+    await ready;
+    expect(
+      restored.snapshot().map((item) => [item.event.kind, item.delivery]),
+    ).toEqual(
+      expect.arrayContaining([
+        [9007, "unknown"],
+        [9, "unknown"],
+      ]),
+    );
+    await act(async () => {});
+    expect(published).not.toHaveBeenCalled();
+    dispose();
+    // The persisted state, for loading into an older Buzz: written only when
+    // asked for, by `SOLO_ASK_FIXTURE_OUT=<file> pnpm vitest run <this file>`.
+    const out = process.env.SOLO_ASK_FIXTURE_OUT;
+    if (out) {
+      const storage: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        storage[key] = localStorage.getItem(key) ?? "";
+      }
+      const scope = w.h.scope;
+      writeFileSync(
+        out,
+        `${JSON.stringify(
+          {
+            // A key made for this fixture only, so the rows can be signed and
+            // sent from a test profile. It has never been anyone's account.
+            testSigner: {
+              note: "Test-only secret key for the account below. Never used outside this fixture.",
+              secretKeyHex: bytesToHex(w.h.viewerKey.secret),
+              pubkey: w.h.viewerKey.pubkey,
+            },
+            ids: {
+              community: scope,
+              account: session.viewer,
+              chat: chatOf(w),
+              agent: w.honey.pubkey,
+              sourceChannel: "channel",
+              draftKey: "draft:channel",
+              plugin: "t",
+              handle: handoff.handle,
+              handleIndexKey: handleKey,
+              pluginStorageKey: PLUGIN_STORAGE,
+              creationEventId: creation?.event.id,
+              ordinaryEventId: ordinary.event.id,
+            },
+            localStorage: storage,
+            indexedDB: {
+              database: "buzz-outbox-v2",
+              version: 2,
+              stores: {
+                events: outbox().map((operation) => ({
+                  scope,
+                  id: operation.event.id,
+                  operation,
+                })),
+                partitions: [[scope, true]],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    }
+    relay.resolve();
+  });
+
+  it("saves a gate's ordinary message beside a Solo handle in the plugin's own storage before either reaches the Outbox, and later publishes the one and releases the other once each", async () => {
+    const QUESTION = "are we still on for Thursday?";
+    const ORDINARY = "Team notes: Thursday standup moved to 10:00";
+    /** The plugin's own record, one key Buzz never reads. Every operation
+     * reads it back from `store`, so a plugin built from the same record after
+     * a reload is the same plugin. `OutgoingMessage` is plain JSON, kept as
+     * Stable's `SendGate` doc says: "save it first, then publish it later with
+     * `publish`". */
+    const SAVED_WORK = "fixture.team-notes.saved-work";
+    type SavedWork = {
+      version: 1;
+      ordinary: OutgoingMessage[];
+      handles: string[];
+    };
+    const teamNotes = (store: Pick<Storage, "getItem" | "setItem">) => {
+      const read = (): SavedWork =>
+        JSON.parse(
+          store.getItem(SAVED_WORK) ??
+            JSON.stringify({ version: 1, ordinary: [], handles: [] }),
+        );
+      const write = (work: SavedWork) =>
+        store.setItem(SAVED_WORK, JSON.stringify(work));
+      return {
+        read,
+        gate: (): Contribution<SendGate> => ({
+          id: "g",
+          key: "t/g",
+          pluginId: "t",
+          revision: "1",
+          hold: (message) => {
+            const work = read();
+            write({ ...work, ordinary: [...work.ordinary, message] });
+            return true;
+          },
+          soloAsks: {
+            version: 1,
+            hold: (handoff) => {
+              const work = read();
+              write({ ...work, handles: [...work.handles, handoff.handle] });
+              return true;
+            },
+          },
+        }),
+        /** Publishes each saved ordinary message through the plugin API
+         * (`Conversation.publish`), and forgets it once it has an id. */
+        publishSaved: async (
+          conversation: Pick<ConversationService, "publish">,
+          session: RelaySession,
+        ) => {
+          const ids: string[] = [];
+          for (const message of read().ordinary) {
+            ids.push(await conversation.publish(session, message));
+            const work = read();
+            write({
+              ...work,
+              ordinary: work.ordinary.filter(
+                (saved) => JSON.stringify(saved) !== JSON.stringify(message),
+              ),
+            });
+          }
+          return ids;
+        },
+      };
+    };
+    const plugin = teamNotes(localStorage);
+    const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
+      pluginName: named,
+      gates: [plugin.gate()],
+    });
+    const session = w.h.owner.session;
+    const outbox = () => session.outbox?.snapshot() ?? [];
+    const sent = (kind: number) =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === kind);
+    // An ordinary message in the channel: the gate keeps it.
+    await userEvent.type(w.h.input(), ORDINARY);
+    fireEvent.click(w.h.send());
+    await waitFor(() => expect(plugin.read().ordinary).toHaveLength(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // A Solo ask: the gate keeps its handle, in the same record.
+    await w.ask(QUESTION);
+    await waitFor(() => expect(plugin.read().handles).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await act(async () => {});
+    const saved = plugin.read();
+    const [handle] = saved.handles as [string];
+    expect(handle).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    // The plugin's record is exactly the gate's own: the ordinary message, and
+    // the handle beside it. Nothing else of the ask.
+    expect(Object.keys(saved)).toEqual(["version", "ordinary", "handles"]);
+    expect(saved.ordinary).toHaveLength(1);
+    const message = saved.ordinary[0] as OutgoingMessage;
+    expect(message).toMatchObject({ channelId: "channel", text: ORDINARY });
+    // Only fields of Stable's `OutgoingMessage` (v1.0.11 outgoing-message.ts),
+    // so a Stable plugin can hand it back to `publish` as it is.
+    const STABLE_FIELDS = [
+      "channelId",
+      "threadRootId",
+      "parentId",
+      "text",
+      "recipients",
+      "references",
+      "attachments",
+      "picks",
+      "mediaTarget",
+      "tokens",
+    ];
+    for (const field of Object.keys(message))
+      expect(STABLE_FIELDS).toContain(field);
+    // Neither reached the Outbox, and nothing was signed or sent for either:
+    // the one row is the Solo chat's creation, already delivered.
+    expect(outbox().map((item) => item.event.kind)).toEqual([9007]);
+    expect(JSON.stringify(outbox())).not.toContain("are we still on for");
+    expect(JSON.stringify(outbox())).not.toContain("Thursday standup");
+    expect(sent(9)).toEqual([]);
+    expect(w.h.sign.mock.calls.filter(([event]) => event.kind === 9)).toEqual(
+      [],
+    );
+    // The question is in exactly one place on this device: the kept list. The
+    // ordinary message is in exactly one place too: the plugin's record.
+    const holders = (needle: string) => {
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        if (localStorage.getItem(key)?.includes(needle)) keys.push(key);
+      }
+      return keys;
+    };
+    const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    const handleKey = `buzz-view.v1:${JSON.stringify([w.h.scope, `solo-ask-handle:${handle}`])}`;
+    expect(holders("are we still on for")).toEqual([keptList]);
+    expect(holders("Thursday standup")).toEqual([SAVED_WORK]);
+    expect(JSON.parse(localStorage.getItem(handleKey) ?? "null")).toEqual({
+      draftKey: "draft:channel",
+      item: expect.any(String),
+    });
+    expect(stableLoadFollowUps(w.h.scope)).toEqual([]);
+    const keptBefore = localStorage.getItem(keptList) as string;
+    const kept = JSON.parse(keptBefore);
+    expect(kept).toHaveLength(1);
+    expect(kept[0].held.handle).toBe(handle);
+    expect(kept[0].held.transfer).toBeUndefined();
+    // An older Buzz restores the Outbox as it is: one row, the chat creation,
+    // as `unknown`, and nothing to send for either the message or the
+    // question. (Retry on that row would only publish the same create again.)
+    const rows = outbox();
+    const creation = rows.find((item) => item.event.kind === 9007);
+    expect(creation?.delivery).toBe("accepted");
+    expect(rows.map((item) => stableDecode(item).delivery)).toEqual([
+      "unknown",
+    ]);
+    const published = vi.fn(async () => {});
+    const restored = createOutbox(
+      session.viewer as string,
+      {
+        kinds: [9, 9007],
+        sign: async () => {
+          throw new Error("A restored row is not signed again.");
+        },
+        publish: published,
+      },
+      { load: () => structuredClone(outbox()), save() {} },
+    );
+    await restored.ready;
+    expect(
+      restored.outbox
+        .snapshot()
+        .map((item) => [item.event.kind, item.delivery]),
+    ).toEqual([[9007, "unknown"]]);
+    await act(async () => {});
+    expect(published).not.toHaveBeenCalled();
+    restored.dispose();
+    // A reload: the plugin is rebuilt from nothing but its saved record. A
+    // copy of that one key is all it is given.
+    const record = localStorage.getItem(SAVED_WORK) as string;
+    const copy = new Map([[SAVED_WORK, record]]);
+    const reopened = teamNotes({
+      getItem: (key) => copy.get(key) ?? null,
+      setItem: (key, value) => void copy.set(key, value),
+    });
+    expect(reopened.read()).toEqual(saved);
+    expect(JSON.stringify(reopened.read().ordinary[0])).toBe(
+      JSON.stringify(message),
+    );
+    // The persisted state before either is published, for loading into an
+    // older Buzz: written only when asked for, by
+    // `SOLO_ASK_FIXTURE2_OUT=<file> pnpm vitest run <this file>`.
+    const out = process.env.SOLO_ASK_FIXTURE2_OUT;
+    if (out) {
+      const storage: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        storage[key] = localStorage.getItem(key) ?? "";
+      }
+      const scope = w.h.scope;
+      writeFileSync(
+        out,
+        `${JSON.stringify(
+          {
+            testSigner: {
+              note: "Test-only secret key for the account below. Never used outside this fixture.",
+              secretKeyHex: bytesToHex(w.h.viewerKey.secret),
+              pubkey: w.h.viewerKey.pubkey,
+            },
+            ids: {
+              community: scope,
+              account: session.viewer,
+              chat: chatOf(w),
+              agent: w.honey.pubkey,
+              sourceChannel: "channel",
+              draftKey: "draft:channel",
+              plugin: "t",
+              handle,
+              handleIndexKey: handleKey,
+              keptQuestionsKey: keptList,
+              pluginStorageKey: SAVED_WORK,
+              creationEventId: creation?.event.id,
+              ordinaryEventId: null,
+              ordinaryText: ORDINARY,
+              questionText: QUESTION,
+              keptQuestionsSha256: createHash("sha256")
+                .update(keptBefore)
+                .digest("hex"),
+            },
+            localStorage: storage,
+            indexedDB: {
+              database: "buzz-outbox-v2",
+              version: 2,
+              stores: {
+                events: outbox().map((operation) => ({
+                  scope,
+                  id: operation.event.id,
+                  operation,
+                })),
+                partitions: [[scope, true]],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    }
+    // The reopened plugin publishes its ordinary message once, through the
+    // plugin API; a fresh event, signed now, since none existed before.
+    const root = new Context();
+    root.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+    });
+    onTestFinished(() => root.fiber.dispose());
+    const conversation = new ConversationService(root);
+    const ids = await reopened.publishSaved(conversation, session);
+    await waitFor(() => expect(sent(9)).toHaveLength(1));
+    expect(ids).toEqual([sent(9)[0]?.id]);
+    expect(sent(9)[0]?.content).toBe(ORDINARY);
+    expect(sent(9)[0]?.tags).toContainEqual(["h", "channel"]);
+    expect(JSON.parse(copy.get(SAVED_WORK) as string)).toEqual({
+      ...saved,
+      ordinary: [],
+    });
+    // The protected ask is untouched, byte for byte, and nothing was sent for it.
+    expect(questions(w)).toEqual([]);
+    expect(localStorage.getItem(keptList)).toBe(keptBefore);
+    // Its release reads the Solo chat from the relay again before it sends
+    // (and refuses when the chat is no longer private, as the tests above show).
+    const recheck = vi.fn(session.channelWrites.refreshMembership);
+    const watched = Object.create(session, {
+      channelWrites: {
+        value: { ...session.channelWrites, refreshMembership: recheck },
+      },
+    }) as RelaySession;
+    // It goes once, to the Solo chat, and a second release of the same handle
+    // sends nothing more.
+    const first = await releaseHeldAsk(
+      watched,
+      "t",
+      reopened.read().handles[0] as string,
+    );
+    expect(recheck).toHaveBeenCalledWith(chatOf(w));
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    expect(await releaseHeldAsk(session, "t", handle)).toBe(first);
+    await act(async () => {});
+    expect(questions(w)).toHaveLength(1);
+    expect(questions(w)[0]?.[0].content).toContain(QUESTION);
+    expect(questions(w)[0]?.[0].tags).toContainEqual(["h", chatOf(w)]);
+    expect(sent(9)).toHaveLength(2);
+  });
+
+  it("takes a question back from the plugin when the person puts it back in the draft", async () => {
+    const { w, release } = await takeAsk();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Put back in draft" }),
+    );
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
+    await act(async () => {});
+    expect(questions(w)).toEqual([]);
+  });
+
+  it("takes a question back from the plugin when the person discards it", async () => {
+    const { w, release } = await takeAsk();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard question" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
+    expect(questions(w)).toEqual([]);
+  });
+
+  it("stops, naming the plugin, and keeps the draft, when a send gate that doesn't take Solo questions becomes active while the chat is read from the relay", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const liveGates = { current: [] as readonly Contribution<SendGate>[] };
+    // The relay's reads of the chat wait for the test once it says so.
+    let waiting: Promise<void> | undefined;
+    let reads = 0;
+    const w = await mountViewingOnlyHoney({
+      liveGates,
+      pluginName: named,
+      beforeSoloRead: () => {
+        if (waiting) reads++;
+        return waiting;
+      },
+    });
+    // An ordinary Solo question first, so the chat it goes to exists.
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The next ask waits on the relay's read of that chat.
+    const reading = deferred<void>();
+    waiting = reading.promise;
+    await w.ask("and the venue?");
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    // Its gate arrives while the read is out.
+    liveGates.current = [oldGate(hold)];
+    await act(async () => reading.resolve());
+    expect(
+      (
+        await screen.findAllByText(
+          "Team Notes can’t take Solo questions yet, so this wasn’t sent.",
+        )
+      )[0],
+    ).toBeVisible();
+    // Nothing was sent or handed on, and the draft is as it was.
+    expect(hold).not.toHaveBeenCalled();
+    expect(questions(w)).toHaveLength(1);
+    expect(created(w)).toBe(1);
+    expect(w.h.input()).toHaveValue("and the venue?@Honey ");
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+      ),
+    ).toBeNull();
+  });
+
+  it("doesn't ask a send gate that hasn't declared Solo questions: nothing is made or sent, the draft stays, and the plugin is named", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const w = await mountViewingOnlyHoney({
+      gates: [oldGate(hold)],
+      pluginName: named,
+    });
+    await w.ask("are we still on for Thursday?");
+    expect(
+      (
+        await screen.findAllByText(
+          "Team Notes can’t take Solo questions yet, so this wasn’t sent.",
+        )
+      )[0],
+    ).toBeVisible();
+    expect(hold).not.toHaveBeenCalled();
+    expect(created(w)).toBe(0);
+    expect(questions(w)).toEqual([]);
+    expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+  });
+
+  it("makes the chat before asking a gate, and keeps the draft exactly as it was when the gate refuses it, as a gate that must read content does", async () => {
+    const hold = vi.fn<SoloHold>(() => ({
+      refuse: "Messages with secrets can’t be sent.",
+    }));
+    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
+    await w.draft("are we still on for Thursday?");
+    // What is saved on this device for the draft just before it is asked.
+    const saved = localStorage.getItem(w.draftStorageKey);
+    expect(saved).toContain("are we still on for Thursday?");
+    await w.choose();
+    // The chat is made first; only then does the gate see the question,
+    // which is all it can do: it is shown a handle and no text.
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(Reflect.ownKeys(hold.mock.calls[0]?.[0] ?? {})).toEqual(["handle"]);
+    await waitFor(() => expect(created(w)).toBe(1));
+    expect(
+      (await screen.findAllByText(/Messages with secrets can’t be sent\./))[0],
+    ).toBeVisible();
+    // The question is recoverable: back in the draft, exactly as it was
+    // saved, and sent nowhere.
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    expect(localStorage.getItem(w.draftStorageKey)).toBe(saved);
+    expect(questions(w)).toEqual([]);
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // Nothing is left held for the plugin, and nothing is kept apart.
+    expect(screen.queryByText(/waiting for/)).toBeNull();
+    expect(
+      Object.keys(localStorage).filter((key) =>
+        /kept-questions|solo-ask-handle/.test(key),
+      ),
+    ).toEqual([]);
+    await noPendingAsks();
+  });
+
+  it("asks once, in one new chat, when the gates let it through, and the handle a gate that passed saw releases nothing", async () => {
+    const hold = vi.fn<SoloHold>(() => false);
+    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    expect(hold).toHaveBeenCalledOnce();
+    expect(created(w)).toBe(1);
+    expect(
+      await screen.findByText("Asked Honey in your Solo chat from #General."),
+    ).toBeVisible();
+    expect(questions(w)).toHaveLength(1);
+    expect(screen.queryByText(/waiting for/)).toBeNull();
+    await noPendingAsks();
+  });
+
+  it("asks a gate only once the relay has made the chat: a refused chat gives it nothing, and a retry's held question is released once into the confirmed chat", async () => {
+    const handoffs: SoloAskHandoff[] = [];
+    let from: RelaySession | undefined;
+    const hold = vi.fn<SoloHold>((handoff, session) => {
+      handoffs.push(handoff);
+      from = session;
+      return true;
+    });
+    const refusal = deferred<void>();
+    let creates = 0;
+    const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
+      gates: [gate(hold)],
+      publish: async (event) => {
+        if (event.kind !== 9007 || creates++) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(created(w)).toBe(1));
+    // The chat is not confirmed: the plugin has been shown nothing, and
+    // nothing is sent.
+    await act(async () => {});
+    expect(hold).not.toHaveBeenCalled();
+    expect(questions(w)).toEqual([]);
+    await act(async () => refusal.resolve());
+    // The chat was refused and withdrawn: the question is not lost, and the
+    // plugin never saw it.
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    expect(hold).not.toHaveBeenCalled();
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // Asking again starts a new chat; once the relay has it, the plugin is
+    // shown the question and takes it.
+    fireEvent.click(w.h.send());
+    await w.choose();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(created(w)).toBe(2);
+    const confirmed = w.h.sign.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 9007)
+      .at(-1)
+      ?.tags.find(([name]) => name === "h")?.[1];
+    expect(reachableText(handoffs[0])).not.toContain(confirmed ?? "-");
+    expect(questions(w)).toEqual([]);
+    // Released: exactly one question reaches the confirmed chat, and none the
+    // refused one.
+    await releaseHeldAsk(from as RelaySession, "t", handoffs[0]?.handle ?? "");
+    const published = () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            !event.tags.some(([t, v]) => t === "h" && v === "channel"),
+        );
+    await waitFor(() => expect(published()).toHaveLength(1));
+    expect(published()[0]?.tags).toContainEqual(["h", confirmed]);
+    expect(published()[0]?.content).toContain("are we still on for Thursday?");
+  });
+
+  /** Storage that refuses to change the kept questions. */
+  const refuseKeptWrites = () => {
+    const set = Storage.prototype.setItem;
+    const remove = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.includes("kept-questions")) throw new Error("quota");
+      return set.call(this, key, value);
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key.includes("kept-questions")) throw new Error("quota");
+      return remove.call(this, key);
+    });
+  };
+
+  it.each(["Discard question", "Put back in draft"])(
+    "keeps a held question visibly waiting, with its handle still good, when %s can't be saved on this device",
+    async (button) => {
+      const { w, release } = await takeAsk();
+      await screen.findByText(/waiting for Team Notes to send it/);
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      refuseKeptWrites();
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(
+        await screen.findByText(/wasn’t taken back\. It still waits/),
+      ).toBeVisible();
+      // Still shown as waiting, and the draft holds nothing of it.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+      vi.restoreAllMocks();
+      // The plugin's handle was not revoked in memory only.
+      await release();
+      await waitFor(() =>
+        expect(
+          w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+        ).toHaveLength(1),
+      );
+    },
+  );
+
+  it("takes a held question back only while holding the lock that a release holds, so the two never both happen", async () => {
+    const restore = installWebLocks();
+    try {
+      const { w, release } = await takeAsk();
+      await screen.findByText(/waiting for Team Notes to send it/);
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Waiting on the lock: nothing was discarded.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      free();
+      await lock;
+      await waitFor(() =>
+        expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+      );
+      // Discarded for real: the plugin's handle no longer sends anything.
+      await expect(release()).rejects.toThrow(/no longer waiting/);
+      expect(
+        w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+      ).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("takes nothing back, and shows the existing delivery, when Put back and Discard were waiting on the lock that a release won", async () => {
+    const restore = installWebLocks();
+    try {
+      // The relay hasn't confirmed the delivery, so it stays shown.
+      const { w, release } = await takeAsk({
+        publish: async (event) => {
+          if (event.kind === 9) throw new Error("Receipt lost");
+        },
+      });
+      await screen.findByText(/waiting for Team Notes to send it/);
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      // The release asks for the lock first; both take-backs queue behind it.
+      const released = release();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Neither has run: nothing is decided while the lock is held.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      free();
+      await lock;
+      const id = await released;
+      // The release won. Neither take-back happened: the question is still
+      // kept, with the one delivery, shown, and the draft holds nothing of it.
+      const alerts = await screen.findAllByText(/already on its way/);
+      expect(alerts[0]).toHaveTextContent(/in the Outbox/);
+      expect(
+        await screen.findByText(/relay hasn’t confirmed it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeDisabled();
+      const posted = w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9);
+      expect(new Set(posted.map((event) => event.id))).toEqual(new Set([id]));
+      const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+      expect(
+        (
+          JSON.parse(localStorage.getItem(keptList) ?? "[]") as {
+            held?: { transfer?: { eventId?: string } };
+          }[]
+        ).map((item) => item.held?.transfer?.eventId),
+      ).toEqual([id]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("shows a released question whose delivery wasn't confirmed as that same delivery, offers Retry of it, and never makes a second event", async () => {
+    let lost = true;
+    const { w, release } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9 && lost) throw new Error("Receipt lost");
+      },
+    });
+    const id = await release();
+    expect(await screen.findByText(/relay hasn’t confirmed it/)).toBeVisible();
+    // Not "Asked", and not taken out of the list: it is still that delivery.
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    lost = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/waiting for Team Notes|relay hasn’t/),
+      ).toBeNull(),
+    );
+    const posted = w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 9);
+    // The one event, published again.
+    expect(new Set(posted.map((event) => event.id))).toEqual(new Set([id]));
+    expect(posted.length).toBeGreaterThan(1);
+  });
+
+  /** What a window that died after keeping a release's event, and before the
+   * Outbox saved an entry for it, leaves: the kept event, and Buzz's record of
+   * it. `ago` is how long ago the release began. */
+  const strandRelease = (
+    w: Awaited<ReturnType<typeof takeAsk>>["w"],
+    ago = 60_000,
+  ) => {
+    const held = keptAt(w.h.scope, "draft:channel")[0]?.held;
+    if (!held) throw new Error("No held question.");
+    const template = {
+      pubkey: w.h.viewerKey.pubkey,
+      created_at: 1_700_000_000,
+      kind: 9,
+      content: held.text,
+      tags: [
+        ["h", held.chat],
+        ["p", held.agent],
+      ],
+    };
+    const event = { ...template, id: getEventHash(template) };
+    keepQuestions(w.h.scope, "draft:channel", (kept) =>
+      kept.map((item) =>
+        item.held
+          ? {
+              ...item,
+              held: {
+                ...item.held,
+                // The question was held before the release began.
+                at: Date.now() - ago - 1000,
+                transfer: {
+                  at: Date.now() - ago,
+                  eventId: event.id,
+                  event,
+                },
+              },
+            }
+          : item,
+      ),
+    );
+    recordSoloAskDelivery(
+      w.h.scope,
+      w.h.viewerKey.pubkey,
+      event.id,
+      held.chat,
+      held.agent,
+    );
+    return event;
+  };
+  const posted = (w: Awaited<ReturnType<typeof takeAsk>>["w"]) =>
+    w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 9);
+
+  it("offers Retry this delivery, with Copy, for a release Buzz kept the event of but the Outbox never saved, and delivers that same event once, without its plugin", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const event = strandRelease(w);
+    const retry = await screen.findByRole("button", {
+      name: "Retry this delivery",
+    });
+    expect(
+      screen.getByText(
+        /Buzz can’t tell whether your question to Honey was delivered: Team Notes released it, but this device has no record of it being sent/,
+      ),
+    ).toBeVisible();
+    // Nothing is taken back while the plugin's release may still be finished.
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Discard question" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+    fireEvent.click(retry);
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    expect(new Set(posted(w).map((item) => item.id))).toEqual(
+      new Set([event.id]),
+    );
+    // It is that delivery now, and no longer a question Buzz can't place.
+    await waitFor(() =>
+      expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(
+      w.h.owner.session.outbox
+        ?.snapshot()
+        .filter(
+          (entry) => entry.event.kind === 9 && entry.event.id === event.id,
+        ),
+    ).toHaveLength(1);
+  });
+
+  it("checks again after a short time from when the release began, and offers Retry this delivery only once the journal can be read", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const outbox = w.h.owner.session.outbox as NonNullable<
+      typeof w.h.owner.session.outbox
+    >;
+    // The same Outbox, but its saved journal can't be read until `readable`.
+    let readable = false;
+    const journal = outbox.withRecoveryJournal as NonNullable<
+      typeof outbox.withRecoveryJournal
+    >;
+    w.h.withSession({
+      outbox: {
+        ...outbox,
+        withRecoveryJournal: (key: string, run: never) =>
+          readable
+            ? journal.call(outbox, key, run)
+            : Promise.reject(new Error("The journal is unreadable.")),
+      } as never,
+    });
+    // The release began 14.7 s ago: the re-check is due in 0.3 s.
+    strandRelease(w, 14_700);
+    await screen.findByText(/is being sent by Team Notes/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    // Nothing can be told, so nothing new is offered.
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull();
+    readable = true;
+    // Nothing changed in the Outbox: only the timer can find it now.
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Retry this delivery" },
+        { timeout: 3000 },
+      ),
+    ).toBeEnabled();
+    // The check sent nothing.
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("asks again after an unreadable journal for a release already older than the check time, with no Outbox change, and offers Retry this delivery once it can be read", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const outbox = w.h.owner.session.outbox as NonNullable<
+      typeof w.h.owner.session.outbox
+    >;
+    let readable = false;
+    const journal = outbox.withRecoveryJournal as NonNullable<
+      typeof outbox.withRecoveryJournal
+    >;
+    w.h.withSession({
+      outbox: {
+        ...outbox,
+        withRecoveryJournal: (key: string, run: never) =>
+          readable
+            ? journal.call(outbox, key, run)
+            : Promise.reject(new Error("The journal is unreadable.")),
+      } as never,
+    });
+    // The release began a minute ago: no timer is due, only the failed read
+    // can bring another look.
+    strandRelease(w, 60_000);
+    await screen.findByText(/is being sent by Team Notes/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    readable = true;
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Retry this delivery" },
+        { timeout: 4000 },
+      ),
+    ).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("reuses the kept event as it is when the relay refuses it as too old, and shows that one failed delivery instead of making a new event", async () => {
+    // As the native host does for an event older than 15 minutes the relay
+    // doesn't already have: it never re-dates it.
+    const { w } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9) throw new PublishRejected(OLD_EVENT_NOT_FOUND);
+      },
+    });
+    await screen.findByText(/waiting for Team Notes to send it/);
+    // Kept for longer than the relay takes a new event.
+    const event = strandRelease(w, 30 * 60 * 1000);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry this delivery" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull(),
+    );
+    // One entry, the same event, failed: the Outbox's own state for it.
+    await waitFor(() =>
+      expect(
+        w.h.owner.session.outbox
+          ?.snapshot()
+          .find((entry) => entry.event.id === event.id)?.delivery,
+      ).toBe("failed"),
+    );
+    const entries = w.h.owner.session.outbox
+      ?.snapshot()
+      .filter((entry) => entry.event.kind === 9);
+    expect(entries?.map((entry) => entry.event.id)).toEqual([event.id]);
+    expect(entries?.[0]).toMatchObject({
+      refused: true,
+      error: expect.stringContaining(OLD_EVENT_NOT_FOUND),
+    });
+    expect(entries?.[0]?.event.created_at).toBe(event.created_at);
+    // Shown as that failed delivery, with the Outbox entry's own Retry, and
+    // no second event was made or published.
+    expect(
+      await screen.findByText(/wasn’t delivered, and it isn’t in this draft/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(new Set(posted(w).map((item) => item.id))).toEqual(
+      new Set([event.id]),
+    );
+    expect(w.h.sign.mock.calls.filter(([e]) => e.kind === 9)).toHaveLength(1);
+  });
+
+  it("offers no Retry this delivery for a delivery the Outbox holds, only the Retry of that delivery", async () => {
+    let lost = true;
+    const { w, release } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9 && lost) throw new Error("Receipt lost");
+      },
+    });
+    await release();
+    expect(await screen.findByText(/relay hasn’t confirmed it/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull();
+    lost = false;
+    expect(w.h.owner.session.outbox?.snapshot().length).toBeGreaterThan(0);
+  });
+
+  it("refuses Retry this delivery, showing why and sending nothing, when the chat has another reader", async () => {
+    const { w, share } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    strandRelease(w);
+    const retry = await screen.findByRole("button", {
+      name: "Retry this delivery",
+    });
+    share(true);
+    fireEvent.click(retry);
+    expect(await screen.findByText(/no longer private/)).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.getByRole("button", { name: "Retry this delivery" }),
+    ).toBeEnabled();
+  });
+
+  /** The host can ask the relay itself, and says what it has. */
+  const askingRelay = (
+    w: Awaited<ReturnType<typeof takeAsk>>["w"],
+    answer: () => Promise<unknown[]>,
+  ) => {
+    const snapshotRead = vi.fn(async (..._args: unknown[]) => answer());
+    w.h.withSession({ strongLookup: true, snapshotRead } as never);
+    return snapshotRead;
+  };
+
+  it("asks the relay about an old stranded release, and offers Send as a new message, with Copy and no Retry this delivery, when it has none", async () => {
+    const { w, handoffs } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const read = askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    expect(
+      await screen.findByText(
+        /The relay has no record of your question to Honey, which Team Notes released a while ago\. Check the conversation before sending it again/,
+      ),
+    ).toBeVisible();
+    expect(read).toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    expect(posted(w)).toEqual([]);
+    // The plugin's gate keeps the new message too, under a new handle.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(handoffs).toHaveLength(2));
+    expect(handoffs[1]?.handle).not.toBe(handoffs[0]?.handle);
+    expect(
+      await screen.findByText(/waiting for Team Notes to send it/),
+    ).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(
+      keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer,
+    ).toBeUndefined();
+    expect(event.id).toBeDefined();
+  });
+
+  it("sends the old stranded question as one new message, never the original, when the relay has none and no gate keeps it", async () => {
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    behavior.take = false;
+    const text = keptAt(w.h.scope, "draft:channel")[0]?.held?.text;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    const ids = new Set(posted(w).map((item) => item.id));
+    expect(ids.size).toBe(1);
+    expect(ids.has(event.id)).toBe(false);
+    expect(posted(w)[0]?.content).toBe(text);
+    await waitFor(() =>
+      expect(screen.queryByText(/The relay has no record/)).toBeNull(),
+    );
+    expect(keptAt(w.h.scope, "draft:channel")).toEqual([]);
+  });
+
+  it("follows the Queue setting: the new message waits behind a working agent and an earlier queued follow-up, stays kept until it is published, and is sent once", async () => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    strandRelease(w);
+    behavior.take = false;
+    const chat = chatOf(w);
+    const listeners = new Set<() => void>();
+    let activity = {
+      status: "unavailable",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: w.honey.pubkey,
+          channelId: chat,
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    const choices = w.h.owner.session.agentChoices;
+    const selectable = {
+      ...choices.snapshot(),
+      complete: true,
+      selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+    };
+    const session = w.h.withSession({
+      // The host can ask the relay itself, and it has no record.
+      strongLookup: true,
+      snapshotRead: vi.fn(async () => []),
+      agentChoices: Object.create(choices, {
+        snapshot: { value: () => selectable },
+      }),
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    } as unknown as Partial<RelaySession>);
+    const earlier = {
+      channelId: chat,
+      text: "earlier follow-up",
+      recipients: [w.honey.pubkey],
+      attachments: [],
+      references: [],
+      picks: {},
+    };
+    followUpQueue(session).submit({
+      ...earlier,
+      message: earlier,
+      ...followUpMessage(session, earlier),
+    });
+    const order = () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            event.tags.some(([t, v]) => t === "h" && v === chat),
+        )
+        .map((event) =>
+          event.content.startsWith("earlier") ? "earlier" : "question",
+        );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    expect(await screen.findByText(/Queued your question/)).toBeVisible();
+    await act(async () => {});
+    // Nothing overtook the earlier follow-up, and the question is still kept.
+    expect(order()).toEqual([]);
+    expect(keptAt(w.h.scope, "draft:channel")).toHaveLength(1);
+    const done = async (messageId: string) => {
+      activity = {
+        ...activity,
+        local: [{ ...activity.local[0], messageId, state: "done" }] as never,
+      };
+      await act(async () => {
+        for (const listener of listeners) listener();
+      });
+    };
+    await done("previous");
+    await waitFor(() => expect(order()).toEqual(["earlier"]));
+    const first = session.outbox
+      ?.snapshot()
+      .find((entry) => entry.event.content === "earlier follow-up")?.event.id;
+    await done(first ?? "");
+    await waitFor(() => expect(order()).toEqual(["earlier", "question"]));
+    // Out of the list once the Outbox has saved it, and sent once.
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(order()).toEqual(["earlier", "question"]);
+  });
+
+  it("takes an old stranded question the relay turns out to have out of the list, sending nothing", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const event = strandRelease(w);
+    askingRelay(w, async () => [event]);
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Send as a new message" }),
+    ).toBeNull();
+  });
+
+  it("keeps an old stranded question as it was, and offers Check again and Copy, while the relay can't be asked", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    let up = false;
+    askingRelay(w, async () => {
+      if (!up) throw new Error("offline");
+      return [];
+    });
+    const event = strandRelease(w);
+    expect(
+      await screen.findByText(
+        /Buzz couldn’t check whether the relay has your question to Honey/,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Send as a new message" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer).toMatchObject(
+      {
+        eventId: event.id,
+      },
+    );
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    ).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("leaves a question a gate refused as a new message kept and replaced, with Send as a new message, Put back and Discard, and the original can't be sent", async () => {
+    const { w, behavior, handoff, release } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    behavior.take = { refuse: "No secrets." };
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    expect(await screen.findByText("No secrets.")).toBeVisible();
+    expect(
+      await screen.findByText(
+        /Your question to Honey wasn’t sent, and isn’t in this draft/,
+      ),
+    ).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    const item = keptAt(w.h.scope, "draft:channel")[0];
+    expect(item?.held?.replaced?.from).toBe(event.id);
+    expect(item?.held?.transfer).toBeUndefined();
+    // The original's handle releases nothing.
+    await expect(release(handoff.handle)).rejects.toThrow(/no longer waiting/);
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Discard question" }),
+    ).toBeEnabled();
+    // Asked again, with nothing refusing it: one new message.
+    behavior.take = false;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    expect(new Set(posted(w).map((entry) => entry.id)).size).toBe(1);
+    expect(posted(w).some((entry) => entry.id === event.id)).toBe(false);
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+  });
+
+  it("puts a replaced question back in the draft", async () => {
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    strandRelease(w);
+    behavior.take = { refuse: "No secrets." };
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    await screen.findByText("No secrets.");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(w.h.input().value).toContain("are we still on for Thursday?");
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("shows a refusal of Send as a new message and leaves the old question kept, to send again, copy or put back", async () => {
+    const { w, share } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    const send = await screen.findByRole("button", {
+      name: "Send as a new message",
+    });
+    // Another person can now read the chat.
+    share(true);
+    fireEvent.click(send);
+    expect(await screen.findByText(/no longer private/)).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer).toMatchObject(
+      {
+        eventId: event.id,
+      },
+    );
+    expect(
+      screen.getByRole("button", { name: "Send as a new message" }),
+    ).toBeEnabled();
+  });
+
+  it("passes a question to the next plugin when a plugin's gate throws, after ending the first one's handle, and holds it for the second", async () => {
+    const handles: string[] = [];
+    let from: RelaySession | undefined;
+    const first = {
+      ...gate(() => true),
+      id: "a",
+      key: "a/a",
+      pluginId: "a",
+      soloAsks: {
+        version: 1 as const,
+        hold: (handoff: SoloAskHandoff) => {
+          handles.push(handoff.handle);
+          throw new Error("plugin bug");
+        },
+      },
+    };
+    const second = {
+      ...gate(() => true),
+      id: "b",
+      key: "b/b",
+      pluginId: "b",
+      soloAsks: {
+        version: 1 as const,
+        hold: (handoff: SoloAskHandoff, session: RelaySession) => {
+          handles.push(handoff.handle);
+          from = session;
+          return true;
+        },
+      },
+    };
+    const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
+      pluginName: (id) => ({ a: "Plugin A", b: "Plugin B" })[id],
+      gates: [first, second],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(handles).toHaveLength(2));
+    // Held by the second plugin, as the person sees it.
+    expect(
+      await screen.findByText(/waiting for Plugin B to send it/),
+    ).toBeVisible();
+    // The first plugin's handle was ended first, and releases nothing.
+    await expect(
+      releaseHeldAsk(from as RelaySession, "a", handles[0] ?? ""),
+    ).rejects.toThrow(/no longer waiting/);
+    await releaseHeldAsk(from as RelaySession, "b", handles[1] ?? "");
+    await waitFor(() =>
+      expect(
+        w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+      ).toHaveLength(1),
+    );
+  });
+
+  it("puts a held question back into the draft once it has left the list for real, and never leaves it in both", async () => {
+    const { w, release } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
+  });
+
+  it("keeps the video time and thread link in the held question for the person, and shows a gate none of it", async () => {
+    const { w, handoff, release } = await takeAsk({ video: true });
+    expect(Reflect.ownKeys(handoff)).toEqual(["handle"]);
+    expect(reachableText(handoff)).not.toContain("what happens here");
+    expect(reachableText(handoff)).not.toContain(parent);
+    expect(reachableText(handoff)).not.toContain(root);
+    // The person's kept question is the same as before: it is Buzz's.
+    await release();
+    const posted = () =>
+      w.h.sign.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9 && event.content.includes("⏱"));
+    await waitFor(() => expect(posted()).toHaveLength(1));
+    expect(posted()[0]?.content).toMatch(/^⏱ 1:23 — what happens here\?/);
+    // The question still names the message it was aimed at.
+    expect(posted()[0]?.content).toContain(
+      `buzz://message?channel=channel&id=${parent}&thread=${root}`,
+    );
+    // The Solo chat has no thread to reply in.
+    expect(chatOf(w)).not.toBe("channel");
+    for (const tag of posted()[0]?.tags ?? []) expect(tag[0]).not.toBe("e");
+  });
+});
+
+it("keeps the selected video time in a Solo question, and ends it as a send does", async () => {
+  const clearMediaTime = vi.fn();
+  const w = await mountViewingOnlyHoney({
+    threadRootId: "a".repeat(64),
+    mediaTimeSeconds: 83,
+    clearMediaTime,
+  });
+  await w.ask("what happens here?");
+  await waitFor(() =>
+    expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+  );
+  const asked = w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0];
+  expect(asked?.content).toMatch(/^⏱ 1:23 — what happens here\?/);
+  expect(clearMediaTime).toHaveBeenCalledOnce();
+});
+
+it("imports an agent an earlier Buzz runs before offering a Solo ask for it", async () => {
+  const port = vi.fn();
+  const w = await mountViewingOnlyHoney({ legacy: { port } });
+  await userEvent.type(w.h.input(), "are we still on for Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // Nothing here runs it yet, so a Solo chat with it would go unanswered.
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  expect(
+    screen.queryByRole("dialog", { name: "Honey can’t reply here" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Import and send" }));
+  await screen.findByRole("dialog", { name: "Honey can’t reply here" });
+  expect(port).toHaveBeenCalledOnce();
+  expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9007)).toBe(false);
+});
+
+it("remembers an import declined with Just send once the question is asked in Solo, and not before", async () => {
+  const w = await mountViewingOnlyHoney({ legacy: { port: vi.fn() } });
+  const send = async (text: string) => {
+    await userEvent.type(w.h.input(), text);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+    fireEvent.click(w.h.send());
+  };
+  await send("are we still on for Thursday?");
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Cancelling asks nothing, so the decline isn't remembered.
+  await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Honey can’t reply here" }),
+    ).toBeNull(),
+  );
+  fireEvent.click(w.h.send());
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
+  await w.choose();
+  await waitFor(() => expect(w.question()).toBeDefined());
+  // The question went to its Solo chat: the next send doesn't offer the
+  // import again, as an ordinary send after "Just send" doesn't.
+  await waitFor(() => expect(w.h.input()).toHaveValue(""));
+  await send("and the venue?");
+  await screen.findByRole("dialog", { name: "Honey can’t reply here" });
+  expect(screen.queryByRole("dialog", { name: "Import Honey?" })).toBeNull();
+});
+
+const soloChatsCreated = (
+  w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>,
+) => w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
+it("asks in a Solo chat only when the outbox has room for the chat and its question, so no empty chat is made", async () => {
+  const w = await mountViewingOnlyHoney();
+  // The filler can't be signed, so it stays in the outbox and keeps its
+  // slot. Failing before a signature keeps filling 255 slots cheap: signing,
+  // checking and publishing each filler took most of this test's time.
+  const sign = w.h.sign.getMockImplementation();
+  w.h.sign.mockImplementation(async (template) => {
+    if (template.content.startsWith("filler"))
+      throw new Error("The signer is unavailable.");
+    return (sign as NonNullable<typeof sign>)(template);
+  });
+  const { outbox } = w.h.owner.session;
+  await outbox?.ready();
+  const filler = Array.from({ length: 255 }, (_, index) =>
+    outbox?.send({
+      kind: 9,
+      content: `filler ${index}`,
+      tags: [["h", "channel"]],
+    }),
+  );
+  const chats = () =>
+    w.h.owner.session.channels
+      .list()
+      .channels.filter((chat) => chat.channelType === "solo");
+  // One slot is left: enough for the chat's create or for its question, not
+  // both. Nothing is made, and the draft is kept with the reason.
+  await w.ask("are we still on for Thursday?");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Too many outstanding operations",
+  );
+  await act(async () => {});
+  expect(chats()).toEqual([]);
+  expect(soloChatsCreated(w)).toBe(0);
+  expect(w.question()).toBeUndefined();
+  expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+  // With room for both, one chat is made and the question goes into it.
+  await outbox?.dismiss(filler[0] ?? "");
+  fireEvent.click(w.h.send());
+  await w.choose();
+  await act(async () => {});
+  await waitFor(() => expect(w.question()).toBeDefined());
+  expect(chats()).toHaveLength(1);
+  expect(soloChatsCreated(w)).toBe(1);
+});
+
+it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says Asked only once the relay has that question", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const confirm = deferred<void>();
+  const w = await mountViewingOnlyHoney({
+    // The relay answers the second question only when the test lets it.
+    publish: async (event) => {
+      if (event.kind === 9 && event.content.startsWith("Q2"))
+        await confirm.promise;
+    },
+  });
+  const asked = () => screen.queryAllByText(/^Asked Honey/).length;
+  await w.ask("Q1 first question");
+  await screen.findByText("Asked Honey in your Solo chat from #General.");
+  const chat = w.question()?.event.tags.find(([t]) => t === "h")?.[1] ?? "";
+  // Honey is still working in that chat, and a follow-up is queued already.
+  const listeners = new Set<() => void>();
+  let activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: w.honey.pubkey,
+        channelId: chat,
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const choices = w.h.owner.session.agentChoices;
+  const selectable = {
+    ...choices.snapshot(),
+    complete: true,
+    selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+  };
+  const session = w.h.withSession({
+    // Honey is one of the viewer's agents the queue may send to.
+    agentChoices: Object.create(choices, {
+      snapshot: { value: () => selectable },
+    }),
+    agentActivity: {
+      activate: () => () => {},
+      snapshot: () => activity,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as Partial<RelaySession>);
+  const earlier = {
+    channelId: chat,
+    text: "earlier follow-up",
+    recipients: [w.honey.pubkey],
+    attachments: [],
+    references: [],
+    picks: {},
+  };
+  followUpQueue(session).submit({
+    ...earlier,
+    message: earlier,
+    ...followUpMessage(session, earlier),
+  });
+  const posted = () =>
+    w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter(
+        (event) =>
+          event.kind === 9 &&
+          event.tags.some(([t, v]) => t === "h" && v === chat),
+      )
+      .map((event) => /^(Q\d|earlier)/.exec(event.content)?.[0]);
+  const before = asked();
+  await w.ask("Q2 second question");
+  await act(async () => {});
+  // Nothing overtook the queued follow-up, and nothing is confirmed.
+  expect(posted()).toEqual(["Q1"]);
+  expect(asked()).toBe(before);
+  expect(await screen.findByText(/Queued your question/)).toBeVisible();
+  // The Stable release reads saved follow-ups and sends them with no check
+  // that their chat is still private: the queued ask is not one of them, and
+  // the ordinary follow-up saved beside it still loads there.
+  expect(stableLoadFollowUps(session.scope).map((saved) => saved.text)).toEqual(
+    ["earlier follow-up"],
+  );
+  // Only in memory, it is kept on this device meanwhile, so a restart finds it.
+  const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+  expect(localStorage.getItem(keptList)).toContain("Q2 second question");
+  // Honey finishes: the earlier follow-up goes first, and the ask waits for it.
+  const done = (messageId: string) => {
+    activity = {
+      ...activity,
+      local: [{ ...activity.local[0], messageId, state: "done" }] as never,
+    };
+    for (const listener of listeners) listener();
+  };
+  await act(async () => done("previous"));
+  await waitFor(() => expect(posted()).toEqual(["Q1", "earlier"]));
+  const first = session.outbox
+    ?.snapshot()
+    .find((item) => item.event.content === "earlier follow-up")?.event.id;
+  await act(async () => done(first ?? ""));
+  await waitFor(() => expect(posted()).toEqual(["Q1", "earlier", "Q2"]));
+  // Handed to the outbox, it is no longer kept as unsent.
+  expect(localStorage.getItem(keptList)).toBeNull();
+  // The relay has not answered the question: still not Asked.
+  expect(asked()).toBe(before);
+  await act(async () => confirm.resolve());
+  await waitFor(() => expect(asked()).toBe(before + 1));
+  await noPendingAsks();
+});
+
+/** A question waiting in a busy Solo chat's follow-up queue: Honey is still
+ * working in the chat the first ask started, and the second waits for it. */
+async function waitingAsk() {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const w = await mountViewingOnlyHoney();
+  await w.ask("Q1 first question");
+  await screen.findByText("Asked Honey in your Solo chat from #General.");
+  const chat = w.question()?.event.tags.find(([t]) => t === "h")?.[1] ?? "";
+  const listeners = new Set<() => void>();
+  let activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: w.honey.pubkey,
+        channelId: chat,
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const choices = w.h.owner.session.agentChoices;
+  const selectable = {
+    ...choices.snapshot(),
+    complete: true,
+    selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+  };
+  const session = w.h.withSession({
+    agentChoices: Object.create(choices, {
+      snapshot: { value: () => selectable },
+    }),
+    agentActivity: {
+      activate: () => () => {},
+      snapshot: () => activity,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as Partial<RelaySession>);
+  await w.ask("Q2 second question");
+  expect(await screen.findByText(/Queued your question/)).toBeVisible();
+  return {
+    w,
+    session,
+    chat,
+    keptList: `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+    /** The agent finishes what it was doing. */
+    finish: async () => {
+      activity = {
+        ...activity,
+        local: [{ ...activity.local[0], state: "done" }] as never,
+      };
+      await act(async () => {
+        for (const listener of listeners) listener();
+      });
+    },
+    posted: () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            event.tags.some(([t, v]) => t === "h" && v === chat),
+        )
+        .map((event) => /^Q\d/.exec(event.content)?.[0]),
+  };
+}
+
+it("shows a waiting question as unsent, to put back, when the connection it waits in is replaced, and doesn't send it once it is put back", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // Nothing of it is shown while this page hands it on.
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  // A new connection takes over; the old queue is no longer this page's to
+  // wait on, so the question is no longer pending.
+  q.w.h.replaceSession();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Put back in draft" }),
+  );
+  await waitFor(() =>
+    expect(q.w.h.input()).toHaveValue("Q2 second question@Honey "),
+  );
+  expect(localStorage.getItem(q.keptList)).toBeNull();
+  // The old queue is finished with the chat's work, and sends nothing.
+  await q.finish();
+  await act(async () => {});
+  expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
+});
+
+it("gives a waiting question back to its draft when the connection it waits in is closed", async () => {
+  const q = await waitingAsk();
+  act(() => q.w.h.owner.dispose());
+  await screen.findAllByText(
+    /wasn’t sent: The connection was replaced first\./,
+  );
+  // Back in the saved draft, for the next connection to open.
+  await waitFor(() =>
+    expect(localStorage.getItem(q.w.draftStorageKey)).toContain(
+      "Q2 second question",
+    ),
+  );
+  // Out of keeping: nothing is left to reappear as an unsent question.
+  expect(localStorage.getItem(q.keptList)).toBeNull();
+  expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
+});
+
+it("doesn't publish a waiting question that another window put back in a draft or discarded", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // Another window takes it out of keeping, as putting it back in its draft
+  // or discarding it does.
+  localStorage.removeItem(q.keptList);
+  const queue = followUpQueue(q.session);
+  await q.finish();
+  // Taken back is the end of it: the queue lets it go, with nothing left
+  // behind to retry or to remove, rather than keeping a row that can never
+  // be sent.
+  await vi.waitFor(() => expect(queue.snapshot()).toEqual([]));
+  // Nothing reached the relay, and nothing says it was asked.
+  expect(q.posted()).toEqual(["Q1"]);
+  expect(screen.queryAllByText(/^Asked Honey/)).toHaveLength(1);
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  // Its confirmation settled too: nothing waits on the connection for it.
+  await noPendingAsks();
+  expect(localStorage.getItem(q.keptList)).toBeNull();
+});
+
+it("forgets a waiting question when Remove takes it out of the queue", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // The queue row is shown in the Solo chat, where the user removes it.
+  const queue = followUpQueue(q.session);
+  expect(queue.snapshot()).toHaveLength(1);
+  act(() => queue.remove(queue.snapshot()[0]?.id ?? ""));
+  // Discarded: it is not kept as a question that wasn't sent, nor given back.
+  await waitFor(() => expect(localStorage.getItem(q.keptList)).toBeNull());
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  expect(q.w.h.input()).toHaveValue("");
+  expect(queue.snapshot()).toEqual([]);
+  await q.finish();
+  await act(async () => {});
+  expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
+  // Even after a restart it doesn't come back.
+  q.w.h.remount();
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+});
+
+it.each([
+  {
+    change: "roster shows the earlier one has another reader",
+    reader: true,
+  },
+  {
+    change: "metadata shows the earlier one is open to everyone",
+    reader: false,
+  },
+])(
+  "asks in a new chat when the relay's $change, though this device hadn't heard",
+  async ({ reader }) => {
+    const readers: string[] = [];
+    let opened = false;
+    // Only the first chat changes; the one a later ask starts is new.
+    let first: string | undefined;
+    const isFirst = (chat: string) => {
+      first ??= chat;
+      return first === chat;
+    };
+    const w = await mountViewingOnlyHoney({
+      soloReaders: (chat) => (isFirst(chat) ? readers : []),
+      soloOpened: (chat) => opened && isFirst(chat),
+    });
+    await w.ask("Q1 first question");
+    await screen.findByText("Asked Honey in your Solo chat from #General.");
+    expect(soloChatsCreated(w)).toBe(1);
+    // The chat changes who can read it; this device's copy doesn't show it
+    // yet. Opened to everyone, its roster is still the same two people.
+    if (reader) readers.push(keypair().pubkey);
+    else opened = true;
+    await w.ask("Q2 second question");
+    await waitFor(() => expect(soloChatsCreated(w)).toBe(2));
+    const chatOf = (text: string) =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .find((event) => event.kind === 9 && event.content.startsWith(text))
+        ?.tags.find(([t]) => t === "h")?.[1];
+    await waitFor(() => expect(chatOf("Q2")).toBeDefined());
+    // The private question never went where the new reader would read it.
+    expect(chatOf("Q2")).not.toBe(chatOf("Q1"));
+  },
+);
+
+describe("a Solo question the relay refused to start a chat for", () => {
+  const refusing = () => {
+    const refusal = deferred<void>();
+    return {
+      refuse: () => refusal.resolve(),
+      publish: async (event: RelayEvent) => {
+        if (event.kind !== 9007) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    };
+  };
+
+  it("keeps the question from local agents until the relay has made the chat", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    // What an agent running on this device would be woken by.
+    const heard = vi.fn<(batch: { events: readonly RelayEvent[] }) => void>();
+    w.h.owner.session.subscribeLive(heard, { replay: true });
+    const hearsQuestion = () =>
+      heard.mock.calls.some(([batch]) =>
+        batch.events.some(
+          (event) =>
+            event.kind === 9 &&
+            event.content.includes("are we still on for Thursday?"),
+        ),
+      );
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Its chat is still pending: nothing is signed or sent until the relay
+    // has made it, so an agent that acted on it could never be taken back.
+    await act(async () => {});
+    expect(w.question()).toBeUndefined();
+    expect(hearsQuestion()).toBe(false);
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    expect(hearsQuestion()).toBe(false);
+  });
+
+  it("flushes typing in a composer mounted since, so the question never goes over it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The user leaves and comes back, and types before the draft is saved.
+    w.h.remount();
+    fireEvent.change(w.h.input(), {
+      target: { value: "typed since coming back" },
+    });
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(w.h.input()).toHaveValue("typed since coming back");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "typed since coming back",
+      ),
+    );
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain("Thursday");
+  });
+
+  it("keeps a question that can't go back to newer text, through a remount, until it is used or dropped", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The newer text is untouched; the question is kept beside it.
+    expect(w.h.input()).toHaveValue("second question");
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // It is not a toast: leaving and coming back finds it again.
+    w.h.remount();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(w.h.input()).toHaveValue("second question");
+    // It never goes over text that is there.
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    expect(w.h.input()).toHaveValue("second question");
+    expect(screen.getByText(/first question/)).toBeVisible();
+    // With the draft cleared, it goes back.
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(screen.queryByText(/Put back in draft/)).toBeNull();
+  });
+
+  it("keeps the question when the connection is replaced or the page restarts", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // The relay withdrew its outbox copy, so this is the only one: it is on
+    // this device, not only in this page's memory.
+    const saved = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    expect(localStorage.getItem(saved)).toContain("first question");
+    // A new connection hands the composer a new session object.
+    w.h.replaceSession();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(w.h.input()).toHaveValue("second question");
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(saved)).toBeNull();
+  });
+
+  it("puts a kept question back with the model and effort chosen for it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({
+      publish: relay.publish,
+      tuned: true,
+    });
+    await userEvent.type(w.h.input(), "first question");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Model.*effort/ }),
+    );
+    const slider = await screen.findByLabelText("Effort for Honey's next run");
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(slider).toHaveAttribute("aria-valuetext", "High");
+    await userEvent.keyboard("{Escape}");
+    fireEvent.click(w.h.send());
+    await w.choose();
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    // As for a draft recovered after a failed send, the pick comes back too,
+    // not the agent's default run.
+    const button = await screen.findByRole("button", {
+      name: /Model.*effort/,
+    });
+    expect(button).toHaveAttribute("data-selected");
+    await userEvent.hover(button);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "next run: High",
+    );
+  });
+
+  it("won't put a question back while the draft's cleanup after another ask is unsettled", async () => {
+    // Only the first chat is refused; a later ask starts a chat that stands.
+    const refusal = deferred<void>();
+    let creates = 0;
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind !== 9007 || creates++) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => refusal.resolve());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // The next ask clears the draft, but the cleanup can't be saved.
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === w.draftStorageKey) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(w.h.send());
+      await w.choose();
+      expect(
+        await screen.findByRole("button", { name: "Retry draft cleanup" }),
+      ).toBeVisible();
+      // Putting it back now would be written over by that cleanup.
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeDisabled();
+      expect(screen.getByText(/first question/)).toBeVisible();
+    } finally {
+      fail.mockRestore();
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry draft cleanup" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(w.draftStorageKey)).toContain("first question");
+    expect(screen.queryByText(/Put back in draft/)).toBeNull();
+  });
+
+  it("keeps the question beside the draft when it can't be written back and the saved draft is only an older one", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    // An older draft is saved; from then on, draft writes fail.
+    w.h.fill("older draft");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain("older draft"),
+    );
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === w.draftStorageKey) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      w.h.fill("older draft are we on for Thursday?");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(w.h.send());
+      await w.choose();
+      await waitFor(() => expect(w.h.sign).toHaveBeenCalled());
+      await act(async () => relay.refuse());
+      await screen.findAllByText(/so the question wasn’t sent\./);
+      // Storage still holds the older draft, which never had the question: it
+      // is not back in the draft, so it is kept where it can be copied.
+      expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+      expect(screen.queryByText(/Your draft is back/)).toBeNull();
+      expect(await screen.findByText(/are we on for Thursday\?/)).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeVisible();
+    } finally {
+      fail.mockRestore();
+    }
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain("Thursday");
+  });
+
+  it("forgets a kept question that could not be saved when its community is purged", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    // The device can't update what is kept, so the page shows it from memory;
+    // the copy saved when the question was asked is all storage holds.
+    const saved = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === saved) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await act(async () => relay.refuse());
+      expect(await screen.findByText(/first question/)).toBeVisible();
+      expect(localStorage.getItem(saved)).toContain('"pending"');
+    } finally {
+      fail.mockRestore();
+    }
+    // Leaving the community purges its device data; coming back, with no
+    // restart, must not bring the question's text back.
+    act(() => clearViewScope(w.h.scope));
+    await waitFor(() =>
+      expect(screen.queryByText(/first question/)).toBeNull(),
+    );
+    w.h.remount();
+    expect(screen.queryByText(/first question/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
+  });
+
+  it("does not give a question back to a community that was purged while it was pending", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("a question for a community I left");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window leaves the community: its device data is purged.
+    act(() => clearViewScope(w.h.scope));
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The question is not written back, nor kept beside the draft, on this
+    // device or in this page.
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(screen.queryByText(/a question for a community I left/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
+    expect(w.h.input()).toHaveValue("");
+    const stored = Array.from({ length: localStorage.length }, (_, index) =>
+      localStorage.getItem(localStorage.key(index) ?? ""),
+    );
+    expect(stored.some((value) => value?.includes("a community I left"))).toBe(
+      false,
+    );
+    w.h.remount();
+    expect(screen.queryByText(/a question for a community I left/)).toBeNull();
+    expect(w.h.input()).toHaveValue("");
+  });
+
+  it("keeps the question beside a draft that another window gave a file, instead of restoring over it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window attaches a file to this draft: its files are saved on
+    // this device, but its count is not this window's.
+    localStorage.setItem(
+      `buzz-view.v1:${JSON.stringify([w.h.scope, "draft:channel:files"])}`,
+      JSON.stringify([
+        {
+          name: "plan.pdf",
+          url: "https://relay.example.test/media/plan.pdf",
+          type: "application/pdf",
+          size: 10,
+          sha256: "e".repeat(64),
+        },
+      ]),
+    );
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The file-only draft is not written over: the question is kept beside it.
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeVisible();
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain(
+      "first question",
+    );
+  });
+
+  /** The kept-question list as this device stores it, for the channel's draft. */
+  const keptKey = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+  /** What another window, or a restart, would see: a question handed on by a
+   * page that isn't this one. */
+  const asFromAnotherPage = (key: string) =>
+    localStorage.setItem(
+      key,
+      JSON.stringify(
+        (JSON.parse(localStorage.getItem(key) ?? "[]") as object[]).map(
+          (item) => ({ ...item, pending: "another-page" }),
+        ),
+      ),
+    );
+
+  it("saves the question on this device before clearing its draft, and offers it to copy or put back after a restart, never sending it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The chat is still starting and the draft is cleared: the question is on
+    // this device, though not offered as unsent in the window handing it on.
+    expect(localStorage.getItem(keptKey(w))).toContain("first question");
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
+    // After a restart, nothing hands it on: it is a question that wasn't sent.
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+    expect(w.question()).toBeUndefined();
+  });
+
+  it("doesn't put a question back in the draft once the window handing it on took it to send", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    const putBack = await screen.findByRole("button", {
+      name: "Put back in draft",
+    });
+    // The window handing it on takes it out of keeping to send it, and this
+    // one hasn't heard yet.
+    localStorage.removeItem(keptKey(w));
+    fireEvent.click(putBack);
+    expect(
+      await screen.findByText(/sent already, or taken back/),
+    ).toBeVisible();
+    expect(w.h.input()).toHaveValue("");
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+  });
+
+  it("puts a pending question back only once the window handing it on lets go of the lock, and not at all if that window took it to send", async () => {
+    const restore = installWebLocks();
+    try {
+      const relay = refusing();
+      const w = await mountViewingOnlyHoney({ publish: relay.publish });
+      await w.ask("first question");
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      asFromAnotherPage(keptKey(w));
+      w.h.remount();
+      const putBack = await screen.findByRole("button", {
+        name: "Put back in draft",
+      });
+      // The window handing it on is taking it out to send, under the lock.
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(putBack);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Waiting on the lock: nothing was put back yet.
+      expect(w.h.input()).toHaveValue("");
+      expect(localStorage.getItem(keptKey(w))).toContain("first question");
+      // It took the question, then let go.
+      localStorage.removeItem(keptKey(w));
+      free();
+      await lock;
+      expect(
+        await screen.findByText(/sent already, or taken back/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+    } finally {
+      restore();
+    }
+  });
+
+  it("checks the draft again once the lock is granted, so a draft written while Put back waited is never replaced", async () => {
+    const restore = installWebLocks();
+    try {
+      const relay = refusing();
+      const w = await mountViewingOnlyHoney({ publish: relay.publish });
+      await w.ask("first question");
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      asFromAnotherPage(keptKey(w));
+      w.h.remount();
+      const putBack = await screen.findByRole("button", {
+        name: "Put back in draft",
+      });
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(putBack);
+      // Something is written in the draft while Put back waits.
+      w.h.fill("a newer draft");
+      free();
+      await lock;
+      expect(
+        await screen.findByText(/This draft has something in it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("a newer draft");
+      expect(localStorage.getItem(keptKey(w))).toContain("first question");
+    } finally {
+      restore();
+    }
+  });
+
+  it("doesn't send a question that another window put back in its draft while the chat was starting", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window sees the question as unsent and puts it back.
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Put back in draft" }),
+    );
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    // The chat is made: the question is in the draft, and goes nowhere else.
+    await act(async () => start.resolve());
+    await act(async () => {});
+    expect(w.question()).toBeUndefined();
+    expect(w.h.input()).toHaveValue("first question@Honey ");
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+  });
+
+  /** This device's storage stops accepting the kept-question list, as it
+   * does when full or blocked: neither a write nor a removal goes through. */
+  const failKept = (key: string) => {
+    const setItem = Storage.prototype.setItem;
+    const removeItem = Storage.prototype.removeItem;
+    const writes = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, k, value) {
+        if (k === key) throw Error("no space");
+        setItem.call(this, k, value);
+      });
+    const removals = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, k) {
+        if (k === key) throw Error("blocked");
+        removeItem.call(this, k);
+      });
+    return () => {
+      writes.mockRestore();
+      removals.mockRestore();
+    };
+  };
+
+  it("doesn't mistake a storage failure for a take-back: the question is not sent, and it is back in the draft", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The chat is made, but this device can't take the question out of
+    // keeping.
+    const restore = failKept(keptKey(w));
+    try {
+      await act(async () => start.resolve());
+      await screen.findAllByText(
+        /wasn’t sent: Couldn’t update this device’s saved copy of the question\./,
+      );
+      expect(w.question()).toBeUndefined();
+      await waitFor(() =>
+        expect(w.h.input()).toHaveValue("first question@Honey "),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the question in view, no longer pending, when this device can't release it and the draft holds something newer", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    const restore = failKept(keptKey(w));
+    try {
+      await act(async () => start.resolve());
+      expect(await screen.findByText(/first question/)).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeVisible();
+      // Once in the list beside the draft, and once on the notice.
+      expect(
+        screen.getAllByRole("button", { name: "Copy question" }).length,
+      ).toBeGreaterThan(0);
+      expect(w.question()).toBeUndefined();
+      expect(w.h.input()).toHaveValue("second question");
+    } finally {
+      restore();
+    }
+  });
+
+  it("asks nothing and keeps the draft when the question can't be saved on this device first", async () => {
+    const w = await mountViewingOnlyHoney();
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === keptKey(w)) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await w.ask("first question");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Couldn’t save this question on this device",
+      );
+      expect(w.h.input()).toHaveValue("first question@Honey ");
+      await act(async () => {});
+      expect(soloChatsCreated(w)).toBe(0);
+      expect(w.question()).toBeUndefined();
+    } finally {
+      fail.mockRestore();
+    }
+  });
+
+  it("gives the question back when the relay connection is replaced while its chat is starting", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The connection is replaced: the session is disposed, and the chat's
+    // start ends with an ordinary connection error, not a refusal.
+    act(() => w.h.owner.dispose());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // It is back in the saved draft, for the next connection to open.
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "first question",
+      ),
+    );
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+    expect(w.question()).toBeUndefined();
+  });
+
+  it("lets the kept question be dropped", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+    expect(screen.queryByText(/first question/)).toBeNull();
+    expect(w.h.input()).toHaveValue("second question");
+  });
+});
+
+it("never offers a Solo ask for a draft that carries a forwarded message", async () => {
+  const honey = keypair();
+  const snapshot = {
+    status: "ready",
+    agents: [
+      {
+        key: honey.pubkey,
+        pubkey: honey.pubkey,
+        name: "Honey",
+        type: "test/agent",
+      },
+    ],
+  };
+  const types: readonly unknown[] = [];
+  const agents = {
+    find: (pubkey: string) =>
+      snapshot.agents.find((agent) => agent.pubkey === pubkey),
+    joinable: () => [],
+    sessionState: () => "unavailable" as const,
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+  } as unknown as Agents;
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() =>
+            props.insertMention({ pubkey: honey.pubkey, name: "Honey" })
+          }
+        >
+          Mention Honey
+        </button>
+      ),
+    },
+  ];
+  const h = await mountUploadComposer({
+    agents,
+    members: [honey.pubkey],
+    guests: [honey.pubkey],
+    soloChats: true,
+    sourceMessages: true,
+    profiles: (viewer) => [
+      eventDto(
+        signed(honey, {
+          kind: 0,
+          created_at: 1700000000,
+          content: JSON.stringify({ name: "Honey", bot: true }),
+          tags: [
+            [
+              "auth",
+              viewer.pubkey,
+              "",
+              bytesToHex(
+                schnorr.sign(
+                  new Uint8Array(
+                    createHash("sha256")
+                      .update(`nostr:agent-auth:${honey.pubkey}:`)
+                      .digest(),
+                  ),
+                  viewer.secret,
+                ),
+              ),
+            ],
+          ],
+        }),
+      ),
+    ],
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([honey.pubkey], "background"),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+  );
+  const id = h.owner.session.messages.send("channel", "Original message");
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const { forwardClipboard } = await import("./forward-clipboard");
+  const reference = {
+    version: 1 as const,
+    origin: "https://relay.example.test",
+    channelId: "channel",
+    id,
+  };
+  const payload = forwardClipboard(reference, "Clipboard text");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  let offered = false;
+  const watch = new MutationObserver(() => {
+    if (screen.queryByRole("button", { name: "Ask in a Solo chat" }))
+      offered = true;
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  try {
+    fireEvent.click(h.send());
+    // The forward goes to the channel through the ordinary send.
+    await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+  } finally {
+    watch.disconnect();
+  }
+  expect(offered).toBe(false);
+  expect(h.sign.mock.calls.some(([event]) => event.kind === 9007)).toBe(false);
+  // A forward alone is not a blank draft, so a refused Solo ask never
+  // restores over it.
+  expect(blankDraft(JSON.stringify({ text: "", forward: reference }))).toBe(
+    false,
+  );
+  expect(blankDraft(JSON.stringify({ text: "" }))).toBe(true);
+});
+
+it("brings your agent from another community in through its prompt, never a Solo ask", async () => {
+  const honey = keypair();
+  const snapshot = { status: "ready", agents: [] };
+  const types: readonly unknown[] = [];
+  const join = vi.fn(async () => ({ agent: {} as never, notes: [] }));
+  const agents = {
+    find: () => undefined,
+    joinable: () => [
+      {
+        key: honey.pubkey,
+        pubkey: honey.pubkey,
+        name: "Honey",
+        relay: "wss://oss.example.com",
+      },
+    ],
+    join,
+    sessionState: () => "unavailable" as const,
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+  } as unknown as Agents;
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() =>
+            props.insertMention({ pubkey: honey.pubkey, name: "Honey" })
+          }
+        >
+          Mention Honey
+        </button>
+      ),
+    },
+  ];
+  const h = await mountUploadComposer({
+    agents,
+    soloChats: true,
+    profiles: (viewer) => [
+      eventDto(
+        signed(honey, {
+          kind: 0,
+          created_at: 1700000000,
+          content: JSON.stringify({ name: "Honey", bot: true }),
+          tags: [
+            [
+              "auth",
+              viewer.pubkey,
+              "",
+              bytesToHex(
+                schnorr.sign(
+                  new Uint8Array(
+                    createHash("sha256")
+                      .update(`nostr:agent-auth:${honey.pubkey}:`)
+                      .digest(),
+                  ),
+                  viewer.secret,
+                ),
+              ),
+            ],
+          ],
+        }),
+      ),
+    ],
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([honey.pubkey], "background"),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.type(h.input(), "is launch Thursday?");
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  // Its own prompt sets it up in this community; a Solo chat here could
+  // never reach it.
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Bring Honey into",
+  );
+  expect(
+    screen.queryByRole("button", { name: "Ask in a Solo chat" }),
+  ).toBeNull();
+  expect(h.sign.mock.calls.some(([event]) => event.kind === 9007)).toBe(false);
+});
 
 it.each(["cleanup", "restore"] as const)(
   "retains a failed attachment send until %s storage recovers",
@@ -9572,7 +13812,7 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     });
     Object.assign(h.session, {
       // The owner window's member roles, which make an addition undoable.
-      memberAdministration: {},
+      memberAdministration: settledRoles(),
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -9659,7 +13899,7 @@ it("adds and notifies an own agent named twice once, even when only one span was
       ...h.session.channelWrites,
       refreshMembership: async () => list.channels[0],
     },
-    memberAdministration: {},
+    memberAdministration: settledRoles(),
     memberAdditions: { add },
   });
   // A plugin's mention, then the sender's own pick of the same agent.
@@ -9671,6 +13911,86 @@ it("adds and notifies an own agent named twice once, even when only one span was
   // Notified, not sent as a reference.
   expect(h.messages.send.mock.calls[0]?.[2]).toContain(first.pubkey);
   expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
+});
+
+/** A stream channel the viewer's own agent Honey isn't in yet; adding it
+ * makes it a member at once. */
+function mountAddableHoney() {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: settledRoles(),
+    memberAdditions: { add },
+  });
+  return { h, add };
+}
+
+const added = () => toasts.shown.filter(({ title }) => /^Added /.test(title));
+
+it("offers Undo once, on the message it sent, for an own agent the send added", async () => {
+  const { h, add } = mountAddableHoney();
+  vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  const [toast] = added();
+  expect(toast).toMatchObject({
+    tone: "success",
+    action: { label: "Undo" },
+  });
+  act(() => toast?.action?.onClick());
+  expect(undoAgentAdd).toHaveBeenCalledOnce();
+  expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2)).toEqual([
+    "channel",
+    first.pubkey,
+    { messageId: "channel-id", threadRootId: "channel-id" },
+  ]);
+  await waitFor(() =>
+    expect(toasts.shown.at(-1)?.title).toMatch(/^Removed .* from #/),
+  );
+  expect(added()).toHaveLength(1);
+});
+
+it("names an agent the send added without Undo when the relay then refuses the post, and keeps the draft", async () => {
+  const { h, add } = mountAddableHoney();
+  h.messages.send.mockImplementationOnce(() => {
+    throw new Error("restricted: Posting is paused.");
+  });
+  pick(h, first);
+  await userEvent.type(h.input(), "status?");
+  const draft = h.input().value;
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+  expect(h.input().value).toBe(draft);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  expect(added()[0]).toMatchObject({ tone: "success" });
+  expect(added()[0]?.action).toBeUndefined();
+  expect(undoAgentAdd).not.toHaveBeenCalled();
 });
 
 it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
@@ -9691,7 +14011,7 @@ it("decides an own agent the sender didn't pick in this draft with a switch, lik
   Object.assign(h.session, {
     viewer: "d".repeat(64),
     channels: { list: () => list, subscribeList: () => () => {} },
-    memberAdministration: {},
+    memberAdministration: settledRoles(),
     memberAdditions: { add },
   });
   // A plugin's mention (like a prefilled follow-up) is no pick: after Undo,
@@ -9768,7 +14088,7 @@ it.each([false, true])(
     });
     Object.assign(h.session, {
       // The owner window's member roles, which make an addition undoable.
-      memberAdministration: {},
+      memberAdministration: settledRoles(),
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>

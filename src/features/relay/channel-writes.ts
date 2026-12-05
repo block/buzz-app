@@ -2,7 +2,7 @@ import { canonicalDetailsName } from "./channel-details-protocol";
 import { exactLifecycleTag } from "./channel-lifecycle-protocol";
 import { channelIdentityUnsupported, channelLabelTags } from "./channel-labels";
 import { SOLO_NAMED_LABEL, SOLO_LABEL } from "../solo/labels";
-import type { Outbox, OutboxRecovery } from "./outbox";
+import type { Outbox, OutboxInput, OutboxRecovery } from "./outbox";
 import type { RelayWriter } from "./transport";
 import {
   promoteSoloAdmins,
@@ -862,6 +862,10 @@ export function createChannelWrites(
       active?: () => boolean,
       labels: readonly string[] = [],
       recovery?: OutboxRecovery,
+      description?: string,
+      /** Only check that the create could be queued now, with these commands
+       * queued right behind it; queue nothing. */
+      check: readonly OutboxInput[] | false = false,
     ) {
       writer();
       identifier(id);
@@ -869,6 +873,9 @@ export function createChannelWrites(
       if (!channelIdentity) throw channelIdentityUnsupported();
       if (!title.trim() || [...title].length > 120)
         throw new Error("Use a session title between 1 and 120 characters.");
+      const about = description?.trim();
+      if (about && [...about].length > 1000)
+        throw new Error("Keep the chat description under 1,000 characters.");
       if (
         ttlSeconds !== undefined &&
         (!Number.isInteger(ttlSeconds) ||
@@ -876,26 +883,63 @@ export function createChannelWrites(
           ttlSeconds > 2_147_483_647)
       )
         throw new Error("Choose a valid chat duration.");
-      return writer().send(
-        {
-          kind: 9007,
-          content: "",
-          tags: [
-            ["h", id],
-            ["name", title],
-            ["visibility", "private"],
-            ["channel_type", "stream"],
-            ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
-            ...channelLabelTags([
-              SOLO_LABEL,
-              ...(named ? [SOLO_NAMED_LABEL] : []),
-              ...labels,
-            ]),
-            ...[...new Set(members)].map((key) => ["p", key]),
-          ],
-        },
+      const input = {
+        kind: 9007,
+        content: "",
+        tags: [
+          ["h", id],
+          ["name", title],
+          ["visibility", "private"],
+          ["channel_type", "stream"],
+          ...(about ? [["about", about]] : []),
+          ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
+          ...channelLabelTags([
+            SOLO_LABEL,
+            ...(named ? [SOLO_NAMED_LABEL] : []),
+            ...labels,
+          ]),
+          ...[...new Set(members)].map((key) => ["p", key]),
+        ],
+      };
+      if (check) {
+        writer().check?.(input, recovery, check);
+        return "";
+      }
+      return writer().send(input, recovery, active);
+    },
+    /** Throws what `start` would throw for these arguments right now, and
+     * starts nothing, so work that can't be taken back can be handed over
+     * knowing the chat can be started. `behind` are the commands that will be
+     * queued right after the create (the chat's first message): the chat is
+     * startable only if they are admitted too, so it is never made without
+     * them. */
+    canStart(
+      id: string,
+      title: string,
+      members: readonly string[],
+      ttlSeconds?: number,
+      named = false,
+      options?: {
+        labels?: readonly string[];
+        admins?: readonly string[];
+        about?: string;
+      },
+      behind: readonly OutboxInput[] = [],
+    ) {
+      const recovery = soloAdminRecovery(id, members, options?.admins);
+      if (recovery && (!adminWriter || !relayAuthor))
+        throw new Error("This connection cannot set up chat admins.");
+      api.create(
+        id,
+        title,
+        ttlSeconds,
+        named,
+        members,
+        undefined,
+        options?.labels,
         recovery,
-        active,
+        options?.about,
+        behind,
       );
     },
     /** Starts a Solo chat whose create names its `members`. It lists at once
@@ -916,6 +960,8 @@ export function createChannelWrites(
         labels?: readonly string[];
         active?: () => boolean;
         admins?: readonly string[];
+        /** The chat's About line. */
+        about?: string;
       },
     ) {
       const recovery = soloAdminRecovery(id, members, options?.admins);
@@ -930,6 +976,7 @@ export function createChannelWrites(
         options?.active,
         options?.labels,
         recovery,
+        options?.about,
       );
       channels.start?.({
         id,

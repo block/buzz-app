@@ -4,7 +4,11 @@ import { useState, useSyncExternalStore } from "react";
 import type { RelayProfiler } from "../../features/relay/profiling";
 import { RelayTimings } from "./RelayTimings";
 import { PRODUCT_FEEDBACK_KIND } from "../../features/relay/product-feedback";
-import { HELD_RETRY_REFUSED, type Outbox } from "../../features/relay/outbox";
+import {
+  HELD_RETRY_REFUSED,
+  type Outbox,
+  type OutgoingEvent,
+} from "../../features/relay/outbox";
 import type { RelaySession } from "../../features/relay/session";
 import { isBatchAddition } from "../../features/channel-members/members";
 import { soloAdminSetup } from "../../features/relay/solo-admins";
@@ -26,12 +30,16 @@ export function OutboxStatus({
   profiling,
   memberAdditions,
   pins,
+  heldRetry,
 }: {
   outbox: Outbox;
   profiling: RelayProfiler;
   memberAdditions: Pick<RelaySession["memberAdditions"], "add">;
   /** Reads a pin list again after its command is refused as too old. */
   pins?: PinSource | undefined;
+  /** The Retry for a held entry that Buzz itself can make safe again, such as
+   * a Solo question; undefined for an entry only its plugin may retry. */
+  heldRetry?: ((item: OutgoingEvent) => (() => void) | undefined) | undefined;
 }) {
   const operations = useSyncExternalStore(
     outbox.subscribe,
@@ -140,18 +148,57 @@ export function OutboxStatus({
                   Retry
                 </Button>
               )}{" "}
-            {item.guarded &&
-              (item.delivery === "failed" || item.delivery === "unknown") && (
-                <span>
-                  Retry from the channel or agent profile after checking
-                  membership.
-                </span>
-              )}{" "}
-            {item.held &&
-              (item.delivery === "failed" || item.delivery === "unknown") && (
-                <span>{HELD_RETRY_REFUSED}</span>
-              )}{" "}
-            {refusedPinCommand(item) && (
+            {(() => {
+              const open =
+                item.delivery === "failed" || item.delivery === "unknown";
+              // A held entry Buzz can show it sent as a Solo question can be
+              // retried from here; any other held entry is left to its
+              // plugin to release, which the row says. Either way the reason
+              // its last delivery was refused is saved on the entry, so it
+              // is shown from there, after a reload too, and replaces the
+              // general advice, which would point away from this row.
+              const retryHeld =
+                item.held && open ? heldRetry?.(item) : undefined;
+              const reason = item.held && open ? item.error : undefined;
+              return (
+                <>
+                  {reason ? (
+                    <span role="status">{reason}</span>
+                  ) : (
+                    item.guarded &&
+                    open && (
+                      <span>
+                        Retry from the channel or agent profile after checking
+                        membership.
+                      </span>
+                    )
+                  )}{" "}
+                  {item.held &&
+                    open &&
+                    (retryHeld ? (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            retryHeld();
+                            setError(undefined);
+                          } catch (reason) {
+                            setError(
+                              reason instanceof Error
+                                ? reason.message
+                                : String(reason),
+                            );
+                          }
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    ) : (
+                      <span>{HELD_RETRY_REFUSED}</span>
+                    ))}
+                </>
+              );
+            })()} {refusedPinCommand(item) && (
               <RefusedPin source={pins} item={item} />
             )}{" "}
             {(!item.setup || item.delivery === "failed") &&

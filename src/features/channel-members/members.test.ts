@@ -79,6 +79,13 @@ function setup(
   let failSave = false;
   let failAcknowledgement = false;
   let roleGate: { entered(): void; held: Promise<void> } | undefined;
+  let signGate: { entered(): void; held: Promise<void> } | undefined;
+  const signHeld = async () => {
+    const gate = signGate;
+    signGate = undefined;
+    gate?.entered();
+    await gate?.held;
+  };
   const published: RelayEvent[] = [];
   const publish = vi.fn(async (event: RelayEvent) => {
     if (fail) throw unknown ? new Error(fail) : new PublishRejected(fail);
@@ -110,7 +117,10 @@ function setup(
         },
         writer: {
           kinds: [9, 9000, 9007],
-          sign: async (template) => signed(viewer, template),
+          sign: async (template) => {
+            await signHeld();
+            return signed(viewer, template);
+          },
           publish: async (event) => {
             await publish(event);
           },
@@ -260,6 +270,19 @@ function setup(
         entered = resolve;
       });
       roleGate = { entered, held };
+      return { release, started };
+    },
+    /** Holds the next signature until released, as a slow signer does. */
+    holdSigning: () => {
+      let release!: () => void;
+      let entered!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      signGate = { entered, held };
       return { release, started };
     },
     setRolesAvailable: (value: boolean) => {
@@ -544,6 +567,92 @@ it("cancellation before intent and session disposal never publish", async () => 
   await expect(t.add(cancel.signal)).rejects.toThrow();
   t.dispose();
   await expect(t.add()).rejects.toThrow();
+  expect(t.publish).not.toHaveBeenCalled();
+});
+
+it("publishes no invitation once the caller's own check refuses, up to right before the write", async () => {
+  // How many checks come before the write, with a caller that never refuses.
+  const first = setup();
+  await first.ready();
+  let beforeWrite = 0;
+  await first.session.memberAdditions.add(first.id, first.person.pubkey, {
+    admit: () => {
+      if (!first.publish.mock.calls.length) beforeWrite++;
+    },
+  });
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(beforeWrite).toBeGreaterThan(1);
+  // The same addition, refused at each of those checks in turn, publishes
+  // nothing: the last of them is the one right before the write.
+  for (let refuseAt = 1; refuseAt <= beforeWrite; refuseAt++) {
+    const t = setup();
+    await t.ready();
+    let calls = 0;
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, {
+        admit: () => {
+          if (++calls === refuseAt) throw new Error("The draft changed.");
+        },
+      }),
+    ).rejects.toThrow("The draft changed.");
+    expect(t.publish).not.toHaveBeenCalled();
+  }
+  // A later addition without a check of its own isn't held to an earlier one.
+  const later = setup();
+  await later.ready();
+  await expect(
+    later.session.memberAdditions.add(later.id, later.person.pubkey, {
+      admit: () => {
+        throw new Error("The draft changed.");
+      },
+    }),
+  ).rejects.toThrow();
+  await later.session.memberAdditions.add(later.id, later.person.pubkey);
+  expect(later.publish).toHaveBeenCalledOnce();
+});
+
+it("publishes no invitation when the draft is abandoned or replaced while it signs", async () => {
+  const t = setup();
+  await t.ready();
+  const signing = t.holdSigning();
+  let current = true;
+  const added = t.session.memberAdditions.add(t.id, t.person.pubkey, {
+    admit: () => {
+      if (!current) throw new Error("The draft changed.");
+    },
+  });
+  const outcome = added.then(
+    () => "added",
+    (error: Error) => error.message,
+  );
+  await signing.started;
+  // Every check up to the write passed; the draft goes away while signing.
+  current = false;
+  signing.release();
+  expect(await outcome).not.toBe("added");
+  expect(t.publish).not.toHaveBeenCalled();
+});
+
+it("publishes no invitation on a retry whose draft was replaced after the last check", async () => {
+  const t = setup();
+  await t.ready();
+  t.setFail("Relay unavailable");
+  await expect(
+    t.session.memberAdditions.add(t.id, t.person.pubkey, { admit: () => {} }),
+  ).rejects.toThrow();
+  t.setFail("");
+  t.publish.mockClear();
+  // The draft is replaced once the retry is under way: after every check the
+  // addition makes itself, before its signed invitation reaches the relay.
+  const retrying = () =>
+    t.session.outbox?.snapshot()[0]?.delivery === "sending";
+  await expect(
+    t.session.memberAdditions.add(t.id, t.person.pubkey, {
+      admit: () => {
+        if (retrying()) throw new Error("The draft changed.");
+      },
+    }),
+  ).rejects.toThrow("The draft changed.");
   expect(t.publish).not.toHaveBeenCalled();
 });
 
@@ -892,6 +1001,69 @@ it("does not bypass profile eligibility when recovering a guarded invitation aft
   await expect(t.managedAdd()).rejects.toThrow(/agent’s profile/);
   expect(t.publish.mock.calls.map(([event]) => event.id)).toEqual([first]);
 });
+
+it.each([false, true])(
+  "a fresh explicit Add replaces a draft invitation cancelled while it signed (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    const signing = t.holdSigning();
+    let current = true;
+    const draft = t.session.memberAdditions.add(t.id, t.person.pubkey, {
+      admit: () => {
+        if (!current) throw new Error("The draft changed.");
+      },
+    });
+    const outcome = draft.then(
+      () => "added",
+      (error: Error) => error.message,
+    );
+    await signing.started;
+    current = false;
+    signing.release();
+    expect(await outcome).not.toBe("added");
+    expect(t.publish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
+    const cancelled = t.records()[0];
+    expect(cancelled).toMatchObject({ guarded: true });
+    if (restart) {
+      t.restart();
+      await t.ready();
+    }
+    // The Members panel supplies no `admit`: it is the person's own request.
+    await t.managedAdd();
+    expect(t.publish).toHaveBeenCalledOnce();
+    expect(t.session.channels.list().channels[0]?.members).toContain(
+      t.person.pubkey,
+    );
+  },
+);
+
+it.each([false, true])(
+  "a fresh explicit Add replaces a draft invitation refused before it published (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    // The draft is current through every check the addition makes itself and
+    // is abandoned only once the Outbox re-checks it before publishing.
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, {
+        admit: () => {
+          if (t.session.outbox?.snapshot()[0])
+            throw new Error("The draft changed.");
+        },
+      }),
+    ).rejects.toThrow("The draft changed.");
+    expect(t.publish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
+    if (restart) {
+      t.restart();
+      await t.ready();
+    }
+    await t.managedAdd();
+    expect(t.publish).toHaveBeenCalledOnce();
+  },
+);
 
 it.each([false, true])(
   "profile re-add skips a Members-acknowledged receipt (restart: %s)",
@@ -1547,6 +1719,35 @@ it.each([undefined, "slack"])(
     expect(t.session.memberAdditions.snapshot()).toEqual([]);
   },
 );
+
+it("never batches an addition that carries its own check, so one whose draft was cancelled isn't added with the others", async () => {
+  const t = batchSetup();
+  await t.ready();
+  const [kept = "", cancelled = ""] = people(2);
+  let cancel = false;
+  // Two additions in one turn; the second one's draft is cancelled before
+  // anything is written.
+  const results = Promise.allSettled([
+    t.session.memberAdditions.add(t.id, kept, { admit: () => {} }),
+    t.session.memberAdditions.add(t.id, cancelled, {
+      admit: () => {
+        if (cancel) throw new Error("The draft changed.");
+      },
+    }),
+  ]);
+  cancel = true;
+  const [first, second] = await results;
+  expect(first?.status).toBe("fulfilled");
+  expect(second?.status).toBe("rejected");
+  // Only the one whose draft stands was written, and nobody else was named.
+  expect(
+    t.published.map((event) =>
+      event.tags.flatMap(([tag, value]) => (tag === "p" ? [value] : [])),
+    ),
+  ).toEqual([[kept]]);
+  expect(t.members()).toContain(kept);
+  expect(t.members()).not.toContain(cancelled);
+});
 
 it("sends separate signed membership batches for each source", async () => {
   const t = batchSetup();

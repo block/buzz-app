@@ -101,6 +101,10 @@ export function createMemberAdditions(
         migration?: string | undefined;
         /** Outbox receipt that owns a migration batch retry. */
         batchReceipt?: string | undefined;
+        /** Checked before each step, right before the write included; throws
+         * to refuse. For a caller whose reason to add may lapse, such as a
+         * send that was abandoned or whose draft changed. */
+        admit?: (() => void) | undefined;
       } = {},
     ): Promise<void> {
       if (signal.aborted)
@@ -138,10 +142,15 @@ export function createMemberAdditions(
       else delete intent.retry;
       intent.migration = migration;
       intent.batchReceipt = batchReceipt;
+      if (options.admit) intent.admit = options.admit;
+      else delete intent.admit;
       let confirmed = previous?.confirmed ?? false;
       // Retry only finishes an existing receipt, so it never joins a batch.
+      // Neither does an addition with its own check, which a batch's one
+      // write would skip: it takes the guarded single path, which asks it
+      // before each step and right before its write.
       const shown =
-        confirmed || options.retry || !addAtOnce
+        confirmed || options.retry || options.admit || !addAtOnce
           ? undefined
           : batch(channelId, pubkey, intent);
       const update = (item?: Addition) => {

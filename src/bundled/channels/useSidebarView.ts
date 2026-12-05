@@ -1,7 +1,10 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusWithKeyboard } from "../../shared/design-system/useKeyboardFocusVisibility";
 import { readView, subscribeView, writeView } from "../../shared/view-state";
-import { conversationScrollport } from "./conversation-rows";
+import {
+  conversationBottomInset,
+  conversationScrollport,
+} from "./conversation-rows";
 import { contributedSidebarSectionKey } from "./sidebar-sections";
 
 type SidebarView = {
@@ -138,7 +141,8 @@ function revealPosition(
   const first = laidOut[0];
   if (!first) return;
   const top = viewport.getBoundingClientRect().top;
-  const bottom = top + viewport.clientHeight;
+  const height = viewport.clientHeight - conversationBottomInset(viewport);
+  const bottom = top + height;
   // A visible copy (for example, a starred channel) already shows it.
   const visible = laidOut.find(
     ({ rect }) => rect.top >= top && rect.bottom <= bottom,
@@ -154,7 +158,7 @@ function revealPosition(
     top:
       viewport.scrollTop +
       (rect.bottom <= top || rect.top >= bottom
-        ? rect.top - top - (viewport.clientHeight - rect.height) / 2
+        ? rect.top - top - (height - rect.height) / 2
         : rect.top < top
           ? rect.top - top
           : rect.bottom - bottom),

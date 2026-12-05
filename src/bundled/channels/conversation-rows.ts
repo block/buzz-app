@@ -103,6 +103,7 @@ export function stepConversation(
   const list = conversationScrollport(row);
   if (list) {
     const frame = list.getBoundingClientRect();
+    const bottom = frame.bottom - conversationBottomInset(list);
     // A row past a card's edge opens pinned under the card's last row: where
     // the current pin is, or one row under the card when there is none.
     const clipped = row.closest<HTMLElement>(CLIPPED);
@@ -115,8 +116,7 @@ export function stepConversation(
         ? { top: edge, bottom: edge + clipped.getBoundingClientRect().height }
         : row.getBoundingClientRect();
     if (box.top < frame.top) list.scrollTop -= frame.top - box.top;
-    else if (box.bottom > frame.bottom)
-      list.scrollTop += box.bottom - frame.bottom;
+    else if (box.bottom > bottom) list.scrollTop += box.bottom - bottom;
   }
   row.click();
 }
@@ -138,6 +138,17 @@ export function conversationScrollport(row: HTMLElement) {
       return node;
   }
   return nav;
+}
+
+/** The card reserves space at the bottom so rows can clear the floating New button. */
+export function conversationBottomInset(viewport: HTMLElement) {
+  if (!viewport.hasAttribute("data-sidebar-page-rows")) return 0;
+  const padding = Number.parseFloat(
+    getComputedStyle(viewport).scrollPaddingBlockEnd,
+  );
+  return Number.isFinite(padding)
+    ? Math.min(padding, viewport.clientHeight / 2)
+    : 0;
 }
 
 /** Terminals keep Escape and Option+Arrow for the shell. */

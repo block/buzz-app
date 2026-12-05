@@ -70,7 +70,7 @@ function unreadEdges(list: HTMLElement): Edges {
   // Only conversations that need you earn a cue; ordinary backlog stays bold.
   for (const marker of list.querySelectorAll(NEEDS_YOU)) {
     const row = marker.closest("button");
-    if (row) rows.add(row);
+    if (row && !row.closest("[data-card-leaving]")) rows.add(row);
   }
   for (const row of rows) {
     const channelId =
@@ -320,6 +320,7 @@ export function SidebarUnread({
         "data-channel-id",
         "data-moving",
         "data-card-clipped",
+        "data-card-leaving",
       ],
     });
     if (cue && upper && action) {
@@ -382,7 +383,12 @@ export function SidebarUnread({
       else heading?.click();
     }
     requestAnimationFrame(() => {
-      if (!viewport.isConnected || !row.isConnected) return;
+      if (
+        !viewport.isConnected ||
+        !row.isConnected ||
+        row.closest("[data-card-leaving]")
+      )
+        return;
       const rect = row.getBoundingClientRect();
       viewport.scrollTop +=
         rect.top -

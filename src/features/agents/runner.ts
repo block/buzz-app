@@ -1353,7 +1353,9 @@ export class AgentRunners {
           {
             kind: 9,
             content: `${name} (transcribed by ${agent.name}): ${text}`,
-            tags: [["h", seat.conversation.channelId]],
+            tags: [
+              ["h", seat.transcriptChannel ?? seat.conversation.channelId],
+            ],
           },
           () => seat.signal.throwIfAborted(),
         );

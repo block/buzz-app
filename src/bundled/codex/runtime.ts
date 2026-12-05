@@ -32,6 +32,7 @@ import {
 import {
   type ConversationWake,
   turnOf,
+  wakeAnchor,
 } from "../../features/agent-harness/plugin-wake";
 import { compactAt } from "../../features/agents/compact-at";
 import { routeFor } from "../../features/agents/model-routes";
@@ -225,6 +226,7 @@ type Request = {
   answered: (stopped?: boolean) => void;
   /** A failed final delivery stays pending until this request gets a reply. */
   finalDelivery?: Error | true;
+  voiceContinuation?: VoiceContinuation;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: Delivery["action"];
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
@@ -245,6 +247,15 @@ type Request = {
   gatewayFallback?: Delivery["gatewayFallback"];
 };
 type TextRequest = Request & { event: EventData; adopted?: never };
+type VoiceContinuation = {
+  entry: Entry;
+  key: string;
+  threadId: string;
+  requests: TextRequest[];
+  leaving?: true;
+  typedOnly?: true;
+  cancelTerminals?: () => Promise<void>;
+};
 /** `at` is when the binding last took in a message or ended a turn; bindings
  * saved before it existed have none. `tools` is the `addedKey` of the
  * thread's tools, absent when plugins added none. `protection` is the
@@ -275,11 +286,15 @@ type Active = {
   ready: Promise<void>;
   released: Promise<void>;
   nativeCompleted?: Promise<string>;
+  adopted?: true;
   voiceRetirement?: Promise<void>;
+  voiceHandoff?: VoiceContinuation[];
+  resumeSpeechInText?: VoiceContinuation[];
   rejectedSpeech?: Promise<void>;
   steering: Promise<void>;
   reply: Request;
   finished: boolean;
+  terminalStatus?: string;
   /** The owner stopped it, so its interruption is not reported. */
   stopped?: boolean;
   /** The one interrupt every Stop of this turn shares. */
@@ -539,7 +554,7 @@ function restoreNotes(request: Request) {
     );
 }
 /** The note at the end of a request's turn input, if any. */
-function noteOf(request: Request) {
+function noteOf(request: Request, continuation?: VoiceContinuation) {
   request.notes ??=
     request.agent.notes?.(
       request.conversation.channelId,
@@ -548,7 +563,16 @@ function noteOf(request: Request) {
   const notes = [
     request.sessionContext,
     request.invocationContext,
-    request.resumed ? RESUMED_PROMPT : undefined,
+    continuation
+      ? continuation.leaving
+        ? "Continue the work interrupted when the Huddle ended. Check the Codex history for actions that already completed. Post your reply as a normal text message in this conversation."
+        : "Continue the work interrupted while joining the Huddle. Check the thread history for actions that already completed before proceeding."
+      : request.resumed
+        ? RESUMED_PROMPT
+        : undefined,
+    continuation?.typedOnly
+      ? "Continue only the typed work. Keep the Huddle's spoken requests and responses out of this conversation."
+      : undefined,
     ...request.notes,
     turnNote(
       request.agent,
@@ -1014,14 +1038,21 @@ export class CodexRuntime {
     const entry = this.entry(agent.key, reads.scope);
     if (action === "interrupt") {
       if (this.controls.interrupt(control)) return;
-      if (key === scopedKey("community", ""))
-        for (const request of entry.waiting)
-          if (request.settings.scope === "community") {
-            request.current = () => false;
-            request.answered(true);
-          }
+      const community = key === scopedKey("community", "");
+      const handoffs = new Set<VoiceContinuation>();
+      for (const request of entry.waiting) {
+        const handoff = request.voiceContinuation;
+        if (handoff?.key === key) handoffs.add(handoff);
+        else if (community && request.settings.scope === "community") {
+          request.current = () => false;
+          request.answered(true);
+        }
+      }
       const active = entry.lanes.get(key)?.active;
-      if (active) await this.interrupt(entry, key, active.reply);
+      await Promise.all([
+        ...Array.from(handoffs, (handoff) => this.cancelVoiceWork(handoff)),
+        active && this.interrupt(entry, key, active.reply),
+      ]);
       return;
     }
     if (this.sessionState(agent, place) !== "idle")
@@ -2166,10 +2197,11 @@ export class CodexRuntime {
     const settings = this.resolveConfig(seat.config);
     if (!validWorkspace(settings.workspace))
       throw new Error("Choose an absolute Codex workspace first");
-    const { channelId } = seat.conversation;
-    const key = scopedKey(settings.scope, channelId);
+    const { channelId, root } = seat.conversation;
+    const key = scopedKey(settings.scope, channelId, root);
     if (settings.scope === "community" && !finishPreemption) {
       let connection: AgentVoiceConnection | undefined;
+      const continuations: VoiceContinuation[] = [];
       // Previously queued work can take the native lane before voice.
       const failed = new AbortController();
       let interrupted = Promise.resolve();
@@ -2180,7 +2212,12 @@ export class CodexRuntime {
         const active = entry?.lanes.get(key)?.active;
         if (entry && active && !active.finished && active !== interrupting) {
           interrupting = active;
-          interrupted = this.interruptForVoice(entry, key, active);
+          interrupted = this.interruptForVoice(
+            entry,
+            key,
+            active,
+            continuations,
+          );
           void interrupted.catch((error) => failed.abort(error));
         }
       };
@@ -2201,6 +2238,7 @@ export class CodexRuntime {
               return interrupted;
             },
           );
+          this.resumeVoiceWork(key, continuations);
         },
         true,
       );
@@ -2215,10 +2253,29 @@ export class CodexRuntime {
         throw error;
       } finally {
         off();
+        // A cancelled startup skips the lane wait. Wait for the text turn to
+        // record its continuation, including steering that was still in flight.
+        if (!connection)
+          void Promise.allSettled([interrupted, interrupting?.released]).then(
+            () => this.resumeVoiceWork(key, continuations),
+          );
       }
       if (!connection) throw new Error("Voice startup was interrupted");
       return connection;
     }
+    const inOrigin = !!seat.resumeOnClose;
+    const solo =
+      inOrigin && (await reads.soloChat(agent.owner, channelId, seat.signal));
+    const readChannelCanvas = reads.canvas?.bind(reads);
+    const readOriginCanvas = () =>
+      readCanvas(
+        solo && readChannelCanvas
+          ? () => readChannelCanvas(channelId, agent.owner)
+          : undefined,
+      );
+    let canvasRead = await readOriginCanvas();
+    const canvasAt = (elsewhere: boolean) =>
+      project(canvasRead?.text, elsewhere);
     const routing = this.route(agent);
     if (routing) await routing;
     await rememberCommunitySource(
@@ -2243,12 +2300,14 @@ export class CodexRuntime {
     if (lane.voice || lane.voiceOpening)
       throw new Error("This conversation already has a voice seat");
     lane.voiceOpening = true;
+    const continuations: VoiceContinuation[] = [];
     try {
       const active = lane.active;
       if (active && !finishPreemption)
-        await this.interruptForVoice(entry, key, active);
+        await this.interruptForVoice(entry, key, active, continuations);
     } catch (error) {
       delete lane.voiceOpening;
+      this.resumeVoiceWork(key, continuations);
       if (
         !lane.active &&
         !lane.queued.length &&
@@ -2270,13 +2329,20 @@ export class CodexRuntime {
       agent,
       settings,
       team: seat.team ?? "",
+      ...(solo && { solo: true }),
+      ...(solo &&
+        settings.scope !== "community" && {
+          projectAt: (elsewhere: boolean) => canvasAt(elsewhere).section,
+        }),
+      ...(root && { toolRoot: root, replyRoot: root, sourceRoot: root }),
       ...(seat.synced ? { synced: seat.synced } : {}),
       activityScope: channelId,
       conversation: {
         channelId,
         name: reads.channelLabel(channelId)?.name ?? channelId,
         ...(settings.scope === "community" ? { community: true } : {}),
-        topLevel: true,
+        ...(root && settings.scope === "thread" && { root }),
+        ...(!root && { topLevel: true }),
       },
       answered() {},
       failActivity: (reason) => {
@@ -2293,9 +2359,36 @@ export class CodexRuntime {
       seat.thinking?.(delegatedThinking || realtimeThinking);
     let off = () => {};
     let closing: Promise<void> | undefined;
-    const close = (rejected?: { typed: Active; drained: Promise<void> }) => {
+    const close = (
+      rejected?: { typed: Active; drained: Promise<void> },
+      leaving = false,
+    ) => {
       if (closing) return closing;
       signal.removeEventListener("abort", onAbort);
+      const handoffs: VoiceContinuation[] = [];
+      const active = lane.active;
+      let interruption: Promise<void> | undefined;
+      if (
+        leaving &&
+        active &&
+        !active.stopped &&
+        (!active.finished ||
+          (active.adopted && active.terminalStatus === "interrupted"))
+      ) {
+        if (active.adopted) active.resumeSpeechInText = handoffs;
+        else if (
+          active.reply.conversation.channelId === channelId &&
+          active.reply.replyRoot === root
+        )
+          interruption = this.interruptForVoice(
+            entry,
+            key,
+            active,
+            handoffs,
+          ).catch((error) =>
+            this.status(agent.key, key, "Needs attention", message(error)),
+          );
+      }
       abort.abort();
       off();
       // Stop media, await the surviving typed turn, then unsubscribe.
@@ -2308,7 +2401,7 @@ export class CodexRuntime {
         ? Promise.all([rejected.typed.released, rejected.drained])
         : tail.catch(() => {});
       closing = (async () => {
-        await Promise.all([opened?.close(), drained]);
+        await Promise.all([opened?.close(), drained, interruption]);
         if (media !== opened) await media?.close();
         if (loaded) {
           await server.rpc.releaseThread(loaded.threadId).catch(() => {});
@@ -2321,6 +2414,8 @@ export class CodexRuntime {
           entry.lanes.get(key) === lane
         )
           entry.lanes.delete(key);
+        for (const continuation of handoffs) continuation.leaving = true;
+        this.resumeVoiceWork(key, handoffs);
       })();
       if (rejected && lane.voice) {
         lane.voice.rejectedSpeechClosing = closing;
@@ -2334,7 +2429,7 @@ export class CodexRuntime {
       return closing;
     };
     const onAbort = () => {
-      void close();
+      void close(undefined, seat.resumeOnClose?.() === true);
     };
     signal.addEventListener("abort", onAbort, { once: true });
     const opening = lane.tail
@@ -2366,14 +2461,22 @@ export class CodexRuntime {
             );
         }
         const memory = await this.core(agent.key, signal);
-        const policy = () =>
-          settings.scope === "community"
-            ? [NO_PROJECT.section, turnNote(agent, channelId, undefined, true)]
-                .filter(Boolean)
-                .join("\n\n")
-            : "";
-        const voiceInstructions = (updates?: string | null) =>
-          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. This is the room's existing conversation. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
+        const policy = (elsewhere: boolean) =>
+          [
+            solo || settings.scope === "community"
+              ? canvasAt(elsewhere).section
+              : undefined,
+            settings.scope === "community"
+              ? turnNote(agent, channelId, root, !root)
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+        const voiceInstructions = (
+          elsewhere: boolean,
+          updates?: string | null,
+        ) =>
+          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy(elsewhere)}\nVoice work acts for owner ${agent.owner}. Buzz tools default to the existing conversation in channel ${channelId}${root ? `, thread ${root}` : " at top level"}. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
         loaded = await this.loadThread(
           request,
           entry,
@@ -2381,12 +2484,13 @@ export class CodexRuntime {
           signal,
           server,
           rpc,
-          voiceInstructions(),
+          voiceInstructions,
         );
         // Realtime start has a size limit and adds its instructions as a
         // later developer message, so they leave the section updates to the
         // injected message, which the thread keeps.
-        const instructions = voiceInstructions(null);
+        const { elsewhere, threadId } = loaded;
+        const instructions = voiceInstructions(elsewhere, null);
         // A resumed thread keeps its first developer message, not resume's.
         if (!loaded.fresh)
           await rpc.request("thread/inject_items", {
@@ -2398,7 +2502,7 @@ export class CodexRuntime {
                 content: [
                   {
                     type: "input_text",
-                    text: voiceInstructions(loaded.updates),
+                    text: voiceInstructions(elsewhere, loaded.updates),
                   },
                 ],
               },
@@ -2406,7 +2510,11 @@ export class CodexRuntime {
           });
         signal.throwIfAborted();
         const sections = this.showSections(agent.key, entry, key, loaded);
-        const threadId = loaded.threadId;
+        // The native turn can start a shell before its start notice reaches Buzz.
+        const captureTerminals = () => this.terminalIds(rpc, threadId);
+        let earlierTerminals = inOrigin ? captureTerminals() : undefined;
+        await earlierTerminals;
+        signal.throwIfAborted();
         lane.voice = {
           loaded,
           signal,
@@ -2418,8 +2526,9 @@ export class CodexRuntime {
             seat.ended(error);
           },
           restore: async () => {
-            if (settings.scope !== "community") return;
             try {
+              canvasRead =
+                (await abortable(readOriginCanvas(), signal)) ?? canvasRead;
               await rpc.request("thread/inject_items", {
                 threadId,
                 items: [
@@ -2429,14 +2538,14 @@ export class CodexRuntime {
                     content: [
                       {
                         type: "input_text",
-                        text: `For the next spoken request in this room, replace the previous source policy:\n${policy()}`,
+                        text: `For the next spoken request in this room, replace the previous source policy:\n${policy(elsewhere)}`,
                       },
                     ],
                   },
                 ],
               });
               signal.throwIfAborted();
-              entry.project.resolve(channelId, NO_PROJECT);
+              entry.project.resolve(channelId, canvasAt(elsewhere));
             } catch (error) {
               if (!signal.aborted) {
                 void close();
@@ -2450,7 +2559,7 @@ export class CodexRuntime {
           const p = params as
             | {
                 threadId?: string;
-                turn?: { id: string };
+                turn?: { id: string; status?: string };
                 role?: string;
                 text?: string;
               }
@@ -2459,6 +2568,17 @@ export class CodexRuntime {
           if (method === "turn/started" || method === "turn/completed") {
             delegatedThinking = method === "turn/started";
             thinking();
+            if (
+              inOrigin &&
+              method === "turn/completed" &&
+              p.turn?.status === "completed"
+            ) {
+              earlierTerminals = captureTerminals().catch((error) => {
+                if (!signal.aborted) lane.voice?.end(new Error(message(error)));
+                throw error;
+              });
+              void earlierTerminals.catch(() => {});
+            }
           }
           const active = lane.active;
           if (
@@ -2467,9 +2587,14 @@ export class CodexRuntime {
             settings.scope === "community" &&
             active &&
             (active.finished || !active.threadId) &&
-            !Object.hasOwn(active.reply, "adopted")
+            !active.adopted
           ) {
-            const drained = this.drainRejectedSpeech(rpc, threadId, p.turn.id);
+            const drained = this.drainRejectedSpeech(
+              rpc,
+              threadId,
+              p.turn.id,
+              earlierTerminals,
+            );
             active.rejectedSpeech = drained;
             void close({ typed: active, drained });
             seat.ended(
@@ -2488,11 +2613,32 @@ export class CodexRuntime {
           ) {
             // execute installs the normal Request synchronously, before the next RPC tool call.
             const previous = lane.tail;
+            // A shared origin can include people who never joined the room.
+            const wake: ConversationWake | undefined =
+              inOrigin && solo
+                ? {
+                    type: "plugin",
+                    plugin: "buzz.huddles",
+                    id: p.turn.id,
+                    at: Date.now(),
+                    channel: channelId,
+                    ...(root && { root }),
+                    text: "Continue the preceding spoken request in the existing Codex session.",
+                  }
+                : undefined;
             const delegated = this.execute(
-              { ...request, adopted: p.turn.id },
+              {
+                ...request,
+                ...(solo && { canvas: canvasAt(elsewhere) }),
+                ...(wake && { wake, event: wakeAnchor(wake) }),
+                adopted: p.turn.id,
+              },
               key,
               lane,
               entry,
+              undefined,
+              undefined,
+              earlierTerminals,
             );
             lane.tail = Promise.all([previous, delegated]).then(() => {});
           }
@@ -2526,7 +2672,7 @@ export class CodexRuntime {
         );
         signal.throwIfAborted();
         if (settings.scope === "community")
-          entry.project.resolve(channelId, NO_PROJECT);
+          entry.project.resolve(channelId, canvasAt(elsewhere));
         this.save(request, entry, key, {
           threadId,
           workspace: loaded.workspace,
@@ -2552,6 +2698,7 @@ export class CodexRuntime {
       throw error;
     } finally {
       delete lane.voiceOpening;
+      this.resumeVoiceWork(key, continuations);
     }
   }
   run(delivery: Delivery): Promise<void> {
@@ -3406,8 +3553,11 @@ export class CodexRuntime {
     key: string,
     request: Request,
     canStopWaiting = request.settings.scope === "community",
+    forVoice = false,
   ): Promise<void> {
-    if (entry.waiting.has(request)) {
+    if (!forVoice && request.voiceContinuation)
+      return this.cancelVoiceWork(request.voiceContinuation);
+    if (!forVoice && entry.waiting.has(request)) {
       if (!canStopWaiting)
         return Promise.reject(
           new Error("Codex has not started on this message yet"),
@@ -3422,10 +3572,19 @@ export class CodexRuntime {
       return Promise.resolve();
     }
     const active = entry.lanes.get(key)?.active;
-    if (!active?.requests.includes(request) || active.finished)
-      return Promise.resolve();
+    if (!active?.requests.includes(request)) return Promise.resolve();
+    const cancellingSpeech = !forVoice && !!active.resumeSpeechInText;
+    if (!forVoice) {
+      delete active.voiceHandoff;
+      delete active.resumeSpeechInText;
+    }
+    if (active.finished && !cancellingSpeech) return Promise.resolve();
     active.stopped = true;
-    active.tools.abort(new Error("The owner stopped the turn"));
+    active.tools.abort(
+      new Error(
+        forVoice ? "The Huddle is opening" : "The owner stopped the turn",
+      ),
+    );
     active.stopping ??= (async () => {
       try {
         await active.ready;
@@ -3448,8 +3607,20 @@ export class CodexRuntime {
     return active.stopping;
   }
 
-  private async interruptForVoice(entry: Entry, key: string, active: Active) {
-    await this.interrupt(entry, key, active.reply);
+  private async interruptForVoice(
+    entry: Entry,
+    key: string,
+    active: Active,
+    continuations: VoiceContinuation[],
+  ) {
+    if (!active.stopping && !active.reply.unaddressed)
+      active.voiceHandoff = continuations;
+    try {
+      await this.interrupt(entry, key, active.reply, undefined, true);
+    } catch (error) {
+      delete active.voiceHandoff;
+      throw error;
+    }
     if (active.finished || !active.nativeCompleted) return;
     try {
       await withTimeout(
@@ -3462,6 +3633,39 @@ export class CodexRuntime {
       await active.voiceRetirement;
       throw error;
     }
+  }
+
+  private resumeVoiceWork(key: string, continuations: VoiceContinuation[]) {
+    for (const continuation of continuations) {
+      const request = continuation.requests[0];
+      if (!request) continue;
+      const { entry } = continuation;
+      const lane = laneFor(entry, key, request.settings.scope === "community");
+      this.start(request, key, lane, entry, undefined, continuation);
+    }
+  }
+
+  private async cancelVoiceWork(continuation: VoiceContinuation) {
+    for (const pending of continuation.requests) {
+      if (pending.voiceContinuation !== continuation) continue;
+      pending.current = () => false;
+      pending.answered(true);
+    }
+    await continuation.cancelTerminals?.();
+  }
+
+  private currentVoiceRequests(continuation: VoiceContinuation) {
+    const { entry } = continuation;
+    continuation.requests = continuation.requests.filter((pending) => {
+      if (pending.current?.() !== false) return true;
+      entry.waiting.delete(pending);
+      if (pending.voiceContinuation === continuation) {
+        delete pending.voiceContinuation;
+        pending.answered();
+      }
+      return false;
+    });
+    return continuation.requests;
   }
 
   /** A positive harness response transfers presentation, not execution or
@@ -3486,6 +3690,7 @@ export class CodexRuntime {
     rpc: AppServer,
     threadId: string,
     turnId: string,
+    existing?: Promise<Set<string>>,
   ) {
     // This turn cannot use the seat's signal: closing media aborts it.
     const followed = follow(rpc, undefined, {
@@ -3494,10 +3699,12 @@ export class CodexRuntime {
       finished: false,
     });
     try {
-      await this.drainInterruptedTurn(rpc, threadId, {
-        id: turnId,
-        completed: followed.completed,
-      });
+      await this.drainInterruptedTurn(
+        rpc,
+        threadId,
+        { id: turnId, completed: followed.completed },
+        existing,
+      );
     } finally {
       followed.stop();
     }
@@ -3507,17 +3714,22 @@ export class CodexRuntime {
     rpc: AppServer,
     threadId: string,
     turn?: { id: string; completed: Promise<string> },
+    existing?: Promise<Set<string>>,
+    stopping?: Promise<void>,
+    shouldClean?: () => boolean,
   ) {
     try {
       if (turn) {
-        await rpc.request("turn/interrupt", { threadId, turnId: turn.id });
+        await (stopping ??
+          rpc.request("turn/interrupt", { threadId, turnId: turn.id }));
         await withTimeout(
           turn.completed,
           "Codex did not finish the interrupted turn",
           INTERRUPTED_TURN_COMPLETION_MS,
         );
       }
-      await this.terminals(rpc, threadId, STOP_LINGER_MS);
+      if (shouldClean?.() !== false)
+        await this.terminals(rpc, threadId, STOP_LINGER_MS, existing);
     } catch {
       await rpc.close();
     }
@@ -3573,8 +3785,29 @@ export class CodexRuntime {
     lane: Lane,
     entry: Entry,
     admitted?: Promise<boolean>,
+    continuation?: VoiceContinuation,
   ) {
     const current = lane;
+    let requests = continuation?.requests ?? [request];
+    const chooseLead = () => {
+      if (!continuation) return true;
+      requests = this.currentVoiceRequests(continuation);
+      const original = requests[0];
+      if (!original) return false;
+      // A later mention can continue the same conversation without letting a
+      // wake or a different thread take over the resumed turn's destination.
+      request = next.request =
+        requests
+          .filter(
+            (pending) =>
+              !pending.wake &&
+              pending.conversation.channelId ===
+                original.conversation.channelId &&
+              pending.replyRoot === original.replyRoot,
+          )
+          .at(-1) ?? original;
+      return true;
+    };
     let began!: (active?: Active) => void;
     const next: Next = {
       request,
@@ -3596,63 +3829,88 @@ export class CodexRuntime {
         while (current.active || current.voice?.rejectedSpeechClosing)
           await (current.active?.released ??
             current.voice?.rejectedSpeechClosing);
-        entry.waiting.delete(request);
+        if (!continuation) entry.waiting.delete(request);
         if (!ready) return;
-        if (entry.abort.signal.aborted) {
-          request.failActivity("Codex was stopped");
-          return;
-        }
-        if (request.current && !request.current()) {
-          request.answered();
-          return;
-        }
-        // Its model route chooses as the turn begins; messages behind it
-        // steer in on that choice.
-        if (request.route) {
-          let chosen: Awaited<ReturnType<NonNullable<Delivery["route"]>>>;
-          try {
-            chosen = await request.route();
-          } finally {
-            delete request.route;
-          }
-          if (!chosen) {
-            request.answered(true);
-            return;
-          }
-          if (chosen.model) request.model = chosen.model;
-          if (chosen.effort) request.effort = chosen.effort;
-          if (entry.abort.signal.aborted) {
-            request.failActivity("Codex was stopped");
-            return;
-          }
-          if (request.current && !request.current()) {
-            request.answered();
-            return;
-          }
-        }
         try {
-          await entry.after;
-          // A rerun waits for the retired Huddle seat to let go of the lane.
-          while (await this.execute(request, key, current, entry, next))
+          while (chooseLead()) {
+            if (entry.abort.signal.aborted) {
+              for (const pending of requests)
+                pending.failActivity("Codex was stopped");
+              return;
+            }
+            if (!continuation && request.current?.() === false) {
+              request.answered();
+              return;
+            }
+            // Its model route chooses as the turn begins; messages behind it
+            // steer in on that choice.
+            if (request.route) {
+              let chosen: Awaited<ReturnType<NonNullable<Delivery["route"]>>>;
+              try {
+                chosen = await request.route();
+              } finally {
+                delete request.route;
+              }
+              if (!chosen) {
+                if (continuation && request.current?.() === false) continue;
+                for (const pending of requests) pending.answered(true);
+                return;
+              }
+              if (chosen.model) request.model = chosen.model;
+              if (chosen.effort) request.effort = chosen.effort;
+              if (entry.abort.signal.aborted) {
+                for (const pending of requests)
+                  pending.failActivity("Codex was stopped");
+                return;
+              }
+              if (request.current?.() === false) {
+                if (continuation) continue;
+                request.answered();
+                return;
+              }
+            }
+            await entry.after;
+            if (
+              !(await this.execute(
+                request,
+                key,
+                current,
+                entry,
+                next,
+                continuation,
+              ))
+            )
+              break;
+            // A rerun waits for the retired Huddle seat to let go of the lane.
             await current.voice?.rejectedSpeechClosing;
+          }
         } catch (error) {
           request.failActivity(message(error));
           throw error;
         }
       })
       // Messages that joined a turn that never began queue on their own.
-      .finally(() => next.begin());
+      .finally(() => {
+        if (continuation)
+          for (const pending of continuation.requests) {
+            if (pending.voiceContinuation !== continuation) continue;
+            entry.waiting.delete(pending);
+            delete pending.voiceContinuation;
+          }
+        next.begin();
+      });
     lane.tail = job;
     this.status(request.agent.key, key, "Starting");
     // Agents can deliver follow-ups and other conversations immediately.
     void job
       .catch(async (error) => {
         entry.waiting.delete(request);
-        request.failActivity(message(error));
+        for (const pending of requests) pending.failActivity(message(error));
         const reason = `Codex could not start: ${message(error)}.`;
         this.status(request.agent.key, key, "Needs attention", reason);
-        await this.publish(request, reason).catch((failure) =>
-          console.error("Codex could not publish its failure", failure),
+        await this.publishOwed({ reply: request, requests }, reason).catch(
+          (failure) =>
+            console.error("Codex could not publish its failure", failure),
         );
       })
       .finally(() => {
@@ -3738,7 +3996,10 @@ export class CodexRuntime {
   /** Posts a failure where the turn still owes an answer. The latest
    * conversation gets `content`; another a community turn took in gets a
    * generic retry notice, so one conversation's details stay out of it. */
-  private async publishOwed(active: Active, content: string) {
+  private async publishOwed(
+    active: Pick<Active, "reply" | "requests">,
+    content: string,
+  ) {
     const where = (taken: Request) =>
       `${taken.conversation.channelId}/${taken.replyRoot ?? ""}`;
     if (
@@ -3987,13 +4248,71 @@ export class CodexRuntime {
       throw new Error("Buzz is not connected to this community");
     return listing;
   }
+  private async terminalIds(rpc: AppServer, threadId: string) {
+    const ids = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: { data: { processId: string }[]; nextCursor: string | null } =
+        await rpc.request("thread/backgroundTerminals/list", {
+          threadId,
+          limit: 100,
+          cursor,
+        });
+      for (const { processId } of page.data) ids.add(processId);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return ids;
+  }
+
+  private async terminateProcesses(
+    rpc: AppServer,
+    threadId: string,
+    ids: Iterable<string>,
+  ) {
+    await Promise.all(
+      [...ids].map((processId) =>
+        rpc.request("thread/backgroundTerminals/terminate", {
+          threadId,
+          processId,
+        }),
+      ),
+    );
+  }
+
+  private async cancelHandoffTerminals(
+    rpc: AppServer,
+    threadId: string,
+    ids: Set<string> | undefined,
+  ) {
+    try {
+      if (!ids)
+        throw new Error("Codex could not identify the interrupted shells");
+      const running = await this.terminalIds(rpc, threadId);
+      await this.terminateProcesses(
+        rpc,
+        threadId,
+        [...ids].filter((id) => running.has(id)),
+      );
+    } catch (error) {
+      await rpc.close("background terminal cleanup");
+      throw error;
+    }
+  }
+
   /** Stops the thread's shells. `linger` keeps looking that long: a command
    * a stopped turn was waiting on becomes a background terminal only just
    * after the turn ends. */
-  private async terminals(rpc: AppServer, threadId: string, linger = 0) {
+  private async terminals(
+    rpc: AppServer,
+    threadId: string,
+    linger = 0,
+    existing?: Promise<Set<string>>,
+  ) {
     // Interrupt acknowledges the turn, not the death of separately grouped shells.
     try {
-      await rpc.request("thread/backgroundTerminals/clean", { threadId });
+      const preserve = await existing;
+      if (!preserve)
+        await rpc.request("thread/backgroundTerminals/clean", { threadId });
       const until = Date.now() + linger;
       // clean acknowledges submission. Direct termination is the completion
       // barrier for any shells still reported by the server.
@@ -4006,24 +4325,29 @@ export class CodexRuntime {
           limit: 100,
           cursor,
         });
-        await Promise.all(
-          page.data.map((terminal) =>
-            rpc.request("thread/backgroundTerminals/terminate", {
-              threadId,
-              processId: terminal.processId,
-            }),
-          ),
+        await this.terminateProcesses(
+          rpc,
+          threadId,
+          page.data
+            .filter(({ processId }) => !preserve?.has(processId))
+            .map(({ processId }) => processId),
         );
         cursor = page.nextCursor;
         if (cursor) continue;
         if (Date.now() >= until) break;
         await new Promise((resolve) => setTimeout(resolve, LINGER_POLL_MS));
       }
-      const remaining = await rpc.request<{ data: unknown[] }>(
-        "thread/backgroundTerminals/list",
-        { threadId, limit: 1 },
-      );
-      if (remaining.data.length)
+      const remaining = preserve
+        ? [...(await this.terminalIds(rpc, threadId))].some(
+            (id) => !preserve.has(id),
+          )
+        : (
+            await rpc.request<{ data: unknown[] }>(
+              "thread/backgroundTerminals/list",
+              { threadId, limit: 1 },
+            )
+          ).data.length > 0;
+      if (remaining)
         throw new Error("Codex background terminals could not be stopped");
     } catch (error) {
       // A failed cleanup must not leave shells unreachable behind an idle lane.
@@ -4345,7 +4669,7 @@ export class CodexRuntime {
     signal: AbortSignal,
     server: Server,
     rpc: AppServer,
-    voiceInstructions?: string,
+    voiceInstructions?: (elsewhere: boolean) => string,
   ) {
     const { settings, agent } = request;
     // The process host expands ~/… and creates the directory; Codex's RPC needs
@@ -4370,13 +4694,14 @@ export class CodexRuntime {
       request.conversation,
     );
     const { model, effort, summary, bridge, base, choices } = prepared;
+    const elsewhere = worksElsewhere(home && workspace, choices);
     let { params } = prepared;
     if (voiceInstructions) {
       Object.assign(params.config, {
         "realtime.type": "conversational",
         "features.realtime_conversation": true,
       });
-      params.developerInstructions += `\n${voiceInstructions}`;
+      params.developerInstructions += `\n${voiceInstructions(elsewhere)}`;
     }
     // A voice seat retains its subscription; its turns use that setup.
     const { gateway } = request;
@@ -4507,7 +4832,7 @@ export class CodexRuntime {
         facts,
         sections,
         // Where it works, which its Canvas states the rule from.
-        elsewhere: worksElsewhere(home && workspace, choices),
+        elsewhere,
         updates: fresh
           ? ""
           : sectionUpdates(existing?.sections, facts, choices),
@@ -4527,8 +4852,11 @@ export class CodexRuntime {
     lane: Lane,
     entry: Entry,
     next?: Next,
+    continuation?: VoiceContinuation,
+    earlierTerminals?: Promise<Set<string>>,
   ) {
     const { adopted } = request;
+    const requests = continuation?.requests ?? [request];
     let ready!: () => void;
     let notReady!: (error: unknown) => void;
     let release!: () => void;
@@ -4544,17 +4872,18 @@ export class CodexRuntime {
     if (routing) await routing;
     if (signal.aborted) {
       // As a turn cancelled once started ends, without publishing.
-      if (entry.abort.signal.aborted) request.failActivity("Codex was stopped");
-      else {
-        request.failActivity(message(signal.reason));
-        if (request.unaddressed?.signal.aborted)
-          this.status(request.agent.key, key, "Stopped");
-      }
+      const reason = entry.abort.signal.aborted
+        ? "Codex was stopped"
+        : message(signal.reason);
+      for (const pending of requests) pending.failActivity(reason);
+      if (!entry.abort.signal.aborted && request.unaddressed?.signal.aborted)
+        this.status(request.agent.key, key, "Stopped");
       return;
     }
     const server = this.open(request.agent);
     const active: Active = {
       rpc: server.rpc,
+      ...(adopted !== undefined && { adopted: true }),
       ...(adopted && lane.voice
         ? { threadId: lane.voice.loaded.threadId, turnId: adopted }
         : {}),
@@ -4571,7 +4900,7 @@ export class CodexRuntime {
       workspace: lane.voice?.loaded.workspace ?? request.settings.workspace,
       signal,
       tools: new AbortController(),
-      requests: [request],
+      requests: [...requests],
       activity: new Map(),
       gateway: gatewayMark(
         request.gateway,
@@ -4584,6 +4913,7 @@ export class CodexRuntime {
     const { settings, agent } = request;
     // A community wake can report its deadline before Codex has stopped.
     const waitForNative = request.unaddressed !== undefined;
+    const keepFollowing = waitForNative || earlierTerminals !== undefined;
     const actions = new Set<string>();
     const earlyActions: { id: string; turnId: string; observedAt: number }[] =
       [];
@@ -4599,7 +4929,7 @@ export class CodexRuntime {
     };
     const followed = follow(
       server.rpc,
-      waitForNative ? undefined : signal,
+      keepFollowing ? undefined : signal,
       active,
       (method, item, turnId) => {
         if (signal.aborted) return;
@@ -4635,6 +4965,7 @@ export class CodexRuntime {
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     let explain: (() => string | undefined) | undefined;
     let turnFailed = false;
+    let continuing = false;
     let turnMayBeRunning = adopted !== undefined;
     /** The voice seat whose thread this turn runs on, if any. */
     let seat: Lane["voice"];
@@ -4679,7 +5010,9 @@ export class CodexRuntime {
         // rejoin" comes after it.
         seat.end(
           new Error(
-            "The base instructions changed, so voice stopped. Wait for the reply to your typed message before you leave, since a Huddle closes when its only person leaves",
+            continuation
+              ? "The base instructions changed, so voice stopped. Check the original message for the status of the interrupted work."
+              : "The base instructions changed, so voice stopped. Wait for the reply to your typed message before you leave, since a Huddle closes when its only person leaves",
           ),
         );
         seat = undefined;
@@ -4728,8 +5061,13 @@ export class CodexRuntime {
       active.effort = effort;
       // The seat owns its retained bridge; individual turns must not close it.
       hookBridge = seat ? undefined : bridge;
+      if (continuation && threadId !== continuation.threadId)
+        throw new Error(
+          "Could not continue the interrupted work on its original Codex thread",
+        );
       if (request.adopted !== undefined) {
         ready();
+        this.status(agent.key, key, "Working");
       } else {
         const shown: string[] = [];
         const [context, memory] = await Promise.all([
@@ -4750,8 +5088,13 @@ export class CodexRuntime {
         );
         signal.throwIfAborted();
         if (request.current && !request.current()) {
+          if (continuation) {
+            continuing = true;
+            ready();
+            return true;
+          }
           restoreNotes(request);
-          request.answered();
+          for (const pending of active.requests) pending.answered();
           this.status(agent.key, key, "Idle");
           active.finished = true;
           ready();
@@ -4784,10 +5127,15 @@ export class CodexRuntime {
             entry.saved = kept;
           }
           signal.throwIfAborted();
+          if (continuation && !again) {
+            continuing = true;
+            ready();
+            return true;
+          }
           restoreNotes(request);
           if (again) active.requests = [];
           else {
-            request.answered();
+            for (const pending of active.requests) pending.answered();
             this.status(agent.key, key, "Idle");
           }
           active.finished = true;
@@ -4795,7 +5143,31 @@ export class CodexRuntime {
           return again;
         }
         signal.throwIfAborted();
-        request.accepted?.();
+        if (continuation) {
+          const current = this.currentVoiceRequests(continuation);
+          if (!current.some((pending) => pending === request)) {
+            continuing = true;
+            ready();
+            return true;
+          }
+          if (active.voiceHandoff) {
+            // Retire this preparation without settling the requests it inherited.
+            const handoff = { ...continuation, requests: current };
+            active.voiceHandoff.push(handoff);
+            for (const pending of current) pending.voiceContinuation = handoff;
+            continuing = true;
+            active.finished = true;
+            ready();
+            return;
+          }
+          active.requests = [...current];
+          for (const pending of current) {
+            entry.waiting.delete(pending);
+            delete pending.voiceContinuation;
+          }
+        } else {
+          request.accepted?.();
+        }
         // A folder assigned since it was admitted can differ from where
         // its thread works, which its Canvas states the rule from.
         if (active.elsewhere !== undefined && request.projectAt) {
@@ -4830,7 +5202,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request, continuation), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
           ),
           model,
           effort,
@@ -4885,12 +5257,13 @@ export class CodexRuntime {
                 .join(""),
             },
           ]);
-        this.acknowledgeActivity(active, request);
+        for (const taken of active.requests)
+          this.acknowledgeActivity(active, taken);
         actionReady = true;
         for (const event of earlyActions) reportAction(event);
         earlyActions.length = 0;
         // A conversation new to this agent: name its Solo chat meanwhile.
-        if (request.named && !saved && !server.protection)
+        if (!continuation && request.named && !saved && !server.protection)
           void this.offerTitle(
             rpc,
             request.named,
@@ -4916,20 +5289,58 @@ export class CodexRuntime {
         ready();
         this.status(agent.key, key, "Working");
       }
-      const status = await (waitForNative
+      const status = await (keepFollowing
         ? abortable(followed.completed, signal)
         : followed.completed);
       await active.steering;
       // Closing the seat after Codex completed does not undo its spoken reply.
-      if (adopted === undefined || !active.finished) signal.throwIfAborted();
+      if (
+        adopted === undefined ||
+        !active.finished ||
+        active.resumeSpeechInText
+      )
+        signal.throwIfAborted();
       if (status === "interrupted" && active.stopped) {
-        for (const taken of active.requests) taken.answered(true);
-        await this.terminals(rpc, threadId, STOP_LINGER_MS);
-        this.status(agent.key, key, "Stopped", notice);
+        const pending = active.requests.filter(
+          (taken): taken is TextRequest =>
+            !!taken.event && !taken.unaddressed && taken.finalDelivery !== true,
+        );
+        const handoffs = active.voiceHandoff;
+        // Capture the interrupted task's shells before a new turn can start.
+        const preserved =
+          handoffs && pending.length
+            ? await this.terminalIds(rpc, threadId).catch(() => undefined)
+            : undefined;
+        if (handoffs && active.voiceHandoff === handoffs && pending.length) {
+          let cleanup: Promise<void> | undefined;
+          const handoff = {
+            entry,
+            key,
+            threadId,
+            requests: pending,
+            cancelTerminals: () =>
+              (cleanup ??= this.cancelHandoffTerminals(
+                rpc,
+                threadId,
+                preserved,
+              )),
+            ...(continuation?.typedOnly && { typedOnly: true as const }),
+          };
+          handoffs.push(handoff);
+          for (const taken of pending) {
+            taken.voiceContinuation = handoff;
+            entry.waiting.add(taken);
+          }
+          continuing = true;
+        } else {
+          for (const taken of active.requests) taken.answered(true);
+          await this.terminals(rpc, threadId, STOP_LINGER_MS, earlierTerminals);
+          this.status(agent.key, key, "Stopped", notice);
+        }
       } else if (status === "interrupted") {
         for (const taken of active.requests)
           taken.failActivity("Codex’s turn was interrupted");
-        await this.terminals(rpc, threadId);
+        await this.terminals(rpc, threadId, 0, earlierTerminals);
         await this.publishOwed(
           active,
           "Codex’s turn was interrupted. Send another mention to continue.",
@@ -4948,21 +5359,40 @@ export class CodexRuntime {
       turnFailed = true;
       // Refused before any turn began, it took nothing in.
       if (error instanceof Refused && !active.turnId) restoreNotes(request);
-      for (const taken of active.requests) taken.failActivity(message(error));
+      const speechHandoff = active.resumeSpeechInText;
+      const speechEvent = request.event;
+      const threadToResume = active.threadId;
       const ended = active.finished;
       const drainingWake = waitForNative && signal.aborted;
-      if (!drainingWake) active.finished = true;
+      const drainingSpeech = earlierTerminals && signal.aborted;
+      if (!drainingWake && !drainingSpeech) active.finished = true;
       notReady(error);
       await active.steering;
       // Other agents share the server, so even a stopped agent interrupts
       // its turn rather than ending the process.
       if (
         signal.aborted &&
-        (!ended || drainingWake) &&
+        (!ended || drainingWake || drainingSpeech) &&
         active.threadId &&
         active.turnId
       ) {
-        if (drainingWake) {
+        if (drainingSpeech) {
+          const { threadId, turnId } = active;
+          if (!active.finished)
+            active.stopping ??= server.rpc
+              .request("turn/interrupt", { threadId, turnId })
+              .then(() => {});
+          await this.drainInterruptedTurn(
+            server.rpc,
+            threadId,
+            active.finished
+              ? undefined
+              : { id: turnId, completed: followed.completed },
+            earlierTerminals,
+            active.stopping,
+            () => active.terminalStatus !== "completed",
+          );
+        } else if (drainingWake) {
           await this.drainInterruptedTurn(
             server.rpc,
             active.threadId,
@@ -4984,6 +5414,51 @@ export class CodexRuntime {
         }
       }
       active.finished = true;
+      if (active.adopted && active.stopped) {
+        for (const taken of active.requests) taken.answered(true);
+        this.status(agent.key, key, "Stopped", notice);
+      } else if (speechHandoff && active.terminalStatus === "completed") {
+        for (const taken of active.requests) taken.answered();
+        this.status(agent.key, key, "Idle", notice);
+      } else if (
+        speechHandoff &&
+        threadToResume &&
+        active.resumeSpeechInText === speechHandoff &&
+        !entry.abort.signal.aborted &&
+        (active.terminalStatus === undefined ||
+          active.terminalStatus === "interrupted")
+      ) {
+        const { adopted: _adopted, ...rest } = request;
+        const resumed: TextRequest | undefined = speechEvent && {
+          ...rest,
+          event: speechEvent,
+        };
+        const pending = active.requests
+          .filter(
+            (taken): taken is TextRequest =>
+              !!taken.event &&
+              !taken.unaddressed &&
+              taken.finalDelivery !== true,
+          )
+          .map((taken) => (taken === request && resumed ? resumed : taken));
+        if (pending.length) {
+          const handoff = {
+            entry,
+            key,
+            threadId: threadToResume,
+            requests: pending,
+            ...(!resumed && { typedOnly: true as const }),
+          };
+          for (const taken of pending) {
+            taken.voiceContinuation = handoff;
+            entry.waiting.add(taken);
+          }
+          speechHandoff.push(handoff);
+          continuing = true;
+        }
+      } else {
+        for (const taken of active.requests) taken.failActivity(message(error));
+      }
       const why = explain?.();
       if (!signal.aborted) {
         const reset =
@@ -5022,8 +5497,9 @@ export class CodexRuntime {
         );
       }
     } finally {
-      for (const taken of active.requests)
-        taken.failActivity("Codex ended without a final reply");
+      if (!continuing)
+        for (const taken of active.requests)
+          taken.failActivity("Codex ended without a final reply");
       // A turn Codex took in has ended, however it ended.
       if (active.turnId && !entry.abort.signal.aborted)
         this.touch(request, entry, key);
@@ -5088,7 +5564,12 @@ type Item = {
 function follow(
   rpc: AppServer,
   signal: AbortSignal | undefined,
-  turn: { threadId?: string; turnId?: string; finished: boolean },
+  turn: {
+    threadId?: string;
+    turnId?: string;
+    finished: boolean;
+    terminalStatus?: string;
+  },
   onItem?: (method: string, item: Item, turnId?: string) => void,
 ) {
   let finish!: (status: string) => void;
@@ -5125,6 +5606,7 @@ function follow(
     if (wire.method === "turn/started" && p.turn) turn.turnId = p.turn.id;
     if (p.item && wire.method) onItem?.(wire.method, p.item, p.turnId);
     if (terminalTurn) {
+      turn.terminalStatus = terminalTurn.status;
       turn.finished = true;
       if (terminalTurn.status === "failed")
         fail(new TurnFailed(terminalTurn.error ?? {}));

@@ -459,6 +459,15 @@ if that desktop app is up and running.
   Private files need the `gh` CLI signed in (desktop only). Turn off
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
+- **GitHub repositories.** In a channel you can post in, the channel menu's
+  **GitHub repositories** follows a repository. Following needs the desktop
+  app with `gh` signed in: your Buzz then posts its pull requests as you, as
+  cards that show state, checks and reviews, with a thread reply when one is
+  approved, merged or closed. Cards update only while your Buzz is open with
+  that community selected. Everyone who can read the channel sees each pull
+  request's title, author, state, checks and reviews; for a private
+  repository, the saved record also includes branch and check names. Anyone
+  who can post in the channel can unfollow a repository, whoever follows it.
 
 - **Video speed.** The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the

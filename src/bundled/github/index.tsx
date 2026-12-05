@@ -81,6 +81,14 @@ import { openGitHubLinksInBuzz } from "./link-preference";
 import { openLinksInBrowser } from "../../features/browser/link-preference";
 import { CodeRailCard, CodePanel } from "./CodePreview";
 import { createCodeReader, parseCodeLink } from "./code";
+import { GitHubHooks } from "./GitHubHooks";
+import { canPostIn } from "./hooks";
+import { PullCard } from "./PullCard";
+import { isAnnouncement } from "./relay-pull";
+import { createPublisherStatus, startPublisher } from "./publisher";
+import { formatPublicKey } from "../../shared/identity/public-key";
+import { createPullSources } from "./relay-pulls";
+import type { ChannelSummary } from "../../features/relay/contracts";
 
 /** How often an open pull request panel reads GitHub again. */
 export const REFRESH_MS = PANEL_REFRESH_MS;
@@ -93,7 +101,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // session's sidebar, every link in messages, the panel and agents, so one
   // shown in several places costs one read.
   const states = createPullStates(gh, diff);
+  const sources = createPullSources(ctx.relay);
+  ctx.effect(() => () => sources.dispose());
   const memory = createPanelMemory();
+  const nameOf = (pubkey: string) => {
+    const state = ctx.relay.snapshot();
+    return (
+      (state.status === "ready"
+        ? state.session.profiles.snapshot().get(pubkey)?.name
+        : undefined) ??
+      formatPublicKey(pubkey) ??
+      "a member"
+    );
+  };
+  const publisher = createPublisherStatus();
+  ctx.effect(() => startPublisher(ctx.relay, gh, publisher));
   const pulls = new WeakMap<RelaySession, SoloPulls>();
   const pullsFor = (session: RelaySession) => {
     let found = pulls.get(session);
@@ -154,6 +176,39 @@ export const apply: PluginModule["apply"] = (ctx) => {
         />
       );
     },
+  });
+  ctx.panels.register({
+    id: "hooks",
+    title: "GitHub",
+    matches: () => false,
+    channelMenu: { label: "GitHub repositories", eligible: canFollow },
+    component: ({ channelContext }: PanelProps) => (
+      <GitHubHooks
+        relay={ctx.relay}
+        channelContext={channelContext}
+        publisher={gh ? publisher : undefined}
+        nameOf={nameOf}
+      />
+    ),
+  });
+  ctx.conversation.registerMessage({
+    id: "pull-card",
+    title: "Pull request card",
+    // An announcement's exact shape claims it, whoever posted it; the card
+    // shows only a record its signer wrote.
+    matches: (message) =>
+      ctx.relay.snapshot().status === "ready" &&
+      isAnnouncement(message.content),
+    ownsSurface: true,
+    component: ({ message, open, canOpen }) => (
+      <PullCard
+        message={message}
+        sources={sources}
+        nameOf={nameOf}
+        open={open}
+        canOpen={canOpen}
+      />
+    ),
   });
   ctx.conversation.registerLink({
     id: "pull",
@@ -324,6 +379,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
     });
   });
 };
+/** Whoever can post in the channel can follow a repository there. */
+export function canFollow(channel: ChannelSummary, session: RelaySession) {
+  return canPostIn(channel, session.viewer) && !!session.configArtifactWriter;
+}
+
 /** A repository, issue or commit, read when the panel opens. */
 function useGitHubObject(
   reference: GitHubReference,

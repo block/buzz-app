@@ -9,13 +9,22 @@ import type { Host } from "../../features/host/service";
 
 /** `gh` cannot be used here: no desktop, not installed, or not signed in. */
 export class GhUnavailable extends Error {}
+/** One of GitHub's errors: its type, such as NOT_FOUND, and the path of the
+ * field it failed, as `["repository", "p7"]`. */
+export type GitHubIssue = Readonly<{
+  type?: string | undefined;
+  path?: readonly unknown[] | undefined;
+}>;
+
 /** GitHub refused or failed the request; `type` is GitHub's, such as NOT_FOUND.
- * `data` is what GitHub still answered, as for the aliases it could read. */
+ * `data` is what GitHub still answered, as for the aliases it could read, and
+ * `issues` every error it gave. */
 export class GitHubError extends Error {
   constructor(
     message: string,
     readonly type?: string,
     readonly data?: unknown,
+    readonly issues: readonly GitHubIssue[] = [],
   ) {
     super(message);
   }
@@ -175,7 +184,10 @@ export function parseAnswer<T>(
   code: number | null,
 ): T {
   let answer:
-    | { data?: T; errors?: { message?: unknown; type?: unknown }[] }
+    | {
+        data?: T;
+        errors?: { message?: unknown; type?: unknown; path?: unknown }[];
+      }
     | undefined;
   try {
     answer = stdout.trim() ? JSON.parse(stdout) : undefined;
@@ -188,6 +200,10 @@ export function parseAnswer<T>(
       error.message as string,
       typeof error.type === "string" ? error.type : undefined,
       answer?.data ?? undefined,
+      (answer?.errors ?? []).map((item) => ({
+        type: typeof item?.type === "string" ? item.type : undefined,
+        path: Array.isArray(item?.path) ? item.path : undefined,
+      })),
     );
   if (code === 0 && answer?.data) return answer.data;
   const reason = stderr.trim().replace(/^gh: /, "");

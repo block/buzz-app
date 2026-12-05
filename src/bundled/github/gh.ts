@@ -9,6 +9,15 @@ import type { Host } from "../../features/host/service";
 
 /** `gh` cannot be used here: no desktop, not installed, or not signed in. */
 export class GhUnavailable extends Error {}
+/** `gh` is not signed in, or its sign-in no longer works: unlike being
+ * offline, nothing it read before may be shown. */
+export class GhSignedOut extends GhUnavailable {}
+/** gh exits 4 when it needs a sign-in; GitHub answers 401 for a sign-in it
+ * no longer takes. */
+const unavailable = (reason: string, code: number | null) =>
+  code === 4 || /\bHTTP 401\b|Bad credentials/.test(reason)
+    ? new GhSignedOut(reason)
+    : new GhUnavailable(reason || "gh did not answer");
 /** GitHub refused or failed the request; `type` is GitHub's, such as NOT_FOUND.
  * `data` is what GitHub still answered, as for the aliases it could read. */
 export class GitHubError extends Error {
@@ -16,10 +25,17 @@ export class GitHubError extends Error {
     message: string,
     readonly type?: string,
     readonly data?: unknown,
+    /** Every error GitHub gave, each with the path of what it is about. */
+    readonly errors?: readonly GraphQLError[],
   ) {
     super(message);
   }
 }
+
+export type GraphQLError = Readonly<{
+  type?: string | undefined;
+  path?: readonly unknown[] | undefined;
+}>;
 
 export type GitHubCli = <T>(
   query: string,
@@ -163,7 +179,9 @@ export function gitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
       throw new GitHubError(
         "This diff contains terminal control characters, so it can’t be shown here.",
       );
-    if (!stdout.trim()) throw new GhUnavailable(reason || "gh did not answer");
+    // GitHub's 401 body is on stdout: a sign-in it no longer takes.
+    if (!stdout.trim() || /\bHTTP 401\b/.test(reason))
+      throw unavailable(reason, code);
     throw new GitHubError(reason || "GitHub did not answer");
   };
 }
@@ -175,7 +193,10 @@ export function parseAnswer<T>(
   code: number | null,
 ): T {
   let answer:
-    | { data?: T; errors?: { message?: unknown; type?: unknown }[] }
+    | {
+        data?: T;
+        errors?: { message?: unknown; type?: unknown; path?: unknown }[];
+      }
     | undefined;
   try {
     answer = stdout.trim() ? JSON.parse(stdout) : undefined;
@@ -188,6 +209,10 @@ export function parseAnswer<T>(
       error.message as string,
       typeof error.type === "string" ? error.type : undefined,
       answer?.data ?? undefined,
+      answer?.errors?.map((item) => ({
+        type: typeof item?.type === "string" ? item.type : undefined,
+        path: Array.isArray(item?.path) ? item.path : undefined,
+      })),
     );
   if (code === 0 && answer?.data) return answer.data;
   const reason = stderr.trim().replace(/^gh: /, "");
@@ -198,6 +223,6 @@ export function parseAnswer<T>(
   // No GraphQL answer: `gh` is missing, signed out or offline, or its
   // sign-in no longer works ("Bad credentials").
   if (!answer || !("data" in answer || "errors" in answer))
-    throw new GhUnavailable(reason || "gh did not answer");
+    throw unavailable(reason, code);
   throw new GitHubError(reason || "GitHub did not answer");
 }

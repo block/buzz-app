@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { Host, HostProcessOptions } from "../../features/host/service";
 import {
+  GhSignedOut,
   GhUnavailable,
   GitHubError,
   gitHubCli,
@@ -36,10 +37,15 @@ it("gives GitHub's data, GitHub's own error, or says gh is unavailable", () => {
       "To get started with GitHub CLI, please run: gh auth login",
       4,
     ),
-  ).toThrow(GhUnavailable);
+  ).toThrow(GhSignedOut);
   expect(() =>
     parseAnswer('{"message":"Bad credentials"}', "gh: HTTP 401", 1),
-  ).toThrow(GhUnavailable);
+  ).toThrow(GhSignedOut);
+  // Offline, it is unavailable but not signed out.
+  const offline = () =>
+    parseAnswer("", "error connecting to api.github.com", 1);
+  expect(offline).toThrow(GhUnavailable);
+  expect(offline).not.toThrow(GhSignedOut);
   expect(() => parseAnswer('{"data":null}', "gh: HTTP 502", 1)).toThrow(
     new GitHubError("HTTP 502"),
   );
@@ -230,7 +236,23 @@ it("gives GitHub's reason a diff was refused, and stops gh past the size the pan
   const signedOut = gitHubDiff(diffSpawn([], 4, "gh auth login"));
   await expect(
     signedOut?.({ repository: "block/buzz", base: "main", head: "abc123" }),
-  ).rejects.toThrow(GhUnavailable);
+  ).rejects.toThrow(GhSignedOut);
+  const revoked = gitHubDiff(
+    diffSpawn(
+      ['{"message":"Bad credentials"}'],
+      1,
+      "gh: Bad credentials (HTTP 401)",
+    ),
+  );
+  await expect(
+    revoked?.({ repository: "block/buzz", base: "main", head: "abc123" }),
+  ).rejects.toThrow(GhSignedOut);
+  const offline = gitHubDiff(
+    diffSpawn([], 1, "error connecting to api.github.com"),
+  );
+  await expect(
+    offline?.({ repository: "block/buzz", base: "main", head: "abc123" }),
+  ).rejects.not.toThrow(GhSignedOut);
   const { spawn, kill } = diffSpawn(["x".repeat(MAX_DIFF_CHARS), "y"], 0);
   await expect(
     gitHubDiff({ spawn })?.({

@@ -87,7 +87,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // A pull request's state is nobody's community's: one store serves every
   // session's sidebar, every link in messages, the panel and agents, so one
   // shown in several places costs one read.
-  const states = createPullStates(gh);
+  const states = createPullStates(gh, diff);
   const memory = createPanelMemory();
   const pulls = new WeakMap<RelaySession, SoloPulls>();
   const pullsFor = (session: RelaySession) => {
@@ -308,6 +308,9 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
     enabled ? states.get(url) : undefined,
   );
   const held = typeof state === "object" ? state.details : undefined;
+  const diffDrops = useSyncExternalStore(subscribe, () =>
+    enabled ? states.diffDrops(url) : 0,
+  );
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!enabled) return;
@@ -342,7 +345,7 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;
-  return { loaded, load };
+  return { loaded, load, diffDrops };
 }
 
 const labels = {
@@ -388,8 +391,8 @@ export function GitHubPanel({
   const [attempt, retry] = useState(0);
   const reference = useMemo(() => parseGitHubReference(target), [target]);
   const own = useMemo(
-    () => (shared ? undefined : createPullStates(gh)),
-    [shared, gh],
+    () => (shared ? undefined : createPullStates(gh, diff)),
+    [shared, gh, diff],
   );
   const states = shared ?? own;
   const [ownMemory] = useState(createPanelMemory);
@@ -506,6 +509,11 @@ function ObjectPanel({
       ? stateIcons[state as keyof typeof stateIcons]
       : undefined;
   const [owner, repositoryName] = reference.repository.split("/");
+  // The store keeps the diff, so a panel opened again shows it at once.
+  const readDiff = useCallback<GitHubDiff>(
+    (pull) => states.diff(reference.url, pull),
+    [states, reference.url],
+  );
   const files =
     diff && gh && typeof loaded === "object" && loaded.checklist
       ? {
@@ -516,7 +524,10 @@ function ObjectPanel({
             loaded.checklist.state === "merged"
               ? Number(reference.label.slice(1))
               : undefined,
-          diff,
+          size: loaded.checklist.size,
+          // Its kept diff dropped for lost access: read again, not left shown.
+          drops: pull.diffDrops,
+          diff: readDiff,
         }
       : undefined;
   const counts =
@@ -658,7 +669,7 @@ function ObjectPanel({
       {files && changesShown && (
         <div hidden={!showChanges}>
           <PullFiles
-            key={`${files.base}...${files.head}:${files.merged}`}
+            key={`${files.base}...${files.head}:${files.merged}:${files.size?.files ?? ""}:${files.size?.additions ?? ""}:${files.size?.deletions ?? ""}:${files.drops}`}
             url={reference.url}
             pull={files}
             diff={files.diff}

@@ -38,6 +38,7 @@ import type {
   LinkPreviewSettings,
   MessageRenderer,
   IdentityMark,
+  ChannelView,
   MessageAction,
   ContributionReader,
   PageTabsProps,
@@ -96,6 +97,8 @@ export type Conversation = {
   registerAttachment(renderer: AttachmentRenderer): void;
   messages: ContributionReader<MessageRenderer>;
   registerMessage(renderer: MessageRenderer): void;
+  channelViews: ContributionReader<ChannelView>;
+  registerChannelView(view: ChannelView): void;
   accessories: ContributionReader<ComposerAccessory>;
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;
@@ -208,7 +211,8 @@ function validate(
     | CodeBlockRenderer
     | MessageRenderer
     | MessageAction
-    | IdentityMark,
+    | IdentityMark
+    | ChannelView,
 ) {
   if (
     !value ||
@@ -229,6 +233,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly attachmentEntries;
   readonly messages;
   private readonly messageEntries;
+  readonly channelViews;
+  private readonly channelViewEntries;
   readonly tools;
   readonly accessories;
   private readonly accessoryEntries;
@@ -271,6 +277,12 @@ export class ConversationService extends Service implements Conversation {
     this.messages = {
       snapshot: messages.snapshot,
       subscribe: messages.subscribe,
+    };
+    const channelViews = createContributions<ChannelView>(ctx);
+    this.channelViewEntries = channelViews;
+    this.channelViews = {
+      snapshot: channelViews.snapshot,
+      subscribe: channelViews.subscribe,
     };
     const accessories = createContributions<ComposerAccessory>(ctx);
     this.accessoryEntries = accessories;
@@ -478,6 +490,21 @@ export class ConversationService extends Service implements Conversation {
     )
       throw new Error("A message renderer's ownsAttachment must be a function");
     this.messageEntries.register(this.ctx, value);
+  }
+  registerChannelView(value: ChannelView) {
+    validate(value);
+    if (typeof value.label !== "string" || !value.label.trim())
+      throw new Error("A channel view needs a channel label");
+    // A plugin may draw only channels in its own namespace, never another
+    // plugin's or the host's.
+    const owner = this.ctx.pluginOwner?.id;
+    if (owner && value.label !== owner && !value.label.startsWith(`${owner}.`))
+      throw new Error(
+        `A channel view's label must be "${owner}" or start with "${owner}."`,
+      );
+    if (value.noun !== undefined && !/^[a-z][a-z ]{0,23}$/.test(value.noun))
+      throw new Error("A channel view's noun must be a short lowercase word");
+    this.channelViewEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {
     validate(value);

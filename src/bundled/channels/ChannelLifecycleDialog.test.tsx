@@ -45,6 +45,7 @@ const warning = "This deletes the channel for everyone. You can’t undo this.";
 function mount(
   lifecycle: ChannelLifecycleCapability,
   action: ChannelLifecycleAction = "delete",
+  noun?: string,
 ) {
   const callbacks = { close: vi.fn(), completed: vi.fn(), failed: vi.fn() };
   const view = render(
@@ -54,6 +55,7 @@ function mount(
         channelName="Fixture"
         action={action}
         lifecycle={lifecycle}
+        {...(noun && { noun })}
         {...callbacks}
       />
     </ToastProvider>,
@@ -220,3 +222,16 @@ it.each([
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   },
 );
+
+it("names a plugin's channel by its view's noun", async () => {
+  const lifecycle = capability();
+  mount(lifecycle, "archive", "board");
+  expect(
+    screen.getByRole("dialog", { name: "Archive board: Fixture" }),
+  ).toHaveAccessibleDescription(
+    "Archive this board for everyone and remove it from the sidebar. Find it in search to unarchive it later.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Archive board" }));
+  await flush();
+  expect(screen.getByText("Board archived: Fixture")).toBeInTheDocument();
+});

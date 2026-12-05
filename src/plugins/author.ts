@@ -143,6 +143,8 @@ export type {
   MessageRenderer,
   MessageAction,
   IdentityMark,
+  ChannelView,
+  ChannelViewProps,
   OutgoingMessage,
   SendGate,
   TargetOpener,

@@ -147,6 +147,21 @@ if that desktop app is up and running.
   computer, Buzz asks whether to keep this computer's identity or switch to
   your account's. Switching restarts Buzz, and communities tied to this
   computer's identity stop showing until you bring its private key back.
+- **Invited before signing in.** An invite link opened before you have an
+  identity opens Buzz on that community when your Builderlab hosts it, and on
+  **Connect to your community** when it doesn't. The invite asks **I’m new to
+  Buzz** or **I’ve used Buzz before**, or **Sign in** or **Create account** when
+  Buzz still has your Builderlab sign-in saved; **Not now** leaves it. The link
+  never joins by itself; you join after signing in. **Use a different account**
+  and **Back** after a sign-in that didn't work keep the invite. If a sign-in
+  saved a key here before setup stopped, **Continue without signing in** opens
+  Buzz and the invite's join dialog.
+- **While the browser is open.** Buzz shows **Continue in your browser** and
+  carries on by itself when you finish there; **Let’s find your account** waits
+  on its own page instead. **Open browser** opens the page again, and the back
+  arrow returns to where you started. If Buzz stops waiting it shows **Finish
+  in your browser**: finish there, then choose **Continue**. Pages that lead to
+  the join name the community you were invited to.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost

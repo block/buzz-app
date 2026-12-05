@@ -1106,6 +1106,37 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "settles an unkeyed wake only after Pi answers its submission (%s)",
+  async (submitted) => {
+    const nativeReply = deferred<void>();
+    const promptRead = deferred<void>();
+    const f = setup({
+      wait: () => ({ status: "done", answer: 5, text: "done" }),
+      deliver: async (params, process) => {
+        await process.tool({ agent: self, request: params.request }, "prompt");
+        promptRead.resolve();
+        await nativeReply.promise;
+        return submitted ? { submission: 1, conversation: 2 } : false;
+      },
+    });
+    const accepted = vi.fn();
+    const dropWake = vi.fn();
+    const turn = f.deliver(pluginWake(root.id), { accepted, dropWake });
+    try {
+      await promptRead.promise;
+      expect(accepted).not.toHaveBeenCalled();
+    } finally {
+      nativeReply.resolve();
+      await turn.run;
+      await f.settled(turn);
+    }
+    expect(accepted).toHaveBeenCalledTimes(submitted ? 1 : 0);
+    if (submitted) expect(dropWake).not.toHaveBeenCalled();
+    else expect(dropWake).toHaveBeenCalledWith("refused");
+  },
+);
+
 it("puts a turn's notes back when Pi did not take it, and leaves them when it never reached Pi", async () => {
   const f = setup({
     deliver: async (params, process) => {
@@ -1116,7 +1147,14 @@ it("puts a turn's notes back when Pi did not take it, and leaves them when it ne
   const notes = vi.fn(() => ["CI failed: lint"]);
   const restoreNotes = vi.fn();
   Object.assign(f.agent, { notes, restoreNotes });
-  await f.deliver({ type: "mention", event: reply("2", "@Pi look") }).run;
+  const dropWake = vi.fn();
+  const turn = f.deliver(pluginWake(root.id), {
+    dispatching: async () => true,
+    dropWake,
+  });
+  await turn.run;
+  await f.settled(turn);
+  expect(dropWake).toHaveBeenCalledWith("refused");
   expect(restoreNotes.mock.calls).toEqual([
     [channel, ["CI failed: lint"], root.id],
   ]);
@@ -1698,13 +1736,21 @@ it("does not credit the default thread for a subthread under another thread", as
   finished.resolve(undefined);
 });
 
-it.each([true, false])(
-  "rechecks guarded Pi input after native queue waits (current=%s)",
-  async (valid) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "rechecks Pi wake input after native queue waits (current=%s, saved=%s)",
+  async (valid, saved) => {
     const waiting = deferred();
     const ready = deferred();
     let current = true;
     const accepted = vi.fn();
+    const dispatching = vi.fn(async () => true);
+    const received = vi.fn();
+    let transported: boolean | undefined;
     const f = setup({
       deliver: async (params, process) => {
         ready.resolve();
@@ -1713,13 +1759,14 @@ it.each([true, false])(
           { agent: self, request: params.request },
           "prompt",
         );
+        transported = Boolean(response.result);
         return response.result
           ? { submission: 1, conversation: CONVERSATION }
           : false;
       },
     });
     const turn = f.deliver(pluginWake(root.id), {
-      accepted,
+      ...(saved ? { dispatching, received } : { accepted }),
       current: () => current,
     });
     await ready.promise;
@@ -1730,7 +1777,10 @@ it.each([true, false])(
       waiting.resolve();
     }
     await turn.run;
-    expect(accepted).toHaveBeenCalledTimes(valid ? 1 : 0);
+    expect(transported).toBe(valid);
+    expect(accepted).toHaveBeenCalledTimes(valid && !saved ? 1 : 0);
+    expect(dispatching).toHaveBeenCalledTimes(valid && saved ? 1 : 0);
+    expect(received).toHaveBeenCalledTimes(valid && saved ? 1 : 0);
     expect(f.host.requests("deliver")[0]?.params.refresh).toBe(true);
   },
 );
@@ -3121,6 +3171,37 @@ it("cancels a mention still being handed over when Interrupt is pressed", async 
   expect(host.requests("deliver")).toHaveLength(1);
 });
 
+it.each(["channel", "thread"] as const)(
+  "reports a %s plugin wake stopped before submission",
+  async (scope) => {
+    const placing = deferred<unknown>();
+    const { host, deliver, settled, runtime } = setup({
+      place: () => placing.promise,
+    });
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    const turn = deliver(pluginWake(scope === "thread" ? root.id : undefined), {
+      config: { ...DEFAULT_CONFIG, scope },
+      interruptible,
+      place:
+        scope === "channel"
+          ? { channel, topLevel: true }
+          : { channel, root: root.id },
+    });
+    try {
+      await vi.waitFor(() => expect(host.requests("place")).toHaveLength(1));
+      await interruptible.mock.calls[0]?.[0]();
+      placing.resolve({ seen: 0 });
+      await turn.run;
+      await expect(settled(turn)).resolves.toMatchObject({ stopped: true });
+      expect(host.requests("deliver")).toEqual([]);
+    } finally {
+      placing.resolve({ seen: 0 });
+      await turn.run;
+      runtime.dispose();
+    }
+  },
+);
+
 it("hands over no queued mention of an agent removed while it waited", async () => {
   const first = deferred<object>();
   let delivers = 0;
@@ -3163,10 +3244,19 @@ it("leaves a removed agent's turn in Pi's storage without a report", async () =>
 });
 
 it("runs a standalone turn in a one-off conversation", async () => {
-  const { host, runOnce, published } = setup({
+  const { host, runtime, agent, published } = setup({
     wait: () => ({ status: "done", answer: 5, text: "Nothing to report." }),
   });
-  await expect(runOnce("timer/t1", "Run t1")).resolves.toEqual({ ok: true });
+  const received = vi.fn(() => expect(host.requests("once")).toHaveLength(1));
+  await expect(
+    runtime.runOnce({
+      delivery: { agent, config: DEFAULT_CONFIG, received },
+      key: "timer/t1",
+      signal: new AbortController().signal,
+      prompt: async () => "Run t1",
+    } as unknown as StandaloneTurn),
+  ).resolves.toEqual({ ok: true });
+  expect(received).toHaveBeenCalledOnce();
   const [once] = host.requests("once");
   expect(String(once?.params.request)).toMatch(/^timer\/t1\//);
   expect(once?.params.text).toBe("Run t1");
@@ -3345,6 +3435,90 @@ it("reads a standalone turn begun before the cutoff by when it answered", async 
     ),
   ).toEqual([]);
 });
+
+it.each([true, false])(
+  "reports a standalone host failure as undelivered only with preflight evidence (%s)",
+  async (preflight) => {
+    const { runOnce } = setup({
+      once: (_, process) => {
+        process.send({
+          id: process.requests.at(-1)?.id,
+          error: "Pi has no model missing",
+          ...(preflight ? { errorCode: "preflight" } : {}),
+        });
+        return new Promise(() => {});
+      },
+    });
+    await expect(runOnce("timer/t1", "Run t1")).resolves.toEqual({
+      ok: false,
+      error: "Pi has no model missing",
+      ...(preflight ? { undelivered: true } : {}),
+    });
+  },
+);
+
+it("leaves no receipt for a standalone community turn Pi withdrew", async () => {
+  const f = setup({ deliver: () => false, wait: () => ({ status: "done" }) });
+  const received = vi.fn();
+  const dropWake = vi.fn();
+  await f.runtime.runOnce({
+    delivery: {
+      agent: f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "community" },
+      received,
+      dropWake,
+    },
+    key: "timer/check",
+    signal: new AbortController().signal,
+    prompt: async () => "Check",
+  } as unknown as StandaloneTurn);
+  expect(f.host.requests("deliver")).toHaveLength(1);
+  expect(f.host.requests("wait")).toEqual([]);
+  expect(dropWake).toHaveBeenCalledWith("refused");
+  expect(received).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "records an addressed Pi preflight refusal only before any uncertain submission (%s)",
+  async (lostResponse) => {
+    let attempts = 0;
+    const f = setup({
+      deliver: async (params, process) => {
+        if (++attempts === 1) {
+          await process.tool(
+            { agent: self, request: params.request },
+            "prompt",
+          );
+          if (lostResponse) {
+            queueMicrotask(() => process.exit(1, "Killed\n"));
+            return new Promise(() => {});
+          }
+        }
+        process.send({
+          id: process.requests.find(({ method }) => method === "deliver")?.id,
+          error: "Refreshed instructions could not be configured",
+          errorCode: "preflight",
+        });
+        return new Promise(() => {});
+      },
+    });
+    const dispatching = vi.fn(async () => true);
+    const received = vi.fn();
+    const dropWake = vi.fn();
+    const turn = f.deliver(pluginWake(root.id), {
+      dispatching,
+      received,
+      dropWake,
+    });
+    await turn.run;
+    await f.settled(turn);
+    expect(dispatching).toHaveBeenCalledOnce();
+    expect(f.host.requests("deliver")).toHaveLength(lostResponse ? 2 : 1);
+    if (lostResponse) expect(dropWake).not.toHaveBeenCalled();
+    else expect(dropWake).toHaveBeenCalledWith("refused");
+    expect(received).not.toHaveBeenCalled();
+  },
+);
 
 it("starts no standalone turn once its prompt is no longer wanted", async () => {
   const { host, runOnce } = setup();
@@ -3542,12 +3716,16 @@ it("starts no standalone source turn invalidated during core-memory loading", as
   const memory = deferred<string | null>();
   f.core.mockImplementationOnce(() => memory.promise);
   let valid = true;
+  const dropWake = vi.fn();
+  const received = vi.fn();
   try {
     const running = f.runtime.runOnce({
       delivery: {
         agent: f.agent,
         config: DEFAULT_CONFIG,
         current: () => valid,
+        dropWake,
+        received,
       },
       key: "source/build",
       signal: new AbortController().signal,
@@ -3558,6 +3736,8 @@ it("starts no standalone source turn invalidated during core-memory loading", as
     memory.resolve(null);
     await expect(running).resolves.toEqual({ ok: true });
     expect(f.host.requests("once")).toEqual([]);
+    expect(received).not.toHaveBeenCalled();
+    expect(dropWake).toHaveBeenCalledWith("refused");
   } finally {
     memory.resolve(null);
     f.runtime.dispose();

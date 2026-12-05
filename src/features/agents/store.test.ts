@@ -157,7 +157,11 @@ it("skips objects over the count limit in slug order, and refuses to add more", 
   ).toThrow(`at most ${OBJECT_LIMIT}`);
 });
 
-it("keeps a timer's budget across edits; only a rearm moves its deadline", () => {
+it("keeps the timer budget and deadline when disabling a timer voids its generation", () => {
+  const rearmed = (state: object) => ({
+    ...state,
+    generation: expect.not.stringMatching(/^g1$/),
+  });
   const timer = {
     type: "timer",
     interest_id: "x",
@@ -173,35 +177,43 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
     armedAt: 100,
     nextDue: 3700,
     used: 0,
+    generation: expect.any(String),
   });
   const ran = {
     ...armed,
-    timers: { "watch/t": { armedAt: 100, nextDue: 7300, used: 1 } },
+    timers: {
+      "watch/t": { armedAt: 100, nextDue: 7300, used: 1, generation: "g1" },
+    },
   };
   const later = 100 + 10 * 3600;
-  // A new prompt or interval, pausing and resuming: none of them spends an
-  // occurrence or moves the deadline. A new interval applies from the next run.
-  for (const edit of [
-    { prompt: "tock" },
-    { interval_secs: 60 },
-    { enabled: false },
-    { enabled: true },
-  ])
+  for (const edit of [{ prompt: "tock" }, { interval_secs: 60 }])
     expect(
       setAttention(ran, "watch/t", { ...timer, ...edit }, later).timers,
     ).toEqual(ran.timers);
+  const disabled = setAttention(
+    ran,
+    "watch/t",
+    { ...timer, enabled: false },
+    later,
+  );
+  expect(disabled.timers?.["watch/t"]).toEqual(
+    rearmed({ armedAt: 100, nextDue: 7300, used: 1 }),
+  );
+  expect(setAttention(disabled, "watch/t", timer, later).timers).toEqual(
+    disabled.timers,
+  );
   // A rearm is a new deadline that keeps what was used, as in Janet, even
   // when it is armed in the past.
   expect(
     setAttention(ran, "watch/t", { ...timer, armed_at: later }, later).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: later, nextDue: later + 3600, used: 1 });
+  ).toEqual(rearmed({ armedAt: later, nextDue: later + 3600, used: 1 }));
   expect(
     setAttention(ran, "watch/t", { ...timer, armed_at: 200 }, later).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: 200, nextDue: 3800, used: 1 });
+  ).toEqual(rearmed({ armedAt: 200, nextDue: 3800, used: 1 }));
   // An explicit rearm sets the deadline even at the same armed_at, so a new
   // interval applies from it; a restart also gives back the whole budget.
   expect(
@@ -212,7 +224,7 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
       later,
       "rearm",
     ).timers?.["watch/t"],
-  ).toEqual({ armedAt: 100, nextDue: 160, used: 1 });
+  ).toEqual(rearmed({ armedAt: 100, nextDue: 160, used: 1 }));
   expect(
     setAttention(
       ran,
@@ -221,13 +233,13 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
       later,
       "restart",
     ).timers?.["watch/t"],
-  ).toEqual({ armedAt: later, nextDue: later + 3600, used: 0 });
+  ).toEqual(rearmed({ armedAt: later, nextDue: later + 3600, used: 0 }));
   // Without saved state, what was already due counts as used.
   expect(
     setAttention(record, "watch/t", timer, 100 + 2 * 3600 + 5).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 });
+  ).toEqual(rearmed({ armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 }));
 });
 
 it("validates, replaces and deletes one object at a time", () => {

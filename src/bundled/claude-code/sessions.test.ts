@@ -807,6 +807,111 @@ it("starts over when a saved session no longer loads", async () => {
   expect(store.get("c/root")).toMatchObject({ id: "new-1", seen: 9 });
 });
 
+it("starts a saved wake over once in a new session when Claude finds no conversation to resume", async () => {
+  const store = memoryStore();
+  store.set("c/root", { id: "lost", seen: 4, at: 1 });
+  const { pool, claudes } = sessions({ store });
+  const dispatching = vi.fn(async () => true);
+  await expect(
+    pool.deliver("c/root", "wake", 9, {
+      fresh: async () => "wake, with the thread so far",
+      dispatching,
+    }),
+  ).resolves.toEqual({ ok: true });
+  const [lost, fresh] = claudes();
+  expect(lost?.prompts).toEqual([]);
+  expect(fresh?.prompts).toEqual(["wake, with the thread so far"]);
+  expect(claudes()).toHaveLength(2);
+  expect(dispatching).toHaveBeenCalledOnce();
+});
+
+it("reports a saved wake as undelivered when Stop wins during its claim", async () => {
+  const { pool, claudes } = sessions({});
+  let current = true;
+  const refused = vi.fn();
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        current: () => current,
+        async dispatching() {
+          current = false;
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("refuses a saved wake when prompt sections change during its claim", async () => {
+  const { pool, claudes, setSections } = sessions();
+  const refused = vi.fn();
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        async dispatching() {
+          setSections("plugin");
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("keeps a claimed wake retryable when Claude exits before submission", async () => {
+  const { pool, claudes } = sessions({ strictResume: true });
+  const refused = vi.fn();
+  const refresh = vi
+    .fn()
+    .mockResolvedValueOnce("saved wake")
+    .mockRejectedValueOnce(new Error("Could not refresh the prompt"));
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        refresh,
+        async dispatching() {
+          claudes()[0]?.exit(1);
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
+  const store = memoryStore();
+  store.set("c/root", { id: "lost", seen: 4, at: 1 });
+  const { pool, claudes } = sessions({ store });
+  const dispatching = vi.fn(async () => {
+    const [claude] = claudes();
+    if (claude) claude.resumeError = "Claude stopped unexpectedly\n";
+    return true;
+  });
+  await expect(
+    pool.deliver("c/root", "wake", 9, {
+      fresh: async () => "wake, with the thread so far",
+      dispatching,
+    }),
+  ).resolves.toMatchObject({ ok: false });
+  expect(claudes()).toHaveLength(1);
+  expect(dispatching).toHaveBeenCalledOnce();
+});
+
 it("compacts a quiet conversation's saved session in place", async () => {
   vi.useFakeTimers();
   const store = memoryStore();
@@ -941,6 +1046,20 @@ it("tells which one-off turn a new session was started for", async () => {
   const { pool } = sessions({ started });
   await pool.runOnce("timer/a", () => "wake");
   expect(started.mock.calls).toEqual([["new-1", "prompt", "timer/a"]]);
+});
+
+it("reports non-delivery when Claude exits before a claimed one-off prompt can be sent", async () => {
+  const { pool, claudes } = sessions();
+  await expect(
+    pool.runOnce("timer/a", async () => {
+      const process = claudes()[0];
+      if (!process) throw new Error("Expected a Claude process");
+      process.exit(1);
+      await flush();
+      return "claimed reminder";
+    }),
+  ).resolves.toMatchObject({ ok: false, undelivered: true });
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
 });
 
 it("asks a one-off turn for its prompt only once its process is ready", async () => {
@@ -1593,11 +1712,19 @@ it("retains a missing remote session until the owner starts a new session", asyn
   store.set("room", { id: "missing", seen: 10, at: 1 });
   const { pool, claudes } = sessions({ store, strictResume: true });
   try {
-    await expect(pool.deliver("room", "continue", 20)).resolves.toMatchObject({
+    const refused = vi.fn();
+    await expect(
+      pool.deliver("room", "continue", 20, {
+        dispatching: async () => true,
+        refused,
+      }),
+    ).resolves.toMatchObject({
       ok: false,
+      undelivered: true,
       error:
         "The remote Claude session cannot be restored. Start a new session to continue.",
     });
+    expect(refused).toHaveBeenCalledOnce();
     expect(store.get("room")?.id).toBe("missing");
     expect(claudes()).toHaveLength(1);
     await pool.forget("room");
@@ -1609,6 +1736,35 @@ it("retains a missing remote session until the owner starts a new session", asyn
     await pool.shutdown();
   }
 });
+
+it.each(["prompt", "spawn"] as const)(
+  "reports non-delivery if a missing wake session cannot start over (%s)",
+  async (failure) => {
+    const store = memoryStore();
+    store.set("room", { id: "missing", seen: 10, at: 1 });
+    const options = { store, full: false };
+    const { pool, claudes } = sessions(options);
+    const refused = vi.fn();
+    try {
+      await expect(
+        pool.deliver("room", "continue", 20, {
+          dispatching: async () => true,
+          fresh: async () => {
+            if (failure === "prompt")
+              throw new Error("Cannot rebuild the prompt");
+            options.full = true;
+            return "rebuilt";
+          },
+          refused,
+        }),
+      ).resolves.toMatchObject({ ok: false, undelivered: true });
+      expect(refused).toHaveBeenCalledOnce();
+      expect(claudes()).toHaveLength(1);
+    } finally {
+      await pool.shutdown();
+    }
+  },
+);
 
 it("waits for a remote session save before it sends the first prompt", async () => {
   const store = memoryStore();

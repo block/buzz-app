@@ -10,6 +10,7 @@
 // writes reach this copy only when the app starts again. `read` reads saved
 // state without changing this copy.
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { CODEX_KEYED_WAKE_PREFIX } from "../agent-harness/codex-wake-key";
 import { CONFIG_STORAGE_KEY } from "./agent-config";
 import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
@@ -19,7 +20,14 @@ import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
+  mergeTimerCheckpoint,
+  restoredWakeCompletion,
+  settleRestored,
+  WAKE_PREFIX,
+} from "./wake-ledger";
+import {
   localStore,
+  savedKeys,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
@@ -41,6 +49,9 @@ export function isAgentKey(key: string) {
     key.startsWith(CATCH_UP_PREFIX) ||
     key.startsWith(INTERRUPTED_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    // Saved wakes, each recorded before it is handed to a harness.
+    key.startsWith(WAKE_PREFIX) ||
+    key.startsWith(CODEX_KEYED_WAKE_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
     // The standing instructions plugins gave agents' conversations.
@@ -97,19 +108,28 @@ export function executionStorage(fallback: AgentStore): AgentStore {
 
 type Native = Readonly<{
   load(key?: string): Promise<Record<string, string>>;
+  scan?: AgentStore["scan"];
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
   add?(key: string, value: string): Promise<string | null>;
+  compareAndSwap?: AgentStore["compareAndSwap"];
 }>;
 
 const native: Native = {
   load: (key) => invoke("app_agent_state_load", { key }),
+  scan: (prefix, omit) => invoke("app_agent_state_load", { prefix, omit }),
   set: async (key, value) => {
     await invoke("app_agent_state_set", { key, value });
   },
   add: (key, value) =>
     invoke("app_agent_state_set", { key, value, absent: true }),
+  compareAndSwap: (key, expected, value) =>
+    invoke("app_agent_state_set", {
+      key,
+      value,
+      expected: { value: expected },
+    }),
 };
 
 /** Agent storage holds this key once every agent key in localStorage was
@@ -139,12 +159,14 @@ export async function loadAgentStorage(
       files.set,
       files.add,
       async (key) => (await files.load(key))[key] ?? null,
-      async (prefix) =>
-        Object.fromEntries(
-          Object.entries(await files.load()).filter(([key]) =>
-            key.startsWith(prefix),
-          ),
-        ),
+      files.scan ??
+        (async (prefix, omit) => {
+          const includes = savedKeys(prefix, omit);
+          return Object.fromEntries(
+            Object.entries(await files.load()).filter(([key]) => includes(key)),
+          );
+        }),
+      files.compareAndSwap,
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {
@@ -153,18 +175,30 @@ export async function loadAgentStorage(
     }
     const finished = storage.get(MOVED_KEY) !== null;
     const copies: Promise<void>[] = [];
+    const copied: string[] = [];
     for (const key of moved) {
       const value = local.getItem(key);
-      if (value === null || storage.get(key) === value) continue;
-      if (finished && storage.get(key) !== null) {
+      const saved = storage.get(key);
+      if (value === null || saved === value) continue;
+      if (await mergeTimerCheckpoint(storage, key, value)) {
+        copied.push(key);
+        continue;
+      }
+      if (
+        finished &&
+        saved !== null &&
+        !restoredWakeCompletion(storage, key, saved, value)
+      ) {
         console.warn(
           `Agent state ${key} from a start without agent storage was not kept`,
         );
         continue;
       }
       copies.push(storage.set(key, value));
+      copied.push(key);
     }
     await Promise.all(copies);
+    await settleRestored(storage, copied);
     if (!finished) await storage.set(MOVED_KEY, "1");
     // Too late: the app already started with localStorage, which keeps them.
     // So this start's keys are again the newer copy.
@@ -211,6 +245,7 @@ export function fileStore(
   },
   read?: (key: string) => Promise<string | null>,
   scan?: AgentStore["scan"],
+  compareAndSwap?: AgentStore["compareAndSwap"],
 ): AgentStore {
   /** What each key's file holds, as far as this program saved it. */
   const durable = new Map(items);
@@ -257,23 +292,65 @@ export function fileStore(
     return done;
   };
   return Object.freeze({
+    compactCompletedWakes: "timers" as const,
+    ...(compareAndSwap
+      ? {
+          compareAndSwap: async (
+            key: string,
+            expected: string | null,
+            value: string,
+          ) => {
+            const kept = await compareAndSwap(key, expected, value);
+            if (kept === null) {
+              durable.delete(key);
+              if (items.delete(key)) revision++;
+            } else {
+              durable.set(key, kept);
+              if (items.get(key) !== kept) {
+                items.set(key, kept);
+                revision++;
+              }
+            }
+            return kept;
+          },
+        }
+      : {}),
+    ...(scan ? { shared: true as const } : {}),
     keys: () => [...items.keys()],
     get: (key: string) => items.get(key) ?? null,
-    read: async (key: string) => {
-      await pending.get(key);
+    read: async (
+      key: string,
+      options?: Readonly<{ waitForPending: false }>,
+    ) => {
+      if (options?.waitForPending !== false) await pending.get(key);
       return read ? read(key) : (durable.get(key) ?? null);
     },
-    scan: async (prefix: string) => {
-      await Promise.all(
-        [...pending]
-          .filter(([key]) => key.startsWith(prefix))
-          .map(([, saved]) => saved),
-      );
-      return scan
-        ? scan(prefix)
-        : Object.fromEntries(
-            [...durable].filter(([key]) => key.startsWith(prefix)),
-          );
+    scan: async (
+      prefix: string,
+      omit?: readonly string[],
+      options?: Readonly<{ omitPending: (key: string) => string }>,
+    ) => {
+      const includes = savedKeys(prefix, omit);
+      const writes = [...pending].filter(([key]) => includes(key));
+      const omitPending = options?.omitPending;
+      if (!omitPending) {
+        await Promise.all(writes.map(([, saved]) => saved));
+        return scan
+          ? scan(prefix, omit)
+          : Object.fromEntries([...durable].filter(([key]) => includes(key)));
+      }
+      const skipped = [
+        ...(omit ?? []),
+        ...writes.map(([key]) => omitPending(key)),
+      ];
+      const rows = scan
+        ? Object.entries(await scan(prefix, skipped))
+        : [...durable];
+      const stable = savedKeys(prefix, [
+        ...skipped,
+        ...[...pending.keys()].filter(includes).map(omitPending),
+      ]);
+      return Object.fromEntries(rows.filter(([key]) => stable(key)));
     },
     set: async (key: string, value: string | null) => {
       if (value === null) items.delete(key);

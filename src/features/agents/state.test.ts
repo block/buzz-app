@@ -9,6 +9,7 @@ import { storeMemo } from "./store";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
+import { stateOf, WAKE_PREFIX, WakeLedger, wakeId } from "./wake-ledger";
 
 const files = (items: Record<string, string> = {}) => {
   const saved = new Map(Object.entries(items));
@@ -28,6 +29,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
   local.setItem("buzz.agents.teams.v1", "new teams");
   local.setItem("buzz.claude-code.sessions.v1", "sessions");
   local.setItem("buzz.codex.sessions.v4:scope:ab", "codex");
+  local.setItem("buzz.codex.keyed-wake.v1:aa:buzz-wake:bb", "keyed wake");
   local.setItem("buzz.codex.provider-defaults.v1", "codex defaults");
   local.setItem("buzz.claude-code.provider-defaults.v1", "claude defaults");
   local.setItem("buzz.agents.archive-unchecked.v1", "unchecked");
@@ -50,6 +52,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
     "buzz.agent.v1:aa": "kept",
     "buzz.claude-code.sessions.v1": "sessions",
     "buzz.codex.sessions.v4:scope:ab": "codex",
+    "buzz.codex.keyed-wake.v1:aa:buzz-wake:bb": "keyed wake",
     "buzz.codex.provider-defaults.v1": "codex defaults",
     "buzz.claude-code.provider-defaults.v1": "claude defaults",
     "buzz.agents.archive-unchecked.v1": "unchecked",
@@ -357,3 +360,114 @@ it("reads a store without a revision on every call", () => {
   memo("all", compute);
   expect(compute).toHaveBeenCalledTimes(2);
 });
+
+it("interrupts a saved wake a start without agent storage left unfinished, and keeps one it finished", async () => {
+  const agent = "a".repeat(64);
+  const local = memoryStorage();
+  const record = (occurrence: string) =>
+    JSON.stringify({
+      v: 1,
+      agent,
+      plugin: "example",
+      occurrence,
+      anchor: { id: "f".repeat(64), at: 1 },
+      route: { channel: "c" },
+      text: "wake",
+      at: 1,
+    });
+  const key = (occurrence: string) =>
+    `${WAKE_PREFIX}${agent}:${wakeId(agent, occurrence, "example")}`;
+  local.setItem(key("prepared"), record("prepared"));
+  local.setItem(key("marked"), record("marked"));
+  local.setItem(
+    `${key("marked")}.claim`,
+    JSON.stringify({ state: "dispatching" }),
+  );
+  local.setItem(key("done"), record("done"));
+  local.setItem(
+    `${key("done")}.outcome`,
+    JSON.stringify({ state: "accepted" }),
+  );
+  local.setItem(`${key("done")}.done`, "{}");
+  const storage = await loadAgentStorage(local, files({ [MOVED_KEY]: "1" }));
+  const states = Object.fromEntries(
+    (await new WakeLedger(storage).load(agent)).map((entry) => [
+      entry.record?.occurrence,
+      stateOf(entry),
+    ]),
+  );
+  expect(states).toEqual({
+    prepared: "interrupted",
+    marked: "interrupted",
+    done: "completed",
+  });
+});
+
+it.each([".outcome", ".done"])(
+  "preserves a compacted fallback wake after native migration fails on %s",
+  async (failedPart) => {
+    const agent = "a".repeat(64);
+    const local = memoryStorage();
+    const native = files({ [MOVED_KEY]: "1" });
+    const occurrence = "fallback";
+    const id = wakeId(agent, occurrence, "example");
+    const key = `${WAKE_PREFIX}${agent}:${id}`;
+    local.setItem(
+      key,
+      JSON.stringify({
+        v: 1,
+        agent,
+        plugin: "example",
+        occurrence,
+        anchor: { id: "f".repeat(64), at: 1 },
+        route: { channel: "c" },
+        text: "wake",
+        at: 1,
+      }),
+    );
+    const save = native.set.getMockImplementation();
+    if (!save) throw new Error("Missing native storage fixture");
+    if (failedPart === ".done") {
+      const fallback = new WakeLedger(await loadAgentStorage(local, undefined));
+      await fallback.load(agent);
+      await fallback.accept(agent, id);
+      await fallback.complete(agent, id);
+    }
+    native.set.mockImplementation(async (key, value) => {
+      if (key.endsWith(failedPart)) throw new Error("disk full");
+      await save(key, value);
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallback = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await fallback.load(agent)).map(stateOf)).toEqual([
+        failedPart === ".done" ? "completed" : "prepared",
+      ]);
+      if (failedPart === ".outcome") {
+        await fallback.accept(agent, id);
+        await fallback.complete(agent, id);
+      }
+      if (failedPart === ".done") {
+        expect((await native.load())[`${key}.outcome`]).toContain('"accepted"');
+        expect((await native.load())[`${key}.done`]).toBeUndefined();
+      }
+      await fallback.prune(agent);
+      expect(fallback.entry(agent, id)?.tombstone?.terminal).toBe("completed");
+      native.set.mockImplementation(save);
+      native.set.mockRejectedValueOnce(new Error("disk full"));
+      const stillFallback = new WakeLedger(
+        await loadAgentStorage(local, native),
+      );
+      expect((await stillFallback.load(agent)).map(stateOf)).toEqual([
+        "completed",
+      ]);
+      const restored = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await restored.load(agent))[0]?.tombstone?.terminal).toBe(
+        "completed",
+      );
+      expect(local.getItem(key)).toBeNull();
+    } finally {
+      logged.mockRestore();
+    }
+  },
+);

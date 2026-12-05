@@ -668,6 +668,11 @@ const CUT_OFF = {
 };
 /** A turn an Interrupt withdrew while it waited for a run in the other mode. */
 const WITHDRAWN = Symbol("withdrawn");
+class PreflightRefusal extends Error {
+  constructor(error) {
+    super(error instanceof Error ? error.message : String(error));
+  }
+}
 /** The diagnostic codes of the results Pi writes itself, for a tool call
  * that did not run, or did not finish because Pi stopped it. */
 const UNRUN = new Set([
@@ -2273,36 +2278,41 @@ export function serve({
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
-    const chosen = await choose(turn);
-    const change = steers
-      ? {
-          ...(turn.pick?.model ? { model: chosen.model } : {}),
-          ...(turn.pick?.thinking
-            ? { thinkingLevel: chosen.thinkingLevel }
-            : {}),
-        }
-      : {
-          model: chosen.model,
-          thinkingLevel: chosen.thinkingLevel,
-          instructions: turn.instructions,
-          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
-        };
-    if (Object.keys(change).length)
-      await conversation.configure(change, context);
-    if (refresh) {
-      const prompt = await refresh(!!steers);
-      if (!prompt) return;
-      // Built past any wait: a new run takes the instructions current now,
-      // which its prompt's Canvas reads too. A steer keeps its run's.
-      if (!steers && prompt.instructions !== undefined)
-        await conversation.configure(
-          { instructions: prompt.instructions },
-          context,
-        );
-      turn = { ...turn, ...prompt };
+    let apply;
+    try {
+      const chosen = await choose(turn);
+      const change = steers
+        ? {
+            ...(turn.pick?.model ? { model: chosen.model } : {}),
+            ...(turn.pick?.thinking
+              ? { thinkingLevel: chosen.thinkingLevel }
+              : {}),
+          }
+        : {
+            model: chosen.model,
+            thinkingLevel: chosen.thinkingLevel,
+            instructions: turn.instructions,
+            cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
+          };
+      if (Object.keys(change).length)
+        await conversation.configure(change, context);
+      if (refresh) {
+        const prompt = await refresh(!!steers);
+        if (!prompt) return;
+        // Built past any wait: a new run takes the instructions current now,
+        // which its prompt's Canvas reads too. A steer keeps its run's.
+        if (!steers && prompt.instructions !== undefined)
+          await conversation.configure(
+            { instructions: prompt.instructions },
+            context,
+          );
+        turn = { ...turn, ...prompt };
+      }
+      if (withdrawn?.()) return;
+      apply = await accept?.();
+    } catch (error) {
+      throw new PreflightRefusal(error);
     }
-    if (withdrawn?.()) return;
-    const apply = await accept?.();
     if (withdrawn?.()) return;
     apply?.();
     // Its work carries its request: see `requestTelemetry`.
@@ -2610,28 +2620,36 @@ export function serve({
       const delivered = (async () => {
         await prior?.catch(() => undefined);
         const { harness } = opened;
-        const place = (await harness.snapshot(Places, context))?.[key];
-        let conversation =
-          place && (await harness.conversation(place.conversation, context));
-        const fresh = !conversation;
-        if (!conversation) {
-          conversation = await harness.createConversation(
-            { ownership: { kind: "ownerless" } },
-            context,
-          );
-          // Recorded before it has the turn, so a host that stops before it
-          // answers leaves the next one the conversation to find the turn in,
-          // by its request, when it is asked again.
-          await harness.commit(async (tx) => {
-            const places = await tx.doc(Places);
-            places[key] = {
-              conversation: conversation.id,
-              context: tools,
-              seen: 0,
-            };
-          }, context);
+        let conversation;
+        let fresh;
+        let state;
+        try {
+          const place = (await harness.snapshot(Places, context))?.[key];
+          conversation =
+            place && (await harness.conversation(place.conversation, context));
+          fresh = !conversation;
+          if (!conversation) {
+            conversation = await harness.createConversation(
+              { ownership: { kind: "ownerless" } },
+              context,
+            );
+            // Recorded before it has the turn, so a host that stops before it
+            // answers leaves the next one the conversation to find the turn in,
+            // by its request, when it is asked again.
+            await harness.commit(async (tx) => {
+              const places = await tx.doc(Places);
+              places[key] = {
+                conversation: conversation.id,
+                context: tools,
+                seen: 0,
+              };
+            }, context);
+          }
+          opened.conversations.add(conversation.id);
+          state = await watch(opened, conversation.id);
+        } catch (error) {
+          throw new PreflightRefusal(error);
         }
-        opened.conversations.add(conversation.id);
         // The conversation's tools follow a turn only once Pi takes it, so
         // one dropped before then leaves the running turn's.
         const accept = async () => {
@@ -2650,7 +2668,6 @@ export function serve({
           }, context);
           return () => opened.contexts.set(conversation.id, tools);
         };
-        const state = await watch(opened, conversation.id);
         // Recorded once Pi has the turn: one that could not start leaves the
         // messages it would have been shown for the next.
         const placed = async (submitted) => {
@@ -2723,14 +2740,18 @@ export function serve({
             if (session !== undefined) Object.assign(submitted, { session });
             return placed(submitted);
           }
-          bound = await bind(opened, turn, {
-            key,
-            fresh,
-            gatewayTurn,
-            reply,
-            notice,
-            conversation: conversation.id,
-          });
+          try {
+            bound = await bind(opened, turn, {
+              key,
+              fresh,
+              gatewayTurn,
+              reply,
+              notice,
+              conversation: conversation.id,
+            });
+          } catch (error) {
+            throw new PreflightRefusal(error);
+          }
           // A run steers only with a turn of its own mode: one through the
           // gateway, or not, starts once Pi holds no work in the other mode.
           const withdrawn =
@@ -2801,19 +2822,24 @@ export function serve({
      * destination for its tools. Nothing watches it: it has no other
      * requests, and no Activity. */
     async once({ agent, gatewayTurn, ...turn }) {
-      const opened = await agentOf(agent);
-      opened.compaction.use(turn.compactAt);
-      const conversation = await opened.harness.createConversation(
-        { ownership: { kind: "ownerless" } },
-        context,
-      );
-      // Without the gateway, as on main.
-      const bound =
-        gatewayTurn &&
-        (await bind(opened, turn, {
-          gatewayTurn,
-          conversation: conversation.id,
-        }));
+      let opened;
+      let conversation;
+      let bound;
+      try {
+        opened = await agentOf(agent);
+        opened.compaction.use(turn.compactAt);
+        conversation = await opened.harness.createConversation(
+          { ownership: { kind: "ownerless" } },
+          context,
+        );
+        if (gatewayTurn)
+          bound = await bind(opened, turn, {
+            gatewayTurn,
+            conversation: conversation.id,
+          });
+      } catch (error) {
+        throw new PreflightRefusal(error);
+      }
       opened.conversations.add(conversation.id);
       try {
         return await submit(opened, conversation, turn, false);
@@ -3043,6 +3069,9 @@ export function serve({
       write({
         id,
         error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof PreflightRefusal
+          ? { errorCode: "preflight" }
+          : {}),
       });
     }
   }

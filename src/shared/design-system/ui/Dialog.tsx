@@ -6,7 +6,14 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { XIcon } from "../icons";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
@@ -99,7 +106,22 @@ export function Dialog({
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  const rootActions = useRef<BaseDialog.Root.Actions>(null);
+  const openNow = useRef(open);
+  useLayoutEffect(() => {
+    openNow.current = open;
+  });
+  // The portal attaches the popup a few commits after opening. Base UI 1.9
+  // never finishes a close that lands before then, so the closed backdrop
+  // would keep taking clicks; a popup that attaches already closed was
+  // never shown and can go at once.
+  const unmountIfClosed = useCallback((popup: HTMLDivElement | null) => {
+    if (!popup || openNow.current) return;
+    queueMicrotask(() => {
+      if (!openNow.current) rootActions.current?.unmount();
+    });
+  }, []);
+  const focus = useFinalFocusUnlessMoved(finalFocus, unmountIfClosed);
   const transition =
     motion === "none" || (!open && instantClose) ? "none" : "default";
   const contents = (
@@ -229,6 +251,7 @@ export function Dialog({
   );
   return (
     <BaseDialog.Root
+      actionsRef={rootActions}
       open={open}
       onOpenChangeComplete={onOpenChangeComplete}
       disablePointerDismissal={!dismissOnOutsideClick}

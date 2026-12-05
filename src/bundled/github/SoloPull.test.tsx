@@ -210,11 +210,13 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
   const inject = vi.fn();
   apply({
     host: {},
+    effect: () => {},
     panels: { register: () => {} },
     conversation: {
       registerChatIcon: () => {},
       registerChatMenu: () => {},
       registerMessageAction: () => {},
+      registerMessage: () => {},
       registerLink: () => {},
     },
     relay,
@@ -262,11 +264,13 @@ it("lets github_link_pr link a Solo chat its agent started for the owner", async
   let tool: AddedTool | undefined;
   apply({
     host: {},
+    effect: () => {},
     panels: { register: () => {} },
     conversation: {
       registerChatIcon: () => {},
       registerChatMenu: () => {},
       registerMessageAction: () => {},
+      registerMessage: () => {},
       registerLink: () => {},
     },
     relay,

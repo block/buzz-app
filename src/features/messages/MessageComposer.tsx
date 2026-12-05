@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
+import { confirmForwardEmoji } from "./resolve-forward";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -3925,6 +3926,43 @@ function Composer({
         }
         if (!current()) return;
       }
+      // The preview's custom emoji check can be up to a minute old. Once
+      // every prompt has passed, confirm relay-hosted emoji with a read
+      // started for this Send before a main-window forward is admitted, then
+      // recheck the draft as after any wait. Detached and queued forwards
+      // confirm when they resolve.
+      const mainSession = fullSession(session);
+      const confirmEmoji = (signal: AbortSignal) =>
+        captured.forward && mainSession && forwarded.row
+          ? confirmForwardEmoji(
+              mainSession,
+              forwarded.row,
+              forwarded.name,
+              signal,
+              true,
+            )
+          : Promise.resolve();
+      if (captured.forward && mainSession && forwarded.row) {
+        setSending(true);
+        setError(undefined);
+        await confirmEmoji(attempt.signal);
+        attempt.signal.throwIfAborted();
+        const confirmedRevision = viewRevision(scope, draftKey);
+        if (confirmedRevision !== savedRevision) {
+          diagnose("send-publish-conflict", savedRevision, confirmedRevision);
+          reportConflict();
+          return;
+        }
+        if (
+          !permitted.current ||
+          valueRef.current !== captured ||
+          !sameAttachmentSelection(
+            attachments.store.snapshot(),
+            capturedAttachments,
+          )
+        )
+          return;
+      }
       // Every prompt passed, so this message goes out to who was declined.
       oldAgents.decline(declinedImports);
       // The reader keeps the reply this draft is aimed at beside the draft. A
@@ -4174,6 +4212,9 @@ function Composer({
           },
           capturedAttachments,
           async (uploaded) => {
+            // Uploads can outlast the confirmation above, and this job
+            // outlives the composer, so its check has only the bound.
+            await confirmEmoji(new AbortController().signal);
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;

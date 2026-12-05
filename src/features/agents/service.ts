@@ -1401,6 +1401,9 @@ export type AgentType<Config = unknown> = {
     agent: Agent<Config>,
     options: Readonly<{ since: number; signal: AbortSignal }>,
   ): Promise<readonly SessionUsage[]>;
+  /** How many days back, today included, `usage` can still read: the
+   * harness deletes older sessions. Absent, it keeps them all. */
+  usageDays?: number;
   /** The settings that sync across devices and how they merge into this
    * device's config. Without it, the type's settings never sync. */
   syncedSettings?: Readonly<{

@@ -27,6 +27,7 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "appearance.accent", value: "citrus", saved: true },
     { key: "appearance.vibe", value: "low", saved: true },
     { key: "conversations.message_density", value: "default", saved: true },
+    { key: "conversations.emoji_size", value: "default", saved: true },
     {
       key: "conversations.profile_picture_size",
       value: "small",
@@ -83,9 +84,9 @@ it("changes appearance as its own controls do: live, saved and announced", () =>
   expect(
     deviceSettings(next)
       .list()
-      .slice(0, 6)
+      .slice(0, 7)
       .map(({ value }) => value),
-  ).toEqual(["dark", 120, "cobalt", "high", "compact", "large"]);
+  ).toEqual(["dark", 120, "cobalt", "high", "compact", "default", "large"]);
   next.dispose();
 });
 

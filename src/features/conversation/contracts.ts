@@ -681,4 +681,8 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** Threads the page opens follow Open threads in, as a row's do in
+   * Channels: inline over the page, or a tab in the side or main pane. By
+   * default they open in the side pane, and the page stays in view. */
+  placeThreads?: boolean | undefined;
 };

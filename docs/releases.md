@@ -219,6 +219,10 @@ that executable instead, with the same macOS system-library check. Only `--dev`
 runs accept it; a package build refuses it. The next run without it restores the
 pinned bytes.
 
+Distribution builds without network access can set `BUZZ_GOOSE_ACP_BINARY` to
+the absolute path of a goose-acp they built themselves; the build then stages
+that file, with the same checks, instead of downloading the pinned release.
+
 **buzz CLI.** Every package ships `buzz` at
 `Buzz.app/Contents/Resources/bin/buzz` (`bin\buzz.exe` on Windows). It's built
 from the `buzz-audio-client` revision in `src-tauri/Cargo.toml`, so bumping that

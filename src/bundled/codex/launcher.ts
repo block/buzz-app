@@ -380,8 +380,8 @@ export class CodexLauncher {
   }
 
   /** `codex`, `app-server`, `adopt`, `home`, `login` and `review`, as
-   * `codex.sh` ran them, and `workspace` and `read`; other processes start as
-   * declared. */
+   * `codex.sh` ran them, and `logout`, `workspace` and `read`; other processes
+   * start as declared. */
   readonly spawn: Spawn = async (id, options) => {
     switch (id) {
       case "codex":
@@ -444,6 +444,10 @@ export class CodexLauncher {
         return task(options, (_out, err, started) =>
           this.login(options, err, started),
         );
+      case "logout":
+        return task(options, (_out, err, started) =>
+          this.logout(options, err, started),
+        );
       default:
         return this.host.spawn(id, options);
     }
@@ -498,6 +502,44 @@ export class CodexLauncher {
     return workspace && chatgptWorkspace(await read("auth.json")) === workspace
       ? workspace
       : undefined;
+  }
+
+  /** Signs Codex out of the shared home, then Buzz's, so it also signs out
+   * the Codex CLI. On macOS and Linux Codex removes Buzz's link to the
+   * shared sign-in, never the file it names, so the shared one goes first.
+   * With the keyring, each home has its own entry for its `codex logout` to
+   * remove. Buzz's home signs out even when the shared one fails. Under the
+   * home lock, so no launch or sign-in sync hands a sign-in back meanwhile. */
+  private async logout(
+    options: HostProcessOptions | undefined,
+    err: (text: string) => void,
+    started: (process: HostProcess) => void,
+  ): Promise<number | null> {
+    const { home, shared } = await this.prepare();
+    const version =
+      options?.version ?? (await this.host.managed.current("codex"));
+    if (!version) {
+      err("Codex is not installed\n");
+      return 127;
+    }
+    const unlock = await this.lock();
+    try {
+      let failed: number | null = 0;
+      for (const at of [shared, home]) {
+        const process = await this.codex(
+          home,
+          ["logout"],
+          { ...options, version, args: [] },
+          { CODEX_HOME: at },
+        );
+        started(process);
+        const code = await process.exited;
+        if (code !== 0 && failed === 0) failed = code;
+      }
+      return failed;
+    } finally {
+      await unlock();
+    }
   }
 
   private async login(

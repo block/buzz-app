@@ -51,6 +51,11 @@
     display: none;
   }
 }
+/* The 40px blur is too costly on Linux WebKitGTK; see globals.css. */
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector reads the root flag. */
+:global([data-backdrop-blur="off"]) .avatarBackdrop {
+  display: none;
+}
 
 /* Detail panels retain their content inset; artwork sits 4px from the edge. */
 .panelHero {

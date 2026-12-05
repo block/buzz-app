@@ -14,6 +14,7 @@ import { ConversationWorkspace, PageTabs } from "./PageTabs";
 import { registerCanvas } from "./canvas-panel";
 import { registerPins } from "./pins-panel";
 import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
+import { GroupsPage, isGroupsRoute } from "./GroupsPage";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
@@ -217,6 +218,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
         membership={membership}
         seen={ctx.reflect.get("seen")}
       />
+    ),
+  });
+  // Groups are lists of people in the active community, kept out of the
+  // channel list. Its own page, listed beside Agents and Workflows.
+  ctx.pages.register({
+    id: "groups",
+    title: "Groups",
+    layout: "workspace",
+    primary: true,
+    route: { version: 1, validate: isGroupsRoute },
+    component: ({ navigation }) => (
+      <GroupsPage relay={relay} navigator={navigator} navigation={navigation} />
     ),
   });
 };

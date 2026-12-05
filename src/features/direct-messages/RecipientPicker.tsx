@@ -66,6 +66,7 @@ export function RecipientPicker({
   initiallyOpen = true,
   searchOnly = false,
   maxRecipients = 8,
+  peopleOnly = false,
   appearance = "header",
   channelOptions = noChannels,
   selectedChannel,
@@ -87,13 +88,16 @@ export function RecipientPicker({
   /** Keep results closed until a search is typed. */
   searchOnly?: boolean;
   maxRecipients?: number;
+  /** Offer people only: no agents, even ones you control. */
+  peopleOnly?: boolean;
   /** A panel's header row, or a filled control inside a dialog form. */
   appearance?: "header" | "field";
   channelOptions?: readonly RecipientChannel[];
   selectedChannel?: RecipientChannel | undefined;
   onChannelChange?(channel: RecipientChannel | undefined): void;
   onChange(people: Recipient[]): void;
-  onComplete(): void;
+  /** Forward Tab after choosing people. Without it, Tab moves focus on. */
+  onComplete?(): void;
   /** Whether the To field holds text that is not a recipient yet. */
   onTyped(typed: boolean): void;
 }) {
@@ -236,7 +240,9 @@ export function RecipientPicker({
         person.pubkey !== viewer &&
         !excludedPubkeys.includes(person.pubkey) &&
         !agentUnavailable(session, person.pubkey) &&
-        (!person.isAgent || controlled.has(person.pubkey)) &&
+        (!person.isAgent || (!peopleOnly && controlled.has(person.pubkey))) &&
+        (!peopleOnly ||
+          !agents.identities.some((agent) => agent.pubkey === person.pubkey)) &&
         !selected.some((item) => item.pubkey === person.pubkey),
     );
     const picked = usage.pick(
@@ -322,6 +328,8 @@ export function RecipientPicker({
     };
   }, [
     agents.selectable,
+    agents.identities,
+    peopleOnly,
     channels,
     profiles,
     directory.people,
@@ -655,9 +663,11 @@ export function RecipientPicker({
                 !query.trim() &&
                 selected.length > 0
               ) {
-                event.preventDefault();
                 setOpen(false);
-                onComplete();
+                if (onComplete) {
+                  event.preventDefault();
+                  onComplete();
+                }
               } else if (atLimit) {
                 if (event.key === "Enter" && open) event.preventDefault();
               } else if (event.key === " " && !event.shiftKey) {

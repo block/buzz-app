@@ -1,5 +1,6 @@
 //! Only upgrade/frame transport. The renderer retains subscriptions and reconnects.
 use super::{config::canonical_relay, FederatedIdentity};
+use crate::failure_record::{self, Kind, Outcome, RequestError};
 use crate::identity::IdentityHost;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -99,7 +100,16 @@ pub(crate) async fn relay_socket_connect(
         id.clone(),
         stop.clone(),
     );
+    let pending = failure_record::begin(Kind::Connection);
     let result = tokio::select! { _ = stop.cancelled() => Err("Native socket canceled".into()), result = connect => result };
+    if !stop.is_cancelled() {
+        pending.finish(
+            result
+                .as_ref()
+                .err()
+                .map(|error| error.entry(Kind::Connection)),
+        );
+    }
     let (mut socket, assertion, unsigned, cancel) = match result {
         Ok(Some(connection)) => connection,
         result => {
@@ -108,7 +118,7 @@ pub(crate) async fn relay_socket_connect(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id);
-            return result.map(|_| SocketMode::Public);
+            return result.map(|_| SocketMode::Public).map_err(Into::into);
         }
     };
     let host = fi.inner().clone();
@@ -187,6 +197,22 @@ pub(crate) async fn relay_socket_connect(
             .filter(|_| closing.as_ref().is_some_and(|(code, _)| *code == 1008))
         {
             host.reject_assertion(assertion).await;
+        }
+        if !stop.is_cancelled() && !renew {
+            let closed = failure_record::Entry::new(
+                failure_record::Kind::Connection,
+                if refused.is_some() {
+                    failure_record::Outcome::Refused
+                } else if cancel.is_cancelled() {
+                    failure_record::Outcome::Auth
+                } else {
+                    failure_record::Outcome::Closed
+                },
+            );
+            failure_record::record(match &closing {
+                Some((code, _)) => closed.status(*code),
+                None => closed,
+            });
         }
         let (code, reason) = match closing {
             Some((code, reason)) => (Some(code), Some(reason)),
@@ -289,7 +315,7 @@ async fn upgrade(
     relay: &str,
     id: String,
     stop: CancellationToken,
-) -> Result<Option<Upgraded>, String> {
+) -> Result<Option<Upgraded>, RequestError> {
     let url = url::Url::parse(relay).map_err(|_| "Invalid relay")?;
     let authorization = fi.assertion_for_socket(identity, &url, id, stop).await?;
     let (assertion, unsigned) = (authorization.assertion, authorization.unsigned);
@@ -334,7 +360,13 @@ async fn upgrade(
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
                 // NIP-FI's fixed refusal classes: 401 wants fresh evidence,
                 // 403 is a decision to stop, 503 is a temporary outage.
-                return Err(match response.status().as_u16() {
+                let status = response.status().as_u16();
+                let outcome = match status {
+                    401 | 403 => Outcome::Refused,
+                    _ => failure_record::reply(status, response.body().as_deref().unwrap_or_default())
+                        .unwrap_or(Outcome::Http),
+                };
+                let message = match status {
                     401 => match &assertion {
                         Some(assertion) => {
                             fi.reject_assertion(assertion).await;
@@ -356,10 +388,17 @@ async fn upgrade(
                     }
                     503 => "relay-unavailable",
                     _ => "Native socket upgrade refused",
-                }
-                .into());
+                };
+                return Err(RequestError::new(message, outcome).status(status));
             }
-            Err(_) => return Err("Native socket upgrade refused".into()),
+            Err(error) => {
+                let outcome = match error {
+                    tokio_tungstenite::tungstenite::Error::Io(ref error)
+                        if error.kind() == std::io::ErrorKind::TimedOut => Outcome::Timeout,
+                    _ => Outcome::Network,
+                };
+                return Err(RequestError::new("Native socket upgrade refused", outcome));
+            }
         },
     };
     if let Some(assertion) = &assertion {
@@ -401,7 +440,7 @@ mod tests {
             CancellationToken::new(),
         )
         .await;
-        assert_eq!(result.err().as_deref(), Some("relay-forbidden"));
+        assert_eq!(result.err().unwrap().message, "relay-forbidden");
         let heads = server.heads().await;
         assert!(
             heads[0].to_ascii_lowercase().contains("upgrade: websocket"),
@@ -416,6 +455,32 @@ mod tests {
             heads[0]
         );
         community.assert_carried(&heads[0]);
+    }
+
+    #[tokio::test]
+    async fn upgrade_distinguishes_rate_limits_from_connection_failures() {
+        let community = community(true).await;
+        let server = community.serve(vec![
+            reply("429 Too Many Requests", "fixture"),
+            String::new(),
+        ]);
+        for (outcome, status) in [("rate-limited", Some(429)), ("network", None)] {
+            let error = upgrade(
+                &community.fi,
+                &community.host,
+                &relay(&community),
+                uuid::Uuid::new_v4().to_string(),
+                CancellationToken::new(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(error.message, "Native socket upgrade refused");
+            let row = serde_json::to_value(error.entry(Kind::Connection)).unwrap();
+            assert_eq!(row["outcome"], outcome);
+            assert_eq!(row["status"], serde_json::json!(status));
+        }
+        assert_eq!(server.heads().await.len(), 2);
     }
 
     /// Ordinary discovery leaves the socket public: no native upgrade, so no
@@ -578,8 +643,8 @@ mod tests {
         )
         .await;
         assert_eq!(
-            result.err().as_deref(),
-            Some("Federated sign-in is required")
+            result.err().unwrap().message,
+            "Federated sign-in is required"
         );
         community.assert_uncarried(&server.heads().await[0]);
     }

@@ -1473,3 +1473,168 @@ fn env_folder_reads_only_declared_variables() {
         serde_json::from_value(serde_json::json!({"id": "codex", "program": "codex"})).unwrap();
     assert!(!folder_declared(&bare, "CODEX_HOME"));
 }
+
+#[test]
+fn a_chosen_process_runs_its_callers_first_argument() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    let (process, args) = chosen(
+        declared.clone(),
+        vec!["opencode".into(), "acp".into(), "opencode".into()],
+    )
+    .unwrap();
+    assert_eq!(process.program, "opencode");
+    assert_eq!(args, ["acp", "opencode"]);
+    assert!(chosen(declared.clone(), vec![]).is_err());
+    assert!(chosen(declared, vec![String::new()]).is_err());
+    // Any other process keeps its program and every argument.
+    let fixed: HostProcess =
+        serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
+    let (process, args) = chosen(fixed, vec!["a".into()]).unwrap();
+    assert_eq!(
+        (process.program.as_str(), args),
+        ("tool", vec!["a".to_string()])
+    );
+}
+
+#[test]
+fn a_chosen_program_is_found_on_the_path_the_child_gets() {
+    let host = OsStr::new("host");
+    let env = |name: &str, value: Option<&str>| {
+        HashMap::from([(name.to_string(), value.map(str::to_string))])
+    };
+    assert_eq!(child_path(&HashMap::new(), host), "host");
+    assert_eq!(child_path(&env("PATH", Some("mine")), host), "mine");
+    // A removed PATH leaves nothing to search.
+    assert_eq!(child_path(&env("PATH", None), host), "");
+    // Windows spells it `Path`, and its names ignore case.
+    assert_eq!(
+        child_path(&env("Path", Some("mine")), host),
+        if cfg!(windows) { "mine" } else { "host" }
+    );
+}
+
+#[test]
+fn only_the_bundled_revision_runs_a_chosen_process() {
+    let root = tempfile::tempdir().unwrap();
+    let manager =
+        buzzodz_plugins::Manager::open(Some(root.path().join("data")), "test", false).unwrap();
+    manager.change("enable", "buzz.acp").unwrap();
+    assert!(
+        declared_process(&manager, "buzz.acp", "bundled", "harness")
+            .unwrap()
+            .chosen
+    );
+    assert!(declared_process(&manager, "buzz.acp", "installed", "harness").is_err());
+}
+
+#[test]
+fn a_protected_launch_never_runs_a_chosen_program() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    let (process, _) = chosen(declared, vec!["opencode".into()]).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_spawn_runs_its_first_argument_from_the_childs_path() {
+    tauri::async_runtime::block_on(async {
+        let f = crate::host_files::managed_tests::Fixture::new(false, false);
+        f.manager.change("enable", "buzz.acp").unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        crate::test_executable::write_executable(
+            &bin.path().join("chosen-tool"),
+            "#!/bin/sh\nprintf '%s|' \"$@\"\n",
+        );
+        let spawn = |revision: &str, events: Channel<ProcessEvent>| {
+            plugin_host_process_spawn(
+                f.app.handle().clone(),
+                f.app.state(),
+                f.app.state(),
+                "buzz.acp".into(),
+                revision.into(),
+                "harness".into(),
+                vec!["chosen-tool".into(), "acp".into(), "x y".into()],
+                None,
+                Some(HashMap::from([(
+                    "PATH".into(),
+                    Some(format!("/usr/bin:/bin:{}", bin.path().display())),
+                )])),
+                events,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let (sender, mut received) = mpsc::unbounded_channel();
+        let events = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                let _ = sender.send(serde_json::from_str::<serde_json::Value>(&json).unwrap());
+            }
+            Ok(())
+        });
+        spawn("bundled", events).await.unwrap();
+        let mut stdout = String::new();
+        while let Some(event) = received.recv().await {
+            match event["type"].as_str() {
+                Some("stdout") => stdout += event["data"].as_str().unwrap(),
+                Some("exit") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(stdout, "acp|x y|");
+        let refused = spawn("installed", Channel::new(|_| Ok(()))).await;
+        // No grant exists at any other revision of a bundled plugin.
+        assert_eq!(refused.unwrap_err(), "Plugin is not installed");
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_a_chosen_name_is_found_only_on_the_childs_path() {
+    let declared = |program: &str| -> HostProcess {
+        serde_json::from_value(
+            serde_json::json!({ "id": "harness", "program": program, "chosen": true }),
+        )
+        .unwrap()
+    };
+    let bin = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(bin.path().join("chosen-probe.exe"), "").unwrap();
+    // Also in Buzz's working folder, which Windows itself would search.
+    let cwd = std::env::current_dir().unwrap().join("chosen-probe.exe");
+    std::fs::write(&cwd, "").unwrap();
+    let path = |program: &str, path: &std::path::Path| {
+        program_path(
+            &declared(program),
+            || unreachable!(),
+            path.as_os_str(),
+            None,
+        )
+    };
+    let found = [
+        path("chosen-probe", bin.path()),
+        path("chosen-probe.exe", bin.path()),
+        path("chosen-probe", std::path::Path::new("")),
+        path("chosen-probe.exe", std::path::Path::new("")),
+        path("chosen-probe", other.path()),
+        path("chosen-probe.exe", other.path()),
+    ];
+    std::fs::remove_file(&cwd).unwrap();
+    let probe = bin.path().join("chosen-probe.exe");
+    assert_eq!(found[0].as_ref().unwrap(), &probe);
+    assert_eq!(found[1].as_ref().unwrap(), &probe);
+    for missing in &found[2..] {
+        assert!(missing.as_ref().unwrap_err().contains("not found"));
+    }
+}

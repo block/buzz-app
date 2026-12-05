@@ -5048,8 +5048,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-analytics"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5066,13 +5066,13 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-build-info"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 
 [[package]]
 name = "mesh-llm-client"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5098,8 +5098,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-config"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5118,8 +5118,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-control-api"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "http",
@@ -5133,16 +5133,16 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-embedded-runtime"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "mesh-llm-host-runtime",
 ]
 
 [[package]]
 name = "mesh-llm-events"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5159,8 +5159,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-host-runtime"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5257,8 +5257,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-identity"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
@@ -5280,8 +5280,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-log-store"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "chrono",
  "data-encoding",
@@ -5297,8 +5297,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-membership"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5320,8 +5320,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-moa-plugin"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5333,8 +5333,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-node"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "mesh-llm-types",
@@ -5347,8 +5347,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-plugin"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5365,8 +5365,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-plugin-manager"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5386,8 +5386,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-protocol"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "hex",
@@ -5399,8 +5399,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-release-footer"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "hex",
  "sha2 0.11.1",
@@ -5408,8 +5408,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-routing"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "blake3",
  "iroh",
@@ -5419,16 +5419,16 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-runtime-event-contracts"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "uuid",
 ]
 
 [[package]]
 name = "mesh-llm-skills"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5438,8 +5438,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-skippy-adapter"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5462,8 +5462,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-system"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "clap",
@@ -5492,8 +5492,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-transport"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5504,8 +5504,8 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-types"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "hex",
  "serde",
@@ -5516,13 +5516,13 @@ dependencies = [
 
 [[package]]
 name = "mesh-llm-ui"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 
 [[package]]
 name = "mesh-mixture-of-agents"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -5535,13 +5535,13 @@ dependencies = [
 
 [[package]]
 name = "mesh-native-serving-plugin-api"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 
 [[package]]
 name = "mesh-native-serving-plugin-host"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "libloading 0.9.0",
@@ -9456,8 +9456,8 @@ checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "skippy-api"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "hex",
@@ -9488,8 +9488,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-cache"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "blake3",
@@ -9503,8 +9503,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-commands"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "chrono",
@@ -9538,8 +9538,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-config"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "serde",
@@ -9549,8 +9549,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-coordinator"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "skippy-model-artifact",
  "thiserror 2.0.20",
@@ -9558,8 +9558,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-events"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
  "uuid",
@@ -9567,8 +9567,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-ffi"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "bindgen",
  "libloading 0.9.0",
@@ -9576,8 +9576,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-gpu-bench"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
  "serde_json",
@@ -9586,16 +9586,16 @@ dependencies = [
 
 [[package]]
 name = "skippy-guardrails"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "skippy-hardware-profile"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -9606,8 +9606,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-hf-hub"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "base64 0.22.1",
  "bon",
@@ -9635,8 +9635,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-inference-api"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "async-trait",
  "axum",
@@ -9656,13 +9656,13 @@ dependencies = [
 
 [[package]]
 name = "skippy-metrics"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 
 [[package]]
 name = "skippy-model"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "clap",
@@ -9677,8 +9677,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-model-artifact"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9689,8 +9689,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-model-hf"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9714,8 +9714,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-model-package"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9740,16 +9740,16 @@ dependencies = [
 
 [[package]]
 name = "skippy-model-ref"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "skippy-model-resolver"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "serde",
@@ -9760,8 +9760,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-native-runtime"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "hex",
@@ -9772,8 +9772,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-package-format"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
  "serde_json",
@@ -9782,8 +9782,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-protocol"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "prost",
  "prost-build",
@@ -9794,8 +9794,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-runtime"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "crossbeam-queue",
@@ -9814,8 +9814,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-runtime-install"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -9838,8 +9838,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-scheduler"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "skippy-runtime",
  "thiserror 2.0.20",
@@ -9847,8 +9847,8 @@ dependencies = [
 
 [[package]]
 name = "skippy-serving"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "ahash",
  "anyhow",
@@ -9883,16 +9883,16 @@ dependencies = [
 
 [[package]]
 name = "skippy-tokenizer"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "skippy-topology"
-version = "0.79.0"
-source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=e8c9e7fba8bf88b3fa65a4187862d1147dce372c#e8c9e7fba8bf88b3fa65a4187862d1147dce372c"
+version = "0.80.0"
+source = "git+https://github.com/Mesh-LLM/mesh-llm.git?rev=2b9e64aecdcebaa4242d0718e257bbd59cbf2575#2b9e64aecdcebaa4242d0718e257bbd59cbf2575"
 dependencies = [
  "serde",
  "serde_json",

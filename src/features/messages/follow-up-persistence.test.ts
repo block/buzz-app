@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup as cleanupUI, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup as cleanupUI,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import handoffCaptures from "./follow-up-handoff-captures.fixtures.json";
 import { createElement } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools";
 import type { LocalWork } from "../agents/local-activity";
 import type { RelaySession } from "../relay/session";
+import type { ProfileQueries } from "../relay/profile-directory";
 import {
   createOutbox,
   PublishRejected,
@@ -20,6 +28,64 @@ import {
   type FollowUpMessage,
 } from "./follow-up-storage";
 import { messageTokenTags } from "./message-tokens";
+import { enableFollowUpRelease } from "./follow-up-release-testing";
+import { followUpRelease } from "./follow-up-release";
+import { queuePause } from "../agents/work-stop";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
+
+// Pause storage helpers that read either saved pause shape, so the same
+// test runs against the commit before a pause storage change.
+type PauseStorage = {
+  pauseState?(channelId: string): { paused: boolean };
+  savePauseState?(
+    channelId: string,
+    state: {
+      seq: number;
+      paused: boolean;
+      lastStopSeq: number;
+      generation: number;
+    },
+  ): void;
+  paused?(channelId: string): boolean;
+  pause?(channelId: string, paused: boolean): void;
+};
+function savedPause(scope: string, channelId: string) {
+  const storage = followUpStorage(scope) as unknown as PauseStorage;
+  return storage.pauseState
+    ? storage.pauseState(channelId).paused
+    : !!storage.paused?.(channelId);
+}
+/** The storage event another window's latest pause write sends. */
+function pauseStorageEvent(scope: string) {
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.includes(scope) && key.includes("follow-up-pause"))
+      return new StorageEvent("storage", {
+        key,
+        newValue: localStorage.getItem(key),
+      });
+  }
+  return new StorageEvent("storage");
+}
+/** Releases check recipients before they take the chat lock; let those
+ * checks finish, then wait for every release holding or queued on it. */
+async function releasesSettled(scope: string, channelId = "chat") {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await followUpStorage(scope).lockChat(channelId, async () => {});
+}
+function writeSavedPause(scope: string, channelId: string) {
+  const storage = followUpStorage(scope) as unknown as PauseStorage;
+  if (storage.savePauseState)
+    storage.savePauseState(channelId, {
+      seq: 1,
+      paused: true,
+      lastStopSeq: 1,
+      generation: 0,
+    });
+  else storage.pause?.(channelId, true);
+}
 
 const secret = new Uint8Array(32).fill(7);
 const viewer = getPublicKey(secret);
@@ -34,10 +100,17 @@ const message: FollowUpMessage = {
   picks: { [agent]: { model: "model", effort: "high" } },
 };
 const cleanup: (() => void)[] = [];
+// Queued rows' durable admissions, which wait for the chat lock.
+const admissions: Promise<unknown>[] = [];
+/** Every row queued so far has been saved, or failed to save. */
+async function admitted() {
+  await Promise.all(admissions.splice(0));
+}
 const journals = new Map<string, readonly OutgoingEvent[]>();
 beforeEach(() => {
   localStorage.clear();
   journals.clear();
+  admissions.length = 0;
   const locks = new Map<string, Promise<unknown>>();
   vi.stubGlobal("navigator", {
     locks: {
@@ -77,6 +150,7 @@ function fixture(
   partition = scope,
   records: readonly OutgoingEvent[] = [],
   incremental = false,
+  dm = false,
 ) {
   let signGate: Promise<void> | undefined;
   let persisted = structuredClone(records);
@@ -133,20 +207,36 @@ function fixture(
   const listeners = new Set<() => void>();
   let working = true;
   let complete = true;
-  let selectable = [{ pubkey: agent }];
+  let selectable: { pubkey: string; managed?: boolean }[] = [
+    { pubkey: agent, ...(dm ? { managed: true } : {}) },
+  ];
   let local: LocalWork[] = [];
   let observedRequest: string | undefined;
-  let channel = {
-    id: "chat",
-    channelType: "solo",
-    creator: viewer,
-    members: [viewer, agent],
-    archived: false,
-  };
+  let channel: {
+    id: string;
+    channelType: string;
+    creator?: string;
+    members: string[];
+    archived: boolean;
+  } = dm
+    ? {
+        id: "chat",
+        channelType: "dm",
+        members: [viewer, agent],
+        archived: false,
+      }
+    : {
+        id: "chat",
+        channelType: "solo",
+        creator: viewer,
+        members: [viewer, agent],
+        archived: false,
+      };
   let rosterStatus = "ready";
   let channelVisible = true;
   const channelListeners = new Set<() => void>();
   const refresh = vi.fn(async () => channel);
+  let profileCache = new Map([[agent, { name: "Agent", isAgent: true }]]);
   const messages = createMessages(
     owner.outbox,
     viewer,
@@ -155,11 +245,22 @@ function fixture(
     () => {},
     () => true,
     "https://relay.example",
+    undefined,
+    undefined,
+    {
+      snapshot: () => profileCache,
+    } as unknown as ProfileQueries,
+    (id) =>
+      id === channel.id && channel.channelType === "dm"
+        ? channel.members.filter((key) => key !== viewer)
+        : [],
   );
   const send = vi.spyOn({ ...messages }, "send");
+  const lifetime = new AbortController();
   const session = {
     scope: partition,
     viewer,
+    lifetimeSignal: lifetime.signal,
     channels: {
       list: () => ({
         status: rosterStatus,
@@ -209,6 +310,7 @@ function fixture(
     outbox: owner.outbox,
   } as unknown as RelaySession;
   const queue = followUpQueue(session);
+  let lastAdmission: Promise<unknown> | undefined;
   cleanup.push(() => {
     for (const entry of queue.snapshot()) queue.remove(entry.id);
     owner.dispose();
@@ -217,6 +319,8 @@ function fixture(
     session,
     queue,
     owner,
+    /** The relay session is disposed. */
+    dispose: () => lifetime.abort(),
     save,
     publish,
     refresh,
@@ -261,14 +365,35 @@ function fixture(
     deny() {
       channel = { ...channel, members: [viewer] };
     },
-    enqueue(value = message) {
-      queue.submit({
-        ...value,
-        message: value,
-        ...followUpMessage(session, value),
-      });
+    /** The agent stays selectable, but its profile isn't cached yet. */
+    coldProfiles() {
+      profileCache = new Map();
+    },
+    members(keys: string[]) {
+      channel = { ...channel, members: keys };
+    },
+    ownership(choice: { managed?: boolean; messageable?: boolean } | null) {
+      selectable = choice ? [{ pubkey: agent, ...choice }] : [];
+      for (const listener of listeners) listener();
+    },
+    // A copy each time: saving an edit changes the queued message's text.
+    enqueue(value = { ...message }, validated = false) {
+      const admission = queue.submit(
+        {
+          ...value,
+          message: value,
+          ...followUpMessage(session, value),
+        },
+        validated,
+      );
+      if (admission instanceof Promise) {
+        admissions.push(admission.catch(() => {}));
+        lastAdmission = admission;
+      }
       return queue.snapshot().at(-1)?.id ?? "missing";
     },
+    /** The last queued row's durable admission under the chat lock. */
+    admission: () => lastAdmission,
   };
 }
 
@@ -287,7 +412,9 @@ it("restores ordered payloads in the same account/community without automaticall
     attachments: [attachment],
     references: ["c".repeat(64)],
   });
+  await admitted();
   first.enqueue({ ...message, text: "Second" });
+  await admitted();
   const restored = fixture();
   await restored.owner.ready;
   restored.finish();
@@ -338,6 +465,7 @@ it("restores a queued message's chips and signs them on the recovered send", asy
     label: "notes",
   };
   fixture().enqueue({ ...message, tokens: [token] });
+  await admitted();
   const restored = fixture();
   await restored.owner.ready;
   const row = restored.queue.snapshot()[0];
@@ -375,19 +503,23 @@ it.each([
   },
 );
 
-it("refuses enqueue on save failure and leaves no in-memory-only queued row", () => {
+it("refuses enqueue on save failure and leaves no in-memory-only queued row", async () => {
   const h = fixture();
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("Disk full");
   });
-  expect(() => h.enqueue()).toThrow("Could not save the queued message");
+  h.enqueue();
+  await expect(h.admission()).rejects.toThrow(
+    "Could not save the queued message",
+  );
   expect(h.queue.snapshot()).toEqual([]);
   expect(h.send).not.toHaveBeenCalled();
 });
 
-it("durably removes a restored row, and retains it if removal fails", () => {
+it("durably removes a restored row, and retains it if removal fails", async () => {
   const h = fixture();
   const id = h.enqueue();
+  await admitted();
   const restarted = fixture();
   const remove = vi
     .spyOn(Storage.prototype, "removeItem")
@@ -395,10 +527,13 @@ it("durably removes a restored row, and retains it if removal fails", () => {
       throw new Error("Disk unavailable");
     });
   restarted.queue.remove(id);
-  expect(restarted.queue.snapshot()[0]?.error).toBe("Disk unavailable");
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBe("Disk unavailable"),
+  );
   expect(followUpStorage(scope).load()).toHaveLength(1);
   remove.mockRestore();
   restarted.queue.remove(id);
+  await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
   expect(fixture().queue.snapshot()).toEqual([]);
   expect(restarted.send).not.toHaveBeenCalled();
 });
@@ -406,6 +541,7 @@ it("durably removes a restored row, and retains it if removal fails", () => {
 it("revalidates restored recipients and retains the payload on denial", async () => {
   const h = fixture();
   const id = h.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.deny();
   restarted.queue.sendNow(id);
@@ -421,6 +557,7 @@ it("revalidates restored recipients and retains the payload on denial", async ()
 it("checks compaction again after fresh membership validation", async () => {
   const h = fixture();
   const id = h.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.queue.sendNow(id, () => {
     throw new Error("Compacting");
@@ -473,7 +610,9 @@ it("does not create another message after restart between Outbox save and queue 
 it("waits for a recovered unknown receipt before releasing the next resumed row", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   first.enqueue({ ...message, text: "Second" });
+  await admitted();
   const event = finalizeEvent(
     {
       kind: 9,
@@ -515,7 +654,10 @@ it("waits for a recovered unknown receipt before releasing the next resumed row"
 it("serializes competing releases from two windows", async () => {
   const h = fixture();
   const id = h.enqueue();
+  await admitted();
   const second = fixture();
+  // Both windows hold the row, so the two Sends below do race.
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
   h.queue.sendNow(id);
   second.queue.sendNow(id);
   await vi.waitFor(() => {
@@ -537,6 +679,7 @@ it("keeps unreadable storage intact and reports it instead of overwriting", () =
 it("does not republish from a stale window after the sending window fails queue cleanup", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const stale = fixture();
   await Promise.all([first.owner.ready, stale.owner.ready]);
   const remove = vi
@@ -564,6 +707,7 @@ it("does not republish from a stale window after the sending window fails queue 
 it("retains an interrupted handoff with no receipt for explicit inspection, never automatic resend", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   followUpStorage(scope).sending(id, true);
   const restarted = fixture();
   restarted.queue.sendNow(id);
@@ -581,7 +725,9 @@ it("retains an interrupted handoff with no receipt for explicit inspection, neve
 it("Resume waits for the restarted request, then drains restored rows one turn at a time", async () => {
   const first = fixture();
   first.enqueue();
+  await admitted();
   first.enqueue({ ...message, text: "Second" });
+  await admitted();
   const restarted = fixture();
   restarted.finish();
   restarted.queue.resumeAfter(agent, { original: "chat" });
@@ -604,6 +750,7 @@ it("Resume waits for the restarted request, then drains restored rows one turn a
 it("does not let an old observer turn hold the queue after its resumed request completes", async () => {
   const first = fixture();
   first.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.observe("original");
   restarted.queue.resumeAfter(agent, { original: "chat" });
@@ -617,6 +764,7 @@ it("does not let an old observer turn hold the queue after its resumed request c
 it("keeps unrelated restored chats paused and uncertain resumed requests waiting", async () => {
   const first = fixture();
   first.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.finish();
   restarted.queue.resumeAfter(agent, { elsewhere: "other-chat" });
@@ -631,6 +779,7 @@ it("keeps unrelated restored chats paused and uncertain resumed requests waiting
 it("rechecks resumed automatic sends at the final publication boundary", async () => {
   const first = fixture();
   first.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.finish();
   const guard = vi.fn(() => {
@@ -656,6 +805,7 @@ it("rechecks resumed automatic sends at the final publication boundary", async (
 it("waits for every resumed agent in a chat before releasing its first saved message", async () => {
   const first = fixture();
   first.enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.finish();
   const otherAgent = "d".repeat(64);
@@ -673,6 +823,7 @@ it("waits for every resumed agent in a chat before releasing its first saved mes
 it("refuses Remove in either window while the Outbox handoff is pending", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   cleanup.push(second.queue.subscribe(() => {}));
   await first.owner.ready;
@@ -726,7 +877,9 @@ it("refuses Remove in either window while the Outbox handoff is pending", async 
 it("keeps earlier rows draining when another window removes a later row", async () => {
   const first = fixture();
   const earlier = first.enqueue();
+  await admitted();
   const later = first.enqueue({ ...message, text: "Later" });
+  await admitted();
   cleanup.push(first.queue.subscribe(() => {}));
   const second = fixture();
   second.queue.remove(later);
@@ -770,7 +923,7 @@ it("cancels a local queued send while membership validation is pending", async (
   try {
     await vi.waitFor(() => expect(first.refresh).toHaveBeenCalledOnce());
     screen.getByRole("button", { name: "Remove queued message" }).click();
-    expect(first.queue.snapshot()).toEqual([]);
+    await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
     expect(followUpStorage(scope).has(id)).toBe(false);
   } finally {
     release();
@@ -783,9 +936,11 @@ it("cancels a local queued send while membership validation is pending", async (
 it("pauses newly discovered successors when predecessor storage events are coalesced", async () => {
   const first = fixture();
   const predecessor = first.enqueue();
+  await admitted();
   cleanup.push(first.queue.subscribe(() => {}));
   const second = fixture();
   const successor = second.enqueue({ ...message, text: "New successor" });
+  await admitted();
   second.queue.remove(predecessor);
   await vi.waitFor(() =>
     expect(followUpStorage(scope).has(predecessor)).toBe(false),
@@ -811,6 +966,7 @@ it("pauses newly discovered successors when predecessor storage events are coale
 it("refuses removal while another window owns the row before setting its sending marker", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
@@ -841,6 +997,7 @@ it("refuses removal while another window owns the row before setting its sending
 it("pauses a later row when another window removes its handed-off predecessor", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   cleanup.push(second.queue.subscribe(() => {}));
   second.enqueue({ ...message, text: "Second" });
@@ -863,6 +1020,7 @@ it("pauses a later row when another window removes its handed-off predecessor", 
 
 it("defers missing recipients in partial inventory, then drains when choices arrive", async () => {
   fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.choices(false, []);
   restarted.finish();
@@ -879,6 +1037,7 @@ it("defers missing recipients in partial inventory, then drains when choices arr
 
 it("retains an availability error once inventory confirms a missing recipient", async () => {
   fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.choices(false, []);
   restarted.finish();
@@ -895,6 +1054,7 @@ it("retains an availability error once inventory confirms a missing recipient", 
 
 it("pauses forgotten resumes without discarding another agent's barrier", async () => {
   fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.finish();
   const other = "d".repeat(64);
@@ -911,6 +1071,7 @@ it("pauses forgotten resumes without discarding another agent's barrier", async 
   expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
   restarted.queue.remove(restarted.queue.snapshot()[0]?.id ?? "missing");
   restarted.enqueue({ ...message, text: "New follow-up" });
+  await admitted();
   expect(restarted.send).not.toHaveBeenCalled();
   restarted.work("retained", "done", other);
   await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
@@ -919,6 +1080,7 @@ it("pauses forgotten resumes without discarding another agent's barrier", async 
 it("lets the user remove an abandoned sending marker without trying Send first", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   followUpStorage(scope).sending(id, true);
   const restarted = fixture();
   vi.stubGlobal(
@@ -947,6 +1109,7 @@ it("lets the user remove an abandoned sending marker without trying Send first",
 
 it("retains a manual Send through partial discovery even while another turn works", async () => {
   const id = fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.choices(false, []);
   const guard = vi.fn();
@@ -963,10 +1126,11 @@ it("retains a manual Send through partial discovery even while another turn work
 
 it("cancels a deferred manual Send when its row is removed", async () => {
   const id = fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.choices(false, []);
   restarted.queue.sendNow(id);
-  await followUpStorage(scope).lockChat("chat", async () => {});
+  await releasesSettled(scope);
   restarted.queue.remove(id);
   restarted.choices(true, [agent]);
   await followUpStorage(scope).lockChat("chat", async () => {});
@@ -974,9 +1138,160 @@ it("cancels a deferred manual Send when its row is removed", async () => {
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+it("never sends a row removed while its release is in flight", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  await first.owner.ready;
+  let reached!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+    reached();
+    await gate;
+    return undefined;
+  });
+  Object.assign(first.session, { outbox });
+  // The agent finishes: the release holds the chat and row locks, then waits
+  // on the outbox before its final checks.
+  first.finish();
+  await inFlight;
+  first.queue.remove(id);
+  open();
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  // A later restore from storage does not bring it back or send it.
+  window.dispatchEvent(new StorageEvent("storage"));
+  await releasesSettled(scope);
+  expect(first.queue.snapshot()).toEqual([]);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("removes a row once another holder of its lock lets go, and never sends it", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const holder = followUpStorage(scope).lock(id, () => gate);
+  first.queue.remove(id);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Remove waits for the holder instead of being dropped.
+  expect(first.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  open();
+  await holder;
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+/** A full store: a write to a key that holds nothing yet throws. */
+function failNewKeys(only?: string) {
+  const write = Storage.prototype.setItem;
+  return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if ((!only || key.includes(only)) && this.getItem(key) === null)
+      throw new DOMException(
+        "The quota has been exceeded.",
+        "QuotaExceededError",
+      );
+    return write.call(this, key, value);
+  });
+}
+
+it("removes a queued row when storage is too full to save the Remove request", async () => {
+  const h = fixture(scope, [], true, true);
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, text: "queued" });
+  await admitted();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  const full = failNewKeys();
+  try {
+    h.queue.remove(id);
+    await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    await releasesSettled(scope);
+  } finally {
+    full.mockRestore();
+  }
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(h.queue.snapshot()).toEqual([]);
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("still drops a row another window asked to remove when storage cannot save the honored record", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  // Another window saved its Remove; this window's release reads it at its
+  // final guard, and storage is too full to record that it honored it.
+  followUpStorage(scope).requestRemoval(id);
+  const full = failNewKeys("follow-up-honored");
+  try {
+    h.finish();
+    await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    await releasesSettled(scope);
+  } finally {
+    full.mockRestore();
+  }
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("keeps a row removed while its admission waits for the chat lock gone", async () => {
+  const first = fixture();
+  let release!: () => void;
+  let held!: () => void;
+  const holding = new Promise<void>((resolve) => {
+    held = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const holder = followUpStorage(scope).lockChat("chat", async () => {
+    held();
+    await gate;
+  });
+  await holding;
+  const id = first.enqueue();
+  expect(first.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  first.queue.remove(id);
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  release();
+  await holder;
+  await admitted();
+  // The admission finds the row gone and saves nothing.
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await releasesSettled(scope);
+  expect(first.queue.snapshot()).toEqual([]);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
 it("unlocks Remove in an already-open window after the sending window abandons its handoff", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   vi.stubGlobal(
     "ResizeObserver",
@@ -1015,6 +1330,7 @@ it("unlocks Remove in an already-open window after the sending window abandons i
   await vi.waitFor(() => expect(remove.disabled).toBe(false));
   expect(followUpStorage(scope).isSending(id)).toBe(true);
   const next = second.enqueue();
+  await admitted();
   await followUpStorage(scope).lock(id, async () => {});
   await vi.waitFor(() => expect(remove.disabled).toBe(false));
   expect(followUpStorage(scope).isSending(id)).toBe(true);
@@ -1029,6 +1345,7 @@ it.each([false, true])(
   "preserves in-flight cleanup and errors when a resume is abandoned (failure: %s)",
   async (failure) => {
     const id = fixture().enqueue();
+    await admitted();
     const restarted = fixture();
     restarted.queue.resumeAfter(agent, { missing: "chat" });
     let finish!: () => void;
@@ -1072,6 +1389,7 @@ it.each([false, true])(
   "respects a pause during membership validation except for explicit Send (manual: %s)",
   async (manual) => {
     const id = fixture().enqueue();
+    await admitted();
     const restarted = fixture();
     const channel = await restarted.refresh();
     restarted.refresh.mockClear();
@@ -1093,6 +1411,7 @@ it.each([false, true])(
     } finally {
       finish();
     }
+    await releasesSettled(scope);
     await followUpStorage(scope).lock(id, async () => {});
     if (manual) {
       expect(restarted.send).toHaveBeenCalledOnce();
@@ -1108,6 +1427,8 @@ it.each(["loading", "error"])(
   "keeps resumed saved rows when the empty roster is %s",
   async (status) => {
     const id = fixture().enqueue();
+    await admitted();
+    await admitted();
     const h = fixture();
     h.roster(status, false);
     h.queue.resumeAfter(agent, { original: "chat" });
@@ -1147,6 +1468,8 @@ it.each([
     const h = fixture();
     await h.owner.ready;
     const id = h.enqueue();
+    await admitted();
+    await admitted();
     let release!: () => void;
     h.holdSigning(
       new Promise<void>((resolve) => {
@@ -1279,6 +1602,8 @@ it.each([
         h.publish.mockResolvedValue(undefined);
         if (mode === "storage-error-remove") {
           h.enqueue({ ...message, text: "Successor" });
+          await admitted();
+          await admitted();
           h.finish();
           h.queue.remove(id);
         } else h.queue.sendNow(id);
@@ -1312,6 +1637,9 @@ it.each([
 
 it("abandoning a gated resumed reread pauses only its saved rows, not fresh submissions", async () => {
   const id = fixture().enqueue();
+  await admitted();
+  await admitted();
+  await admitted();
   const h = fixture();
   h.finish();
   h.queue.resumeAfter(agent, { original: "chat" });
@@ -1323,6 +1651,9 @@ it("abandoning a gated resumed reread pauses only its saved rows, not fresh subm
     h.queue.pauseAfter(agent, { original: "chat" }),
   );
   const fresh = h.enqueue({ ...message, text: "Fresh follow-up" });
+  await admitted();
+  await admitted();
+  await admitted();
   finishRead();
   await abandoned;
   expect(h.queue.snapshot().find((row) => row.id === id)?.restored).toBe(true);
@@ -1340,6 +1671,7 @@ it.each(["together", "after handoff", "later row first"])(
   async (order) => {
     const first = fixture();
     const firstId = first.enqueue({ ...message, text: "First" });
+    await admitted();
     const savedFirst = followUpStorage(scope).load()[0];
     if (!savedFirst) throw new Error("Missing first row");
     // Model two windows reading before either sees the other's save. No storage
@@ -1347,6 +1679,7 @@ it.each(["together", "after handoff", "later row first"])(
     followUpStorage(scope).remove(firstId);
     const second = fixture();
     const secondId = second.enqueue({ ...message, text: "Second" });
+    await admitted();
     followUpStorage(scope).save({
       ...savedFirst,
       createdAt: savedFirst.createdAt - 1,
@@ -1359,6 +1692,7 @@ it.each(["together", "after handoff", "later row first"])(
       await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
     if (order !== "later row first") second.finish();
     await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+    await releasesSettled(scope);
     await followUpStorage(scope).lock(secondId, async () => {});
     expect(first.send).toHaveBeenCalledOnce();
     expect(second.send).not.toHaveBeenCalled();
@@ -1373,7 +1707,9 @@ it.each(["together", "after handoff", "later row first"])(
 it("resumes the saved successor after restart during a handed-off turn", async () => {
   const first = fixture();
   first.enqueue({ ...message, text: "First" });
+  await admitted();
   const secondId = first.enqueue({ ...message, text: "Second" });
+  await admitted();
   first.finish();
   await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
   await vi.waitFor(() =>
@@ -1549,6 +1885,10 @@ it("removes a manual send while another row holds the chat lock", async () => {
   });
   h.refresh.mockClear();
   const locks = vi.spyOn(navigator.locks, "request");
+  // Recipient checks run before the chat lock, so model another row holding
+  // it directly. The first row is still checking its recipients; the second
+  // waits on the held lock.
+  const held = followUpStorage(scope).lockChat("chat", () => gate);
   try {
     h.queue.sendNow(first);
     await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
@@ -1566,12 +1906,44 @@ it("removes a manual send while another row holds the chat lock", async () => {
     );
   } finally {
     release();
-    await followUpStorage(scope).lockChat("chat", async () => {});
+    await held;
+    await releasesSettled(scope);
     await followUpStorage(scope).lock(second, async () => {});
   }
   await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
   expect(h.send).toHaveBeenCalledOnce();
   expect(h.send.mock.calls[0]?.[1]).toBe("First");
+});
+
+it("sends a manual send once its chat lock frees, even if a notification starts a failing recheck while it waits", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, text: "Send me" });
+  await admitted();
+  h.refresh.mockClear();
+  const locks = vi.spyOn(navigator.locks, "request");
+  const gate = deferredVoid();
+  // Another window holds the chat lock, so this window's validated release
+  // waits for it.
+  const held = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => {
+    expect(h.refresh).toHaveBeenCalledOnce();
+    expect(
+      locks.mock.calls.filter(([name]) =>
+        name.startsWith("buzz-follow-up-chat:"),
+      ),
+    ).toHaveLength(2);
+  });
+  // The agent's activity changes while the first release waits. Any redundant
+  // recheck it starts fails, which must not cancel the waiting send.
+  h.refresh.mockRejectedValue(new Error("Membership unavailable."));
+  h.work("someone-else", "working");
+  h.choices(true, [agent]);
+  gate.resolve();
+  await held;
+  await releasesSettled(scope);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls[0]?.[1]).toBe("Send me");
 });
 
 it("renders the automatic predecessor pause without another store update", async () => {
@@ -1671,6 +2043,7 @@ it.each(["abandoned", "removed", "revoked"])(
 it("keeps a restored mixed resume cohort paused when an unarmed request is abandoned", async () => {
   const other = "d".repeat(64);
   fixture().enqueue({ ...message, recipients: [agent, other] });
+  await admitted();
   const h = fixture();
   h.choices(true, [agent, other]);
   h.finish();
@@ -1687,6 +2060,7 @@ it.each(["liveness", "owner"])(
   async (check) => {
     const other = "d".repeat(64);
     fixture().enqueue({ ...message, recipients: [agent, other] });
+    await admitted();
     const h = fixture();
     await h.owner.ready;
     h.choices(true, [agent, other]);
@@ -1746,6 +2120,7 @@ it.each(["completion", "activity"])(
   async (evidence) => {
     const first = fixture();
     const id = first.enqueue();
+    await admitted();
     const second = fixture();
     cleanup.push(second.queue.subscribe(() => {}));
     second.enqueue({ ...message, text: "Second" });
@@ -1769,6 +2144,7 @@ it.each(["completion", "activity"])(
   async (evidence) => {
     const first = fixture();
     const completed = first.enqueue({ ...message, text: "A" });
+    await admitted();
     first.queue.sendNow(completed);
     await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
     const event = first.send.mock.results[0]?.value as string;
@@ -1780,7 +2156,9 @@ it.each(["completion", "activity"])(
     cleanup.push(observer.queue.subscribe(() => {}));
     if (evidence === "activity") observer.work(event, "done");
     const predecessor = observer.enqueue({ ...message, text: "B" });
+    await admitted();
     const successor = observer.enqueue({ ...message, text: "C" });
+    await admitted();
     const remover = fixture();
     remover.queue.remove(predecessor);
     await vi.waitFor(() =>
@@ -1802,8 +2180,14 @@ it("requires completion for every coalesced removed predecessor", async () => {
   const observer = fixture();
   cleanup.push(observer.queue.subscribe(() => {}));
   const unknown = observer.enqueue({ ...message, text: "B" });
+  await admitted();
+  await admitted();
   const completed = observer.enqueue({ ...message, text: "C" });
+  await admitted();
+  await admitted();
   const successor = observer.enqueue({ ...message, text: "D" });
+  await admitted();
+  await admitted();
   const storage = followUpStorage(scope);
   storage.claim("chat", { id: completed, recipients: [agent], complete: true });
   storage.remove(unknown);
@@ -1879,6 +2263,7 @@ it("keeps cross-window Remove fenced by a receipt absent from the observer snaps
   const first = fixture();
   await first.owner.ready;
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   await second.owner.ready;
   cleanup.push(second.queue.subscribe(() => {}));
@@ -1928,7 +2313,7 @@ it.each([false, true])(
     const next = fixture();
     next.enqueue();
     next.finish();
-    await followUpStorage(scope).lockChat("chat", async () => {});
+    await releasesSettled(scope);
     expect(next.send).not.toHaveBeenCalled();
     expect(next.queue.snapshot()[0]?.restored).toBe(true);
     expect(followUpStorage(scope).handoff("chat")?.recipients).toContain(agent);
@@ -1946,6 +2331,7 @@ it.each(["send", "storage", "after-lookup"])(
     const first = fixture(scope, [], true);
     await first.owner.ready;
     const id = first.enqueue();
+    await admitted();
     const event = finalizeEvent(
       {
         kind: 9,
@@ -2042,6 +2428,7 @@ it.each(["send", "storage", "after-lookup"])(
       const replacement = stale.send.mock.results[0]?.value as string;
       expect(replacement).not.toBe(old.event.id);
       stale.enqueue({ ...message, text: "Successor" });
+      await admitted();
       stale.finish();
       stale.work(replacement, "done");
       await vi.waitFor(() => expect(stale.send).toHaveBeenCalledTimes(2));
@@ -2055,6 +2442,7 @@ it("durably adopts a locally owned failed receipt after another window dismisses
   const h = fixture(scope, [], true);
   await h.owner.ready;
   const id = h.enqueue();
+  await admitted();
   let release!: () => void;
   h.holdSigning(
     new Promise<void>((resolve) => {
@@ -2101,6 +2489,7 @@ it("durably adopts a locally owned failed receipt after another window dismisses
 it("edits durable text in place and publishes that text from another window", async () => {
   const first = fixture();
   const id = first.enqueue(structuredClone(message));
+  await admitted();
   const second = fixture();
   cleanup.push(second.queue.subscribe(() => {}));
   const before = followUpStorage(scope).load()[0];
@@ -2118,6 +2507,7 @@ it("edits durable text in place and publishes that text from another window", as
 it("keeps the original text after cancelling and rejects a stale edit", async () => {
   const first = fixture();
   const id = first.enqueue(structuredClone(message));
+  await admitted();
   const cancelled = first.queue.edit(id);
   cancelled.cancel();
   await expect(cancelled.save("Discarded")).rejects.toThrow(
@@ -2138,6 +2528,7 @@ it("keeps the original text after cancelling and rejects a stale edit", async ()
 it("does not resurrect a removed queued message when saving an edit", async () => {
   const h = fixture();
   const id = h.enqueue(structuredClone(message));
+  await admitted();
   const edit = h.queue.edit(id);
   followUpStorage(scope).remove(id);
   await expect(edit.save("Keep my draft")).rejects.toThrow("sent or removed");
@@ -2148,6 +2539,7 @@ it("does not resurrect a removed queued message when saving an edit", async () =
 it("keeps an edit open on blank text or storage failure", async () => {
   const h = fixture();
   const id = h.enqueue(structuredClone(message));
+  await admitted();
   const edit = h.queue.edit(id);
   await expect(edit.save("  ")).rejects.toThrow("Enter a message");
   const original = Storage.prototype.setItem;
@@ -2164,6 +2556,7 @@ it("keeps an edit open on blank text or storage failure", async () => {
 it("holds automatic release while editing, then sends the saved text", async () => {
   const h = fixture();
   const id = h.enqueue(structuredClone(message));
+  await admitted();
   const edit = h.queue.edit(id);
   h.finish();
   // Drain the same locks automatic release uses before asserting it was held.
@@ -2263,6 +2656,7 @@ it("allows clearing a queued forward note and labels the remaining content", asy
     id: "c".repeat(64),
   };
   const id = h.enqueue({ ...structuredClone(message), forward });
+  await admitted();
   await h.queue.edit(id).save("");
   expect(followUpStorage(scope).load()[0]).toMatchObject({ text: "", forward });
   render(
@@ -2275,3 +2669,4042 @@ it("allows clearing a queued forward note and labels the remaining content", asy
   );
   expect(screen.getAllByText("Forwarded message").length).toBeGreaterThan(0);
 });
+
+const dmMessage: FollowUpMessage = {
+  channelId: "chat",
+  text: "Use the other repo",
+  recipients: [],
+  dmAgent: agent,
+  attachments: [],
+  references: [],
+  picks: {},
+};
+
+it("releases an untagged DM row to the owner's agent with an immediate send's tags", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const id = h.enqueue(dmMessage);
+  await admitted();
+  expect(h.queue.snapshot()[0]?.recipients).toEqual([agent]);
+  expect(h.send).not.toHaveBeenCalled();
+  h.finish();
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(h.send).toHaveBeenCalledWith(
+    "chat",
+    "Use the other repo",
+    [agent],
+    [],
+    followUpRecovery(id),
+    [],
+    {},
+  );
+  h.session.messages.send("chat", "Use the other repo", [], []);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+  // Each event has its own client ID and timing; every other tag matches.
+  const [queued, immediate] = (
+    h.publish.mock.calls as unknown as [{ tags: string[][] }][]
+  ).map(([event]) =>
+    event.tags.filter(([name]) => name !== "client-id" && name !== "ms"),
+  );
+  expect(queued).toContainEqual(["p", agent]);
+  expect(queued).toEqual(immediate);
+});
+
+it("restores a DM row with its agent and sends it on Send now", async () => {
+  const first = fixture(scope, [], false, true);
+  first.enqueue(dmMessage);
+  await admitted();
+  const restored = fixture(scope, [], false, true);
+  await restored.owner.ready;
+  const [row] = restored.queue.snapshot();
+  expect(row?.recipients).toEqual([agent]);
+  expect(row?.message?.dmAgent).toBe(agent);
+  restored.finish();
+  expect(restored.send).not.toHaveBeenCalled();
+  restored.queue.sendNow(row?.id ?? "missing");
+  await vi.waitFor(() => expect(restored.queue.snapshot()).toEqual([]));
+  expect(restored.send).toHaveBeenCalledWith(
+    "chat",
+    "Use the other repo",
+    [agent],
+    [],
+    followUpRecovery(row?.id ?? "missing"),
+    [],
+    {},
+  );
+});
+
+it.each([
+  [
+    "someone joins the DM",
+    (h: ReturnType<typeof fixture>) =>
+      h.members([viewer, agent, "c".repeat(64)]),
+    "This DM's members changed",
+  ],
+  [
+    "the agent becomes another owner's",
+    (h: ReturnType<typeof fixture>) => h.ownership({ managed: false }),
+    "no longer available",
+  ],
+  [
+    "the agent is archived or deleting",
+    (h: ReturnType<typeof fixture>) => h.ownership(null),
+    "no longer available",
+  ],
+] as const)(
+  "keeps a DM row queued with an error when %s",
+  async (_label, change, error) => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    change(h);
+    h.finish();
+    await vi.waitFor(() =>
+      expect(h.queue.snapshot()[0]?.error).toContain(error),
+    );
+    expect(h.send).not.toHaveBeenCalled();
+    expect(followUpStorage(scope).load()).toHaveLength(1);
+  },
+);
+
+it("refuses a DM row whose saved recipients are empty", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const { dmAgent: _, ...untargeted } = dmMessage;
+  h.enqueue(untargeted);
+  h.finish();
+  await vi.waitFor(() => expect(h.queue.snapshot()[0]?.error).toBeTruthy());
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("holds at most 20 rows in a DM queue", async () => {
+  const h = fixture(scope, [], false, true);
+  for (let index = 0; index < 20; index++)
+    h.enqueue({ ...dmMessage, text: `Row ${index}` });
+  expect(() => h.enqueue(dmMessage)).toThrow(
+    "Queue is full: remove one or send now.",
+  );
+  expect(h.queue.snapshot()).toHaveLength(20);
+});
+
+it("rejects a queued row whose chat is retired before its save takes the lock", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.enqueue({ ...dmMessage, text: "Lost" });
+  const admission = h.admission();
+  const outcome = admission?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // The chat leaves the roster while the save waits: its row goes with it.
+  h.roster("ready", false);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  gate.resolve();
+  await busy;
+  // Nothing was queued, so the caller must get its draft back.
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("saves nothing for a row whose relay session is disposed before its save takes the lock", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.enqueue({ ...dmMessage, text: "Typed before leaving" });
+  const admission = h.admission();
+  const outcome = admission?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // The person leaves the community while the save waits: its data is purged,
+  // and this row must not be written back into it.
+  h.dispose();
+  gate.resolve();
+  await busy;
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(h.queue.snapshot()).toEqual([]);
+});
+
+it("keeps the draft of a row whose chat is retired while the roster cleanup's Remove still waits on the row", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Draft to keep" });
+  const outcome = h.admission()?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // Another holder has the row's lock, so the cleanup's Remove waits with the
+  // row still listed.
+  const rowGate = deferredVoid();
+  const holder = followUpStorage(scope).lock(id, () => rowGate.promise);
+  // Access is revoked while the save waits for the chat lock.
+  h.roster("ready", false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(h.queue.snapshot()).toHaveLength(1);
+  gate.resolve();
+  await busy;
+  // The save must not land: the cleanup is about to delete the row, and a
+  // saved row would retire the draft first.
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  rowGate.resolve();
+  await holder;
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("never loses both the row and its draft when the roster cleanup's Remove awaits the delivery receipt", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  // The receipt lookup is what the cleanup's Remove awaits for a row that
+  // reads absent.
+  const receipt = deferredVoid();
+  Object.assign(h.session, {
+    outbox: {
+      ...h.session.outbox,
+      recovery: async () => {
+        await receipt.promise;
+        return undefined;
+      },
+    },
+  });
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Draft or row" });
+  const outcome = h.admission()?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // Access is revoked while the save waits for the chat lock.
+  h.roster("ready", false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  gate.resolve();
+  await busy;
+  const submitted = await outcome;
+  receipt.resolve();
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  await releasesSettled(scope);
+  // A queued submit retires the draft, so the row must outlive the cleanup;
+  // otherwise the submit has to reject and keep the draft.
+  const draftKept = submitted !== "queued";
+  expect(draftKept || followUpStorage(scope).has(id)).toBe(true);
+});
+
+it("drops a Remove of a row still being saved without saying it left elsewhere", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Removed" });
+  const admission = h.admission();
+  h.queue.remove(id);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  // The user cancelled their own row; nothing else sent or removed it.
+  expect(h.queue.notices().get("chat")?.removals).toBeUndefined();
+  gate.resolve();
+  await busy;
+  await expect(admission).resolves.toBeUndefined();
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("stops hearing other windows' saves once its relay session is disposed", async () => {
+  const added = vi.spyOn(window, "addEventListener");
+  const removed = vi.spyOn(window, "removeEventListener");
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  h.enqueue({ ...dmMessage, text: "Waiting" });
+  await admitted();
+  const observer = added.mock.calls.find(([type]) => type === "storage")?.[1];
+  expect(observer).toBeTypeOf("function");
+  h.dispose();
+  expect(removed).toHaveBeenCalledWith("storage", observer);
+  // A save in another window no longer reaches the disposed session's queue.
+  followUpStorage(scope).save({ ...dmMessage, id: "other", createdAt: 9 });
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(h.queue.snapshot().map((row) => row.text)).toEqual(["Waiting"]);
+});
+
+it("holds at most 20 saved rows when two windows queue the last slot together", async () => {
+  const first = fixture(scope, [], false, true);
+  for (let index = 0; index < 19; index++)
+    first.enqueue({ ...dmMessage, text: `Row ${index}` });
+  await admitted();
+  const second = fixture(scope, [], false, true);
+  expect(second.queue.snapshot()).toHaveLength(19);
+  // Neither window sees the other's row before its own save takes the lock.
+  first.enqueue({ ...dmMessage, text: "From first" });
+  second.enqueue({ ...dmMessage, text: "From second" });
+  const results = await Promise.allSettled([
+    first.admission(),
+    second.admission(),
+  ]);
+  expect(
+    results
+      .filter((result) => result.status === "rejected")
+      .map((result) => String((result as PromiseRejectedResult).reason)),
+  ).toEqual(["Error: Queue is full: remove one or send now."]);
+  expect(
+    followUpStorage(scope)
+      .load()
+      .filter((row) => row.channelId === "chat"),
+  ).toHaveLength(20);
+  // The window whose save was refused shows no row for it.
+  const refused = results.findIndex((result) => result.status === "rejected");
+  expect([first, second][refused]?.queue.snapshot()).toHaveLength(19);
+});
+
+describe("Stop pauses the queue", () => {
+  it("holds automatic release until Resume queue, then releases in order", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "First" });
+    h.enqueue({ ...dmMessage, text: "Second" });
+    await h.queue.pause("chat");
+    expect(h.queue.pauses().get("chat")).toEqual({});
+    expect(savedPause(scope, "chat")).toBe(true);
+    h.finish();
+    await Promise.resolve();
+    expect(h.send).not.toHaveBeenCalled();
+    await h.queue.resume("chat");
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("First");
+    const firstId = h.send.mock.results[0]?.value as string;
+    h.work(firstId, "working");
+    h.work(firstId, "done");
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
+    expect(h.send.mock.calls[1]?.[1]).toBe("Second");
+    expect(savedPause(scope, "chat")).toBe(false);
+  });
+
+  it("sends only the chosen row on Send now and keeps the chat paused", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "First" });
+    const second = h.enqueue({ ...dmMessage, text: "Correction" });
+    await h.queue.pause("chat");
+    h.finish();
+    h.queue.sendNow(second);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Correction");
+    const id = h.send.mock.results[0]?.value as string;
+    h.work(id, "working");
+    h.work(id, "done");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(h.queue.pauses().has("chat")).toBe(true);
+    expect(h.queue.snapshot().map((row) => row.text)).toEqual(["First"]);
+  });
+
+  it("keeps the in-memory pause and reports separately when it cannot be saved", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    const request = navigator.locks.request.bind(navigator.locks);
+    vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) =>
+      name.startsWith("buzz-follow-up-chat:")
+        ? Promise.reject(new Error("Locks unavailable"))
+        : (request as (...args: unknown[]) => Promise<unknown>)(
+            name,
+            ...rest,
+          )) as typeof navigator.locks.request);
+    await expect(h.queue.pause("chat")).rejects.toThrow("Locks unavailable");
+    expect(h.queue.pauses().get("chat")?.saveError).toBe(
+      "Queue paused in this window only. Couldn’t save the pause, so other windows or a restart may not keep it.",
+    );
+    h.finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a saved pause across restart, even when interrupted turns resume", async () => {
+    const first = fixture(scope, [], false, true);
+    await first.owner.ready;
+    first.enqueue(dmMessage);
+    await admitted();
+    await first.queue.pause("chat");
+    const restored = fixture(scope, [], false, true);
+    await restored.owner.ready;
+    expect(restored.queue.pauses().has("chat")).toBe(true);
+    restored.queue.resumeAfter(agent, { previous: "chat" });
+    restored.work("previous", "done");
+    restored.finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(restored.send).not.toHaveBeenCalled();
+    await restored.queue.resume("chat");
+    await vi.waitFor(() => expect(restored.send).toHaveBeenCalledOnce());
+  });
+
+  it("reports a row already being sent at Stop as one that may still go out", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const gate = deferredVoid();
+    h.enqueue({ ...dmMessage, text: "First" });
+    h.enqueue({ ...dmMessage, text: "Second" });
+    // Hold the Outbox journal save: the first row is past its final check.
+    const save = h.save.getMockImplementation();
+    h.save.mockImplementation(async (...args) => {
+      await gate.promise;
+      return save?.(...args);
+    });
+    h.finish();
+    await vi.waitFor(() => expect(h.queue.snapshot()[0]?.sending).toBe(true));
+    void h.queue.pause("chat");
+    expect(h.queue.pauses().get("chat")).toEqual({ sentBeforeStop: true });
+    gate.resolve();
+    await vi.waitFor(() =>
+      expect(h.queue.snapshot().map((row) => row.text)).toEqual(["Second"]),
+    );
+    const id = h.send.mock.results[0]?.value as string;
+    h.work(id, "working");
+    h.work(id, "done");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.send).toHaveBeenCalledOnce();
+  });
+
+  it("queues a new message while paused rows wait, and sends at once after they leave", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const first = h.enqueue({ ...dmMessage, text: "First" });
+    await h.queue.pause("chat");
+    h.finish();
+    // The agent is idle, but the paused row still waits, so a new message joins it.
+    const next = h.enqueue({ ...dmMessage, text: "Next" }, true);
+    await Promise.resolve();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.queue.snapshot().map((row) => row.text)).toEqual([
+      "First",
+      "Next",
+    ]);
+    h.queue.remove(first);
+    h.queue.remove(next);
+    await vi.waitFor(() => expect(h.queue.pauses().size).toBe(0));
+    // With nothing left to protect, a correction sends at once.
+    h.enqueue({ ...dmMessage, text: "Correction" }, true);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Correction");
+    expect(h.queue.snapshot()).toEqual([]);
+  });
+
+  it("does nothing without queued rows and clears once the queue empties", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    await h.queue.pause("chat");
+    expect(h.queue.pauses().size).toBe(0);
+    const only = h.enqueue(dmMessage);
+    await h.queue.pause("chat");
+    h.queue.sendNow(only);
+    await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    await vi.waitFor(() => expect(h.queue.pauses().size).toBe(0));
+    await vi.waitFor(() => expect(savedPause(scope, "chat")).toBe(false));
+  });
+});
+
+function deferredVoid() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("Stop pause across windows and restarts", () => {
+  it("retires a saved pause no row holds before it queues a new message", async () => {
+    // A window closed, or its save failed, as the last held row left.
+    writeSavedPause(scope, "chat");
+    expect(followUpStorage(scope).load()).toEqual([]);
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "Fresh" });
+    await admitted();
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    expect(savedPause(scope, "chat")).toBe(false);
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Fresh");
+  });
+
+  it("checks a restored row again when Resume queue releases it", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "restored", createdAt: 1 });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], false, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    let compacting = true;
+    const guard = vi.fn(() => {
+      if (compacting)
+        throw new Error("Wait for compaction to finish, or interrupt it.");
+    });
+    await restarted.queue.resume("chat", guard);
+    await releasesSettled(scope);
+    // The row stays queued, with the reason, rather than publishing.
+    expect(restarted.send).not.toHaveBeenCalled();
+    expect(guard).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: "chat", recipients: [agent] }),
+    );
+    expect(restarted.queue.snapshot()[0]?.error).toBe(
+      "Wait for compaction to finish, or interrupt it.",
+    );
+    expect(storage.has("restored")).toBe(true);
+    // Send now once compaction ends.
+    compacting = false;
+    restarted.queue.sendNow("restored");
+    await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+  });
+
+  it("keeps a saved pause a waiting row of another window still holds", async () => {
+    followUpStorage(scope).save({ ...dmMessage, id: "held", createdAt: 1 });
+    writeSavedPause(scope, "chat");
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "Behind" });
+    await admitted();
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.queue.pauses().has("chat")).toBe(true);
+    expect(savedPause(scope, "chat")).toBe(true);
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps each successor held after overriding an unresolved handoff for one row", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:closed",
+    });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], true, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    await restarted.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.queue.snapshot()[0]?.error).toContain(
+      "earlier queued message",
+    );
+    expect(restarted.send).not.toHaveBeenCalled();
+
+    restarted.queue.sendNow("second");
+    await vi.waitFor(() =>
+      expect(restarted.queue.snapshot().map((row) => row.id)).toEqual([
+        "third",
+      ]),
+    );
+    const sent = restarted.send.mock.results[0]?.value as string;
+    restarted.work(sent, "done");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.send).toHaveBeenCalledOnce();
+    expect(storage.has("third")).toBe(true);
+  });
+
+  it("lets resumed rows follow a live window's hand-off once its turn finishes", async () => {
+    const storage = followUpStorage(scope);
+    // Another window, still open, is handing off the row ahead of these.
+    const live = await followUpStorage(scope).owner();
+    const handoff = {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: live,
+    };
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", handoff);
+    writeSavedPause(scope, "chat");
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    await resuming.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    // Resume does not send behind a turn that is still running.
+    expect(resuming.send).not.toHaveBeenCalled();
+    // The live window finishes its turn and records that.
+    storage.claim("chat", { ...handoff, complete: true });
+    resuming.finish();
+    // The rows follow on their own; neither needs its own Send now.
+    await vi.waitFor(() => expect(resuming.send).toHaveBeenCalledOnce());
+    expect(storage.held("second")).toBe(false);
+    expect(storage.held("third")).toBe(false);
+  });
+
+  it("saves the hold on later rows when Send now goes first, across another restart", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:closed",
+    });
+    const restarted = fixture(scope, [], true, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    // Send now before Resume queue still replaces the unresolved hand-off.
+    restarted.queue.sendNow("second");
+    await vi.waitFor(() =>
+      expect(restarted.queue.snapshot().map((row) => row.id)).toEqual([
+        "third",
+      ]),
+    );
+    expect(storage.held("third")).toBe(true);
+    const sent = restarted.send.mock.results[0]?.value as string;
+    restarted.work(sent, "done");
+    await restarted.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.send).toHaveBeenCalledOnce();
+
+    const again = fixture(scope, [], true, true);
+    await again.owner.ready;
+    again.finish();
+    expect(again.queue.snapshot()[0]?.error).toContain(
+      "earlier queued message",
+    );
+    again.queue.resumeAfter(agent, { [sent]: "chat" });
+    await again.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    expect(again.send).not.toHaveBeenCalled();
+    again.queue.sendNow("third");
+    await vi.waitFor(() => expect(again.send).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(storage.held("third")).toBe(false));
+  });
+
+  it("keeps later rows automatic when Send now goes past a live window's hand-off", async () => {
+    const storage = followUpStorage(scope);
+    const b = fixture(scope, [], true, true);
+    await b.owner.ready;
+    b.enqueue({ ...dmMessage, text: "first" });
+    await admitted();
+    b.finish();
+    await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+    const first = b.send.mock.results[0]?.value as string;
+    const a = fixture(scope, [], true, true);
+    await a.owner.ready;
+    const second = a.enqueue({ ...dmMessage, text: "second" });
+    const third = a.enqueue({ ...dmMessage, text: "third" });
+    await admitted();
+    a.finish();
+    await releasesSettled(scope);
+    // B is alive and still handing off "first", so A waits for its own Send.
+    expect(a.send).not.toHaveBeenCalled();
+    // Send now replaces that hand-off's evidence, but B will report its own
+    // turn, so the row behind it still follows automatically.
+    a.queue.sendNow(second);
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledOnce());
+    expect(storage.held(third)).toBe(false);
+    const sent = a.send.mock.results[0]?.value as string;
+    b.work(first, "done");
+    a.work(sent, "working");
+    a.work(sent, "done");
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(storage.has(third)).toBe(false));
+    expect(storage.held(third)).toBe(false);
+    expect(a.send).toHaveBeenCalledTimes(2);
+    expect(a.send.mock.calls[1]?.[1]).toBe("third");
+  });
+
+  it("persists Stop when another window queued after this window stopped observing", async () => {
+    const stopping = fixture(scope, [], true, true);
+    const producing = fixture(scope, [], true, true);
+    await Promise.all([stopping.owner.ready, producing.owner.ready]);
+    producing.enqueue(dmMessage);
+    await admitted();
+    expect(stopping.queue.snapshot()).toEqual([]);
+    await stopping.queue.pause("chat");
+    producing.finish();
+    await followUpStorage(scope).lockChat("chat", async () => {});
+    expect(producing.send).not.toHaveBeenCalled();
+    expect(savedPause(scope, "chat")).toBe(true);
+  });
+
+  it("keeps the saved pause if another window still has a waiting row", async () => {
+    const first = fixture(scope, [], true, true);
+    await first.owner.ready;
+    const id = first.enqueue(dmMessage);
+    await first.queue.pause("chat");
+    const second = fixture(scope, [], true, true);
+    await second.owner.ready;
+    const remaining = second.enqueue({ ...dmMessage, text: "Still paused" });
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([id]);
+    first.queue.remove(id);
+    await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+    await followUpStorage(scope).lockChat("chat", async () => {});
+    expect(followUpStorage(scope).has(remaining)).toBe(true);
+    expect(savedPause(scope, "chat")).toBe(true);
+  });
+
+  it("keeps a restored successor held when the former owner's handoff is unresolved", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "successor", createdAt: 2 });
+    storage.claim("chat", {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:closed",
+    });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], true, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    await restarted.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.send).not.toHaveBeenCalled();
+    expect(storage.has("successor")).toBe(true);
+  });
+});
+
+describe("Stop pause review round", () => {
+  it("keeps another window's next row paused after a row it was already sending at Stop", async () => {
+    const sending = fixture(scope, [], true, true);
+    await sending.owner.ready;
+    sending.enqueue({ ...dmMessage, text: "First" });
+    sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    const gate = deferredVoid();
+    const save = sending.save.getMockImplementation();
+    sending.save.mockImplementation(async (...args) => {
+      await gate.promise;
+      return save?.(...args);
+    });
+    sending.finish();
+    await vi.waitFor(() =>
+      expect(sending.queue.snapshot()[0]?.sending).toBe(true),
+    );
+    // Accepted race (design §6): that row may still go out. The rows after
+    // it must see the saved pause.
+    const stopped = stopping.queue.pause("chat");
+    gate.resolve();
+    await stopped;
+    expect(savedPause(scope, "chat")).toBe(true);
+    const id = sending.send.mock.results[0]?.value as string;
+    sending.work(id, "working");
+    sending.work(id, "done");
+    await followUpStorage(scope).lockChat("chat", async () => {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sending.send).toHaveBeenCalledOnce();
+    expect(
+      followUpStorage(scope)
+        .load()
+        .map((row) => row.text),
+    ).toEqual(["Second"]);
+  });
+
+  it("sees another window's row mid-handoff at Stop", async () => {
+    const sending = fixture(scope, [], true, true);
+    await sending.owner.ready;
+    sending.enqueue({ ...dmMessage, text: "First" });
+    sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    const gate = deferredVoid();
+    const save = sending.save.getMockImplementation();
+    sending.save.mockImplementation(async (...args) => {
+      await gate.promise;
+      return save?.(...args);
+    });
+    sending.finish();
+    await vi.waitFor(() =>
+      expect(sending.queue.snapshot()[0]?.sending).toBe(true),
+    );
+    const stopped = stopping.queue.pause("chat");
+    expect(stopping.queue.pauses().get("chat")).toEqual({
+      sentBeforeStop: true,
+    });
+    gate.resolve();
+    await stopped;
+    expect(stopping.queue.pauses().get("chat")).toEqual({
+      sentBeforeStop: true,
+    });
+  });
+
+  it("holds another window's row still checking its recipients when Stop is pressed", async () => {
+    const sending = fixture(scope, [], true, true);
+    await sending.owner.ready;
+    sending.enqueue({ ...dmMessage, text: "First" });
+    sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    const gate = deferredVoid();
+    const refresh = sending.refresh.getMockImplementation();
+    sending.refresh.mockImplementationOnce(async () => {
+      await gate.promise;
+      return refresh?.() as ReturnType<NonNullable<typeof refresh>>;
+    });
+    sending.finish();
+    // The other window is still checking its first row's recipients.
+    await vi.waitFor(() => expect(sending.refresh).toHaveBeenCalled());
+    const stopped = stopping.queue.pause("chat");
+    expect(stopping.queue.pauses().get("chat")).toEqual({});
+    gate.resolve();
+    await stopped;
+    await releasesSettled(scope);
+    // Design §6 accepts only a row already past those checks.
+    expect(sending.send).not.toHaveBeenCalled();
+    expect(sending.queue.pauses().has("chat")).toBe(true);
+    expect(stopping.queue.pauses().get("chat")).toEqual({});
+    expect(followUpStorage(scope).load()).toHaveLength(2);
+  });
+
+  it("puts a Send now still short of its handoff back in the paused queue at Stop", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "First" });
+    const second = h.enqueue({ ...dmMessage, text: "Correction" });
+    const gate = deferredVoid();
+    const refresh = h.refresh.getMockImplementation();
+    h.refresh.mockImplementationOnce(async () => {
+      await gate.promise;
+      return refresh?.() as ReturnType<NonNullable<typeof refresh>>;
+    });
+    h.queue.sendNow(second);
+    await vi.waitFor(() => expect(h.refresh).toHaveBeenCalled());
+    void h.queue.pause("chat");
+    expect(h.queue.pauses().get("chat")).toEqual({});
+    gate.resolve();
+    await followUpStorage(scope).lockChat("chat", async () => {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.queue.snapshot().map((row) => row.text)).toEqual([
+      "First",
+      "Correction",
+    ]);
+    expect(h.queue.pauses().get("chat")).toEqual({});
+    // A Send now after Stop still sends that one row.
+    h.queue.sendNow(second);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Correction");
+    expect(h.queue.pauses().has("chat")).toBe(true);
+  });
+
+  it("waits on the DM's agent, never the owner, when the owner mentions themselves", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, recipients: [viewer], text: "Note to self" });
+    await admitted();
+    h.enqueue({ ...dmMessage, text: "Next" });
+    await admitted();
+    expect(h.queue.snapshot()[0]?.recipients).toEqual([agent]);
+    const restored = fixture(scope, [], false, true);
+    expect(restored.queue.snapshot()[0]?.recipients).toEqual([agent]);
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    const id = h.send.mock.results[0]?.value as string;
+    h.work(id, "working");
+    h.work(id, "done");
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
+    expect(h.send.mock.calls[1]?.[1]).toBe("Next");
+  });
+
+  it("resumes in a window with no composer mounted when another window resumes", async () => {
+    // The resuming window never heard of the row, so only this one can send it.
+    const other = fixture(scope, [], true, true);
+    await other.owner.ready;
+    const kept = fixture(scope, [], true, true);
+    await kept.owner.ready;
+    kept.enqueue(dmMessage);
+    const unsubscribe = kept.queue.subscribe(() => {});
+    await kept.queue.pause("chat");
+    // Every composer unmounts.
+    unsubscribe();
+    await other.queue.resume("chat");
+    expect(savedPause(scope, "chat")).toBe(false);
+    window.dispatchEvent(new StorageEvent("storage"));
+    expect(kept.queue.pauses().has("chat")).toBe(false);
+    kept.finish();
+    await vi.waitFor(() => expect(kept.send).toHaveBeenCalledOnce());
+  });
+
+  it("keeps a Resume it couldn't save in this window and says so", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    await h.queue.pause("chat");
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const request = navigator.locks.request.bind(navigator.locks);
+    const failing = vi
+      .spyOn(navigator.locks, "request")
+      .mockImplementation(((name: string, ...rest: unknown[]) =>
+        name.startsWith("buzz-follow-up-chat:")
+          ? Promise.reject(new Error("Locks unavailable"))
+          : (request as (...args: unknown[]) => Promise<unknown>)(
+              name,
+              ...rest,
+            )) as typeof navigator.locks.request);
+    fireEvent.click(screen.getByRole("button", { name: "Resume queue" }));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByText(
+          "Queue resumed in this window only. Couldn’t save that, so other windows or a restart may keep it paused.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(savedPause(scope, "chat")).toBe(true);
+    failing.mockRestore();
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    expect(screen.queryByText(/paused after Stop/)).toBeNull();
+  });
+
+  it("honours another window's later Stop after a Resume this window couldn't save", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    await h.queue.pause("chat");
+    const request = navigator.locks.request.bind(navigator.locks);
+    const failing = vi
+      .spyOn(navigator.locks, "request")
+      .mockImplementation(((name: string, ...rest: unknown[]) =>
+        name.startsWith("buzz-follow-up-chat:")
+          ? Promise.reject(new Error("Locks unavailable"))
+          : (request as (...args: unknown[]) => Promise<unknown>)(
+              name,
+              ...rest,
+            )) as typeof navigator.locks.request);
+    await expect(h.queue.resume("chat")).rejects.toThrow("Locks unavailable");
+    failing.mockRestore();
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    // Another window presses Stop, and its storage event reaches this window.
+    const other = fixture(scope, [], false, true);
+    await other.owner.ready;
+    await other.queue.pause("chat");
+    window.dispatchEvent(pauseStorageEvent(scope));
+    expect(h.queue.pauses().has("chat")).toBe(true);
+    h.finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.send).not.toHaveBeenCalled();
+  });
+  const failChatLocks = () => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    return vi
+      .spyOn(navigator.locks, "request")
+      .mockImplementation(((name: string, ...rest: unknown[]) =>
+        name.startsWith("buzz-follow-up-chat:")
+          ? Promise.reject(new Error("Locks unavailable"))
+          : (request as (...args: unknown[]) => Promise<unknown>)(
+              name,
+              ...rest,
+            )) as typeof navigator.locks.request);
+  };
+
+  it("holds automatic release after a failed Resume when another window's later Stop has no storage event yet", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    await h.queue.pause("chat");
+    const failing = failChatLocks();
+    await expect(h.queue.resume("chat")).rejects.toThrow("Locks unavailable");
+    failing.mockRestore();
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    // Another window stops; its storage event never reaches this window.
+    const other = fixture(scope, [], false, true);
+    await other.owner.ready;
+    await other.queue.pause("chat");
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.queue.pauses().has("chat")).toBe(true);
+    expect(h.queue.notices().get("chat")).toBeUndefined();
+  });
+
+  it("keeps a failed Resume through another window's ordinary enqueue", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "First" });
+    await h.queue.pause("chat");
+    const failing = failChatLocks();
+    await expect(h.queue.resume("chat")).rejects.toThrow("Locks unavailable");
+    failing.mockRestore();
+    const other = fixture(scope, [], false, true);
+    await other.owner.ready;
+    other.enqueue({ ...dmMessage, text: "Other" });
+    await releasesSettled(scope);
+    window.dispatchEvent(new StorageEvent("storage"));
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("First");
+  });
+
+  it("drops an earlier Send now after another window's Stop and Resume, and keeps queue order", async () => {
+    const a = fixture(scope, [], false, true);
+    await a.owner.ready;
+    a.enqueue({ ...dmMessage, text: "First" });
+    const correction = a.enqueue({ ...dmMessage, text: "Correction" });
+    await admitted();
+    const b = fixture(scope, [], false, true);
+    await b.owner.ready;
+    const gate = deferredVoid();
+    const refresh = a.refresh.getMockImplementation();
+    a.refresh.mockImplementationOnce(async () => {
+      await gate.promise;
+      return refresh?.() as ReturnType<NonNullable<typeof refresh>>;
+    });
+    a.queue.sendNow(correction);
+    await vi.waitFor(() => expect(a.refresh).toHaveBeenCalled());
+    // Both save before A's handoff takes the chat lock.
+    const stopped = b.queue.pause("chat");
+    const resumed = b.queue.resume("chat");
+    gate.resolve();
+    await Promise.all([stopped, resumed]);
+    await releasesSettled(scope);
+    // The agent is still busy: nothing jumps the queue.
+    expect(a.send).not.toHaveBeenCalled();
+    expect(
+      followUpStorage(scope)
+        .load()
+        .map((row) => row.text),
+    ).toEqual(["First", "Correction"]);
+    window.dispatchEvent(new StorageEvent("storage"));
+    a.finish();
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledOnce());
+    expect(a.send.mock.calls[0]?.[1]).toBe("First");
+  });
+
+  it("sends a Send now clicked after another window's saved Stop and keeps the rest paused", async () => {
+    const a = fixture(scope, [], false, true);
+    await a.owner.ready;
+    a.enqueue({ ...dmMessage, text: "First" });
+    const correction = a.enqueue({ ...dmMessage, text: "Correction" });
+    await admitted();
+    const b = fixture(scope, [], false, true);
+    await b.owner.ready;
+    await b.queue.pause("chat");
+    a.queue.sendNow(correction);
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledOnce());
+    expect(a.send.mock.calls[0]?.[1]).toBe("Correction");
+    expect(savedPause(scope, "chat")).toBe(true);
+    expect(
+      followUpStorage(scope)
+        .load()
+        .map((row) => row.text),
+    ).toEqual(["First"]);
+  });
+
+  it("re-reads a row's saved text under the lock after its recipient checks", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue({ ...dmMessage, text: "Draft" });
+    const gate = deferredVoid();
+    const refresh = h.refresh.getMockImplementation();
+    h.refresh.mockImplementationOnce(async () => {
+      await gate.promise;
+      return refresh?.() as ReturnType<NonNullable<typeof refresh>>;
+    });
+    h.queue.sendNow(id);
+    await vi.waitFor(() => expect(h.refresh).toHaveBeenCalled());
+    // Another window saves an edit while this one checks recipients.
+    const storage = followUpStorage(scope);
+    const saved = storage.load()[0];
+    if (!saved) throw new Error("Missing row");
+    storage.save({ ...saved, text: "Edited" });
+    gate.resolve();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Edited");
+  });
+
+  it.each([
+    ["the new row", "enqueue", true],
+    ["the new row", "enqueue and Stop", true],
+    ["the queue emptying", "enqueue", false],
+    ["the queue emptying", "enqueue and Stop", true],
+  ] as const)(
+    "orders a new row and the queue emptying in another window by the chat lock: %s first (%s)",
+    async (winner, race, held) => {
+      const storage = followUpStorage(scope);
+      // B opens before A queues, so only its own row and the saved record
+      // tell it about the pause.
+      const b = fixture(scope, [], false, true);
+      await b.owner.ready;
+      const a = fixture(scope, [], false, true);
+      await a.owner.ready;
+      const only = a.enqueue({ ...dmMessage, text: "Only" });
+      await admitted();
+      await a.queue.pause("chat");
+      const gate = deferredVoid();
+      const busy = storage.lockChat("chat", () => gate.promise);
+      const empty = async () => {
+        // A's last row leaves; its cleanup waits for the chat lock.
+        void a.queue.remove(only);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      };
+      if (winner === "the queue emptying") await empty();
+      b.enqueue({ ...dmMessage, text: "New" });
+      if (race === "enqueue and Stop") void b.queue.pause("chat");
+      if (winner === "the new row") await empty();
+      gate.resolve();
+      await busy;
+      await admitted();
+      await releasesSettled(scope);
+      b.finish();
+      await releasesSettled(scope);
+      expect(a.queue.snapshot()).toEqual([]);
+      if (held) {
+        expect(b.send).not.toHaveBeenCalled();
+        expect(b.queue.pauses().has("chat")).toBe(true);
+        expect(savedPause(scope, "chat")).toBe(true);
+      } else {
+        // The emptied queue ended the pause before the row read it.
+        await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+        expect(storage.pauseState("chat")).toMatchObject({
+          paused: false,
+          generation: 1,
+        });
+      }
+    },
+  );
+
+  it("refuses to edit a new row until its save takes the chat lock", async () => {
+    const h = fixture(scope, [], true, true);
+    await h.owner.ready;
+    const gate = deferredVoid();
+    const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+    const id = h.enqueue({ ...dmMessage, text: "New" });
+    expect(() => h.queue.edit(id)).toThrow(
+      "This message is still being queued. Try again.",
+    );
+    gate.resolve();
+    await busy;
+    await admitted();
+    const lease = h.queue.edit(id);
+    await lease.save("Edited");
+    expect(followUpStorage(scope).load()[0]?.text).toBe("Edited");
+  });
+
+  it("warns about a message sent past Stop only when its handoff recorded one", async () => {
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    stopping.enqueue(dmMessage);
+    await admitted();
+    const storage = followUpStorage(scope);
+    for (const message of [undefined, "f".repeat(64)]) {
+      const held = deferredVoid();
+      const busy = storage.lockChat("chat", () => held.promise);
+      const stopped = stopping.queue.pause("chat");
+      // Another window claims a row under the lock; its publish either threw
+      // before recording a message, or recorded one.
+      storage.claim("chat", {
+        id: `other-${message ? "sent" : "claim"}`,
+        recipients: [agent],
+        owner: "buzz-follow-up-window:other",
+        ...(message ? { message } : {}),
+      });
+      held.resolve();
+      await busy;
+      await stopped;
+      expect(stopping.queue.pauses().get("chat")).toEqual(
+        message ? { sentBeforeStop: true } : {},
+      );
+      await stopping.queue.resume("chat");
+    }
+  });
+
+  it("keeps the went-out note visible after the chat's only row hands off", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    const only = stopping.enqueue(dmMessage);
+    render(
+      createElement(QueuedFollowUps, {
+        session: stopping.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const storage = followUpStorage(scope);
+    await releasesSettled(scope);
+    const held = deferredVoid();
+    const busy = storage.lockChat("chat", () => held.promise);
+    const stopped = stopping.queue.pause("chat");
+    // Another window, already past its checks, hands off the only row.
+    storage.claim("chat", {
+      id: only,
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:other",
+    });
+    storage.remove(only);
+    held.resolve();
+    await busy;
+    await stopped;
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage"));
+    });
+    await vi.waitFor(() => expect(stopping.queue.snapshot()).toEqual([]));
+    await vi.waitFor(() =>
+      expect(
+        screen.getByText(
+          "One queued message was already being sent when you pressed Stop and may still go out.",
+        ),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("retires the failed-Resume alert at a later Stop, and keeps it gone after another window's Resume", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue(dmMessage);
+    await h.queue.pause("chat");
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const alert =
+      "Queue resumed in this window only. Couldn’t save that, so other windows or a restart may keep it paused.";
+    const failing = failChatLocks();
+    fireEvent.click(screen.getByRole("button", { name: "Resume queue" }));
+    await vi.waitFor(() => expect(screen.getByText(alert)).toBeTruthy());
+    failing.mockRestore();
+    await act(() => h.queue.pause("chat"));
+    expect(screen.queryByText(alert)).toBeNull();
+    const other = fixture(scope, [], false, true);
+    await other.owner.ready;
+    await other.queue.resume("chat");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage"));
+    });
+    await releasesSettled(scope);
+    expect(screen.queryByText(alert)).toBeNull();
+  });
+});
+
+describe("Stop pause, chat-lock admission and recovery", () => {
+  it("holds a row still validating after its old Outbox receipt disappeared", async () => {
+    const a = fixture(scope, [], true, true);
+    await a.owner.ready;
+    const id = a.enqueue(dmMessage);
+    await releasesSettled(scope);
+    const entry = a.queue.snapshot().find((row) => row.id === id);
+    if (!entry) throw new Error("Missing row");
+    // Another window dismissed the old event. A still has its local ID
+    // because receipt/removal notifications have not reached it.
+    entry.deliveryId = "f".repeat(64);
+    const b = fixture(scope, [], true, true);
+    await b.owner.ready;
+    const gate = deferredVoid();
+    const refresh = a.refresh.getMockImplementation();
+    a.refresh.mockImplementationOnce(async () => {
+      await gate.promise;
+      return refresh?.() as ReturnType<NonNullable<typeof refresh>>;
+    });
+    a.queue.sendNow(id);
+    await vi.waitFor(() => expect(a.refresh).toHaveBeenCalled());
+    const stopped = b.queue.pause("chat");
+    gate.resolve();
+    await stopped;
+    await releasesSettled(scope);
+    expect(a.send).not.toHaveBeenCalled();
+    expect(followUpStorage(scope).has(id)).toBe(true);
+  });
+
+  it("tags a queued DM's agent when its profile isn't cached", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.coldProfiles();
+    h.enqueue(dmMessage);
+    await admitted();
+    h.finish();
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const [event] = h.publish.mock.calls[0] as unknown as [
+      { tags: string[][] },
+    ];
+    expect(event.tags).toContainEqual(["p", agent]);
+  });
+
+  it("clears the last Stop's note when a Stop finds no rows", async () => {
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    const only = stopping.enqueue(dmMessage);
+    await admitted();
+    const storage = followUpStorage(scope);
+    await releasesSettled(scope);
+    const held = deferredVoid();
+    const busy = storage.lockChat("chat", () => held.promise);
+    const stopped = stopping.queue.pause("chat");
+    // Another window, already past its checks, hands off the only row.
+    storage.claim("chat", {
+      id: only,
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:other",
+    });
+    storage.remove(only);
+    held.resolve();
+    await busy;
+    await stopped;
+    window.dispatchEvent(new StorageEvent("storage"));
+    await vi.waitFor(() =>
+      expect(stopping.queue.notices().get("chat")).toEqual({
+        sentBeforeStop: true,
+      }),
+    );
+    await stopping.queue.pause("chat");
+    expect(stopping.queue.notices().get("chat")).toBeUndefined();
+  });
+
+  it("drops a Send now clicked before another window's Stop that saved ahead of this window's", async () => {
+    const storage = followUpStorage(scope);
+    const a = fixture(scope, [], false, true);
+    await a.owner.ready;
+    const id = a.enqueue(dmMessage);
+    await admitted();
+    const b = fixture(scope, [], false, true);
+    await b.owner.ready;
+    const gate = deferredVoid();
+    const busy = storage.lockChat("chat", () => gate.promise);
+    // B's Stop waits for the lock first; A's Stop waits behind it.
+    const bStopped = b.queue.pause("chat");
+    const aStopped = a.queue.pause("chat");
+    // A's Send now, clicked before B's Stop is saved.
+    a.queue.sendNow(id);
+    gate.resolve();
+    await busy;
+    await bStopped;
+    await aStopped;
+    await releasesSettled(scope);
+    a.finish();
+    await releasesSettled(scope);
+    expect(a.send).not.toHaveBeenCalled();
+    expect(a.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  });
+
+  it("clears the saved pause when the queue empties after a Resume this window couldn't save", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue(dmMessage);
+    await admitted();
+    await h.queue.pause("chat");
+    const request = navigator.locks.request.bind(navigator.locks);
+    const failing = vi
+      .spyOn(navigator.locks, "request")
+      .mockImplementation(((name: string, ...rest: unknown[]) =>
+        name.startsWith("buzz-follow-up-chat:")
+          ? Promise.reject(new Error("Locks unavailable"))
+          : (request as (...args: unknown[]) => Promise<unknown>)(
+              name,
+              ...rest,
+            )) as typeof navigator.locks.request);
+    await expect(h.queue.resume("chat")).rejects.toThrow("Locks unavailable");
+    failing.mockRestore();
+    expect(h.queue.notices().get("chat")).toEqual({ resumeUnsaved: true });
+    expect(savedPause(scope, "chat")).toBe(true);
+    await h.queue.remove(id);
+    await releasesSettled(scope);
+    expect(savedPause(scope, "chat")).toBe(false);
+    expect(h.queue.notices().get("chat")).toBeUndefined();
+  });
+
+  it("keeps the alert for a Resume this window couldn't save after the last row leaves", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue(dmMessage);
+    await admitted();
+    await h.queue.pause("chat");
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const request = navigator.locks.request.bind(navigator.locks);
+    vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) =>
+      name.startsWith("buzz-follow-up-chat:")
+        ? Promise.reject(new Error("Locks unavailable"))
+        : (request as (...args: unknown[]) => Promise<unknown>)(
+            name,
+            ...rest,
+          )) as typeof navigator.locks.request);
+    await act(async () => {
+      await h.queue.resume("chat").catch(() => {});
+    });
+    // The pause could not be cleared either, so it is still saved.
+    await act(async () => {
+      await h.queue.remove(id);
+    });
+    await releasesSettled(scope).catch(() => {});
+    expect(h.queue.snapshot()).toEqual([]);
+    expect(savedPause(scope, "chat")).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Queue resumed in this window only.",
+    );
+  });
+
+  it("keeps the alert for a pause this window couldn't save after the last row leaves", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue(dmMessage);
+    await admitted();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const request = navigator.locks.request.bind(navigator.locks);
+    vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) =>
+      name.startsWith("buzz-follow-up-chat:")
+        ? Promise.reject(new Error("Locks unavailable"))
+        : (request as (...args: unknown[]) => Promise<unknown>)(
+            name,
+            ...rest,
+          )) as typeof navigator.locks.request);
+    await act(async () => {
+      await h.queue.pause("chat").catch(() => {});
+    });
+    await act(async () => {
+      await h.queue.remove(id);
+    });
+    await releasesSettled(scope).catch(() => {});
+    expect(h.queue.snapshot()).toEqual([]);
+    expect(h.queue.pauses().get("chat")?.saveError).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Queue paused in this window only.",
+    );
+  });
+
+  it("reports a publication recorded after Stop for the row another window had already claimed", async () => {
+    const stopping = fixture(scope, [], true, true);
+    await stopping.owner.ready;
+    stopping.enqueue(dmMessage);
+    await admitted();
+    const storage = followUpStorage(scope);
+    await releasesSettled(scope);
+    const claim = {
+      id: "other",
+      recipients: [agent],
+      owner: "buzz-follow-up-window:other",
+    };
+    // Another window claimed its row and is publishing when Stop is pressed.
+    storage.claim("chat", claim);
+    const held = deferredVoid();
+    const busy = storage.lockChat("chat", () => held.promise);
+    const stopped = stopping.queue.pause("chat");
+    storage.claim("chat", { ...claim, message: "f".repeat(64) });
+    held.resolve();
+    await busy;
+    await stopped;
+    expect(stopping.queue.pauses().get("chat")).toEqual({
+      sentBeforeStop: true,
+    });
+  });
+});
+
+it("drops a row another window removed while this one held its lock before the handoff", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  await first.owner.ready;
+  let reached!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+    reached();
+    await gate;
+    return undefined;
+  });
+  Object.assign(first.session, { outbox });
+  first.finish();
+  await inFlight;
+  const removed = second.queue.remove(id);
+  open();
+  await removed;
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(first.queue.snapshot()).toEqual([]);
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+});
+
+it("tells the user a Remove came too late because another window already handed the message off", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  // The message is in the Outbox, but the row's cleanup fails: the row stays
+  // with the message's delivery behind it.
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recover").mockImplementation(async () => {
+    await gate;
+    throw new Error("Could not clean up the queue");
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  // This window has not heard of the handoff yet, so Remove is still enabled.
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Remove queued message",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+  second.queue.remove(id);
+  open();
+  // The answer names the message it belongs to.
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "“Remember this” Already sending, so it can’t be removed.",
+  );
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  expect(first.send).toHaveBeenCalledOnce();
+});
+
+it("finishes a Remove another window saved and never completed", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  // The other window saved its Remove and closed before it took the lock.
+  followUpStorage(scope).requestRemoval(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("says a Remove came too late after another window's send cleans up its row", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(remove);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  // The click was not silent, and its answer outlives the row.
+  expect(
+    (await screen.findByText("Already sending, so it can’t be removed."))
+      .closest("[role]")
+      ?.getAttribute("role"),
+  ).toBe("status");
+});
+
+it("says a Remove from a stale window found its row no longer queued after the send cleaned up", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  expect(remove.isConnected).toBe(true);
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  // The click was not silent, and its answer outlives the row. Once the
+  // receipt is gone this window cannot tell a send from a Remove elsewhere,
+  // so the note is neutral.
+  expect(
+    (await screen.findByText("This message is no longer queued."))
+      .closest("[role]")
+      ?.getAttribute("role"),
+  ).toBe("status");
+  expect(screen.queryByText("Already sending, so it can’t be removed.")).toBe(
+    null,
+  );
+});
+
+it("says a stale window's Remove came too late when the outbox still holds the send", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  Object.assign(second.session, {
+    outbox: { ...second.session.outbox, recovery: async () => receipt },
+  });
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(
+    (await screen.findByText("Already sending, so it can’t be removed."))
+      .closest("[role]")
+      ?.getAttribute("role"),
+  ).toBe("status");
+  expect(screen.queryByText("This message is no longer queued.")).toBe(null);
+});
+
+it("reports the outcome of a second stale Remove after a previous Remove was too late", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const nextId = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  })[0] as HTMLButtonElement;
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id, nextId]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  Object.assign(second.session, {
+    outbox: {
+      ...second.session.outbox,
+      recovery: async (key: string) =>
+        key === followUpRecovery(id).key ? receipt : undefined,
+    },
+  });
+  fireEvent.click(remove);
+  await vi.waitFor(() =>
+    expect(second.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(
+    (await screen.findByText("Already sending, so it can’t be removed."))
+      .closest("[role]")
+      ?.getAttribute("role"),
+  ).toBe("status");
+  await first.queue.remove(nextId);
+  expect(followUpStorage(scope).has(nextId)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([nextId]);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Remove queued message" }),
+  );
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(
+    (await screen.findByText("This message is no longer queued."))
+      .closest("[role]")
+      ?.getAttribute("role"),
+  ).toBe("status");
+  expect(screen.queryByText("Already sending, so it can’t be removed.")).toBe(
+    null,
+  );
+});
+
+it("reports a late Remove when cleanup occurs between the existence and sending reads", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const getItem = Storage.prototype.getItem;
+  const read = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      const value = getItem.call(this, key);
+      if (key === rowKey) {
+        read.mockRestore();
+        // Window B observes the row, then window A clears its queue record
+        // before B's second read. A still owns the row lock.
+        expect(JSON.parse(value ?? "null")?.sending).toBe(true);
+        this.removeItem(rowKey);
+        open();
+      }
+      return value;
+    });
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  // The click was not silent, and its answer outlives the row. Once the
+  // receipt is gone this window cannot tell a send from a Remove elsewhere,
+  // so the note is neutral.
+  expect(screen.getByRole("status")).toBeTruthy();
+});
+
+it("reports an overlapping Remove while another window claims the still-queued row", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  const handoffKey = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+  const setItem = Storage.prototype.setItem;
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      setItem.call(this, key, value);
+      if (key === handoffKey) {
+        write.mockRestore();
+        // Window A passed its last check. Window B sees the row before A
+        // writes the row's sending flag and transfers it to the Outbox.
+        expect(followUpStorage(scope).isSending(id)).toBe(false);
+        fireEvent.click(remove);
+        expect(followUpStorage(scope).removalRequested(id)).toBe(true);
+      }
+    });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.publish).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(screen.getByRole("status")).toBeTruthy();
+});
+
+it("keeps both distinct Remove outcomes when both rows settle within one render", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  // Distinct subjects, so each answer can be checked against its own row.
+  const nextId = first.enqueue({ ...message, text: "Second thought" });
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  })[0] as HTMLButtonElement;
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id, nextId]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  let settleOutcomes!: () => void;
+  const pendingOutcomes = new Promise<void>((resolve) => {
+    settleOutcomes = resolve;
+  });
+  const recoverOutcome = vi.fn(async (key: string) => {
+    await pendingOutcomes;
+    return key === followUpRecovery(id).key ? receipt : undefined;
+  });
+  Object.assign(second.session, {
+    outbox: {
+      ...second.session.outbox,
+      recovery: recoverOutcome,
+    },
+  });
+  await first.queue.remove(nextId);
+  expect(followUpStorage(scope).has(nextId)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  const [firstRemove, nextRemove] = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  }) as [HTMLButtonElement, HTMLButtonElement];
+  fireEvent.click(firstRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(id).key),
+  );
+  fireEvent.click(nextRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(nextId).key),
+  );
+  await act(async () => {
+    settleOutcomes();
+    await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  });
+  expect(
+    screen
+      .getByText("This message is no longer queued.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("Second thought");
+  expect(
+    screen
+      .getByText("Already sending, so it can’t be removed.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("Remember this");
+});
+
+it("distinguishes two attachment-only Remove outcomes", async () => {
+  const first = fixture();
+  const attachment = {
+    name: "notes.txt",
+    url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+    type: "text/plain",
+    size: 32,
+    sha256: "b".repeat(64),
+  };
+  const id = first.enqueue({ ...message, text: "", attachments: [attachment] });
+  await admitted();
+  const nextId = first.enqueue({
+    ...message,
+    text: "",
+    attachments: [{ ...attachment, name: "agenda.txt" }],
+  });
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  })[0] as HTMLButtonElement;
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id, nextId]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  let settleOutcomes!: () => void;
+  const pendingOutcomes = new Promise<void>((resolve) => {
+    settleOutcomes = resolve;
+  });
+  const recoverOutcome = vi.fn(async (key: string) => {
+    await pendingOutcomes;
+    return key === followUpRecovery(id).key ? receipt : undefined;
+  });
+  Object.assign(second.session, {
+    outbox: {
+      ...second.session.outbox,
+      recovery: recoverOutcome,
+    },
+  });
+  await first.queue.remove(nextId);
+  expect(followUpStorage(scope).has(nextId)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  const [firstRemove, nextRemove] = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  }) as [HTMLButtonElement, HTMLButtonElement];
+  fireEvent.click(firstRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(id).key),
+  );
+  fireEvent.click(nextRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(nextId).key),
+  );
+  await act(async () => {
+    settleOutcomes();
+    await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  });
+  expect(
+    screen
+      .getByText("This message is no longer queued.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("agenda.txt");
+  expect(
+    screen
+      .getByText("Already sending, so it can’t be removed.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("notes.txt");
+});
+
+it("reports the overlapping Remove even if a third window clicks the stale row", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  const third = fixture();
+  const storage = followUpStorage(scope);
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  let thirdRequested = false;
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    const result = await recover(...args);
+    // Normal send cleanup removed the row and B's request. C's stale view
+    // is still clickable while A holds the row lock.
+    expect(storage.has(id)).toBe(false);
+    expect(storage.removalRequested(id)).toBe(false);
+    expect(third.queue.snapshot().map(({ id }) => id)).toEqual([id]);
+    third.queue.remove(id);
+    expect(storage.removalRequested(id)).toBe(true);
+    thirdRequested = true;
+    return result;
+  });
+  Object.assign(first.session, { outbox });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  const handoffKey = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+  const setItem = Storage.prototype.setItem;
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      setItem.call(this, key, value);
+      if (key === handoffKey) {
+        write.mockRestore();
+        // Window A passed its last check. Window B sees the row before A
+        // writes the row's sending flag and transfers it to the Outbox.
+        expect(followUpStorage(scope).isSending(id)).toBe(false);
+        fireEvent.click(remove);
+        expect(followUpStorage(scope).removalRequested(id)).toBe(true);
+      }
+    });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.publish).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  await vi.waitFor(() => expect(third.queue.snapshot()).toEqual([]));
+  expect(thirdRequested).toBe(true);
+  expect(screen.getByRole("status")).toBeTruthy();
+});
+
+it("names both files when attachment-only Remove outcomes settle together", async () => {
+  const first = fixture();
+  const file = {
+    url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+    type: "text/plain",
+    size: 32,
+    sha256: "b".repeat(64),
+  };
+  const id = first.enqueue({
+    ...message,
+    text: "",
+    attachments: [{ ...file, name: "agenda.txt" }],
+  });
+  await admitted();
+  const nextId = first.enqueue({
+    ...message,
+    text: "",
+    attachments: [{ ...file, name: "notes.txt" }],
+  });
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  })[0] as HTMLButtonElement;
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id, nextId]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  let settleOutcomes!: () => void;
+  const pendingOutcomes = new Promise<void>((resolve) => {
+    settleOutcomes = resolve;
+  });
+  const recoverOutcome = vi.fn(async (key: string) => {
+    await pendingOutcomes;
+    return key === followUpRecovery(id).key ? receipt : undefined;
+  });
+  Object.assign(second.session, {
+    outbox: {
+      ...second.session.outbox,
+      recovery: recoverOutcome,
+    },
+  });
+  await first.queue.remove(nextId);
+  expect(followUpStorage(scope).has(nextId)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  const [firstRemove, nextRemove] = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  }) as [HTMLButtonElement, HTMLButtonElement];
+  fireEvent.click(firstRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(id).key),
+  );
+  fireEvent.click(nextRemove);
+  await vi.waitFor(() =>
+    expect(recoverOutcome).toHaveBeenCalledWith(followUpRecovery(nextId).key),
+  );
+  await act(async () => {
+    settleOutcomes();
+    await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  });
+  expect(
+    screen
+      .getByText("This message is no longer queued.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("notes.txt");
+  expect(
+    screen
+      .getByText("Already sending, so it can’t be removed.")
+      .closest("[role=status]")?.textContent,
+  ).toContain("agenda.txt");
+});
+
+it("keeps an attachment queued under a workspace hold when a turn starts during admission", async () => {
+  const h = fixture();
+  h.finish();
+  const release = h.queue.hold("chat");
+  const gate = deferredVoid();
+  const storage = followUpStorage(scope);
+  const busy = storage.lockChat("chat", () => gate.promise);
+  const id = h.enqueue({
+    ...message,
+    attachments: [
+      {
+        name: "notes.txt",
+        url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+        type: "text/plain",
+        size: 32,
+        sha256: "b".repeat(64),
+      },
+    ],
+  });
+  expect(h.admission()).toBeInstanceOf(Promise);
+  h.work("new-turn", "working");
+  gate.resolve();
+  await busy;
+  await admitted();
+  expect(storage.has(id)).toBe(true);
+  expect(h.send).not.toHaveBeenCalled();
+
+  h.work("new-turn", "done");
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+  expect(storage.has(id)).toBe(true);
+
+  release();
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+});
+
+it("sends an attachment from a confirmed view of an idle held chat once admission finishes", async () => {
+  const h = fixture();
+  h.finish();
+  const release = h.queue.hold("chat");
+  const gate = deferredVoid();
+  const storage = followUpStorage(scope);
+  const busy = storage.lockChat("chat", () => gate.promise);
+  h.enqueue({
+    ...message,
+    attachments: [
+      {
+        name: "notes.txt",
+        url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+        type: "text/plain",
+        size: 32,
+        sha256: "b".repeat(64),
+      },
+    ],
+  });
+  expect(h.admission()).toBeInstanceOf(Promise);
+  gate.resolve();
+  await busy;
+  await admitted();
+  // Nothing was queued before it and no turn started: the hold doesn't keep it.
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  release();
+  await releasesSettled(scope);
+  expect(h.publish).toHaveBeenCalledOnce();
+});
+
+it("holds later automatic rows while a live owner's earlier send is unfinished, then lets them follow", async () => {
+  const storage = followUpStorage(scope);
+  const firstWindow = fixture(scope, [], true, true);
+  await firstWindow.owner.ready;
+  const relay = deferredVoid();
+  const accepted: string[] = [];
+  firstWindow.publish.mockImplementationOnce(async () => {
+    await relay.promise;
+    accepted.push("first");
+  });
+  const first = firstWindow.enqueue({ ...dmMessage, text: "first" });
+  await admitted();
+  firstWindow.finish();
+  await vi.waitFor(() => expect(firstWindow.publish).toHaveBeenCalledOnce());
+  await releasesSettled(scope);
+  expect(storage.has(first)).toBe(false);
+  expect(accepted).toEqual([]);
+
+  const secondWindow = fixture(scope, [], true, true);
+  await secondWindow.owner.ready;
+  const second = secondWindow.enqueue({ ...dmMessage, text: "second" });
+  const third = secondWindow.enqueue({ ...dmMessage, text: "third" });
+  await admitted();
+  secondWindow.finish();
+  await releasesSettled(scope);
+  expect(secondWindow.send).not.toHaveBeenCalled();
+
+  secondWindow.queue.sendNow(second);
+  await vi.waitFor(() => expect(secondWindow.publish).toHaveBeenCalledOnce());
+  const sent = secondWindow.send.mock.results[0]?.value as string;
+  secondWindow.work(sent, "working");
+  secondWindow.work(sent, "done");
+  await releasesSettled(scope);
+  expect(accepted).toEqual([]);
+  expect(secondWindow.publish).toHaveBeenCalledOnce();
+  expect(storage.has(third)).toBe(true);
+
+  relay.resolve();
+  await vi.waitFor(() => expect(accepted).toEqual(["first"]));
+  // Once that earlier work finishes, the row behind it follows on its own.
+  firstWindow.work(firstWindow.send.mock.results[0]?.value as string, "done");
+  await releasesSettled(scope);
+  // The browser tells the second window about the first one's write.
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(storage.has(third)).toBe(false));
+  expect(secondWindow.publish).toHaveBeenCalledTimes(2);
+  expect(secondWindow.send.mock.calls.map((call) => call[1])).toEqual([
+    "second",
+    "third",
+  ]);
+  expect(storage.held(third)).toBe(false);
+});
+
+it("never publishes a queued row after its edited content was accepted by a gate", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const remove = Storage.prototype.removeItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey) throw new Error("queue storage unavailable");
+      return remove.call(this, key);
+    });
+  const gate = vi.fn((text: string) => {
+    h.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  try {
+    await edit.save("Edited version", gate).catch(() => {});
+  } finally {
+    fault.mockRestore();
+  }
+  // The user leaves the editor after the failed save. The gate already owns
+  // the edited message, so the old queued version must never go out as well.
+  edit.cancel();
+  h.finish();
+  await releasesSettled(scope);
+  const submitted = h.send.mock.calls.map((call) => call[1]);
+  if (submitted.includes("Edited version"))
+    expect(submitted).toEqual(["Edited version"]);
+  else if (submitted.length) expect(submitted).toEqual([message.text]);
+  else expect(storage.has(id)).toBe(true);
+});
+
+it("does not offer a gate-owned row to Send now after reopening", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const remove = Storage.prototype.removeItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey) throw new Error("queue storage unavailable");
+      return remove.call(this, key);
+    });
+  const gate = vi.fn((text: string) => {
+    h.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  try {
+    await edit.save("Edited version", gate).catch(() => {});
+  } finally {
+    fault.mockRestore();
+  }
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Edited version"]);
+  edit.cancel();
+  const reopened = fixture();
+  await reopened.owner.ready;
+  reopened.finish();
+  reopened.queue.sendNow(id);
+  await releasesSettled(scope);
+  expect(reopened.send.mock.calls.map((call) => call[1])).toEqual([]);
+});
+
+it.each(["cleanup failure", "cleanup and hold write failure"])(
+  "keeps a gate-owned original from publishing in another window after %s",
+  async (failure) => {
+    const other = fixture(scope, [], true);
+    const id = other.enqueue();
+    await admitted();
+    const editor = fixture(scope, [], true);
+    await Promise.all([editor.owner.ready, other.owner.ready]);
+    const edit = editor.queue.edit(id);
+    const storage = followUpStorage(scope);
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const remove = Storage.prototype.removeItem;
+    const fault = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === rowKey) throw new Error("queue storage unavailable");
+        return remove.call(this, key);
+      });
+    const full =
+      failure === "cleanup and hold write failure"
+        ? failNewKeys("follow-up-held")
+        : undefined;
+    try {
+      await edit
+        .save("Edited version", (text) => {
+          editor.session.messages.send("chat", text, [agent], []);
+          return true;
+        })
+        .catch(() => {});
+    } finally {
+      fault.mockRestore();
+      full?.mockRestore();
+    }
+    edit.cancel();
+    if (failure === "cleanup failure") {
+      window.dispatchEvent(new StorageEvent("storage"));
+      if (storage.has(id)) other.queue.sendNow(id);
+    } else {
+      other.finish();
+    }
+    await releasesSettled(scope);
+    const submitted = [editor, other].flatMap(({ send }) =>
+      send.mock.calls.map((call) => call[1]),
+    );
+    if (submitted.includes("Edited version"))
+      expect(submitted).toEqual(["Edited version"]);
+    else if (submitted.length) expect(submitted).toEqual([message.text]);
+    else expect(storage.has(id)).toBe(true);
+  },
+);
+
+it("honors a pending Remove before a queued edit can transfer delivery to a gate", async () => {
+  const other = fixture(scope, [], true);
+  const id = other.enqueue();
+  await admitted();
+  const editor = fixture(scope, [], true);
+  await Promise.all([editor.owner.ready, other.owner.ready]);
+  const edit = editor.queue.edit(id);
+  const storage = followUpStorage(scope);
+  const open = deferredVoid();
+  const busy = storage.lock(id, () => open.promise);
+  const save = edit.save("Edited version", (text) => {
+    editor.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  other.queue.remove(id);
+  expect(storage.removalRequested(id)).toBe(true);
+  open.resolve();
+  await busy;
+  await save.catch(() => {});
+  await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+  expect(editor.send).not.toHaveBeenCalled();
+  expect(other.send).not.toHaveBeenCalled();
+});
+
+it("keeps an allowed edit retryable when its longer text can't be saved", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const set = Storage.prototype.setItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && value.includes("A much longer edited version"))
+        throw new Error("queue storage full");
+      return set.call(this, key, value);
+    });
+  const gate = vi.fn((_text: string) => false);
+  let error: unknown;
+  try {
+    await edit.save("A much longer edited version", gate).catch((reason) => {
+      error = reason;
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  // The gate allowed it, the text didn't fit, and the original isn't left
+  // marked as handed off.
+  expect(error).toBeInstanceOf(Error);
+  expect(gate).toHaveBeenCalledOnce();
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Remember this",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeFalsy();
+  // A shorter retry still edits the original.
+  await edit.save("Shorter", gate);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Shorter",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeFalsy();
+});
+
+it("hands nothing to a gate when the row can't first be marked as handed off", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const set = Storage.prototype.setItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey) throw new Error("queue storage full");
+      return set.call(this, key, value);
+    });
+  const gate = vi.fn((_text: string) => true);
+  let error: unknown;
+  try {
+    await edit.save("Edited version", gate).catch((reason) => {
+      error = reason;
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  // The edit is still open, and the gate never saw it.
+  expect(error).toBeInstanceOf(Error);
+  expect(gate).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  // It can be saved once storage works again.
+  await edit.save("Edited version", (_text) => false);
+  expect(followUpStorage(scope).load()[0]?.text).toBe("Edited version");
+});
+
+it("lets the user retry an allowed queued edit whose larger text did not fit", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const storage = followUpStorage(scope);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const enlarged = "Longer edit ".repeat(500);
+  const write = Storage.prototype.setItem;
+  const quota = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && value.includes(enlarged))
+        throw new DOMException(
+          "The quota has been exceeded.",
+          "QuotaExceededError",
+        );
+      return write.call(this, key, value);
+    });
+  const allow = vi.fn(() => false);
+  try {
+    await expect(edit.save(enlarged, allow)).rejects.toThrow(/Could not save/);
+  } finally {
+    quota.mockRestore();
+  }
+  expect(allow).toHaveBeenCalledOnce();
+  await edit.save("Short retry", allow);
+  expect(storage.load().find((row) => row.id === id)?.text).toBe("Short retry");
+  h.finish();
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Short retry"]);
+});
+
+it.each([
+  ["allows", false],
+  ["refuses", { refuse: "Not in this chat." }],
+] as const)(
+  "lets a queued edit retry if the row write fails after a gate %s it",
+  async (_answer, verdict) => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    const edit = h.queue.edit(id);
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const setItem = Storage.prototype.setItem;
+    let failWrite = false;
+    const fault = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === rowKey && failWrite) {
+          failWrite = false;
+          throw new Error("Transient storage failure");
+        }
+        return setItem.call(this, key, value);
+      });
+    const decide = () => {
+      failWrite = true;
+      return verdict;
+    };
+    let error: unknown;
+    try {
+      await edit.save("Edited version", decide).catch((reason) => {
+        error = reason;
+      });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(error).toBeInstanceOf(Error);
+    await edit.save("Edited version", () => false);
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.send.mock.calls.map((call) => call[1])).toEqual([
+      "Edited version",
+    ]);
+  },
+);
+
+it("sends the original when an edit is cancelled after its row write failed", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite) {
+        failWrite = false;
+        throw new Error("Transient storage failure");
+      }
+      return setItem.call(this, key, value);
+    });
+  const refuse = () => {
+    failWrite = true;
+    return { refuse: "Not in this chat." };
+  };
+  try {
+    await expect(edit.save("Edited version", refuse)).rejects.toThrow(
+      "Could not save the queued message.",
+    );
+  } finally {
+    fault.mockRestore();
+  }
+  // The handed-off mark is still on the row; cancelling puts it back.
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  edit.cancel();
+  await vi.waitFor(() =>
+    expect(followUpStorage(scope).load()[0]?.sending).toBeUndefined(),
+  );
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Remember this"]);
+});
+
+it("makes the original sendable when storage recovers after cancelling a refused edit", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  let consulted = false;
+  const write = Storage.prototype.setItem;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && consulted)
+        throw new Error("queue storage unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        consulted = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    outage.mockRestore();
+  }
+  h.finish();
+  await releasesSettled(scope);
+  if (!h.send.mock.calls.length) h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("recovers the queued original when storage recovers after cancelling", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite) {
+        throw new Error("Transient storage failure");
+      }
+      return setItem.call(this, key, value);
+    });
+  const refuse = () => {
+    failWrite = true;
+    return { refuse: "Not in this chat." };
+  };
+  try {
+    let error: unknown;
+    await edit.save("Edited version", refuse).catch((reason) => {
+      error = reason;
+    });
+    expect(error).toBeInstanceOf(Error);
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    fault.mockRestore();
+  }
+  h.finish();
+  h.queue.sendNow(id);
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Remember this"]);
+});
+
+it("edits the original again after a cancel left its mark while storage was failing", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite)
+        throw new Error("Transient storage failure");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        failWrite = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    fault.mockRestore();
+  }
+  // Still marked in storage, so other windows won't send it meanwhile.
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  await h.queue.edit(id).save("Second try", () => false);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Second try",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeUndefined();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Second try"]);
+});
+
+it("shows a recoverable error while storage still fails after a cancelled edit, then sends once", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failing = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failing)
+        throw new Error("Transient storage failure");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        failing = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+    // The turn ends while storage still fails: the row stays queued, with
+    // the failure shown beside its Send now, and nothing is sent.
+    h.finish();
+    await releasesSettled(scope);
+    await vi.waitFor(() =>
+      expect(h.queue.snapshot()[0]?.error).toBe(
+        "Could not save queued message delivery. Try again.",
+      ),
+    );
+    expect(h.send).not.toHaveBeenCalled();
+    expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  } finally {
+    fault.mockRestore();
+  }
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("keeps a cancelled edit's recovery when its row can't be read during the cancel", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  const getItem = Storage.prototype.getItem;
+  let writes = false;
+  let reads = false;
+  const writeFault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && writes) throw new Error("Transient write failure");
+      return setItem.call(this, key, value);
+    });
+  const readFault = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey && reads) throw new Error("Transient read failure");
+      return getItem.call(this, key);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        writes = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    // The row can't be read while the cancel tries to clear its mark.
+    reads = true;
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    readFault.mockRestore();
+    writeFault.mockRestore();
+  }
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  h.finish();
+  await releasesSettled(scope);
+  if (!h.send.mock.calls.length) h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("recovers a refused edit after a transient read error while cancelling", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const write = Storage.prototype.setItem;
+  let failRollback = false;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && failRollback)
+        throw new Error("queue write unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        failRollback = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+  } finally {
+    outage.mockRestore();
+  }
+  expect(storage.isSending(id)).toBe(true);
+  const read = Storage.prototype.getItem;
+  let failedRead = false;
+  const unavailable = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, name: string) {
+      if (name === key && !failedRead) {
+        failedRead = true;
+        throw new Error("queue read unavailable");
+      }
+      return read.call(this, name);
+    });
+  try {
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    unavailable.mockRestore();
+  }
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("keeps a cancelled edit's recovery when its row reads back undecodable during the cancel", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const write = Storage.prototype.setItem;
+  let failRollback = false;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && failRollback)
+        throw new Error("queue write unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        failRollback = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+  } finally {
+    outage.mockRestore();
+  }
+  expect(storage.isSending(id)).toBe(true);
+  // The row is still saved, but one read during the cancel gets a value
+  // this build can't decode: that is no sign the row is gone.
+  const read = Storage.prototype.getItem;
+  let garbled = false;
+  const undecodable = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, name: string) {
+      if (name === key && !garbled) {
+        garbled = true;
+        return "{not a queued message";
+      }
+      return read.call(this, name);
+    });
+  try {
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    undecodable.mockRestore();
+  }
+  expect(garbled).toBe(true);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+});
+
+it("removes a row whose saved record can't be decoded without saying it was gone or sent", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  localStorage.setItem(key, JSON.stringify({ id, text: 42 }));
+  h.queue.remove(id);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+  expect(localStorage.getItem(key)).toBeNull();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+describe("with both release switches off", () => {
+  // As this build ships: it reads every record, and writes none that the
+  // current Stable build can't read.
+  beforeEach(() => {
+    followUpRelease.durableIntents = false;
+    followUpRelease.agentDmQueue = false;
+  });
+
+  it("leaves queued rows alone at Stop and saves no pause", async () => {
+    const h = fixture();
+    h.enqueue();
+    await admitted();
+    await queuePause(h.session)("chat");
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    expect(savedPause(scope, "chat")).toBe(false);
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  });
+
+  it("still keeps a row stopped by a newer build's saved pause, and sends it once on Send now", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "restored", createdAt: 1 });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], false, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    await releasesSettled(scope);
+    expect(restarted.send).not.toHaveBeenCalled();
+    restarted.queue.sendNow("restored");
+    await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+    await releasesSettled(scope);
+    expect(restarted.send).toHaveBeenCalledOnce();
+  });
+
+  it("holds later rows in this window only when Send now replaces an unresolved hand-off", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:closed",
+    });
+    const restarted = fixture(scope, [], true, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    restarted.queue.sendNow("second");
+    await vi.waitFor(() =>
+      expect(restarted.queue.snapshot().map((row) => row.id)).toEqual([
+        "third",
+      ]),
+    );
+    // Nothing is saved for the hold; this window still waits for its Send.
+    expect(storage.held("third")).toBe(false);
+    const sent = restarted.send.mock.results[0]?.value as string;
+    restarted.work(sent, "done");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.send).toHaveBeenCalledOnce();
+    restarted.queue.sendNow("third");
+    await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledTimes(2));
+  });
+
+  it("holds later rows instead of carrying a live window's hand-off when Send now goes past it", async () => {
+    const storage = followUpStorage(scope);
+    const b = fixture(scope, [], true, true);
+    await b.owner.ready;
+    b.enqueue({ ...dmMessage, text: "first" });
+    await admitted();
+    b.finish();
+    await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+    const first = b.send.mock.results[0]?.value as string;
+    const a = fixture(scope, [], true, true);
+    await a.owner.ready;
+    const second = a.enqueue({ ...dmMessage, text: "second" });
+    const third = a.enqueue({ ...dmMessage, text: "third" });
+    await admitted();
+    a.finish();
+    await releasesSettled(scope);
+    a.queue.sendNow(second);
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledOnce());
+    // No evidence the current Stable build ignores is written.
+    expect(storage.handoff("chat")?.after).toBeUndefined();
+    expect(storage.held(third)).toBe(false);
+    const sent = a.send.mock.results[0]?.value as string;
+    b.work(first, "done");
+    a.work(sent, "working");
+    a.work(sent, "done");
+    await storage.lockChat("chat", async () => {});
+    expect(a.send).toHaveBeenCalledOnce();
+    a.queue.sendNow(third);
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledTimes(2));
+    expect(a.send.mock.calls[1]?.[1]).toBe("third");
+  });
+
+  it("still waits for an earlier hand-off a newer build carried", async () => {
+    const storage = followUpStorage(scope);
+    const firstWindow = fixture(scope, [], true, true);
+    await firstWindow.owner.ready;
+    const relay = deferredVoid();
+    firstWindow.publish.mockImplementationOnce(async () => {
+      await relay.promise;
+    });
+    firstWindow.enqueue({ ...dmMessage, text: "first" });
+    await admitted();
+    firstWindow.finish();
+    await vi.waitFor(() => expect(firstWindow.publish).toHaveBeenCalledOnce());
+    await releasesSettled(scope);
+    const secondWindow = fixture(scope, [], true, true);
+    await secondWindow.owner.ready;
+    const second = secondWindow.enqueue({ ...dmMessage, text: "second" });
+    const third = secondWindow.enqueue({ ...dmMessage, text: "third" });
+    await admitted();
+    secondWindow.finish();
+    await releasesSettled(scope);
+    // A newer build's Send now carries the first window's live hand-off...
+    followUpRelease.durableIntents = true;
+    secondWindow.queue.sendNow(second);
+    await vi.waitFor(() => expect(secondWindow.publish).toHaveBeenCalledOnce());
+    expect(storage.handoff("chat")?.after?.length).toBe(1);
+    // ...and this build still waits for it.
+    followUpRelease.durableIntents = false;
+    const sent = secondWindow.send.mock.results[0]?.value as string;
+    secondWindow.work(sent, "working");
+    secondWindow.work(sent, "done");
+    await releasesSettled(scope);
+    expect(secondWindow.publish).toHaveBeenCalledOnce();
+    expect(storage.has(third)).toBe(true);
+    relay.resolve();
+    firstWindow.work(firstWindow.send.mock.results[0]?.value as string, "done");
+    await releasesSettled(scope);
+    window.dispatchEvent(new StorageEvent("storage"));
+    await vi.waitFor(() => expect(storage.has(third)).toBe(false));
+    expect(secondWindow.send.mock.calls.map((call) => call[1])).toEqual([
+      "second",
+      "third",
+    ]);
+  });
+
+  it("keeps an earlier pending hand-off when its reread fails during Send now", async () => {
+    const storage = followUpStorage(scope);
+    const earlier = "f".repeat(64);
+    const middle = "e".repeat(64);
+    storage.claim("chat", {
+      id: "middle",
+      message: middle,
+      recipients: [agent],
+      complete: true,
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const h = fixture();
+    const selected = h.enqueue({ ...message, text: "Send this now" });
+    const later = h.enqueue({ ...message, text: "Keep this queued" });
+    await admitted();
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.publish).not.toHaveBeenCalled();
+
+    const key = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+    const initial = localStorage.getItem(key);
+    const read = Storage.prototype.getItem;
+    let sendStarted = false;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        const value = read.call(this, name);
+        if (name === key && value === initial && sendStarted && !failed) {
+          failed = true;
+          throw new Error("temporary ordering read error");
+        }
+        return value;
+      });
+    try {
+      h.queue.sendNow(selected, () => {
+        sendStarted = true;
+      });
+      await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+      await releasesSettled(scope);
+    } finally {
+      outage.mockRestore();
+    }
+    expect(sendStarted).toBe(true);
+    const sent = h.send.mock.results[0]?.value as string;
+    h.work(sent, "done");
+    await releasesSettled(scope);
+    expect(h.publish).toHaveBeenCalledOnce();
+    expect(storage.has(later)).toBe(true);
+    h.work(earlier, "done");
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+    expect(h.send.mock.calls.map((call) => call[1])).toEqual([
+      "Send this now",
+      "Keep this queued",
+    ]);
+  });
+
+  it("holds rows behind an unresolved hand-off at Resume without saving the hold", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: "buzz-follow-up-window:closed",
+    });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], true, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    await restarted.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    expect(restarted.send).not.toHaveBeenCalled();
+    expect(restarted.queue.snapshot()[0]?.error).toContain(
+      "earlier queued message",
+    );
+    expect(storage.held("second")).toBe(false);
+    expect(storage.held("third")).toBe(false);
+  });
+
+  it("removes a row once another holder of its lock lets go, without saving a Remove request", async () => {
+    const first = fixture();
+    const id = first.enqueue();
+    await admitted();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const holder = followUpStorage(scope).lock(id, () => gate);
+    first.queue.remove(id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+    open();
+    await holder;
+    await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+    expect(followUpStorage(scope).has(id)).toBe(false);
+    first.finish();
+    await releasesSettled(scope);
+    expect(first.send).not.toHaveBeenCalled();
+  });
+
+  it("still finishes a Remove a newer build saved and never completed", async () => {
+    const first = fixture();
+    const id = first.enqueue();
+    await admitted();
+    followUpStorage(scope).requestRemoval(id);
+    window.dispatchEvent(new StorageEvent("storage"));
+    await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+    expect(followUpStorage(scope).has(id)).toBe(false);
+    first.finish();
+    await releasesSettled(scope);
+    expect(first.send).not.toHaveBeenCalled();
+  });
+
+  it("queues an ordinary Solo row without creating a pause record", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    expect(followUpStorage(scope).has(id)).toBe(true);
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`,
+      ),
+    ).toBeNull();
+  });
+
+  it("queues when storage can save the row but cannot write a new pause record", async () => {
+    const h = fixture();
+    const write = Storage.prototype.setItem;
+    const pauseKey = `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`;
+    const outage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (
+        this: Storage,
+        name: string,
+        value: string,
+      ) {
+        if (name === pauseKey)
+          throw new DOMException("Storage quota", "QuotaExceededError");
+        return write.call(this, name, value);
+      });
+    try {
+      const id = h.enqueue();
+      await admitted();
+      expect(followUpStorage(scope).has(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
+  it("keeps a newer window's pending Remove when this window can't read the row", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary queue read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      h.queue.remove(id);
+      await vi.waitFor(() =>
+        expect(h.queue.snapshot()[0]?.error).toContain(
+          "storage is unavailable",
+        ),
+      );
+    } finally {
+      outage.mockRestore();
+    }
+    expect(failed).toBe(true);
+    h.queue.sendNow(id);
+    await releasesSettled(scope);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(storage.has(id)).toBe(false);
+  });
+
+  it("does not publish the original of a plugin-owned edit if the mark read fails", async () => {
+    const other = fixture(scope, [], true);
+    const id = other.enqueue();
+    await admitted();
+    const editor = fixture(scope, [], true);
+    await Promise.all([editor.owner.ready, other.owner.ready]);
+    const refreshing = deferredVoid();
+    const membership = deferredVoid();
+    const refresh = other.refresh.getMockImplementation();
+    if (!refresh) throw new Error("Expected a membership refresh fixture.");
+    other.refresh.mockImplementationOnce(async () => {
+      refreshing.resolve();
+      await membership.promise;
+      return refresh();
+    });
+    other.finish();
+    await refreshing.promise;
+    const edit = editor.queue.edit(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const remove = Storage.prototype.removeItem;
+    const cleanupFailure = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key) throw new Error("queue cleanup unavailable");
+        return remove.call(this, name);
+      });
+    try {
+      await expect(
+        edit.save("Edited version", (text) => {
+          editor.session.messages.send("chat", text, [agent], []);
+          return true;
+        }),
+      ).rejects.toThrow();
+    } finally {
+      cleanupFailure.mockRestore();
+      edit.cancel();
+    }
+    await vi.waitFor(() => expect(editor.publish).toHaveBeenCalledOnce());
+
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...other.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(other.session, { outbox });
+    membership.resolve();
+    await reached.promise;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary queue mark read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(other.publish).not.toHaveBeenCalled();
+      expect(followUpStorage(scope).isSending(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
+  it("does not publish when a pending Remove cannot be read at handoff", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    await h.owner.ready;
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...h.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(h.session, { outbox });
+    h.finish();
+    await reached.promise;
+
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-removed:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary Remove request read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(h.publish).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(storage.removalRequested(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+
+    window.dispatchEvent(new StorageEvent("storage"));
+    await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  it("keeps a newer build's carried handoff when the current handoff is abandoned", async () => {
+    const latest = "e".repeat(64);
+    const earlier = "f".repeat(64);
+    const storage = followUpStorage(scope);
+    storage.claim("chat", {
+      id: "latest",
+      message: latest,
+      recipients: [agent],
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const recovering = fixture();
+    recovering.queue.pauseAfter(agent, { [latest]: "chat" });
+    await storage.lockChat("chat", async () => {});
+    const next = fixture();
+    next.enqueue();
+    await admitted();
+    next.finish();
+    await releasesSettled(scope);
+    expect(next.send).not.toHaveBeenCalled();
+    next.work(earlier, "done");
+    await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
+  });
+
+  it("releases later rows once the runner abandons an earlier handoff a newer build's marker carries", async () => {
+    const latest = "e".repeat(64);
+    const earlier = "f".repeat(64);
+    const storage = followUpStorage(scope);
+    storage.claim("chat", {
+      id: "latest",
+      message: latest,
+      recipients: [agent],
+      complete: true,
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const recovering = fixture();
+    recovering.queue.pauseAfter(agent, { [earlier]: "chat" });
+    await storage.lockChat("chat", async () => {});
+    // The abandoned request no longer rides along in the marker.
+    expect(storage.handoff("chat")?.after).toBeUndefined();
+    const next = fixture();
+    next.enqueue();
+    await admitted();
+    next.finish();
+    await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
+  });
+});
+
+describe("release review of saved delivery decisions", () => {
+  beforeEach(() => {
+    followUpRelease.agentDmQueue = false;
+    followUpRelease.durableIntents = false;
+  });
+
+  it.each(["automatic", "Send now", "plugin edit", "held automatic"] as const)(
+    "honors a readable saved decision before %s",
+    async (action) => exerciseSavedDecision(action, false),
+  );
+
+  it.each(["automatic", "Send now", "plugin edit", "held automatic"] as const)(
+    "honors the saved decision after one failed intent-key read before %s",
+    async (action) => exerciseSavedDecision(action, true),
+  );
+
+  async function exerciseSavedDecision(
+    action: "automatic" | "Send now" | "plugin edit" | "held automatic",
+    failOnce: boolean,
+  ) {
+    const h = fixture(scope, [], true);
+    await h.owner.ready;
+    const id = h.enqueue({ ...message, text: "Original from the Solo queue" });
+    await admitted();
+    const storage = followUpStorage(scope);
+    const edit = action === "plugin edit" ? h.queue.edit(id) : undefined;
+    const hold = action === "held automatic";
+    if (hold) storage.hold(id);
+    else storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, (hold ? "follow-up-held:" : "follow-up-removed:") + id])}`;
+    expect(localStorage.getItem(key)).toBe("true");
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const fault = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (failOnce && !failed && name === key) {
+          failed = true;
+          throw new Error("temporary storage read error");
+        }
+        return read.call(this, name);
+      });
+    const plugin = vi.fn((text: string) => {
+      h.session.messages.send("chat", text, [agent], []);
+      return true;
+    });
+    try {
+      if (edit) await edit.save("Edited by the plugin", plugin).catch(() => {});
+      else if (action === "Send now") h.queue.sendNow(id);
+      else h.finish();
+      await releasesSettled(scope);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      fault.mockRestore();
+    }
+    expect(failed).toBe(failOnce);
+    const publications = () =>
+      (h.publish.mock.calls as unknown as [{ content: string }][]).map(
+        ([event]) => event.content,
+      );
+    expect(publications()).toEqual([]);
+    expect(plugin).not.toHaveBeenCalled();
+    if (edit) edit.cancel();
+    window.dispatchEvent(new StorageEvent("storage"));
+    await releasesSettled(scope);
+    if (hold) {
+      expect(storage.has(id)).toBe(true);
+      h.queue.sendNow(id);
+      await vi.waitFor(() =>
+        expect(publications()).toEqual(["Original from the Solo queue"]),
+      );
+    } else {
+      await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+      expect(publications()).toEqual([]);
+    }
+  }
+
+  it("sends only the plugin's edit when a default-off Remove races a plugin that took it", async () => {
+    const other = fixture(scope, [], true);
+    await other.owner.ready;
+    const id = other.enqueue({
+      ...message,
+      text: "Original from the Solo queue",
+    });
+    await admitted();
+    const editor = fixture(scope, [], true);
+    await editor.owner.ready;
+    const edit = editor.queue.edit(id);
+    const storage = followUpStorage(scope);
+    const open = deferredVoid();
+    const holder = storage.lock(id, () => open.promise);
+    const save = edit.save("Edited by the plugin", (text) => {
+      editor.session.messages.send("chat", text, [agent], []);
+      return true;
+    });
+    other.queue.remove(id);
+    expect(storage.removalRequested(id)).toBe(false);
+    open.resolve();
+    await holder;
+    await save;
+    await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+    other.finish();
+    editor.finish();
+    await releasesSettled(scope);
+    const events = editor.publish.mock.calls as unknown as [
+      { content: string },
+    ][];
+    expect(events.map(([event]) => event.content)).toEqual([
+      "Edited by the plugin",
+    ]);
+    expect(other.publish).not.toHaveBeenCalled();
+  });
+});
+
+it.each([false, true])(
+  "offers a safe visible retry when the saved hold cannot be read (saved hold: %s)",
+  async (savedHold) => {
+    followUpRelease.durableIntents = false;
+    const h = fixture(scope, [], true);
+    await h.owner.ready;
+    const id = h.enqueue({
+      ...message,
+      text: "Retry after a hold read failure",
+    });
+    await admitted();
+    const storage = followUpStorage(scope);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    if (savedHold) storage.hold(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-held:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failures = 0;
+    const fault = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (name === key && failures === 0) {
+          failures++;
+          throw new Error("temporary held read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      act(() => h.finish());
+      await releasesSettled(scope);
+      expect(failures).toBe(1);
+      expect(h.publish).not.toHaveBeenCalled();
+      // The alert names the storage failure, not an earlier message.
+      const alert = (await screen.findByRole("alert")).textContent;
+      expect(alert).toContain(
+        "could not read this queued message's saved state",
+      );
+      expect(alert).not.toMatch(/earlier/);
+    } finally {
+      fault.mockRestore();
+    }
+    act(() => window.dispatchEvent(new StorageEvent("storage")));
+    await releasesSettled(scope);
+    expect(h.publish).not.toHaveBeenCalled();
+    const retry = screen.getByRole("button", { name: "Send now" });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retry);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  },
+);
+
+it("keeps the earlier-message alert for a readable saved hold", async () => {
+  followUpRelease.durableIntents = false;
+  const h = fixture(scope, [], true);
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, text: "Held behind an earlier send" });
+  await admitted();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: h.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  followUpStorage(scope).hold(id);
+  act(() => h.finish());
+  await releasesSettled(scope);
+  expect(h.publish).not.toHaveBeenCalled();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "An earlier queued message may not have finished sending",
+  );
+});
+
+describe("keeping an earlier build's order when forwarding its recovered queue", () => {
+  beforeEach(() => {
+    followUpRelease.durableIntents = false;
+    followUpRelease.agentDmQueue = false;
+  });
+  // Saved by e380bb3c65: the first message's turn is unfinished and carried in
+  // the hand-off's `after`; its relay delivery is pending in one, accepted in the other.
+  for (const captured of ["pending", "accepted"] as const)
+    it.each(["healthy", "reread fails"])(
+      `keeps the fourth row queued after the third finishes, earlier relay ${captured}, %s`,
+      async (mode) => {
+        const dump = handoffCaptures[captured];
+        for (const [key, value] of Object.entries(dump.view))
+          localStorage.setItem(key, value);
+        const store = followUpStorage(scope);
+        const h = fixture(scope, structuredClone(dump.outbox) as never, true);
+        await h.owner.ready;
+        h.finish();
+        h.queue.resumeAfter(agent, { [dump.recovered]: "chat" });
+        h.work(dump.recovered, "working");
+        await releasesSettled(scope);
+        h.work(dump.recovered, "done");
+        await vi.waitFor(() =>
+          expect(store.handoff("chat")?.complete).toBe(true),
+        );
+        expect(store.handoff("chat")?.after?.map((p) => p.message)).toContain(
+          dump.firstEvent,
+        );
+        const fourth = h.enqueue({ ...message, text: "fourth" });
+        await admitted();
+        await releasesSettled(scope);
+        expect(h.publish).not.toHaveBeenCalled();
+        const key = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+        const oldMarker = localStorage.getItem(key);
+        const read = Storage.prototype.getItem;
+        let armed = false;
+        let failed = false;
+        const fault = vi
+          .spyOn(Storage.prototype, "getItem")
+          .mockImplementation(function (this: Storage, name) {
+            const value = read.call(this, name);
+            if (
+              mode === "reread fails" &&
+              armed &&
+              !failed &&
+              name === key &&
+              value === oldMarker
+            ) {
+              failed = true;
+              throw new Error("temporary handoff read error");
+            }
+            return value;
+          });
+        try {
+          h.queue.sendNow(dump.id, () => {
+            armed = true;
+          });
+          await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+          await releasesSettled(scope);
+        } finally {
+          fault.mockRestore();
+        }
+        expect(armed).toBe(true);
+        // The fault arms only for a reread of the old marker after the send
+        // starts; a queue that reuses the marker read under the lock never makes it.
+        expect(
+          store.handoff("chat")?.after?.map((p) => p.message) ?? [],
+        ).toContain(dump.firstEvent);
+        const sent = h.send.mock.results[0]?.value as string;
+        h.work(sent, "working");
+        h.work(sent, "done");
+        await releasesSettled(scope);
+        const publications = (
+          h.publish.mock.calls as unknown as [{ content: string }][]
+        ).map(([event]) => event.content);
+        expect(publications).toEqual(["third"]);
+        expect(store.has(fourth)).toBe(true);
+      },
+    );
+});
+
+it.each(["readable", "one failed read"] as const)(
+  "restores an already accepted row with a %s hold record without reporting non-delivery",
+  async (mode) => {
+    followUpRelease.durableIntents = false;
+    followUpRelease.agentDmQueue = false;
+    const writer = fixture(scope, [], true);
+    await writer.owner.ready;
+    const id = writer.enqueue({
+      ...message,
+      text: "The relay already accepted this message.",
+    });
+    await admitted();
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const holdKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up-held:${id}`])}`;
+    const removeItem = Storage.prototype.removeItem;
+    const cleanupFailure = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key) {
+        if (key === rowKey) throw new Error("Queue cleanup interrupted");
+        return removeItem.call(this, key);
+      });
+    try {
+      writer.queue.sendNow(id);
+      await vi.waitFor(() =>
+        expect(writer.queue.snapshot()[0]?.error).toBe(
+          "Queue cleanup interrupted",
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(
+          writer.saved().find((item) => item.recovery?.value === id)?.delivery,
+        ).toBe("accepted"),
+      );
+      expect(writer.publish).toHaveBeenCalledOnce();
+    } finally {
+      cleanupFailure.mockRestore();
+    }
+    const persistedReceipt = writer
+      .saved()
+      .find((item) => item.recovery?.value === id);
+    if (!persistedReceipt) throw new Error("The accepted row left no receipt");
+    expect(persistedReceipt.delivery).toBe("accepted");
+    // The hold an earlier Send now saved for this row, which restore reads.
+    followUpStorage(scope).hold(id);
+    expect(localStorage.getItem(holdKey)).not.toBeNull();
+    const getItem = Storage.prototype.getItem;
+    let failed = false;
+    const fault = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (mode === "one failed read" && name === holdKey && !failed) {
+          failed = true;
+          throw new Error("Transient hold read error");
+        }
+        return getItem.call(this, name);
+      });
+    try {
+      const restarted = fixture(scope, writer.saved(), true);
+      await restarted.owner.ready;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      render(
+        createElement(QueuedFollowUps, {
+          session: restarted.session,
+          channelId: "chat",
+          disabled: false,
+          focusComposer() {},
+        }),
+      );
+      await releasesSettled(scope);
+      expect(failed).toBe(mode === "one failed read");
+      const alerts = screen.queryAllByRole("alert").map((p) => p.textContent);
+      const saved = persistedReceipt;
+      const retry = screen.getByRole("button", {
+        name: "Send now",
+      }) as HTMLButtonElement;
+      const recovered = restarted.owner.outbox
+        .snapshot()
+        .find((item) => item.event.id === saved.event.id);
+      expect(recovered?.recovery?.value).toBe(id);
+      fireEvent.click(retry);
+      await vi.waitFor(() =>
+        expect(followUpStorage(scope).has(id)).toBe(false),
+      );
+      await releasesSettled(scope);
+      const events = (
+        writer.publish.mock.calls as unknown as [{ content: string }][]
+      ).map(([event]) => event.content);
+      // The relay took it once; Send now clears the row without a second send.
+      expect(events).toEqual(["The relay already accepted this message."]);
+      expect(restarted.publish).not.toHaveBeenCalled();
+      expect(alerts.join(" ")).not.toMatch(/did not send it/i);
+      if (failed)
+        expect(alerts.join(" ")).toContain(
+          "Check the conversation before choosing Send now.",
+        );
+      // A readable hold restores the row held, waiting for its own Send.
+      else
+        expect(alerts.join(" ")).toContain(
+          "Check the conversation, then Send when ready.",
+        );
+    } finally {
+      fault.mockRestore();
+    }
+  },
+);

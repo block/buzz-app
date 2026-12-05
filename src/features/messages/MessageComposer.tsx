@@ -93,6 +93,7 @@ import { isApplePlatform } from "../shortcuts/format";
 import { useChosenAgent } from "../solo/default-agent";
 import { soloAudience } from "../solo/recipients";
 import { agentUnavailable } from "../agents/choices";
+import { ownAgentDm, ownAgentDmPending } from "../agents/own-agent-dm";
 import { useAgentChoices } from "../agents/use-choices";
 import {
   soloAgentsOnly,
@@ -223,8 +224,10 @@ import { channelText } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
+import { followUpRelease } from "./follow-up-release";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
+import type { FollowUpMessage } from "./follow-up-storage";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   carryHeldDraft,
@@ -282,6 +285,68 @@ const acceptedDrafts = new WeakMap<
   ComposerSession,
   Map<string, AcceptedDraft>
 >();
+// Queued follow-up saves still in flight, by session and draft. A composer
+// that mounts while its draft is saving starts locked, so the draft on screen
+// cannot be queued twice. Memory only: a reload never leaves "Saving…" stuck.
+const savingDrafts = new WeakMap<ComposerSession, Map<string, number>>();
+const savingListeners = new Set<() => void>();
+function subscribeSaving(listener: () => void) {
+  savingListeners.add(listener);
+  return () => {
+    savingListeners.delete(listener);
+  };
+}
+function draftSaving(session: ComposerSession, key: string) {
+  return !!savingDrafts.get(session)?.get(key);
+}
+// A held save's failure, kept until a composer for its draft shows it, so a
+// composer that reopens after the save failed still says why its draft is
+// back. Memory only, like the saving marks.
+const failedSaves = new WeakMap<ComposerSession, Map<string, string>>();
+function saveFailure(session: ComposerSession, key: string) {
+  return failedSaves.get(session)?.get(key);
+}
+function takeSaveFailure(session: ComposerSession, key: string) {
+  const failure = saveFailure(session, key);
+  if (failure === undefined) return;
+  failedSaves.get(session)?.delete(key);
+  for (const listener of savingListeners) listener();
+  return failure;
+}
+/** Marks a draft as saving until `save` settles, mounted composer or not. */
+function holdWhileSaving<T>(
+  session: ComposerSession,
+  key: string,
+  save: Promise<T>,
+) {
+  let byKey = savingDrafts.get(session);
+  if (!byKey) {
+    byKey = new Map();
+    savingDrafts.set(session, byKey);
+  }
+  const held = byKey;
+  held.set(key, (held.get(key) ?? 0) + 1);
+  for (const listener of savingListeners) listener();
+  const release = () => {
+    const left = (held.get(key) ?? 1) - 1;
+    if (left > 0) held.set(key, left);
+    else held.delete(key);
+    for (const listener of savingListeners) listener();
+  };
+  save.then(release, (reason: unknown) => {
+    let failures = failedSaves.get(session);
+    if (!failures) {
+      failures = new Map();
+      failedSaves.set(session, failures);
+    }
+    failures.set(
+      key,
+      reason instanceof Error ? reason.message : String(reason),
+    );
+    release();
+  });
+  return save;
+}
 type RecoveredSend = {
   draft: MentionDraft;
   picks?: DraftPicks;
@@ -800,6 +865,18 @@ function Composer({
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
   const recoveryKey = `${scope}:${draftKey}`;
+  // A queued follow-up of this draft is saving, from this mount or an earlier
+  // one. The editor is read-only until the save lands or fails, so nothing
+  // typed meanwhile is dropped and the draft on screen is not queued twice.
+  const savingFollowUp = useSyncExternalStore(subscribeSaving, () =>
+    draftSaving(session, recoveryKey),
+  );
+  // A held save that failed, here, while this draft's chat was closed, or
+  // while its composer was hidden. The draft stays on screen; the composer
+  // says why once it is shown.
+  const failedSave = useSyncExternalStore(subscribeSaving, () =>
+    saveFailure(session, recoveryKey),
+  );
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
     if (submission) return;
@@ -1040,6 +1117,13 @@ function Composer({
   );
   const valueRef = useRef(value);
   const draftAtRevision = useRef(value);
+  // Only a composer the user can see takes the failure. A hidden tab's
+  // composer leaves it for whichever one shows this draft next.
+  useEffect(() => {
+    if (failedSave === undefined || !(active && shown)) return;
+    const failure = takeSaveFailure(session, recoveryKey);
+    if (failure !== undefined) setError(failure);
+  }, [failedSave, active, shown, session, recoveryKey]);
   // Only a composer holding nothing but its own prefill reads its window, so
   // typing never rescans the history and the always-mounted composers
   // subscribe only while they could seed. Nothing is loaded here: the host
@@ -1915,6 +1999,7 @@ function Composer({
     disabled ||
     admitting ||
     sending ||
+    savingFollowUp ||
     !!accepted ||
     !!submission?.locked ||
     (editing.target && (editing.locked || editDisabled)) ||
@@ -2461,9 +2546,27 @@ function Composer({
       const entry = queue
         .snapshot()
         .find((entry) => entry.id === id && entry.channelId === channelId);
-      if (!entry?.message)
+      const message = entry?.message;
+      if (!entry || !message)
         throw new Error("This queued message is no longer available to edit.");
       const lease = queue.edit(id);
+      // Send gates decide changed text again before it can be sent: a held
+      // edit is the gate's to publish, and a refused one stays open.
+      const gateEdit = (text: string) =>
+        !message.forward &&
+        heldBySendGate(
+          extensions?.sendGates,
+          {
+            channelId: message.channelId,
+            text,
+            recipients: message.recipients,
+            references: message.references,
+            attachments: message.attachments,
+            picks: message.picks,
+            ...(message.tokens?.length ? { tokens: message.tokens } : {}),
+          },
+          host,
+        );
       flushDraft();
       completion.invalidate();
       beforeEdit.current = {
@@ -2473,7 +2576,15 @@ function Composer({
       const body = editing.startDraft({
         id,
         content: entry.text,
-        saveDraft: lease.save,
+        // With no gate to ask (none registered, or a forward), the edit is
+        // saved as it is: a hand-off mark first would only be a larger write.
+        saveDraft: (text) =>
+          lease.save(
+            text,
+            !message.forward && extensions?.sendGates?.snapshot().length
+              ? gateEdit
+              : undefined,
+          ),
         cancelDraft: lease.cancel,
       });
       const next = mentionDraft(body);
@@ -3654,6 +3765,30 @@ function Composer({
       );
       return;
     }
+    // Until agent discovery says whether this DM is with the viewer's agent,
+    // a send neither queues nor jumps ahead of rows already queued.
+    if (
+      host &&
+      followUpRelease.agentDmQueue &&
+      !ownSoloConversation &&
+      !threadRootId &&
+      followUpBehaviorPreference() === "queue" &&
+      ownAgentDmPending(
+        host.channels.list().channels.find((row) => row.id === channelId),
+        host.viewer,
+        host.agentChoices.snapshot(),
+        session.profiles.snapshot(),
+        (pubkey) => !!session.profiles.event?.(pubkey),
+      )
+    ) {
+      // Discovery that ended with an error is read again, so trying again
+      // shortly can get past this check without a reconnect or reload.
+      const discovery = host.agentChoices.snapshot();
+      if (discovery.complete === false && discovery.error)
+        void host.agentChoices.refresh().catch(() => {});
+      setError("Checking the recipient. Try sending again shortly.");
+      return;
+    }
     const savedRevision = revision.current;
     const retirementCursor = draftRetirementCursor(scope, draftKey);
     let retiredByOwner = false;
@@ -3693,11 +3828,28 @@ function Composer({
         (person) =>
           !captured.recipients.some((item) => item.pubkey === person.pubkey),
       );
+    // The owner's DM with their own agent queues as their Solo chats do.
+    const dmAgent =
+      host &&
+      followUpRelease.agentDmQueue &&
+      !ownSoloConversation &&
+      !threadRootId
+        ? ownAgentDm(
+            host.channels.list().channels.find((row) => row.id === channelId),
+            host.viewer,
+            host.agentChoices.snapshot(),
+          )
+        : undefined;
     const queueable =
       !!host &&
-      ownSoloConversation &&
+      (ownSoloConversation || !!dmAgent) &&
       !threadRootId &&
       followUpBehaviorPreference() === "queue";
+    // A send that may queue locks the editor now, before anything is awaited:
+    // the draft it captured is cleared only after the save lands, so keys
+    // typed in between would be wiped. The lock lifts when the attempt ends.
+    const locked = queueable && !submission && !!input.current;
+    if (locked && input.current) input.current.readOnly = true;
     // Agents a send added are announced with Undo once its message is out; a
     // send that stops before handing off its message still names them.
     let releaseAdded = () => {};
@@ -4052,19 +4204,53 @@ function Composer({
       const publish = (
         uploaded: readonly UploadedAttachment[],
         validated = false,
+        background = false,
       ) => {
         if (compactingNow(recipients))
           throw new Error("Wait for compaction to finish, or interrupt it.");
+        // Send gates see every send, queued or not, before it is queued: a
+        // held message is the gate's to publish, and a refused one stays in
+        // the draft with the gate's reason.
+        const gate =
+          host &&
+          !captured.forward &&
+          heldBySendGate(
+            extensions?.sendGates,
+            {
+              channelId,
+              ...(threadRootId
+                ? { threadRootId: sourceRootId ?? threadRootId }
+                : {}),
+              ...(threadRootId && replyParentId
+                ? { parentId: replyParentId }
+                : {}),
+              text: content,
+              recipients,
+              references,
+              attachments: uploaded,
+              picks: sentPicks,
+              ...(threadRootId && mediaTargetUrl
+                ? { mediaTarget: mediaTargetUrl }
+                : {}),
+              ...(tokens.length ? { tokens } : {}),
+            },
+            host,
+          );
+        if (gate === true) return undefined;
+        if (gate) throw new Error(gate.refuse);
         // A send is an agent follow-up unless it addresses a confirmed person
         // (a loaded, non-agent profile). Those, and untagged conversation in
         // a shared chat, go out now; recipients still being classified keep
         // the owner's queue preference. The recipients are the fresh ones,
         // without references: someone may have joined or left since.
+        // In the owner's agent DM an untagged message (plain text, a removed
+        // mention, references only) is for that agent: the row waits on it.
+        // Publication keeps the typed mentions, as an immediate DM send does.
         const profiles = session.profiles.snapshot();
         if (
           !queueable ||
           !host ||
-          !recipients.length ||
+          (!recipients.length && !dmAgent) ||
           soloHasPeople(
             recipients,
             session.viewer,
@@ -4072,40 +4258,14 @@ function Composer({
             knownAgentPubkeys(profiles, session.agentChoices.snapshot()),
           )
         ) {
-          const gate =
-            host &&
-            !captured.forward &&
-            heldBySendGate(
-              extensions?.sendGates,
-              {
-                channelId,
-                ...(threadRootId
-                  ? { threadRootId: sourceRootId ?? threadRootId }
-                  : {}),
-                ...(threadRootId && replyParentId
-                  ? { parentId: replyParentId }
-                  : {}),
-                text: content,
-                recipients,
-                references,
-                attachments: uploaded,
-                picks: sentPicks,
-                ...(threadRootId && mediaTargetUrl
-                  ? { mediaTarget: mediaTargetUrl }
-                  : {}),
-                ...(tokens.length ? { tokens } : {}),
-              },
-              host,
-            );
-          if (gate === true) return undefined;
-          if (gate) throw new Error(gate.refuse);
           return publishNow(uploaded, session);
         }
-        const message = {
+        const message: FollowUpMessage = {
           channelId,
           ...(captured.forward ? { forward: captured.forward } : {}),
           text: content,
           recipients,
+          ...(dmAgent ? { dmAgent } : {}),
           attachments: uploaded,
           references,
           picks: sentPicks,
@@ -4120,7 +4280,7 @@ function Composer({
             : undefined,
         );
         handedOff = true;
-        return followUpQueue(host).submit(
+        const save = followUpQueue(host).submit(
           {
             ...message,
             message,
@@ -4140,6 +4300,11 @@ function Composer({
           },
           validated,
         );
+        // Only a save this submit awaits holds the editor. A background
+        // upload's save comes after its draft was already cleared.
+        return background || !(save instanceof Promise)
+          ? save
+          : holdWhileSaving(session, recoveryKey, save);
       };
       let id: string | undefined;
       if (capturedAttachments.length && !fullSession(session)) {
@@ -4175,7 +4340,7 @@ function Composer({
           capturedAttachments,
           async (uploaded) => {
             // Report a synchronous publication before the new row can render.
-            const result = publish(uploaded);
+            const result = publish(uploaded, false, true);
             const sent = typeof result === "string" ? result : await result;
             if (sent) answered(sent);
             if (sent && live.current) onSend?.(sent);
@@ -4343,6 +4508,7 @@ function Composer({
     } finally {
       if (!handedOff) releaseAdded();
       admission.current = false;
+      if (locked && input.current) input.current.readOnly = false;
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a
         // conflict even if its notification arrives after the attempt ends.
@@ -4526,7 +4692,15 @@ function Composer({
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
           onEdit={startQueuedEdit}
+          // Edit does nothing while a queued save runs; Remove and Send now
+          // still work, so only Edit is switched off.
+          editDisabled={savingFollowUp}
           focusComposer={() => input.current?.focus()}
+          // A pubkey stand-in for a missing name reads wrong in a sentence.
+          agentName={(pubkey) => {
+            const profile = session.profiles.snapshot().get(pubkey);
+            return profile?.nameIsFallback ? undefined : profile?.name;
+          }}
         />
       )}
       {/* Stay inside a modal host, but outside workspace modal-isolation boundaries. */}
@@ -5185,6 +5359,7 @@ function Composer({
                   (!!editing.target && (editing.locked || editDisabled)) ||
                   admitting ||
                   sending ||
+                  (!editing.target && savingFollowUp) ||
                   submission?.disabled ||
                   (!editing.target && forwarded.blocked) ||
                   (!editing.target && attachments.blocked) ||
@@ -5206,6 +5381,11 @@ function Composer({
           {!editing.target && compacting && (
             <p className={styles.composerStatus} role="status">
               Compacting session…
+            </p>
+          )}
+          {savingFollowUp && (
+            <p className={styles.composerStatus} role="status">
+              Saving…
             </p>
           )}
           {pasteTooLong && (

@@ -380,6 +380,18 @@ it("keeps unsaved thread placement and recovery through remount, then retries th
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+it("describes Follow-up behavior for Solo chats while agent DMs don't queue", () => {
+  const appearance = createAppearance();
+  preferenceAppearances.push(appearance);
+  render(
+    <ToastProvider>
+      <AppearanceSettings appearance={appearance} active />
+    </ToastProvider>,
+  );
+  expect(screen.getByText(/^In Solo chats,/)).toBeInTheDocument();
+  expect(screen.queryByText(/agent DMs/)).not.toBeInTheDocument();
+});
+
 it("preserves follow-up choice and save recovery when Appearance is hidden", async () => {
   const user = userEvent.setup();
   const appearance = createAppearance();

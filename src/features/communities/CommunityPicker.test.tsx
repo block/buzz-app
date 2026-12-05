@@ -1400,7 +1400,9 @@ it("shows only the active community until opened and routes creation through Hos
     "Create community",
   );
   await waitFor(() =>
-    expect(popup.contains(document.activeElement)).toBe(true),
+    expect(
+      within(popup).getByRole("button", { name: "Personal space" }),
+    ).toHaveFocus(),
   );
   await user.keyboard("{End}");
   expect(
@@ -1468,7 +1470,9 @@ it("returns focus to the trigger when the host reopens the switcher after a choi
     name: "Switch community",
   });
   await waitFor(() =>
-    expect(reopened.contains(document.activeElement)).toBe(true),
+    expect(
+      within(reopened).getByRole("button", { name: "Personal space" }),
+    ).toHaveFocus(),
   );
   await user.keyboard("{Escape}");
   await waitFor(() =>

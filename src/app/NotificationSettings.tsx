@@ -209,8 +209,7 @@ export function NotificationSettings({
                   {permissionStatus}
                 </p>
                 {!state.developmentPaused &&
-                  (permission === "default" ||
-                    permission === "denied") && (
+                  (permission === "default" || permission === "denied") && (
                     <div className={styles.actions}>
                       {permission === "default" && (
                         <Button

@@ -957,6 +957,109 @@ it.each(["retire", "dispose"] as const)(
 );
 
 describe("GooseRuntime", () => {
+  it.each(["owner", "timer"] as const)(
+    "keeps workspace tools with their turn when the %s starts first",
+    async (first) => {
+      const f = setup({ hold: true });
+      let created: string | undefined;
+      const owner = {
+        ...f.agent,
+        publish: async (event: Parameters<typeof f.agent.publish>[0]) => {
+          const published = await f.agent.publish(event);
+          if (event.kind === 9007) created = event.tags[0]?.[1];
+          return published;
+        },
+        query: async (filters: [{ "#d"?: string[] }]) =>
+          created && filters[0]?.["#d"]?.includes(created)
+            ? [message("3", "", { kind: 39000, tags: [["d", created]] })]
+            : [],
+        workspaces: {
+          list: async () => [{ id: "work", name: "Work" }],
+          conversations: vi.fn(),
+          locate: vi.fn(),
+          defaults: async () => undefined,
+          prepare:
+            async (_workspace: string, _audience: unknown, id: string) =>
+            async () => {
+              if (created !== id)
+                throw new Error("No new chat from this run to file");
+              return { status: "filed" as const };
+            },
+          move: vi.fn(),
+        },
+      } as unknown as Delivery["agent"];
+      const stop = new AbortController();
+      const startTimer = () =>
+        f.runtime.runOnce({
+          delivery: {
+            agent: { ...f.agent, workspaceOwnerRequired: true },
+            channelId: channel,
+            config: DEFAULT_CONFIG,
+          },
+          key: "timer/daily",
+          signal: stop.signal,
+          prompt: async () => "Check daily notes.",
+        } as unknown as Parameters<GooseRuntime["runOnce"]>[0]);
+      const startOwner = () =>
+        f.deliver(message("1", "Find my workspace"), { agent: owner });
+      const waitForTurn = (text: string) =>
+        vi.waitFor(() => {
+          for (const process of f.fake.geese) {
+            const turn = process.turns.find((turn) => turn.text.includes(text));
+            if (turn) return { process, turn };
+          }
+          throw new Error("Goose turn did not start");
+        });
+      let timer: ReturnType<typeof startTimer> | undefined;
+      try {
+        if (first === "owner") {
+          await startOwner();
+          await waitForTurn("Find my workspace");
+          timer = startTimer();
+        } else {
+          timer = startTimer();
+          await waitForTurn("Check daily notes.");
+          await startOwner();
+        }
+        const request = await waitForTurn("Find my workspace");
+        const wake = await waitForTurn("Check daily notes.");
+        const list = ({ process, turn }: typeof request) =>
+          process.mcp(turn.sessionId, "tools/call", {
+            name: "workspace_list",
+            arguments: {},
+          });
+        expect((await list(request)).result).toEqual({
+          content: [{ type: "text", text: '[{"id":"work","name":"Work"}]' }],
+        });
+        expect((await list(wake)).result).toMatchObject({
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("direct request") },
+          ],
+        });
+        const filed = await request.process.mcp(
+          request.turn.sessionId,
+          "tools/call",
+          {
+            name: "channel_create",
+            arguments: {
+              name: "Triage",
+              visibility: "open",
+              workspace: "work",
+            },
+          },
+        );
+        expect(JSON.stringify(filed.result)).toContain(
+          "filed in workspace work",
+        );
+      } finally {
+        stop.abort();
+        f.runtime.dispose();
+        await timer;
+      }
+    },
+  );
+
   it("reads a file a tool names from the agent's workspace through the host", async () => {
     const { deliver, goose, published, readFile } = setup({ hold: true });
     readFile.mockResolvedValueOnce(new TextEncoder().encode("From a file"));
@@ -3247,6 +3350,53 @@ it("delivers a rootless subscription to its channel without publishing its ancho
     expect(event.tags.some((tag) => tag[0] === "e")).toBe(false);
   expect(JSON.stringify(f.published)).not.toContain(WAKE_ID);
 });
+
+it.each([true, false])(
+  "queues a workspace authority change in Goose (owner first: %s)",
+  async (ownerFirst) => {
+    const f = setup({ hold: true, scope: "channel" });
+    const deliver = (id: string, owner: boolean) => {
+      const agent = owner
+        ? {
+            ...f.agent,
+            workspaces: {
+              list: async () => [{ id: "work", name: "Project Filing Test" }],
+            },
+          }
+        : { ...f.agent, workspaceOwnerRequired: true };
+      return f.deliver(message(id, "Find workspaces"), {
+        agent: agent as unknown as Delivery["agent"],
+      });
+    };
+    try {
+      await deliver("1", ownerFirst);
+      const process = await vi.waitFor(() => {
+        const process = f.goose();
+        if (!process?.turns.length) throw new Error("Expected Goose turn");
+        return process;
+      });
+      await deliver("2", !ownerFirst);
+      await flush(10);
+      const access = async (index: number, owner: boolean) => {
+        const reply = await process.mcp(
+          process.turns[index]?.sessionId ?? "",
+          "tools/call",
+          { name: "workspace_list", arguments: {} },
+        );
+        expect(JSON.stringify(reply.result)).toContain(
+          owner ? "Project Filing Test" : "direct request",
+        );
+      };
+      expect(process.turns[0]?.steered).toEqual([]);
+      await access(0, ownerFirst);
+      process.turns[0]?.finish();
+      await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+      await access(1, !ownerFirst);
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
 
 it("steers a channel session across threaded and top-level requests", async () => {
   const f = setup({ hold: true, scope: "channel" });

@@ -218,6 +218,8 @@ export interface BuzzClient {
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;
   /** The owner's sidebar workspaces in a local run. */
+  workspaceOwnerRequired?: boolean;
+  workspaceUnavailableReason?: string;
   workspaces?: Readonly<{
     list(): Promise<readonly Readonly<{ id: string; name: string }>[]>;
     conversations(

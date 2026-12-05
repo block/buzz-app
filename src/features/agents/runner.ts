@@ -3626,7 +3626,16 @@ export class AgentRunners {
     ]);
     const anchor = conversationWake(job.trigger, "");
     this.showWork(runner, job, anchor);
-    const handle = this.handleFor(runner, agent, true, job.work);
+    const ownerRequested =
+      job.trigger.type === "mention" &&
+      job.trigger.event.pubkey === agent.owner;
+    const handle = this.handleFor(
+      runner,
+      agent,
+      true,
+      job.work,
+      ownerRequested,
+    );
     const destination = !addressed(job.trigger) ? anchor : undefined;
     const working = this.working(
       runner,
@@ -4109,12 +4118,15 @@ export class AgentRunners {
     agent: Agent,
     run = false,
     work?: ReturnType<LocalAgentActivity["begin"]>,
+    ownerRequested = false,
   ): AgentHandle {
     // Taken now, as a type change replaces the controller.
     const lifetime = runner.controller.signal;
     const protection = this.host.protection?.(agent);
     const settings = run ? this.host.settings?.() : undefined;
-    const workspaces = run ? this.host.workspaces?.(agent) : undefined;
+    const workspaces = ownerRequested
+      ? this.host.workspaces?.(agent)
+      : undefined;
     const creations = new Map<string, (event: RelayEvent) => void>();
     const handle = guarded(
       {
@@ -4301,6 +4313,10 @@ export class AgentRunners {
             );
           },
         }),
+        // Only where this host could have granted them to an owner's request.
+        ...(run &&
+          !ownerRequested &&
+          this.host.workspaces && { workspaceOwnerRequired: true }),
         ...(workspaces && {
           workspaces: {
             list: (signal?: AbortSignal) =>

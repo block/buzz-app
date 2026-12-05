@@ -184,6 +184,7 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   where?: Where;
   /** Whether its turn is a Solo chat's, which keeps its posting policy. */
   solo?: boolean;
+  handle?: AgentHandle;
   /** A recovered turn holds its posting policy until its run settles. */
   settled?: Promise<void>;
   /** Records a successful final post before the native tail drains. */
@@ -214,6 +215,7 @@ type Entry = {
     string,
     {
       solo: boolean;
+      workspaceAccess?: boolean;
       steerable?(model?: string, effort?: string): boolean;
       /** The running turn's effective model and effort picks. */
       picks?: Readonly<{
@@ -822,11 +824,13 @@ export class PiRuntime {
     // A turn keeps the posting policy it was admitted with: a request in a
     // Solo chat shared since, or the reverse, waits for its turns to settle
     // rather than steering into them and changing their tools' context.
+    const workspaceAccess = !!agent.workspaces;
     const same =
-      key === COMMUNITY_SESSION
+      !!prior?.workspaceAccess === workspaceAccess &&
+      (key === COMMUNITY_SESSION
         ? entry.config.scope === "community" &&
           prior?.steerable?.(model, effort) === true
-        : prior?.solo === solo;
+        : prior?.solo === solo);
     const wait =
       key === COMMUNITY_SESSION || entry.policies.has(COMMUNITY_SESSION)
         ? Promise.all(
@@ -853,9 +857,14 @@ export class PiRuntime {
         [...entry.receipts.values()]
           .filter((receipt) =>
             key === COMMUNITY_SESSION
-              ? !same || receipt.key !== key || !receipt.where
+              ? !same ||
+                receipt.key !== key ||
+                !receipt.where ||
+                !!receipt.handle?.workspaces !== workspaceAccess
               : receipt.key === key &&
-                (!receipt.where || receipt.solo !== solo),
+                (!receipt.where ||
+                  receipt.solo !== solo ||
+                  !!receipt.handle?.workspaces !== workspaceAccess),
           )
           .map((receipt) => receipt.settled),
       );
@@ -927,6 +936,7 @@ export class PiRuntime {
         scope: topLevel ? channel : root,
         where,
         solo,
+        handle: agent,
         prompt: async (steers = false) => {
           // Read once Pi is ready to submit, past any wait: a new run takes
           // the section choices current now, for its instructions and its
@@ -1093,6 +1103,7 @@ export class PiRuntime {
       : { model, effort };
     const policy = {
       solo,
+      workspaceAccess,
       steerable: (nextModel?: string, nextEffort?: string) =>
         !interrupted &&
         !foregroundDone &&
@@ -1317,9 +1328,20 @@ export class PiRuntime {
     const receipts = [
       ...(entry?.active.get(call.conversation)?.values() ?? []),
     ];
-    const client = () =>
-      entry?.handle &&
-      appClient(entry.handle, {
+    const turnHandle = receipts.every((receipt) => receipt.handle?.workspaces)
+      ? receipts[0]?.handle
+      : undefined;
+    const client = () => {
+      // Workspace filing observes the create on the handle that prepared it.
+      // Ordinary replies keep the latest delivery’s request attribution.
+      const handle =
+        (call.name === "channel_create" &&
+        call.arguments.workspace !== undefined
+          ? turnHandle
+          : undefined) ?? entry?.handle;
+      if (!entry || !handle) return undefined;
+      return appClient(handle, {
+        workspaceTurn: turnHandle ?? {},
         // Each message it posts carries its conversation's context size.
         contextTokens: () => contextSize(call.contextTokens),
         protectionContext: () =>
@@ -1345,13 +1367,13 @@ export class PiRuntime {
               ? this.folder(call.agent, key)
               : undefined) ||
             entry.config.workspace;
-          return entry.handle?.protection
+          return handle.protection
             ? readFile(
                 this.spawn,
                 cwd,
                 path,
                 signal,
-                entry.handle.protection.processProtection,
+                handle.protection.processProtection,
               )
             : this.readFile(path, { cwd });
         },
@@ -1359,6 +1381,7 @@ export class PiRuntime {
         remembered: () => this.forgetMemory(call.agent),
         ...(signal ? { signal } : {}),
       });
+    };
     try {
       const reply = await callSessionTool(
         client,
@@ -1605,6 +1628,7 @@ export class PiRuntime {
         (context?.root
           ? `${context.channel}/${context.root}`
           : (context?.channel ?? channel));
+      // Native recovery cannot restore the initiating request's workspace grant.
       const receipt: Receipt = {
         key: recoveredKey,
         scope: where

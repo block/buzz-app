@@ -135,6 +135,7 @@ export function AgentDelete({
               : `Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can't be undone.`
         }
         preventClose={busy}
+        error={alert}
         actions={
           <>
             <Button
@@ -158,7 +159,7 @@ export function AgentDelete({
           </>
         }
       >
-        {several || alert || unreachable.length || forgot ? (
+        {several || agent.strandedError || unreachable.length || forgot ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -191,11 +192,6 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
-            {alert ? (
-              <p role="alert" className="m-0 text-body-sm text-danger">
-                {alert}
-              </p>
-            ) : null}
             {agent.strandedError && (
               <>
                 <p className="m-0 text-body-sm text-secondary">
@@ -291,6 +287,7 @@ export function AgentRemoveHere({
         title={`Remove ${agent.name} from ${place}?`}
         description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
         preventClose={removing}
+        error={error}
         actions={
           <>
             <Button
@@ -309,13 +306,7 @@ export function AgentRemoveHere({
             </Button>
           </>
         }
-      >
-        {error ? (
-          <p role="alert" className="m-0 text-body-sm text-danger">
-            {error}
-          </p>
-        ) : null}
-      </Dialog>
+      />
     </>
   );
 }

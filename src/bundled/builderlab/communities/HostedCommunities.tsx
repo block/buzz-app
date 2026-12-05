@@ -334,7 +334,6 @@ export function HostedCommunities({
     window.addEventListener("focus", refreshOnFocus);
     return () => window.removeEventListener("focus", refreshOnFocus);
   }, []);
-  // Repeated inside open dialogs, whose modal backdrop hides the page copy.
   const shownError = error ? withReference(error) : undefined;
   const failure = shownError && (
     <p role="alert" className="error flex items-start gap-2 break-words">
@@ -358,6 +357,21 @@ export function HostedCommunities({
         )}
       </span>
     </p>
+  );
+  // Repeated inside open dialogs, whose modal backdrop hides the page copy.
+  const dialogError = shownError && (
+    <>
+      {shownError.text}
+      {shownError.reference && (
+        <>
+          {" "}
+          <span className="mt-1 block text-caption text-subtle">
+            Reference code for support:{" "}
+            <span className="select-all text-mono">{shownError.reference}</span>
+          </span>
+        </>
+      )}
+    </>
   );
   const bound = boundKey(identity);
   // Without a usable bound key, the account cannot prove which identity it acts for.
@@ -1073,7 +1087,7 @@ export function HostedCommunities({
                   ? `${quotaState.used} of ${quotaState.limit} communities used`
                   : null
               }
-              failure={failure}
+              error={dialogError}
               api={api}
               server={server}
               hostSuffix={hostSuffix}
@@ -1123,7 +1137,7 @@ export function HostedCommunities({
           pending={busy}
           initialFocus={confirm.caution ? cancel : proceed}
           onClose={() => setConfirm(null)}
-          {...(failure ? { children: failure } : {})}
+          error={dialogError}
           actions={
             <>
               <Button
@@ -1155,7 +1169,7 @@ export function HostedCommunities({
         <TransferDialog
           name={`${transfer.name ?? transfer.slug ?? "this community"}${where}`}
           busy={busy}
-          failure={failure}
+          error={dialogError}
           close={() => setTransfer(null)}
           onTransfer={(recipient) =>
             run("transfer", async () => {
@@ -1187,7 +1201,7 @@ function CreateCommunity({
   open,
   close,
   quotaLabel,
-  failure,
+  error,
   api,
   server,
   hostSuffix,
@@ -1200,7 +1214,7 @@ function CreateCommunity({
   open: boolean;
   close(): void;
   quotaLabel: string | null;
-  failure: ReactNode;
+  error: ReactNode;
   api: Api;
   server: string | undefined;
   hostSuffix: string | undefined;
@@ -1259,6 +1273,7 @@ function CreateCommunity({
           ? `Choose your community’s address on ${server}.`
           : "Choose your community’s address."
       }
+      error={error}
       leadingActions={
         quotaLabel && (
           <p className="m-0 text-body-sm text-muted">{quotaLabel}</p>
@@ -1289,7 +1304,6 @@ function CreateCommunity({
         </>
       }
     >
-      {failure}
       <form
         id={formId}
         className="flex flex-col gap-3"
@@ -1319,13 +1333,13 @@ function CreateCommunity({
 function TransferDialog({
   name,
   busy,
-  failure,
+  error,
   close,
   onTransfer,
 }: {
   name: string;
   busy: boolean;
-  failure: ReactNode;
+  error: ReactNode;
   close(): void;
   onTransfer(npub: string): void;
 }) {
@@ -1338,6 +1352,7 @@ function TransferDialog({
       onOpenChange={(open) => !open && close()}
       preventClose={busy}
       initialFocus={recipientInput}
+      error={error}
       title="Transfer ownership"
       description={`Transfer ${name} to another person. You become a regular member. The recipient needs a connected Buzz identity first, and this can’t be undone.`}
       actions={
@@ -1374,7 +1389,6 @@ function TransferDialog({
           onValueChange={(value) => setRecipient(value.trim())}
         />
       </Field>
-      {failure}
     </Dialog>
   );
 }

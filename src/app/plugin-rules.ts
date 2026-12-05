@@ -20,7 +20,11 @@ export function listedPlugin(plugin: PluginInfo) {
 }
 
 /** Bundled plugins that need community or relay access to turn on. */
-const RESTRICTED_PLUGINS = ["buzz.moderation", "buzz.relay-staff"];
+const RESTRICTED_PLUGINS = [
+  "buzz.moderation",
+  "buzz.community-appearance",
+  "buzz.relay-staff",
+];
 export function restrictedPlugin(plugin: PluginInfo) {
   return (
     plugin.source === "bundled" &&
@@ -41,9 +45,9 @@ export function accessMessage(plugin: PluginInfo, state: AdminAccessState) {
     case "unavailable":
       return "Access is unavailable in this build or on this relay.";
     case "denied":
-      return plugin.manifest.id === "buzz.moderation"
-        ? "Select a community where you’re an owner or admin."
-        : "Select a community on a relay where you have staff access.";
+      return plugin.manifest.id === "buzz.relay-staff"
+        ? "Select a community on a relay where you have staff access."
+        : "Select a community where you’re an owner or admin.";
   }
 }
 

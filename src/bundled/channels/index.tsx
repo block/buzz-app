@@ -82,9 +82,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
     match: ({ text, start }) => channelQuery(text, start),
     component: ChannelCompletion,
   });
+  // Other plugins can see which conversation the owner has in view, including
+  // a side tab's or one a page like Activity shows in its tabs, and open a chat
+  // beside the Channels one.
+  const focus = createConversationFocus();
+  ctx.provide("conversationFocus", focus.service);
   const extensions = ctx.conversation;
   extensions.registerTabs((props) => (
-    <PageTabs {...props} host={ctx} extensions={extensions} />
+    <PageTabs
+      {...props}
+      host={ctx}
+      extensions={extensions}
+      focus={focus.publish}
+    />
   ));
   extensions.registerWorkspace(
     (props) => (
@@ -165,10 +175,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
       run: () =>
         stepConversation(key === "ArrowUp" ? "previous" : "next", unreadOnly),
     });
-  // Other plugins can see which conversation the owner has in view, including
-  // a side tab's, and open one beside it.
-  const focus = createConversationFocus();
-  ctx.provide("conversationFocus", focus.service);
   const read: ReadShortcut = {};
   ctx.shortcuts.register({
     id: "mark-read",

@@ -98,26 +98,38 @@ usage show the row as not available; a read that fails says so quietly with
 **Retry**, and nothing else in the tab waits for it.
 
 **Remembers you** adds memory rules to the agent's instructions, in a section
-marked `<!-- buzz:bestie/memory v3 -->` … `<!-- /buzz:bestie/memory -->`, and
+marked `<!-- buzz:bestie/memory v4 -->` … `<!-- /buzz:bestie/memory -->`, and
 turning it off removes that section. The section is the memory map and its
 rules, which every turn needs: each slug with its size and who writes it
 (`core`, `mem/user`, `mem/memory`, `mem/entities/<type>/<id>` cards,
 `mem/hypotheses`, `mem/notes/YYYY-MM-DD`, `mem/heartbeat`), add-then-organize
-(each card write is linked from that day's note, which is how Nightly review
+(each card write is linked from that day's note, which is how Dreaming
 finds it), what is a fact and what a guess, and checking a fact against its source before
-relying on it. Sizes are asked for in the text; nothing enforces them yet. An
+relying on it. When the owner asks it to forget something, the chat turn first
+appends only `forget: <event id>` to `mem/heartbeat` and reads it back, then
+removes it at once, from every slug and old `mem/backup/` copy; Dreaming's
+first step finishes each such request, so a chat stopped part way leaves
+nothing behind, and never writes it back. Dreaming uses only that event's own
+line in `read`, which shows the named message and its author's latest edit
+however busy its thread is: a request the owner edited after the chat accepted
+it becomes an Open loop instead, and one the read can't show stays pending. A request found only in the DM's history is not one the
+chat accepted, so Dreaming does nothing with it. Sizes are asked for in the text; nothing enforces them yet. An
 agent with an earlier version's section has it replaced where it is by the
 current one, whenever the account's Bestie is known, but only while its text is
 still that version as it shipped; an edited one stays until Remembers you is
 turned off and on again.
-Nightly review never drops what v1 kept in `mem/memory`: before it rebuilds
+Dreaming never drops what v1 kept in `mem/memory`: before it rebuilds
 the index, it moves each claim there that is not a card line, a "Now" line or
 a lesson to its card, or to `mem/hypotheses` if it is a guess. The switch is on while the section is
 there, whatever you edit inside it or type next to its markers. Off removes
 it with your edits inside it, and keeps text you put before its opening
 marker or after its closing one. If you edit, remove or copy one of its
-markers, the row says the section was edited instead of showing a switch, so
-it never adds a second one. **Restore** puts back the original section in
+marker comments, or take the comments off both its markers, the row says the
+section was edited instead of showing a switch, so it never adds a second one.
+A marker's words alone on a line, with no comment and no other such line to
+pair with as an opening and a closing, read as your words. Text you put on a
+marker's line that Off leaves on lines of its own stays yours: where two such
+lines would pair like that, Off puts them in backticks. **Restore** puts back the original section in
 place of its two markers and what lies between them, when they still show
 where it starts and ends; otherwise fix its markers in Instructions. Off
 deletes no memory, and the agent's core memory is still in every prompt; to
@@ -159,7 +171,7 @@ are there.
   each with its source, to `mem/notes/YYYY-MM-DD`, and dated lines to the
   entity cards they are about. It messages you in the DM only when a follow-up
   you asked for is due.
-- **Nightly review** (`bestie-dream`, once a day, about 03:00 on this device)
+- **Dreaming** (`bestie-dream`, once a day, about 03:00 on this device)
   is silent. It checks the claims it changes against their source messages,
   promotes a hypothesis to a fact only when you confirmed it or it has three
   observations on three days and none against, retires one on a contradiction,
@@ -170,13 +182,15 @@ are there.
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns
 Attention off for every agent. While a timer can't run, its row says it is
-paused, and a timer paused on its own in the Attention tab says to turn the
-switch off and on again to restart it. A check-in whose Interest or timer was
-deleted shows **Remove** for what is left. After a sleep a timer runs once, not
-once for each missed run. Nightly review is armed at the latest 03:00 here, so
-its first run is the next 03:00; after each run Attention schedules the next
-one a day later, so a run made late by a sleep moves later until the timer is
-turned off and on again. Each check-in is a feature in `features.ts`, so
+paused, and a timer paused on its own in the Attention tab shows **Restart**,
+which turns it on again with its steps as they are. Off deletes the steps. A check-in whose Interest or timer was
+deleted shows **Remove** for what is left. Turning it on again keeps an
+Interest whose timer alone was deleted as it is, steps, version and pause too,
+and recreates only the timer, disabled if the Interest is paused. After a sleep
+a timer runs once, not once for each missed run. Dreaming is armed at the
+latest 03:00 here, so its first run is the next 03:00; after each run Attention
+schedules the next one a day later, so a run made late by a sleep moves later
+until it is turned off and on again, which also deletes changes to its steps. Each check-in is a feature in `features.ts`, so
 another kind is one more entry.
 
 **Upgrading from Every hour.** Earlier versions had one check-in, `Every hour`:
@@ -184,7 +198,7 @@ a `buzz:bestie/checkin.hourly` section of the instructions with all its steps,
 and a timer, `watch/bestie-hourly-check-in`. Its steps added Bestie to each
 private channel it had been added to, which Hourly notes no longer does. For
 your Bestie, whenever the account's choice is known, the plugin turns on Hourly
-notes and Nightly review in the DM the old timer ran in, when the old check-in
+notes and Dreaming in the DM the old timer ran in, when the old check-in
 was on with memory, paused if its timer or Interest was paused in Attention.
 That is one Attention change that removes the old Interest and timer before it
 adds the new ones, so it saves whole or not at all, and an agent at its limit

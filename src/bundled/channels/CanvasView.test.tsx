@@ -307,6 +307,27 @@ it("never runs raw HTML, inline images or unsafe links", () => {
   ]);
 });
 
+it("hides HTML comments", () => {
+  const { container } = render(
+    <CanvasMarkdown
+      openLink={() => true}
+      content={[
+        "### Status",
+        "<!-- What belongs in this tile. -->",
+        "Phase: Build <!-- inline note --> on track",
+        "",
+        "<!-- a --> Between comments <!-- b -->",
+        "",
+        "<!-- a --> After a comment",
+      ].join("\n")}
+    />,
+  );
+  expect(container).not.toHaveTextContent("<!--");
+  expect(container).toHaveTextContent("Phase: Build on track");
+  expect(container).toHaveTextContent("Between comments");
+  expect(container).toHaveTextContent("After a comment");
+});
+
 it("renders every Canvas within the save limit", () => {
   const largest = "x".repeat(LIVE_CANVAS_BYTES);
   expect(renderable(largest)).toBe(true);

@@ -88,7 +88,7 @@ import type {
 } from "../../features/agents/service";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
-import type { Host } from "../../features/host/service";
+import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
@@ -440,15 +440,14 @@ export class ClaudeRuntime {
       | "resolveDirectory"
       | "readFile"
       | "privateFolder"
-      | "writeFile"
-      | "removeFile"
       | "listEntries"
-    > & {
-      /** The host's typed calls, built once: history read with them is kept
-       * for them and shared with the agents' usage. Absent on an execution
-       * target. */
-      native?: ClaudeNative;
-    },
+    > &
+      Partial<Pick<HostFileWrites, "writeFile" | "removeFile">> & {
+        /** The host's typed calls, built once: history read with them is kept
+         * for them and shared with the agents' usage. Absent on an execution
+         * target. */
+        native?: ClaudeNative;
+      },
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */

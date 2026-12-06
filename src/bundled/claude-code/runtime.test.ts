@@ -27,7 +27,7 @@ import type {
   AgentHandle,
   Delivery,
 } from "../../features/agents/service";
-import type { Host } from "../../features/host/service";
+import type { Host, HostFileWrites } from "../../features/host/service";
 import { VECTOR_PROFILE } from "../../features/agents/gateway/vectors";
 import { ELSEWHERE, PROTECTED, UNAPPLIED } from "./attribution";
 import type { AgentProtection } from "../../features/agent-protection/service";
@@ -168,10 +168,8 @@ function setup(
     resolveDirectory?: Host["resolveDirectory"];
     readFile?: Host["readFile"];
     /** The private-folder calls the launch's MCP file takes. */
-    files?: Pick<
-      Host,
-      "privateFolder" | "writeFile" | "removeFile" | "listEntries"
-    >;
+    files?: Pick<Host, "privateFolder" | "listEntries"> &
+      Pick<HostFileWrites, "writeFile" | "removeFile">;
     /** Claude processes the host runs at once before it refuses one, as it
      * refuses past its limit on all plugins' processes. */
     claudeLimit?: number;
@@ -6679,10 +6677,8 @@ it("removes the MCP files an earlier run left as it starts, past a failed one", 
         if (path.endsWith("stuck.json")) throw new Error("Busy");
       },
       writeFile: async (path: string) => void calls.push(`write ${path}`),
-    } as unknown as Pick<
-      Host,
-      "privateFolder" | "writeFile" | "removeFile" | "listEntries"
-    >,
+    } as unknown as Pick<Host, "privateFolder" | "listEntries"> &
+      Pick<HostFileWrites, "writeFile" | "removeFile">,
   });
   await flush(10);
   // Swept with no launch at all.
@@ -6737,10 +6733,8 @@ it.each([
         removeFile: async () => {},
         writeFile: async (_path: string, bytes: Uint8Array) =>
           void written.push(new TextDecoder().decode(bytes)),
-      } as unknown as Pick<
-        Host,
-        "privateFolder" | "writeFile" | "removeFile" | "listEntries"
-      >,
+      } as unknown as Pick<Host, "privateFolder" | "listEntries"> &
+        Pick<HostFileWrites, "writeFile" | "removeFile">,
     });
     runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
     await flush(10);

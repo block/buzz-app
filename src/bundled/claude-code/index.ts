@@ -25,7 +25,7 @@ import { routeFor, upstreamFor } from "../../features/agents/gateway/route";
 import { ClaudeRuntime, type Config, config, DEFAULT_CONFIG } from "./runtime";
 import { ClaudeSetup } from "./setup";
 import { claudeNative, type NativeHost, withClaude } from "./native";
-import type { Host } from "../../features/host/service";
+import { bundledFileWrites, type Host } from "../../features/host/service";
 import { createTabs } from "./tabs";
 import { targetKey } from "../../features/navigation/targets";
 import { activeRoute, routeLabel } from "../../features/agents/model-routes";
@@ -174,6 +174,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     providerDefaults.follow(
       agents.snapshot().running.find((item) => item.key === agent?.key)?.config,
     );
+  const writes = bundledFileWrites(host);
   // No turn starts without credentials.
   const runtime = new ClaudeRuntime(
     {
@@ -183,11 +184,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ...(host.resolveDirectory
         ? { resolveDirectory: host.resolveDirectory.bind(host) }
         : {}),
-      ...(host.privateFolder && host.writeFile && host.removeFile
+      ...(host.privateFolder && writes
         ? {
             privateFolder: host.privateFolder.bind(host),
-            writeFile: host.writeFile.bind(host),
-            removeFile: host.removeFile.bind(host),
+            writeFile: writes.writeFile,
+            removeFile: writes.removeFile,
             ...(host.listEntries
               ? { listEntries: host.listEntries.bind(host) }
               : {}),

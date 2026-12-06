@@ -86,7 +86,16 @@ export function createMessages(
     channelId: string,
     rootId: string,
   ) => ((agentPubkey: string) => boolean) | undefined,
+  groupAfter?: (
+    channelId: string,
+    parentId?: string,
+    rootId?: string,
+  ) => string | undefined,
 ) {
+  const groupTags = (channelId: string, parentId?: string, rootId?: string) => {
+    const previous = groupAfter?.(channelId, parentId, rootId);
+    return previous ? [["buzz:group-after", previous]] : [];
+  };
   const writer = (
     kind: number,
     channelId: string,
@@ -498,6 +507,7 @@ export function createMessages(
           content: text(message.content),
           tags: [
             ["h", channelId],
+            ...groupTags(channelId),
             ...mentionTags(channelId, withDmAgents(channelId, mentions)),
             ...referenceTags(references),
             ...pickTags(channelId, mentions, picks),
@@ -527,6 +537,13 @@ export function createMessages(
       },
     ) {
       const event = prepareForward(channelId, row, authorName, note);
+      event.tags.push(
+        ...groupTags(
+          channelId,
+          options?.parentId ?? options?.rootId,
+          options?.rootId,
+        ),
+      );
       if (options) {
         const root = options.rootId;
         const parent = options.parentId ?? root;
@@ -573,11 +590,11 @@ export function createMessages(
           ...emojiTags(note),
           ...caption.tags,
         ];
-        if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)
-          throw new Error(
-            "This message is too long to forward. Shorten your note and try again.",
-          );
       }
+      if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)
+        throw new Error(
+          "This message is too long to forward. Shorten your note and try again.",
+        );
       return writer(9, channelId).send(event, ...(recovery ? [recovery] : []));
     },
     /** Copy an authored reply as a fresh top-level event, preserving its displayed semantics. */
@@ -697,6 +714,7 @@ export function createMessages(
           ["h", channelId],
           ...(parentId === rootId ? [] : [["e", rootId, "", "root"]]),
           ["e", parentId, "", "reply"],
+          ...groupTags(channelId, parentId, rootId),
           ...recipients,
           ...invocationTags(channelId, rootId, parentId, recipients),
           ...referenceTags(references),

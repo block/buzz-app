@@ -434,6 +434,10 @@ export function foldMessages(
       mediaTargets.length === 1
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
+    const groupAfter =
+      event.kind === 9
+        ? event.tags.find(([name]) => name === "buzz:group-after")?.[1]
+        : undefined;
     const pluginRequest = pluginRequestId(event);
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
@@ -459,6 +463,7 @@ export function foldMessages(
         threadRootId: threadReference(event)?.rootId,
         replyParentId: threadReference(event)?.parentId,
         ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
+        ...(groupAfter && HEX64.test(groupAfter) ? { groupAfter } : {}),
         sentFromThread: (() => {
           const tag = event.tags.find(
             ([name, id]) =>

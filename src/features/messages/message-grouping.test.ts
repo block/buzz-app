@@ -41,6 +41,11 @@ it("breaks groups at missing history, author/channel changes, time gaps and reve
     expect(continuesMessageGroup(first, { ...first, ...change })).toBe(false);
   }
 });
+it("shows the author again after an intervening turn and groups their next message", () => {
+  const second = { ...first, id: "second", groupAfter: first.id };
+  expect(continuesMessageGroup(first, second)).toBe(false);
+  expect(continuesMessageGroup(second, { ...first, id: "third" })).toBe(true);
+});
 it("breaks at local midnight even within five minutes", () => {
   const before = {
     ...first,

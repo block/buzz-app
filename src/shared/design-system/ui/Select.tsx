@@ -353,17 +353,16 @@ export const plugin = pluginProps<ComponentProps<typeof Select>>()({
   label: str.or(""),
   value: str.or(""),
   onValueChange: valueFn.or(() => {}),
-  // Grouped options win; otherwise one unlabelled group of `options`.
-  groups: derive(["groups", "options"], (props): SelectGroup[] => {
-    const grouped = records(props.groups);
-    return grouped.length > 0
-      ? grouped.map((group) => ({
+  // Grouped options win, even when empty; otherwise one unlabelled group of `options`.
+  groups: derive(["groups", "options"], (props): SelectGroup[] =>
+    Array.isArray(props.groups)
+      ? records(props.groups).map((group) => ({
           label: str(group.label) ?? "",
           separator: group.separator === true,
           options: pluginOptions(group.options),
         }))
-      : [{ label: "", options: pluginOptions(props.options) }];
-  }),
+      : [{ label: "", options: pluginOptions(props.options) }],
+  ),
   variant: oneOf("field", "preference", "compact").or("field"),
   description: node,
   error: node,

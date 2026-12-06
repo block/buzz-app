@@ -87,6 +87,7 @@ function fixture({
   requiresOpenaiAuth = true,
   installed = true,
   startupError,
+  modelsError,
   saved = {},
   turns = () => ({ result: { data: [] } }),
   rolloutPath,
@@ -118,6 +119,8 @@ function fixture({
   requiresOpenaiAuth?: boolean;
   installed?: boolean;
   startupError?: string;
+  /** model/list's error, as the model provider answered it. */
+  modelsError?: string;
   saved?: Record<string, unknown>;
   turns?: (threadId: string) => Wire | Promise<Wire>;
   rolloutPath?: () => string | null;
@@ -248,6 +251,12 @@ function fixture({
               ...(voices ? { v3: voices } : {}),
             },
           };
+        }
+        if (wire.method === "model/list" && modelsError) {
+          options?.onStdout?.(
+            `${JSON.stringify({ id: wire.id, error: { code: -32603, message: modelsError } })}\n`,
+          );
+          return;
         }
         if (wire.method === "model/list")
           result = {
@@ -2416,6 +2425,14 @@ it("does not mistake an MCP refresh failure for the Codex account", async () => 
   const error =
     "MCP OAuth refresh token was rejected; reauthorization required.";
   const f = fixture({ startupError: error });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("keeps a key error from a provider that needs no OpenAI account", async () => {
+  const error = "Incorrect API key provided: sk-test";
+  const f = fixture({ requiresOpenaiAuth: false, modelsError: error });
   render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
   expect(await screen.findByRole("alert")).toHaveTextContent(error);
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();

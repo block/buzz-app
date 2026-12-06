@@ -7,6 +7,7 @@ import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
 import type { Panels } from "../panels/service";
+import type { PageNavigation } from "../navigation/service";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host
@@ -681,4 +682,9 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** The page's visit. While given, the tab in view, a chat or thread the
+   * viewer can read, is published as `conversationFocus` until the visit
+   * ends or another page, Settings for one, covers it. Without it the tabs
+   * publish nothing, as the host can't tell when the page leaves view. */
+  navigation?: PageNavigation | undefined;
 };

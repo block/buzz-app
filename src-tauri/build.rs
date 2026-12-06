@@ -167,6 +167,7 @@ fn main() {
             "relay_agent_log_proof",
             "relay_agent_observer",
             "relay_archive",
+            "seen_merge",
             "relay_agent_memories_read",
             "relay_agent_library",
             "relay_upload_begin",

@@ -18,6 +18,7 @@ mod pairing;
 mod qr;
 #[cfg(unix)]
 mod quit_signal;
+mod seen;
 mod sharing;
 use browser::{
     browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
@@ -842,6 +843,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_agent_resolve,
         relay_agent_log_proof,
         relay_archive,
+        seen::seen_merge,
         relay_agent_observer,
         relay_agent_memories_read,
         relay_agent_library,

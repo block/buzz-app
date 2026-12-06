@@ -31,7 +31,12 @@ import { TypingIndicator } from "./TypingIndicator";
 import { useComposerDockRef, useComposerScope } from "./composer-overlay";
 import { useComposerWrites } from "./composer-writes";
 import { LayerAddressContext, layerInView } from "./view-layer";
-import { retireReplyTarget, threadDraftKey } from "./reply-target";
+import {
+  replyTarget,
+  retireReplyTarget,
+  setReplyTarget,
+  threadDraftKey,
+} from "./reply-target";
 import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
@@ -115,6 +120,8 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
+  attachmentDraftCount,
+  savedAttachmentCount,
   unsupportedTypes,
   useAttachmentDraft,
   type AttachmentDraft,
@@ -186,6 +193,16 @@ import { ComposerFormattingTools } from "./ComposerFormattingTools";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
+import {
+  type HeldQuestion,
+  heldLive,
+  type KeptQuestion,
+  keepQuestions,
+  keptAt,
+  keptListeners,
+  keptViewKey,
+  parseKept,
+} from "./kept-questions";
 import type { MentionPicks } from "../relay/messages";
 import type {
   ConversationExtensions,
@@ -222,10 +239,39 @@ import { TargetOpenerProvider } from "../conversation/opener";
 import { channelText } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
-import { followUpQueue } from "./follow-up-queue";
+import { followUpQueue, SendCancelled } from "./follow-up-queue";
+import type { OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
+import {
+  checkOldStrandedAsk,
+  legacySoloGate,
+  mintHandle,
+  oldStrandedQuestion,
+  reconcileStranded,
+  retryStrandedAsk,
+  sendStrandedAsNew,
+  settleTransfers,
+  soloGates,
+  withKeptLock,
+  exclusiveKept,
+  holdKept,
+} from "./solo-ask-held";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import { ownerChecks } from "./owner-checks";
+import {
+  joinOffer,
+  useGuestAgentMentions,
+  type UnheardAgent,
+} from "./useGuestAgentMentions";
+import { guestKeys, useChannelRoles } from "../channel-members/guests";
+import {
+  askInSolo,
+  retrySoloAsk,
+  QuestionNotSent,
+  QuestionTakenBack,
+  refreshedSoloAskChat,
+} from "./solo-ask";
 import {
   carryHeldDraft,
   endRelease,
@@ -238,6 +284,10 @@ const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   channels: [],
 };
 const noSubscription = () => () => {};
+/** Asking in a Solo chat needs Web Locks, so one window at a time hands a
+ * question on or puts it back. */
+const NO_EXCLUSIVE_ASK =
+  "Asking in a Solo chat needs a newer system web view (on a Mac, macOS 12.3 or later), so nothing was sent. Your draft is unchanged.";
 const noAgents: readonly string[] = [];
 const cannotOpen = () => false;
 
@@ -317,6 +367,28 @@ function notifyRecovered(
   byKey.set(key, recovered);
   for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
     listener(recovered);
+}
+/** This page, for telling its own pending questions from another window's. */
+const pageId = crypto.randomUUID();
+/** The connection each pending question of this page waits in. A question is
+ * only this page's to hand on while that connection is the one in use. */
+const pendingIn = new Map<string, object>();
+/** How many questions this page still waits on a connection for: none once
+ * each is sent, handed to a gate, failed, taken back or removed. */
+export const pendingAskCount = () => pendingIn.size;
+/** A saved draft with nothing in it, like the one a send leaves. */
+export function blankDraft(raw: string) {
+  try {
+    const draft = mentionDraft(JSON.parse(raw));
+    return (
+      !draft.text.trim() &&
+      !draft.recipients.length &&
+      !draft.forward &&
+      !composerMarkdown(draft).trim()
+    );
+  } catch {
+    return false;
+  }
 }
 function errorForRecovery(reason: unknown) {
   return reason instanceof Error
@@ -469,6 +541,17 @@ export type MessageComposerProps = {
 };
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
+const NO_OUTBOX_ITEMS: readonly OutgoingEvent[] = [];
+const NO_STRANDED: ReadonlySet<string> = new Set();
+type OldCheck = "checking" | "none" | "unsure";
+const NO_OLD_CHECKS: ReadonlyMap<string, OldCheck> = new Map();
+/** How long after a plugin's release began Buzz looks again at one whose
+ * delivery it can't place. It only looks: elapsed time offers nothing. */
+const STRANDED_CHECK_MS = 15_000;
+/** The wait before asking again after the saved journal couldn't be read,
+ * doubled each time, and how many times Buzz asks again. */
+const STRANDED_RETRY_MS = 1_000;
+const STRANDED_RETRIES = 5;
 export function MessageComposer(
   props: MessageComposerProps & {
     evidenceOwner?: typeof hostComposerProvenance;
@@ -1484,6 +1567,15 @@ function Composer({
       if (permitted.current) input.current?.focus();
     },
   });
+  const unheard = useGuestAgentMentions(() => {
+    if (permitted.current) input.current?.focus();
+  });
+  // Reads this channel's roles so a send can offer to make a Viewing-only
+  // agent a member.
+  useChannelRoles(
+    session,
+    soloConversation || ownSoloConversation ? undefined : channelId,
+  );
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
   });
@@ -3401,6 +3493,413 @@ function Composer({
     }
     return { recipients, references };
   }
+  // The question as it would have been sent, with its chat cards, GIFs and
+  // formatting, as typed.
+  async function copyQuestion(draft: MentionDraft) {
+    try {
+      await writeClipboardText(composerMarkdown(draft, { authored: true }));
+      notify("Question copied", "success");
+    } catch {
+      notify("Couldn’t copy the question", "error", {
+        label: "Try again",
+        onClick: () => void copyQuestion(draft),
+        timeout: Infinity,
+      });
+    }
+  }
+  const keptQuestion = useSyncExternalStore(
+    (listener) => {
+      keptListeners.add(listener);
+      const stop = subscribeView(scope, listener, keptViewKey(draftKey));
+      return () => {
+        keptListeners.delete(listener);
+        stop();
+      };
+    },
+    () => keptAt(scope, draftKey),
+  );
+  /** Takes a question out of the list; false when it couldn't be saved. A
+   * question a plugin holds is only ever taken out for real (`durable`): when
+   * storage refuses, the list stays as it is saved, so nothing is hidden here
+   * that another window, or the plugin, can still send. */
+  const dropQuestion = (id: string, durable = false) =>
+    keepQuestions(
+      scope,
+      draftKey,
+      (kept) => kept.filter((item) => item.id !== id),
+      { durable },
+    );
+  const UNSAVED_TAKE_BACK =
+    "Couldn’t update this device’s saved copy of the question, so it wasn’t taken back. It still waits for its plugin, shown below.";
+  const UNSAVED_PUT_BACK =
+    "Couldn’t update this device’s saved copy of the question, so it wasn’t put back. It stays kept below.";
+  const QUESTION_GONE =
+    "This question was sent already, or taken back, so it can’t be put back.";
+  /** Takes a question out of the list for real, in the same write that finds
+   * it there: "gone" when another window sent it or took it back first. */
+  const takeOutQuestion = (id: string) => {
+    let present = false;
+    const saved = keepQuestions(
+      scope,
+      draftKey,
+      (kept) => {
+        present = kept.some((item) => item.id === id);
+        return kept.filter((item) => item.id !== id);
+      },
+      { durable: true },
+    );
+    return !present ? "gone" : saved ? "taken" : "unsaved";
+  };
+  // The outbox entries the kept questions may name, to show their delivery.
+  const watchesOutbox = keptQuestion.some((item) => item.held?.transfer);
+  const outboxItems = useSyncExternalStore(
+    (listener) =>
+      watchesOutbox
+        ? (host?.outbox?.subscribe(listener) ?? (() => {}))
+        : () => {},
+    () =>
+      (watchesOutbox ? host?.outbox?.snapshot() : undefined) ?? NO_OUTBOX_ITEMS,
+  );
+  // A question a plugin's gate holds can be released from another window at
+  // any moment, so putting it back or discarding it takes the same lock as the
+  // release, settles any handing on that was cut short, and reads the list
+  // again: what is gone was sent, or taken back, and is never put back as well.
+  // A release that won the lock leaves the question with its delivery, which
+  // can no longer be taken back: the record is left as the release made it, and
+  // the person is pointed to that delivery, shown with the question and in the
+  // Outbox.
+  function takeBackHeld(
+    item: KeptQuestion,
+    take: (current: KeptQuestion) => void,
+  ) {
+    if (!item.held) {
+      // The window handing a pending question on may be taking it to send:
+      // its claim holds the same lock, so the list is read again once it is
+      // done, and only one of the two has the question.
+      void exclusiveKept(scope, draftKey, () => {
+        const current = keptAt(scope, draftKey).find(
+          (entry) => entry.id === item.id,
+        );
+        if (!current) setError(QUESTION_GONE);
+        else take(current);
+      }).catch((error: unknown) =>
+        setError(
+          error instanceof Error
+            ? error.message
+            : "Couldn’t take this question back.",
+        ),
+      );
+      return;
+    }
+    void withKeptLock(scope, draftKey, async () => {
+      await settleTransfers({ scope, outbox: host?.outbox }, draftKey);
+      const current = keptAt(scope, draftKey).find(
+        (entry) => entry.id === item.id,
+      );
+      if (!current) {
+        setError(QUESTION_GONE);
+        return;
+      }
+      if (current.held?.transfer) {
+        setError(
+          `Your question to ${current.agent} is already on its way, sent by ${current.held.gateName}, so it can’t be taken back. Its delivery is shown with the question here, and in the Outbox.`,
+        );
+        return;
+      }
+      take(current);
+    }).catch((error: unknown) =>
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Couldn’t take this question back.",
+      ),
+    );
+  }
+  // A handing on cut short by a closed window or a failed save is settled
+  // when its question is next shown: delivered or pending delivery, or waiting
+  // for its plugin again.
+  // Again whenever a delivery moves on: confirmed, or its entry dismissed. A
+  // delivery still sending, unconfirmed or failed stays as it is.
+  const settleable = keptQuestion.some((item) => {
+    const eventId = item.held?.transfer?.eventId;
+    if (!item.held?.transfer) return false;
+    const entry = eventId
+      ? outboxItems.find((candidate) => candidate.event.id === eventId)
+      : undefined;
+    return !entry || entry.delivery === "accepted" || entry.delivery === "seen";
+  });
+  useEffect(() => {
+    if (!settleable) return;
+    void withKeptLock(scope, draftKey, () =>
+      settleTransfers({ scope, outbox: host?.outbox }, draftKey),
+    ).catch(() => {});
+  }, [settleable, scope, draftKey, host]);
+  // A release whose event Buzz kept, with no Outbox entry shown for it, may be
+  // one that was cut short before the Outbox saved it. Which of these Buzz can
+  // verify is read under the lock, with the journal, when the question is
+  // shown, when the Outbox changes, and once more a short time after the
+  // release began. The wait only asks again: it sends nothing, and time alone
+  // offers nothing.
+  const unplaced = keptQuestion.flatMap((item) => {
+    const transfer = item.held?.transfer;
+    return transfer?.event &&
+      !transfer.saved &&
+      !outboxItems.some((entry) => entry.event.id === transfer.eventId)
+      ? [{ id: item.id, eventId: transfer.eventId, at: transfer.at }]
+      : [];
+  });
+  const unplacedKey = JSON.stringify(unplaced);
+  const [stranded, setStranded] = useState<ReadonlySet<string>>(NO_STRANDED);
+  const [retrying, setRetrying] = useState<string | undefined>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it also asks again whenever the Outbox changes, since a read that failed is not repeated by anything else.
+  useEffect(() => {
+    const asked = JSON.parse(unplacedKey) as { at: number }[];
+    if (!asked.length) {
+      setStranded(NO_STRANDED);
+      return;
+    }
+    let live = true;
+    let attempts = 0;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    // A journal that couldn't be read says nothing, and the Outbox may not
+    // change again to prompt another look: ask again a few times, each wait
+    // twice as long as the last, then leave it to the next Outbox change.
+    const retryLater = () => {
+      if (!live || attempts >= STRANDED_RETRIES) return;
+      again = setTimeout(check, STRANDED_RETRY_MS * 2 ** attempts++);
+    };
+    function check() {
+      let incomplete = false;
+      void withKeptLock(scope, draftKey, () =>
+        reconcileStranded(
+          { scope, outbox: host?.outbox, viewer: host?.viewer },
+          draftKey,
+          () => {
+            incomplete = true;
+          },
+        ),
+      ).then(
+        (found) => {
+          if (!live) return;
+          setStranded(found);
+          if (incomplete) retryLater();
+        },
+        () => {
+          if (!live) return;
+          setStranded(NO_STRANDED);
+          retryLater();
+        },
+      );
+    }
+    check();
+    const wait = Math.min(...asked.map((item) => item.at)) + STRANDED_CHECK_MS;
+    const timer =
+      wait > Date.now() ? setTimeout(check, wait - Date.now() + 25) : undefined;
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      clearTimeout(again);
+    };
+  }, [unplacedKey, scope, draftKey, host, outboxItems]);
+  // A stranded question whose kept event is too old to retry as it is: where
+  // the host can ask the relay itself, the relay is asked, with nothing sent.
+  // The person is then offered only what the answer allows: an event the relay
+  // has settles the question; none lets them send it as a new message; no
+  // answer offers Check again, and the question stays as it was.
+  const [oldChecks, setOldChecks] =
+    useState<ReadonlyMap<string, OldCheck>>(NO_OLD_CHECKS);
+  const [recheck, setRecheck] = useState(0);
+  // The questions to ask the relay about, and how many times the person asked
+  // again, as one key: the check runs again when either changes.
+  const oldKey = JSON.stringify({
+    ids: host?.strongLookup
+      ? keptQuestion.flatMap((item) =>
+          stranded.has(item.id) && oldStrandedQuestion(host, item)
+            ? [item.id]
+            : [],
+        )
+      : [],
+    recheck,
+  });
+  useEffect(() => {
+    const { ids } = JSON.parse(oldKey) as { ids: string[] };
+    if (!host || !ids.length) {
+      setOldChecks(NO_OLD_CHECKS);
+      return;
+    }
+    const controller = new AbortController();
+    setOldChecks(new Map(ids.map((id) => [id, "checking" as const])));
+    const settle = (id: string, result: OldCheck | undefined) => {
+      if (controller.signal.aborted) return;
+      setOldChecks((prior) => {
+        const next = new Map(prior);
+        if (result) next.set(id, result);
+        else next.delete(id);
+        return next;
+      });
+    };
+    for (const id of ids)
+      void checkOldStrandedAsk(host, draftKey, id, controller.signal).then(
+        (result) =>
+          settle(
+            id,
+            result === "none" || result === "unsure" ? result : undefined,
+          ),
+        () => settle(id, "unsure"),
+      );
+    return () => controller.abort();
+  }, [oldKey, host, draftKey]);
+  // The person's Send as a new message: the same question, as a new message,
+  // through today's gates and checks. A refusal leaves it kept, as it was.
+  function sendAsNew(item: KeptQuestion) {
+    if (!host) return;
+    setRetrying(item.id);
+    void sendStrandedAsNew(host, draftKey, item.id, {
+      channelId,
+      channelName,
+      gates: () => extensions?.sendGates?.snapshot(),
+      pluginName: extensions?.pluginName,
+      // As for any ask: with Queue on, it waits behind earlier work in the chat.
+      queued: () => followUpBehaviorPreference() === "queue",
+    })
+      .then((result) => {
+        setError(undefined);
+        if (result.status === "queued")
+          notify(
+            `Queued your question for ${item.agent} in your Solo chat. It’s sent when ${item.agent} is free.`,
+            "info",
+          );
+        if (result.status === "settled")
+          notify(
+            `Your question to ${item.agent} had already reached the relay, so nothing was sent again.`,
+            "success",
+          );
+        else if (result.status === "sent" || result.status === "queued")
+          void result.delivery().then(
+            (outcome) => {
+              if (outcome.status === "delivered")
+                notify(`Asked ${item.agent} in your Solo chat.`, "success");
+              else if (
+                outcome.status === "refused" ||
+                outcome.status === "not-sent" ||
+                outcome.status === "unconfirmed"
+              )
+                notify(
+                  `Couldn’t confirm that ${item.agent} got your question. Check your Solo chat before asking again.`,
+                  "error",
+                );
+            },
+            () => {},
+          );
+      })
+      .catch((failure: unknown) =>
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : "Couldn’t send this question as a new message.",
+        ),
+      )
+      .finally(() => {
+        setRetrying(undefined);
+        setRecheck((count) => count + 1);
+      });
+  }
+  // A question this page is handing on from another connection (replaced
+  // since) is no longer pending: nothing there is going to ask it in time, so
+  // it shows as a question that wasn't sent, to copy or put back. The old
+  // queue may still hold it; if it does, it sends it only while it is still
+  // kept (see `claim`).
+  useEffect(() => {
+    if (!host) return;
+    const stale = keptAt(scope, draftKey).filter((item) => {
+      const waits = pendingIn.get(item.id);
+      return item.pending === pageId && waits !== undefined && waits !== host;
+    });
+    if (!stale.length) return;
+    keepQuestions(scope, draftKey, (kept) =>
+      kept.map((item) =>
+        stale.some((old) => old.id === item.id)
+          ? { ...item, pending: undefined }
+          : item,
+      ),
+    );
+    for (const item of stale) pendingIn.delete(item.id);
+  }, [host, scope, draftKey]);
+  // Only once the draft has settled: while a send's cleanup, a save or a
+  // conflict is unresolved, the draft is not this composer's to rewrite.
+  const restoreBlocked =
+    editingDisabled || conflict || storageFailed || sendPending;
+  // Only into a draft with nothing in it: whatever is there is never replaced.
+  // Put back can wait on the kept-question lock: it runs this render's checks
+  // of the draft, or a later one's, once the lock is granted, never the ones
+  // from when it was pressed.
+  const latestPutBack = useRef(putBack);
+  latestPutBack.current = putBack;
+  function restoreQuestion(item: KeptQuestion) {
+    takeBackHeld(item, (current) => latestPutBack.current(current));
+  }
+  function putBack(item: KeptQuestion) {
+    if (restoreBlocked) {
+      setError(
+        "Wait for this draft to finish saving, then put the question back.",
+      );
+      return;
+    }
+    if (
+      !blankDraft(JSON.stringify(valueRef.current)) ||
+      attachments.items.length
+    ) {
+      setError(
+        "This draft has something in it. Clear it to put the question back, or copy the question.",
+      );
+      return;
+    }
+    // The question leaves the list first, and for real: a draft that held it
+    // while its plugin, or the window handing it on, could still send it would
+    // ask it twice. Whichever of the two takes it out first has it.
+    const taken = takeOutQuestion(item.id);
+    if (taken !== "taken") {
+      setError(
+        taken === "gone"
+          ? QUESTION_GONE
+          : item.held
+            ? UNSAVED_TAKE_BACK
+            : UNSAVED_PUT_BACK,
+      );
+      return;
+    }
+    cancelDraftSave();
+    saveDraft(item.draft);
+    input.current?.reset(item.draft);
+    completion.invalidate();
+    input.current?.focus();
+    // The model and effort chosen for it come back with it.
+    if (!stickyPicks) setPicks(item.picks ?? {});
+    if (viewRevision(scope, draftKey) === JSON.stringify(valueRef.current)) {
+      setError(undefined);
+      // So does the reply it was aimed at, unless another was chosen meanwhile.
+      if (
+        threadKey &&
+        item.aimedAt &&
+        replyTarget(session, scope, threadKey) === undefined
+      )
+        setReplyTarget(session, scope, threadKey, item.aimedAt);
+    } else {
+      // Taken back already: it stays kept as an ordinary question that wasn't
+      // sent, never to be released by its plugin. A pending one is kept under
+      // a new id, so the window handing it on doesn't send it either.
+      const { held: _held, ...plain } = item;
+      keepQuestions(scope, draftKey, (kept) => [
+        ...kept,
+        item.held
+          ? plain
+          : { ...plain, id: crypto.randomUUID(), pending: undefined },
+      ]);
+      setError(
+        "Couldn’t save the draft on this device. The question stays kept below.",
+      );
+    }
+  }
   async function send(human = false) {
     if (
       !permitted.current ||
@@ -3777,6 +4276,23 @@ function Composer({
       // Undo for the agents this send added, offered once the message is out.
       let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
+      // What goes out, with the video time a thread comment carries, whether
+      // it is posted here or asked in a Solo chat.
+      const content =
+        threadRootId && mediaTimeSeconds !== undefined
+          ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
+          : composerMarkdown(captured);
+      // Only agents a message still addresses are asked for a model or effort.
+      const picksFor = (to: readonly string[]): MentionPicks => {
+        const addressed = sessionTargets(to);
+        return Object.fromEntries(
+          Object.entries(capturedRunPicks).filter(([key]) =>
+            addressed.includes(key),
+          ),
+        );
+      };
+      // Outside agents already decided in the can't-reply dialog.
+      let decided: readonly string[] = [];
       let declinedImports: readonly string[] = [];
       if (soloConversation || ownSoloConversation) {
         admission.current = true;
@@ -3786,7 +4302,8 @@ function Composer({
           fromPill,
         ));
       } else if (recipients.length) {
-        // An agent only an earlier Buzz runs would not answer; offer it here first.
+        // An agent only an earlier Buzz runs would not answer; offer it here
+        // first, before anything that would reach it, a Solo chat included.
         const lookup = oldAgents.find(captured.recipients);
         const old = lookup instanceof Promise ? await lookup : lookup;
         if (old.length) {
@@ -3806,6 +4323,760 @@ function Composer({
           if (decision === null) return;
           declinedImports = decision;
         }
+        // Whose agent a recipient is comes from its signed owner proof, which
+        // the profile directory checks after the profile arrives. An agent
+        // that can't reply here, read before its check finishes, would look
+        // like someone else's and skip the choice below. So wait for those
+        // agents' checks, and no others. Meanwhile nothing is published and
+        // the draft stays. A check that can't finish keeps the draft to
+        // send again, which checks again. Only a draft addressed to one
+        // person, however often tagged, can get that choice; one addressed
+        // to more keeps the ordinary channel flow and waits for nothing.
+        const addressed = new Set(
+          captured.recipients.map((person) => person.pubkey),
+        );
+        const unheardHere = () => {
+          const room = session.channels
+            .list()
+            .channels.find((item) => item.id === channelId);
+          if (
+            addressed.size !== 1 ||
+            !room?.members ||
+            room.channelType === "dm" ||
+            room.channelType === "solo"
+          )
+            return [];
+          const guests = guestKeys(room);
+          const known = session.profiles.snapshot();
+          return captured.recipients.flatMap((person) =>
+            known.get(person.pubkey)?.isAgent &&
+            (guests.has(person.pubkey) ||
+              !room.members?.includes(person.pubkey))
+              ? [person]
+              : [],
+          );
+        };
+        // Read again each round: an agent the roster turns into one that
+        // can't reply while Send waits is waited for too.
+        const checking = unheardHere().length
+          ? ownerChecks(
+              session.profiles,
+              () => unheardHere().map((person) => person.pubkey),
+              attempt.signal,
+              {
+                onWait: () => {
+                  setSending(true);
+                  setError(undefined);
+                },
+              },
+            )
+          : undefined;
+        const checked = checking instanceof Promise ? await checking : checking;
+        if (checked?.unfinished.length)
+          throw new Error(
+            `Buzz couldn’t confirm who owns ${[
+              ...new Set(
+                captured.recipients
+                  .filter((person) =>
+                    checked.unfinished.includes(person.pubkey),
+                  )
+                  .map((person) => `@${person.name}`),
+              ),
+            ].join(", ")}, so this wasn’t sent. Send again to try again.`,
+          );
+        if (checked?.waited) {
+          // The draft and the channel as they are now decide what follows.
+          if (
+            !permitted.current ||
+            valueRef.current !== captured ||
+            !sameAttachmentSelection(
+              attachments.store.snapshot(),
+              capturedAttachments,
+            )
+          )
+            return;
+          const checkedRevision = viewRevision(scope, draftKey);
+          if (checkedRevision !== savedRevision) {
+            diagnose("send-prepare-conflict", savedRevision, checkedRevision);
+            reportConflict();
+            return;
+          }
+        }
+        // An agent that can't reply here (Viewing only, or not in the channel)
+        // can be asked in your Solo chat with it instead of posting here.
+        const here = session.channels
+          .list()
+          .channels.find((item) => item.id === channelId);
+        const relaySession = fullSession(session);
+        if (
+          here?.members &&
+          here.channelType !== "dm" &&
+          here.channelType !== "solo"
+        ) {
+          const guests = guestKeys(here);
+          const known = session.profiles.snapshot();
+          // One entry per person, however often the text tags them.
+          const people = [
+            ...new Map(
+              captured.recipients.map((person) => [person.pubkey, person]),
+            ).values(),
+          ];
+          const agentsHere = people.flatMap((person): UnheardAgent[] => {
+            const profile = known.get(person.pubkey);
+            if (!profile?.isAgent) return [];
+            const reason = guests.has(person.pubkey)
+              ? "viewing-only"
+              : here.members?.includes(person.pubkey)
+                ? undefined
+                : "not-in-channel";
+            return reason
+              ? [
+                  {
+                    pubkey: person.pubkey,
+                    name: person.name,
+                    reason,
+                    // The signature-checked owner: `ownerPubkey` is only
+                    // what the profile claims.
+                    own:
+                      !!session.viewer &&
+                      session.profiles.owner?.(person.pubkey) ===
+                        session.viewer,
+                  },
+                ]
+              : [];
+          });
+          // A draft addressed only to your own such agent can make it a
+          // member first, when you may, or ask it in a Solo chat; that offer
+          // also adds it from outside, in place of the draft's add switch. Someone
+          // else's agent is its owner's call: it keeps today's flow (the
+          // chooser label, then the add switch for outside people).
+          const [agent] = agentsHere;
+          const single = agentsHere.length === 1 && people.length === 1;
+          // Your agent from another community joins through the bring
+          // prompt instead, which also sets it up here; until then no Solo
+          // chat here could reach it.
+          const elsewhere =
+            !!agent &&
+            (agents?.joinable() ?? []).some(
+              (item) => item.pubkey === agent.pubkey,
+            );
+          const solo =
+            single &&
+            !!agent?.own &&
+            !elsewhere &&
+            !capturedAttachments.length &&
+            !captured.forward &&
+            !!relaySession?.channelWrites.available;
+          // Whether the captured draft is still the one being sent: the
+          // dialog checks it, and so does the role change, right before it
+          // is published.
+          const draftCurrent = () =>
+            valueRef.current === captured &&
+            sameAttachmentSelection(
+              attachments.store.snapshot(),
+              capturedAttachments,
+            ) &&
+            // A draft another window saved meanwhile is never sent, so
+            // nothing may change who can post for it either.
+            viewRevision(scope, draftKey) === savedRevision &&
+            permitted.current;
+          const offer =
+            single &&
+            agent?.own &&
+            !elsewhere &&
+            (agent.reason === "viewing-only" || solo)
+              ? joinOffer(session, here, agent, draftCurrent)
+              : undefined;
+          // Undo may only take back what this send granted: an agent someone
+          // else added while the dialog was open is already a member, and
+          // gets no notice.
+          let granted = false;
+          const join =
+            offer && agent?.reason === "not-in-channel"
+              ? async (signal: AbortSignal) => {
+                  const roster = await session.channelWrites.refreshMembership(
+                    here.id,
+                  );
+                  signal.throwIfAborted();
+                  granted = !roster?.members?.includes(agent.pubkey);
+                  await offer(signal);
+                }
+              : offer;
+          if (solo || join) {
+            setSending(true);
+            setError(undefined);
+            const choice = await unheard.prepare(
+              {
+                agents: agentsHere,
+                channel: here.name,
+                solo,
+                join,
+                current: draftCurrent,
+              },
+              attempt.signal,
+            );
+            if (choice === null) return;
+            if (
+              choice === "joined" &&
+              granted &&
+              agent?.reason === "not-in-channel" &&
+              !elsewhere
+            ) {
+              // Added to the channel by this send, like an agent the draft
+              // adds: Undo once the message is out, or its name if it isn't.
+              const notice = outside.added([
+                { pubkey: agent.pubkey, name: agent.name },
+              ]);
+              announceAdded = notice.announce;
+              releaseAdded = notice.release;
+            }
+            if (agent?.reason === "not-in-channel" && !elsewhere) {
+              // This dialog settles the outside agent, so the draft's add
+              // switch doesn't apply to it. Send here anyway names it without
+              // notifying it, like an outside mention left switched off.
+              decided = [agent.pubkey];
+              if (choice === "send") {
+                references = [agent.pubkey];
+                recipients = recipients.filter((key) => key !== agent.pubkey);
+              }
+            }
+            if (choice === "solo" && agent && relaySession) {
+              // Only one window may hand a question on or put it back, and
+              // only Web Locks can say which across windows (WKWebView before
+              // macOS 12.3 has none). Without them nothing is read or asked,
+              // and the draft stays as it is. The offer itself stays: without
+              // it this send would go to the channel, where the agent can't
+              // reply.
+              if (typeof navigator === "undefined" || !navigator.locks)
+                throw new Error(NO_EXCLUSIVE_ASK);
+              // A question goes into an earlier ask's chat only if the
+              // relay's roster and the chat's visibility, read now, still show
+              // it private to you and the agent: this device's copy may be
+              // older. A chat that no longer is gives way to the next, which
+              // is read too, or to a new one. One still starting is left to
+              // askInSolo, which asks to wait.
+              const destination = await refreshedSoloAskChat(
+                relaySession,
+                agent.pubkey,
+                channelId,
+                attempt.signal,
+              );
+              // The gates as they are now, read once, after the last await:
+              // a plugin that became active while the relay was read is in
+              // it. The same snapshot decides whether every gate can take a
+              // Solo question and is who is handed it, with nothing awaited
+              // between, so no gate is skipped. One that doesn't take them
+              // is never shown the question: nothing is asked, and the draft
+              // stays as it is.
+              const sendGates = extensions?.sendGates?.snapshot();
+              const unable = legacySoloGate(sendGates, extensions?.pluginName);
+              if (unable) throw new Error(unable);
+              // The ordinary send's final checks: a draft another window
+              // replaced while the dialog was open is never asked.
+              attempt.signal.throwIfAborted();
+              if (
+                valueRef.current !== captured ||
+                !sameAttachmentSelection(
+                  attachments.store.snapshot(),
+                  capturedAttachments,
+                )
+              )
+                return;
+              const askRevision = viewRevision(scope, draftKey);
+              if (askRevision !== savedRevision) {
+                diagnose("send-prepare-conflict", savedRevision, askRevision);
+                reportConflict();
+                return;
+              }
+              // The ordinary send's gates see the question as it goes out:
+              // addressed to the Solo chat it is asked in, not to this
+              // channel or thread, where nothing may publish it. One that
+              // keeps it owns it from here (its chat is made for it to land
+              // in), and a refusal sends nothing and leaves the draft as it is.
+              // Leaving the community in another window purges its device
+              // data; a question asked before that is not given back after.
+              const askedPurge = viewScopePurgeToken(scope);
+              const aimedAt =
+                threadKey &&
+                replyTarget(session, scope, threadKey) === replyParentId
+                  ? replyParentId
+                  : undefined;
+              // Until its chat exists (or the queue publishes it) the question
+              // lives only in memory, and the draft it came from is cleared
+              // below. So it is kept first, on this device, with its chips,
+              // model and effort, and the reply it was aimed at: a reload or a
+              // second window finds it, and taking it back from either stops
+              // it being sent here.
+              const pendingId = crypto.randomUUID();
+              const pending: KeptQuestion = {
+                id: pendingId,
+                agent: agent.name,
+                draft: captured,
+                picks: capturedPicks,
+                ...(aimedAt ? { aimedAt } : {}),
+                pending: pageId,
+              };
+              pendingIn.set(pendingId, relaySession);
+              let claimedHere = false;
+              const stillKept = () =>
+                keptAt(scope, draftKey).some((item) => item.id === pendingId);
+              // The page waits on the connection for a question only while it
+              // is this page's to hand on; every way that ends lets go of it.
+              const settled = () => void pendingIn.delete(pendingId);
+              const releasePending = () => {
+                settled();
+                return keepQuestions(scope, draftKey, (kept) =>
+                  kept.filter((item) => item.id !== pendingId),
+                );
+              };
+              const custody = {
+                keep() {
+                  const saved = keepQuestions(scope, draftKey, (kept) => [
+                    ...kept.filter((item) => item.id !== pendingId),
+                    pending,
+                  ]);
+                  // Read back from storage, not from page memory.
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  const same = (item: KeptQuestion | undefined) =>
+                    JSON.stringify([
+                      item?.agent,
+                      item && mentionDraft(item.draft),
+                      item?.picks ?? null,
+                      item?.aimedAt ?? null,
+                    ]);
+                  if (!saved || same(stored) !== same(pending)) {
+                    releasePending();
+                    throw new Error(
+                      "Couldn’t save this question on this device, so it wasn’t asked. Your draft is kept.",
+                    );
+                  }
+                },
+                hold(held: Omit<HeldQuestion, "handle" | "at">) {
+                  // Gone from the list: put back in a draft or discarded.
+                  if (!stillKept()) {
+                    settled();
+                    throw new QuestionTakenBack();
+                  }
+                  const taken = {
+                    ...held,
+                    handle: mintHandle(scope, draftKey, pendingId),
+                    at: Date.now(),
+                  };
+                  keepQuestions(scope, draftKey, (kept) =>
+                    kept.map((item) =>
+                      item.id === pendingId
+                        ? { ...item, pending: undefined, held: taken }
+                        : item,
+                    ),
+                  );
+                  settled();
+                  // Read back from storage, not from page memory: the plugin
+                  // is told of it only once this device has it.
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  if (stored?.held?.handle !== taken.handle) {
+                    pendingIn.set(pendingId, relaySession);
+                    keepQuestions(scope, draftKey, (kept) =>
+                      kept.map((item) =>
+                        item.id === pendingId
+                          ? { ...item, held: undefined, pending: pageId }
+                          : item,
+                      ),
+                    );
+                    throw new Error(
+                      "Couldn’t save this question on this device, so it wasn’t asked. Your draft is kept.",
+                    );
+                  }
+                  return taken;
+                },
+                revoke() {
+                  // Written for real, or not at all: a gate that still holds
+                  // a good handle is never hidden by this page's memory.
+                  const saved = keepQuestions(
+                    scope,
+                    draftKey,
+                    (kept) =>
+                      kept.map((item) =>
+                        item.id === pendingId
+                          ? { ...item, held: undefined, pending: pageId }
+                          : item,
+                      ),
+                    { durable: true },
+                  );
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  if (!saved || stored?.held) return false;
+                  pendingIn.set(pendingId, relaySession);
+                  return true;
+                },
+                exclusive: <T,>(run: () => T) =>
+                  exclusiveKept(scope, draftKey, run),
+                claim() {
+                  // Out of the list in the same write that finds it there:
+                  // gone, it was put back in a draft or discarded first. Run
+                  // under the draft's kept-question lock (`exclusive`, or the
+                  // queue's release attempt), which Put back and Discard take.
+                  let present = false;
+                  settled();
+                  claimedHere = keepQuestions(scope, draftKey, (kept) => {
+                    present = kept.some((item) => item.id === pendingId);
+                    return kept.filter((item) => item.id !== pendingId);
+                  });
+                  if (!present) {
+                    claimedHere = false;
+                    return false;
+                  }
+                  if (claimedHere) return true;
+                  // This device's storage refused the release, and what this
+                  // page keeps in memory now lacks the question. It is kept
+                  // again, no longer pending, so it shows as a question that
+                  // wasn't sent, to copy or put back, and nothing is sent.
+                  keepQuestions(scope, draftKey, (kept) => [
+                    ...kept.filter((item) => item.id !== pendingId),
+                    { ...pending, pending: undefined },
+                  ]);
+                  settled();
+                  throw new Error(
+                    "Couldn’t update this device’s saved copy of the question.",
+                  );
+                },
+              };
+              let asked!: ReturnType<typeof askInSolo>;
+              // A question for a chat that exists may be claimed and sent
+              // before askInSolo returns: under the lock another window's Put
+              // back takes, so that window can't also put it back.
+              let unlockKept: (() => void) | undefined;
+              try {
+                asked = await custody.exclusive(() =>
+                  askInSolo(
+                    relaySession,
+                    {
+                      agent: {
+                        pubkey: agent.pubkey,
+                        name: agent.name,
+                        own: agent.own,
+                      },
+                      question: content,
+                      channelId,
+                      channelName: here.name,
+                      ...(threadRootId ? { threadRootId } : {}),
+                      ...(replyParentId ? { replyParentId } : {}),
+                      ...(tokens.length ? { tokens } : {}),
+                      // The model and effort chosen for this agent go with it.
+                      ...(capturedRunPicks[agent.pubkey]
+                        ? { pick: capturedRunPicks[agent.pubkey] }
+                        : {}),
+                    },
+                    soloGates(sendGates, relaySession, extensions?.pluginName),
+                    // A chat an earlier ask started is an own Solo chat with the
+                    // agent: with the Queue preference on, a question for it waits
+                    // behind an agent still working there and follow-ups queued
+                    // earlier, as any send to that chat does.
+                    followUpBehaviorPreference() === "queue"
+                      ? (message, onSend, onRemove) => {
+                          const send = followUpMessage(relaySession, message);
+                          return followUpQueue(relaySession).submit(
+                            // No `message`: a saved follow-up is read, and sent, by
+                            // an older Buzz with no check that its chat is still
+                            // private, so a queued ask is never saved as one. It
+                            // still queues like one across windows (`memoryOnly`):
+                            // same chat lock, predecessor check and handoff marker.
+                            {
+                              ...message,
+                              memoryOnly: true,
+                              // Each release attempt holds the draft's
+                              // kept-question lock from its last check until it
+                              // ends, so its claim below and another window's
+                              // Put back or Discard never both take the question.
+                              beforeRelease: async () => {
+                                await send.beforeRelease();
+                                unlockKept?.();
+                                unlockKept = undefined;
+                                unlockKept = await holdKept(scope, draftKey);
+                              },
+                              afterRelease: () => {
+                                unlockKept?.();
+                                unlockKept = undefined;
+                              },
+                              ready: send.ready,
+                              // Taken out of keeping as it is published, and only if
+                              // it is still there: put back in a draft, or
+                              // discarded, from another window, it is not sent.
+                              publish: (recovery) => {
+                                if (!custody.claim())
+                                  throw new SendCancelled(
+                                    "This question was put back in a draft or discarded, so it wasn’t sent.",
+                                  );
+                                try {
+                                  return send.publish(recovery);
+                                } catch (error) {
+                                  // Not sent: kept again, until it is.
+                                  claimedHere = false;
+                                  keepQuestions(scope, draftKey, (kept) => [
+                                    ...kept.filter(
+                                      (item) => item.id !== pendingId,
+                                    ),
+                                    pending,
+                                  ]);
+                                  throw error;
+                                }
+                              },
+                              onSend,
+                              // Removed from the queue by the user, the question is
+                              // discarded: its kept copy goes too, so it isn't left
+                              // to reappear as a question that wasn't sent. One the
+                              // queue loses with its chat is given back instead.
+                              onRemove: (why) => {
+                                if (why === "removed") releasePending();
+                                onRemove(why);
+                              },
+                            },
+                            // The roster that chose this chat was just read; the queue
+                            // checks it again if the question has to wait.
+                            true,
+                          );
+                        }
+                      : undefined,
+                    custody,
+                    // Only the chat that was just read, or a new one.
+                    destination ?? null,
+                  ),
+                );
+              } catch (error) {
+                releasePending();
+                throw error;
+              }
+              // The question moved on, so, as after any send, an import the
+              // owner declined with "Just send" isn't offered again. A
+              // cancelled or failed ask returned before this.
+              oldAgents.decline(declinedImports);
+              // The question moved to the Solo chat, or to the gate that kept
+              // it; clear it like a send.
+              const handed = {
+                next: mentionDraft(""),
+                revision: savedRevision,
+                retirementCursor,
+              };
+              recoveryFor(session).set(recoveryKey, handed);
+              setAccepted(handed);
+              completion.invalidate();
+              valueRef.current = handed.next;
+              updateDraft(handed.next);
+              setPicks({});
+              input.current?.reset(handed.next);
+              setError(undefined);
+              finishDraft(handed);
+              // As for a send, the video time ends with the comment.
+              clearMediaTime?.();
+              // The question names the reply it was aimed at, so, as for a
+              // send, the draft no longer aims at it.
+              if (threadKey)
+                retireReplyTarget(session, scope, threadKey, replyParentId);
+              // The confirmation waits for the question itself: its chat
+              // existing says nothing of it. A chat the relay never made is
+              // withdrawn with the question (see askInSolo), and the question
+              // returns to this draft, unless something new was written there
+              // since. A question the relay refused, or could not be sent or
+              // confirmed, stays in the outbox of the Solo chat, where Retry
+              // resends the same event, so the draft is not given it twice.
+              const link = `buzz://channel/${encodeURIComponent(asked.channelId)}`;
+              const open = onOpenLink
+                ? // The page opens its own buzz: links; canOpenLink covers
+                  // only panel targets.
+                  { label: "Open", onClick: () => void onOpenLink(link) }
+                : undefined;
+              // Held in the chat's follow-up queue, nothing is sent yet: say so,
+              // and leave "Asked" for when the relay has the question.
+              if (asked.queued)
+                notify(
+                  `Queued your question for ${agent.name} in your Solo chat from #${here.name}. It’s sent when ${agent.name} is free.`,
+                  "info",
+                  open,
+                );
+              void asked
+                .delivery()
+                .then(
+                  (outcome) => {
+                    // A gate that kept it owns what becomes of it.
+                    if (outcome.status === "held") return;
+                    // Discarded from the outbox by the user before the relay took
+                    // it: nothing was delivered, so nothing is confirmed, and
+                    // there is nothing left to retry.
+                    if (outcome.status === "dismissed") return;
+                    if (outcome.status === "delivered")
+                      notify(
+                        `Asked ${agent.name} in your Solo chat from #${here.name}.`,
+                        "success",
+                        open,
+                      );
+                    else
+                      notify(
+                        outcome.status === "refused"
+                          ? `${agent.name} didn’t get your question: Buzz refused it. Retry or discard it in your Solo chat.`
+                          : outcome.status === "not-sent"
+                            ? `Your question to ${agent.name} wasn’t sent. Retry it in your Solo chat.`
+                            : `Couldn’t confirm that ${agent.name} got your question. Check your Solo chat before asking again.`,
+                        "error",
+                        open && { ...open, timeout: Infinity },
+                      );
+                  },
+                  (reason: unknown) => {
+                    // Shown as a question that wasn't sent: no longer this
+                    // page's to hand on.
+                    const unpend = () =>
+                      keepQuestions(scope, draftKey, (kept) =>
+                        kept.map((item) =>
+                          item.id === pendingId
+                            ? { ...item, pending: undefined }
+                            : item,
+                        ),
+                      );
+                    // The question was taken back before it was sent: put back
+                    // in a draft or discarded, elsewhere. Nothing is left to
+                    // give back, unless it couldn't be released from keeping
+                    // here, when it stays kept, to copy or put back.
+                    if (reason instanceof QuestionTakenBack) {
+                      if (!stillKept()) return;
+                      unpend();
+                      notify(
+                        `Your question to ${agent.name} wasn’t sent. It’s kept below.`,
+                        "error",
+                      );
+                      return;
+                    }
+                    // The chat didn't start (the relay refused it, or the
+                    // connection was replaced first), or it did and the gate
+                    // refused the question or it could not be sent: whichever
+                    // it was, nothing of it was sent, and it goes back to the
+                    // draft.
+                    const failed =
+                      reason instanceof QuestionNotSent
+                        ? `Your question to ${agent.name} wasn’t sent: ${reason.message}`
+                        : `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
+                    // The community was left while this was pending: its draft,
+                    // files and kept questions are gone, and what was asked in
+                    // it is not brought back, here or beside a draft.
+                    const purged = () => {
+                      const now = viewScopePurgeToken(scope);
+                      return now !== undefined && now !== askedPurge;
+                    };
+                    if (purged()) {
+                      if (recoveryFor(session).get(recoveryKey) === handed)
+                        recoveryFor(session).delete(recoveryKey);
+                      notify(failed, "error");
+                      return;
+                    }
+                    // A composer mounted since this send holds typing its timer
+                    // has not saved yet. It is saved first, so the draft read
+                    // below is what is there, never what the question may
+                    // replace; a save that can't be confirmed counts as newer.
+                    const settled = flushPendingDraft(scope, draftKey);
+                    if (purged()) {
+                      notify(failed, "error");
+                      return;
+                    }
+                    // Taken back elsewhere while the chat started: it is in
+                    // that draft, or gone; giving it back here would send or
+                    // keep it twice.
+                    if (!claimedHere && !stillKept()) return;
+                    const current = viewRevision(scope, draftKey);
+                    const question = JSON.stringify(captured);
+                    // Still the question: clearing it after the ask failed.
+                    const unchanged =
+                      current === question ||
+                      (current === savedRevision && current !== null);
+                    // Only the cleared draft, or the question itself, is
+                    // replaced. Files live outside the saved draft, so a file
+                    // added since (here or after a remount) is checked in the
+                    // draft's attachment store, as background-send recovery
+                    // does.
+                    const recoverable =
+                      settled &&
+                      current !== undefined &&
+                      (unchanged || current === null || blankDraft(current)) &&
+                      (!live.current ||
+                        blankDraft(JSON.stringify(valueRef.current))) &&
+                      !attachmentDraftCount(session, recoveryKey) &&
+                      // Another window's file, saved for this draft on this
+                      // device, is not in this window's count.
+                      !(host
+                        ? savedAttachmentCount([scope, `${draftKey}:files`])
+                        : 0);
+                    // The failed cleanup is retired first, so the editor
+                    // unlocks and "Retry draft cleanup" never writes the empty
+                    // draft over the question.
+                    if (
+                      recoverable &&
+                      recoveryFor(session).get(recoveryKey) === handed
+                    )
+                      recoveryFor(session).delete(recoveryKey);
+                    // Back in the draft only if storage holds the question: it
+                    // already did, or it was just written over what was there.
+                    // An older revision that merely remains (the draft writes
+                    // had been failing) never had it, so the question is kept
+                    // beside the draft instead.
+                    const restored =
+                      recoverable &&
+                      current !== undefined &&
+                      (current === question ||
+                        replaceView(scope, draftKey, current, captured) ===
+                          "saved");
+                    // The reply the question was aimed at comes back with it,
+                    // unless another was chosen meanwhile.
+                    if (
+                      restored &&
+                      threadKey &&
+                      aimedAt &&
+                      replyTarget(session, scope, threadKey) === undefined
+                    )
+                      setReplyTarget(session, scope, threadKey, aimedAt);
+                    if (restored) releasePending();
+                    if (restored)
+                      notifyRecovered(session, recoveryKey, {
+                        draft: captured,
+                        picks: capturedPicks,
+                        preparationError: new Error(
+                          `${failed} Your draft is back.`,
+                        ),
+                      });
+                    if (restored) {
+                      notify(
+                        `${failed} It’s back in your draft in #${here.name}.`,
+                        "error",
+                      );
+                      return;
+                    }
+                    // The draft holds something newer, so the question can't go
+                    // back there. It is kept beside that draft, not only in this
+                    // notice, until it is put back, copied or discarded.
+                    keepQuestions(scope, draftKey, (kept) =>
+                      kept.some((item) => item.id === pendingId)
+                        ? kept.map((item) =>
+                            item.id === pendingId
+                              ? { ...item, pending: undefined }
+                              : item,
+                          )
+                        : [...kept, { ...pending, pending: undefined }],
+                    );
+                    notify(failed, "error", {
+                      label: "Copy question",
+                      onClick: () => void copyQuestion(captured),
+                      timeout: Infinity,
+                    });
+                  },
+                )
+                // However the ask ended (sent, handed to a gate, failed, taken
+                // back, removed or lost with its connection), this page has
+                // nothing more to wait on, and no longer keeps its session.
+                .finally(settled);
+              return;
+            }
+          }
+        }
         const channel = session.channels
           .list()
           .channels.find((item) => item.id === channelId);
@@ -3824,7 +5095,9 @@ function Composer({
           );
           const bring = captured.recipients.flatMap((person) => {
             const agent = elsewhere.get(person.pubkey);
-            return agent && !channel.members?.includes(person.pubkey)
+            return agent &&
+              !channel.members?.includes(person.pubkey) &&
+              !decided.includes(person.pubkey)
               ? [agent]
               : [];
           });
@@ -3842,7 +5115,8 @@ function Composer({
           const missing = captured.recipients.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
-              !added.includes(person.pubkey),
+              !added.includes(person.pubkey) &&
+              !decided.includes(person.pubkey),
           );
           if (missing.length && channel?.channelType === "dm") {
             // Nobody can be added to a DM, so there is no choice to offer:
@@ -3859,7 +5133,8 @@ function Composer({
               attempt.signal,
               current,
             );
-            references = decision.references;
+            // A guest agent the Solo dialog sent here anyway stays a reference.
+            references = [...references, ...decision.references];
             announceAdded = decision.announce;
             releaseAdded = decision.release;
             recipients = recipients.filter((key) => !references.includes(key));
@@ -3883,10 +5158,6 @@ function Composer({
         reportConflict();
         return;
       }
-      const content =
-        threadRootId && mediaTimeSeconds !== undefined
-          ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
-          : composerMarkdown(captured);
       const explicitRecipientIds = explicit?.filter((id) =>
         recipients.includes(id),
       );
@@ -3894,13 +5165,7 @@ function Composer({
       const next = routing
         ? mentionDraft("")
         : rememberedMentions(session, captured, recipients);
-      // Only agents this message still addresses are asked for a model or effort.
-      const addressedNow = sessionTargets(recipients);
-      const sentPicks: MentionPicks = Object.fromEntries(
-        Object.entries(capturedRunPicks).filter(([key]) =>
-          addressedNow.includes(key),
-        ),
-      );
+      const sentPicks = picksFor(recipients);
       const tuned = Object.keys(sentPicks).length > 0;
       const linkedChats = chatLinkIds(content, channels());
       if (linkedChats.length) {
@@ -4518,6 +5783,7 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
+      {active && unheard.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (
@@ -5287,6 +6553,163 @@ function Composer({
                 )}
               </div>
             )}
+          {!editing.target &&
+            !submission &&
+            keptQuestion
+              .filter((item) => item.pending !== pageId)
+              .map((item) => {
+                // A question handed on is shown with its delivery, read from
+                // the Outbox entry made for it.
+                const eventId = item.held?.transfer?.eventId;
+                const delivery = eventId
+                  ? outboxItems.find((entry) => entry.event.id === eventId)
+                      ?.delivery
+                  : undefined;
+                const retryable =
+                  delivery === "unknown" || delivery === "failed";
+                // A release Buzz can verify finished its part, but whose
+                // delivery this device holds no entry for.
+                const unplacedRelease =
+                  !delivery && !!eventId && stranded.has(item.id);
+                // One whose kept event is too old to retry: the relay is asked.
+                const tooOld =
+                  unplacedRelease &&
+                  !!host?.strongLookup &&
+                  !!oldStrandedQuestion(host, item);
+                const oldCheck = tooOld
+                  ? (oldChecks.get(item.id) ?? "checking")
+                  : undefined;
+                // Replaced by a new send: no original is left to retry.
+                const replaced = !!item.held?.replaced && !item.held.transfer;
+                return (
+                  <div key={item.id}>
+                    <p role="status">
+                      {replaced && item.held
+                        ? `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `
+                        : tooOld && item.held
+                          ? oldCheck === "checking"
+                            ? `Checking whether the relay has your question to ${item.agent}, which ${item.held.gateName} released a while ago: `
+                            : oldCheck === "none"
+                              ? `The relay has no record of your question to ${item.agent}, which ${item.held.gateName} released a while ago. Check the conversation before sending it again: `
+                              : `Buzz couldn’t check whether the relay has your question to ${item.agent}. It stays as it was: `
+                          : unplacedRelease && item.held
+                            ? `Buzz can’t tell whether your question to ${item.agent} was delivered: ${item.held.gateName} released it, but this device has no record of it being sent: `
+                            : item.held?.transfer
+                              ? delivery === "unknown"
+                                ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
+                                : delivery === "failed"
+                                  ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
+                                  : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
+                              : item.held && heldLive(item.held)
+                                ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
+                                : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
+                      “{composerMarkdown(item.draft, { authored: true })}”
+                    </p>
+                    {retryable && item.held && eventId && (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            if (!host)
+                              throw new Error(
+                                "Message delivery is unavailable.",
+                              );
+                            retrySoloAsk(
+                              host,
+                              item.held?.chat ?? "",
+                              item.held?.agent ?? "",
+                              eventId,
+                            );
+                            setError(undefined);
+                          } catch (failure) {
+                            setError(
+                              failure instanceof Error
+                                ? failure.message
+                                : "Couldn’t retry this question.",
+                            );
+                          }
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                    {tooOld && oldCheck === "none" && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => sendAsNew(item)}
+                      >
+                        Send as a new message
+                      </Button>
+                    )}
+                    {tooOld && oldCheck === "unsure" && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => setRecheck((count) => count + 1)}
+                      >
+                        Check again
+                      </Button>
+                    )}
+                    {replaced && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => sendAsNew(item)}
+                      >
+                        Send as a new message
+                      </Button>
+                    )}
+                    {unplacedRelease && !tooOld && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => {
+                          if (!host) return;
+                          setRetrying(item.id);
+                          void retryStrandedAsk(host, draftKey, item.id)
+                            .then(() => setError(undefined))
+                            .catch((failure: unknown) =>
+                              setError(
+                                failure instanceof Error
+                                  ? failure.message
+                                  : "Couldn’t retry this delivery.",
+                              ),
+                            )
+                            .finally(() => setRetrying(undefined));
+                        }}
+                      >
+                        Retry this delivery
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      disabled={restoreBlocked || !!item.held?.transfer}
+                      onClick={() => restoreQuestion(item)}
+                    >
+                      Put back in draft
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => void copyQuestion(item.draft)}
+                    >
+                      Copy question
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={!!item.held?.transfer}
+                      onClick={() =>
+                        takeBackHeld(item, (current) => {
+                          if (!dropQuestion(current.id, !!current.held))
+                            setError(UNSAVED_TAKE_BACK);
+                        })
+                      }
+                    >
+                      Discard question
+                    </Button>
+                  </div>
+                );
+              })}
           {editing.retryable && (
             <>
               <p role="status">Your edit is still in the outbox.</p>

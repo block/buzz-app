@@ -79,6 +79,71 @@ it("keeps verified Solo chat roster reads available for sends without member-add
   }
 });
 
+it("reads a chat's visibility with its roster, so a roster that did not change cannot hide that the chat opened up", async () => {
+  const viewer = keypair(),
+    relay = keypair();
+  const id = "11111111-1111-4111-8111-111111111111";
+  const current = roster(relay, id, [viewer.pubkey]);
+  const details = (opened: boolean) =>
+    signed(relay, {
+      kind: 39000,
+      content: "",
+      created_at: opened ? 1_700_000_100 : 1_700_000_000,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ...(opened ? [] : [["private"]]),
+        ["t", SOLO_LABEL],
+      ],
+    });
+  let opened = false;
+  let answerMetadata = true;
+  const query = vi.fn(
+    async (filters: readonly { kinds?: readonly number[] }[]) =>
+      filters.some((filter) => filter.kinds?.includes(39000)) &&
+      (answerMetadata || !opened)
+        ? [current, details(opened)]
+        : [current],
+  );
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query,
+    writer: {
+      kinds: [9, 9007],
+      sign: async (template) => signed(viewer, template),
+      publish: async () => {},
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().status).toBe("ready"),
+    );
+    expect(owner.session.channels.list().channels[0]?.visibility).toBe(
+      "private",
+    );
+    // Opened to everyone elsewhere; the roster is the same two-line list.
+    opened = true;
+    answerMetadata = true;
+    await expect(
+      owner.session.channelWrites.refreshMembership(id),
+    ).resolves.toMatchObject({ id, members: [viewer.pubkey] });
+    expect(owner.session.channels.list().channels[0]?.visibility).not.toBe(
+      "private",
+    );
+    // A read that carries no metadata cannot vouch for the visibility.
+    answerMetadata = false;
+    opened = true;
+    await expect(
+      owner.session.channelWrites.refreshMembership(id),
+    ).rejects.toThrow("Could not refresh channel membership");
+  } finally {
+    owner.dispose();
+  }
+});
+
 it.each([
   "unarchived",
   "archived",
@@ -1645,9 +1710,41 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
     undefined,
     undefined,
   );
+  h.service.create(
+    id,
+    "Work",
+    undefined,
+    false,
+    [],
+    undefined,
+    [],
+    undefined,
+    "  Notes ",
+  );
+  expect(h.outbox.send).toHaveBeenLastCalledWith(
+    command([
+      ["about", "Notes"],
+      ["t", SOLO_LABEL],
+    ]),
+    undefined,
+    undefined,
+  );
   for (const ttl of [0, -1, 1.5, 2147483648, NaN])
     expect(() => h.service.create(id, "Work", ttl)).toThrow("duration");
-  expect(h.outbox.send).toHaveBeenCalledTimes(3);
+  expect(() =>
+    h.service.create(
+      id,
+      "Work",
+      undefined,
+      false,
+      [],
+      undefined,
+      [],
+      undefined,
+      "x".repeat(1001),
+    ),
+  ).toThrow("description");
+  expect(h.outbox.send).toHaveBeenCalledTimes(4);
 });
 
 it("creates a NIP-CL system channel with its labels", () => {

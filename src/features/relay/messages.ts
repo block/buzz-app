@@ -23,7 +23,7 @@ import { isThreadContent, threadReference } from "./thread-reference";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData } from "./events";
-import type { Outbox, OutboxRecovery } from "./outbox";
+import type { Outbox, OutboxRecovery, PreparedSend } from "./outbox";
 import { signedMessageTokenTags } from "../messages/message-tokens";
 import type { AgentInvocationIntent } from "../agents/session-admission";
 import { PIN_KIND, UNPIN_KIND } from "./pins";
@@ -105,14 +105,18 @@ export function createMessages(
     if (!value) throw new Error("Message is empty");
     return value;
   };
-  const mentionTags = (channelId: string, pubkeys: readonly string[]) => {
+  const mentionTags = (
+    channelId: string,
+    pubkeys: readonly string[],
+    members = true,
+  ) => {
     if (
       pubkeys.length > 32 ||
       pubkeys.some((key) => !/^[0-9a-f]{64}$/.test(key))
     )
       throw new Error("Choose at most 32 valid mention recipients");
     const unique = [...new Set(pubkeys)];
-    validateMentions(channelId, unique);
+    if (members) validateMentions(channelId, unique);
     return unique.map((key) => ["p", key]);
   };
   /** A one-to-one DM's agent partner must be `p`-tagged: a hosted agent is
@@ -130,6 +134,30 @@ export function createMessages(
         (key) => profileMap?.get(key)?.isAgent,
       ),
     ];
+  };
+  const messageInput = (
+    channelId: string,
+    content: string,
+    mentions: readonly string[],
+    attachments: readonly UploadedAttachment[],
+    references: readonly string[],
+    picks: MentionPicks,
+    members = true,
+  ) => {
+    const message = attachmentMessage(content, attachments, relayOrigin);
+    return {
+      kind: 9,
+      content: text(message.content),
+      tags: [
+        ["h", channelId],
+        ...mentionTags(channelId, withDmAgents(channelId, mentions), members),
+        ...referenceTags(references),
+        ...pickTags(channelId, mentions, picks),
+        ...emojiTags(content),
+        ...message.tags,
+        ...signedMessageTokenTags(),
+      ],
+    };
   };
   const referenceTags = (pubkeys: readonly string[]) => {
     if (
@@ -489,24 +517,69 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      /** Makes every delivery of this message conditional: `hold` runs
+       * after it is signed and before it is published, in every attempt,
+       * and a rejection stops that attempt; `active` is the synchronous
+       * check made right before the transport. Both are kept for Retry in
+       * this window. A restored copy is refused a retry without a new hold,
+       * so an older Buzz can't send it unchecked either. */
+      held?: Readonly<{
+        hold: (id: string) => Promise<void>;
+        active?: () => boolean;
+        /** Learns the event's id before the Outbox can save or deliver it
+         * (`before`), or queues an event prepared earlier as it was (`event`). */
+        prepared?: PreparedSend;
+      }>,
     ) {
       if (!channelId) throw new Error("A channel is required");
-      const message = attachmentMessage(content, attachments, relayOrigin);
-      return writer(9, channelId).send(
-        {
-          kind: 9,
-          content: text(message.content),
-          tags: [
-            ["h", channelId],
-            ...mentionTags(channelId, withDmAgents(channelId, mentions)),
-            ...referenceTags(references),
-            ...pickTags(channelId, mentions, picks),
-            ...emojiTags(content),
-            ...message.tags,
-            ...signedMessageTokenTags(),
-          ],
-        },
-        ...(recovery ? [recovery] : []),
+      // The writer is resolved first, as before: its refusal comes before
+      // the mentions' own.
+      const target = writer(9, channelId);
+      const input = messageInput(
+        channelId,
+        content,
+        mentions,
+        attachments,
+        references,
+        picks,
+      );
+      if (held) {
+        // Never falls back to an unconditional send.
+        if (!target.sendHeld)
+          throw new Error(
+            "This connection can’t hold a message until it is checked.",
+          );
+        return target.sendHeld(
+          input,
+          held.hold,
+          recovery,
+          held.active,
+          held.prepared,
+        );
+      }
+      return target.send(input, ...(recovery ? [recovery] : []));
+    },
+    /** The command `send` would queue for this message, without asking
+     * whether the chat exists yet or lists its recipients, so a chat that is
+     * about to be made can first learn that its first message would be
+     * admitted behind the create. Queues nothing. */
+    sendInput(
+      channelId: string,
+      content: string,
+      mentions: readonly string[] = [],
+      attachments: readonly UploadedAttachment[] = [],
+      references: readonly string[] = [],
+      picks: MentionPicks = {},
+    ) {
+      if (!channelId) throw new Error("A channel is required");
+      return messageInput(
+        channelId,
+        content,
+        mentions,
+        attachments,
+        references,
+        picks,
+        false,
       );
     },
     /** Forward only the reconciled row supplied by an authorized source reader. */

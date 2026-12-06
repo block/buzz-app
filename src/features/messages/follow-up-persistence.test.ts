@@ -20,6 +20,12 @@ import {
   type FollowUpMessage,
 } from "./follow-up-storage";
 import { messageTokenTags } from "./message-tokens";
+import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
+import {
+  STABLE_HELD_RETRY_REFUSED,
+  stableRetry,
+  stableShowsRetry,
+} from "../relay/outbox-stable-reader-testing";
 
 const secret = new Uint8Array(32).fill(7);
 const viewer = getPublicKey(secret);
@@ -139,14 +145,22 @@ function fixture(
   let channel = {
     id: "chat",
     channelType: "solo",
+    visibility: "private",
     creator: viewer,
     members: [viewer, agent],
     archived: false,
-  };
+  } as Record<string, unknown>;
   let rosterStatus = "ready";
   let channelVisible = true;
   const channelListeners = new Set<() => void>();
-  const refresh = vi.fn(async () => channel);
+  // The relay has opened the chat to everyone, which only its signed metadata
+  // says: a roster read alone shows the same two people.
+  let opened = false;
+  // Every membership read carries the chat's signed metadata with its roster.
+  const refresh = vi.fn(async (_id?: string) => {
+    if (opened) channel = { ...channel, visibility: "open" };
+    return channel;
+  });
   const messages = createMessages(
     owner.outbox,
     viewer,
@@ -261,10 +275,26 @@ function fixture(
     deny() {
       channel = { ...channel, members: [viewer] };
     },
-    enqueue(value = message) {
+    /** The relay's roster for the chat changes: someone joins, or the agent
+     * becomes Viewing only. */
+    change(roster: Record<string, unknown>) {
+      channel = { ...channel, ...roster };
+    },
+    /** The relay opens the chat to everyone; this device hears only when it
+     * reads the chat's metadata. */
+    open() {
+      opened = true;
+    },
+    /** The chat is private to the two of them again. */
+    close() {
+      opened = false;
+      channel = { ...channel, visibility: "private" };
+    },
+    enqueue(value = message, saved = true) {
       queue.submit({
         ...value,
-        message: value,
+        // A memory-only entry is not saved, yet queues like any follow-up.
+        ...(saved ? { message: value } : { memoryOnly: true as const }),
         ...followUpMessage(session, value),
       });
       return queue.snapshot().at(-1)?.id ?? "missing";
@@ -416,6 +446,282 @@ it("revalidates restored recipients and retains the payload on denial", async ()
   );
   expect(restarted.send).not.toHaveBeenCalled();
   expect(followUpStorage(scope).load()).toHaveLength(1);
+});
+
+it("holds a queued Solo ask back, with its question kept, while its chat is shared or its agent can't post, and sends it once it is private again", async () => {
+  const h = fixture();
+  // An ask is never saved as a follow-up: an older Buzz would restore and
+  // send it with no check that its chat is still private.
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  expect(followUpStorage(scope).load()).toEqual([]);
+  // The chat gained a reader while the question waited.
+  h.change({ members: [viewer, agent, "e".repeat(64)] });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("no longer private"),
+  );
+  // Or the agent was made Viewing only.
+  h.change({ members: [viewer, agent], guests: [agent] });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("can no longer reply"),
+  );
+  expect(h.send).not.toHaveBeenCalled();
+  // Or the relay opened it to everyone, with the same two-person roster.
+  h.change({ guests: undefined });
+  h.open();
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("no longer private"),
+  );
+  expect(h.send).not.toHaveBeenCalled();
+  // The question is still there to retry.
+  expect(h.queue.snapshot()).toHaveLength(1);
+});
+
+it("sends a queued Solo ask, once, when its chat is still private to the two of them", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+});
+
+/** The id of the question the queue handed to the outbox. */
+const outboxed = (h: ReturnType<typeof fixture>) =>
+  h.owner.outbox.snapshot().at(-1);
+const published = (h: ReturnType<typeof fixture>) =>
+  h.publish.mock.calls as unknown as [{ id: string; sig: string }][];
+
+it("won't publish a queued Solo ask whose chat opens after the release check, and Retry sends the same signed event once the chat is private again", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  // The release check reads the chat private; the relay opens it a moment
+  // later, before the question is dispatched.
+  const read = h.refresh.getMockImplementation();
+  h.refresh.mockImplementationOnce(async (...args) => {
+    const chat = await read?.(...args);
+    h.open();
+    return chat as Record<string, unknown>;
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  expect(outboxed(h)?.error).toContain("no longer private");
+  // Nothing reached the transport, and the question is held for good: an
+  // older Buzz that restores this entry may not retry it unchecked.
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(outboxed(h)).toMatchObject({ held: true, guarded: true });
+  expect(h.saved().at(-1)).toMatchObject({ held: true, guarded: true });
+  // The chat is private again: Retry delivers the event it already signed.
+  const signed = outboxed(h)?.signed;
+  expect(signed?.sig).toBeTruthy();
+  const eventId = outboxed(h)?.event.id ?? "missing";
+  h.close();
+  h.owner.outbox.retry(eventId);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(published(h)[0]?.[0]).toMatchObject({
+    id: eventId,
+    sig: signed?.sig,
+  });
+});
+
+it("won't publish a queued Solo ask when the chat gains a reader after the hold read it, and keeps the question in the outbox", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  // Every relay read still shows the chat private; only what this device
+  // holds changes, while the signature is pending.
+  const privateChat = h.session.channels.list().channels[0];
+  h.refresh.mockImplementation(async () => privateChat as never);
+  let release = () => {};
+  h.holdSigning(new Promise<void>((resolve) => (release = resolve)));
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)).toBeDefined());
+  h.change({ members: [viewer, agent, "e".repeat(64)] });
+  release();
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  expect(h.publish).not.toHaveBeenCalled();
+  // Still there, with its text, for the user to see and discard.
+  expect(outboxed(h)?.event.content).toContain(message.text);
+});
+
+it("keeps a held Solo ask out of an older Buzz's reach: its saved entry takes no plain retry, though an ordinary message's does", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  const read = h.refresh.getMockImplementation();
+  h.refresh.mockImplementationOnce(async (...args) => {
+    const chat = await read?.(...args);
+    h.open();
+    return chat as Record<string, unknown>;
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  // An ordinary message whose delivery is left unconfirmed, saved beside it.
+  h.publish.mockRejectedValueOnce(new Error("offline"));
+  h.session.messages.send("chat", "Hello", [agent]);
+  await vi.waitFor(() =>
+    expect(h.owner.outbox.snapshot().map((item) => item.delivery)).toEqual([
+      "failed",
+      "unknown",
+    ]),
+  );
+  const [ask, ordinary] = h.saved();
+  expect(ask).toMatchObject({ held: true, guarded: true });
+  expect(ordinary?.held).toBeUndefined();
+  expect(ordinary?.guarded).toBeUndefined();
+  // Stable's reader: no Retry button and no plain retry for the ask, even
+  // with a live eligibility check; the ordinary message retries as always.
+  expect(stableShowsRetry(ask as never)).toBe(false);
+  expect(stableRetry(ask as never, { active: () => true })).toEqual({
+    result: "refused",
+    reason: STABLE_HELD_RETRY_REFUSED,
+  });
+  expect(stableShowsRetry(ordinary as never)).toBe(true);
+  expect(stableRetry(ordinary as never)).toEqual({ result: "sent" });
+  // This build, restored the same way, refuses it as well.
+  const restarted = fixture(scope, structuredClone(h.saved()));
+  await restarted.owner.ready;
+  expect(() => restarted.owner.outbox.retry(ask?.event.id ?? "")).toThrow();
+  expect(restarted.publish).not.toHaveBeenCalled();
+});
+
+it("keeps a queued Solo ask, which is never saved, when another message is queued behind it or storage changes", async () => {
+  const h = fixture();
+  const ask = h.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  // A saved follow-up reads the saved queue back first, which has no ask.
+  h.enqueue({ ...message, text: "Second" });
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(h.queue.snapshot().map((row) => row.text)).toEqual(["Ask", "Second"]);
+  expect(h.queue.snapshot()[0]?.id).toBe(ask);
+  // Behind work with a saved follow-up after it, it is not marked as a
+  // message another window removed.
+  expect(h.queue.snapshot()[1]?.restored).toBeFalsy();
+  // Still there to send.
+  h.queue.sendNow(ask);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls[0]?.[1]).toBe("Ask");
+});
+
+/** Two windows over one saved queue and one set of Web Locks. */
+function twoWindows() {
+  const a = fixture();
+  const b = fixture();
+  cleanup.push(
+    a.queue.subscribe(() => {}),
+    b.queue.subscribe(() => {}),
+  );
+  const sends = () => a.send.mock.calls.length + b.send.mock.calls.length;
+  return { a, b, sends };
+}
+
+it("fences a memory-only Solo ask across windows: it never publishes beside another window's follow-up", async () => {
+  const { a, b, sends } = twoWindows();
+  // The ask is queued first in window B, which window A cannot see; A queues
+  // an ordinary follow-up. The agent's turn then ends in both.
+  b.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  a.enqueue({ ...message, text: "Follow-up" });
+  a.finish();
+  b.finish();
+  // One goes first, under the chat lock; the other sees its handoff and
+  // pauses for inspection instead of publishing into the same turn.
+  await vi.waitFor(() => {
+    expect(sends()).toBe(1);
+    expect(a.queue.snapshot().length + b.queue.snapshot().length).toBe(1);
+  });
+  const waiting = [...a.queue.snapshot(), ...b.queue.snapshot()][0];
+  expect(waiting?.error).toContain("Another window may be handling");
+  expect(waiting).toMatchObject({ restored: true, resumeCancelled: true });
+  expect(sends()).toBe(1);
+});
+
+it("pauses a memory-only Solo ask, not releases it, when another window sends and removes the follow-up queued before it", async () => {
+  const { a, b, sends } = twoWindows();
+  const row = a.enqueue({ ...message, text: "Follow-up" });
+  // Window B reads A's saved row as it queues, so the ask sits behind it.
+  const ask = b.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  expect(b.queue.snapshot().map((item) => item.text)).toEqual([
+    "Follow-up",
+    "Ask",
+  ]);
+  a.queue.sendNow(row);
+  await vi.waitFor(() => expect(a.queue.snapshot()).toEqual([]));
+  expect(a.send).toHaveBeenCalledOnce();
+  // B has no receipt or activity for A's message yet.
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(b.queue.snapshot()).toMatchObject([
+    {
+      id: ask,
+      text: "Ask",
+      restored: true,
+      resumeCancelled: true,
+      predecessorRemoved: true,
+    },
+  ]);
+  b.finish();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(b.send).not.toHaveBeenCalled();
+  expect(sends()).toBe(1);
+  // It waits for the user, who can still send it.
+  b.queue.sendNow(ask);
+  await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+  expect(b.send.mock.calls[0]?.[1]).toBe("Ask");
+});
+
+it("never writes a memory-only Solo ask's payload to storage, though it holds the chat's handoff marker", async () => {
+  const h = fixture();
+  const secretText = "Private Solo question 7f3a";
+  const id = h.enqueue(
+    { ...message, text: secretText, soloAsk: { agent } },
+    false,
+  );
+  const stored = () =>
+    Array.from({ length: localStorage.length }, (_, i) => {
+      const key = localStorage.key(i) ?? "";
+      return `${key}=${localStorage.getItem(key)}`;
+    }).join("\n");
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(stored()).not.toContain(secretText);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  // Still no saved row, and nothing of the question anywhere in storage.
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(stored()).not.toContain(secretText);
+  // The shared marker is the ordinary one: ids and recipients only.
+  const marker = followUpStorage(scope).handoff("chat");
+  expect(marker).toMatchObject({ id, recipients: [agent] });
+  expect(Object.keys(marker ?? {}).sort()).toEqual(
+    expect.arrayContaining(["id", "recipients"]),
+  );
+  for (const key of Object.keys(marker ?? {}))
+    expect(["id", "message", "recipients", "owner", "complete"]).toContain(key);
+  // Stable reads no row from it.
+  expect(stableLoadFollowUps(scope)).toEqual([]);
+});
+
+it("removes a memory-only Solo ask that was published when saving its handoff fails, warns, and never sends it again", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  const setItem = Storage.prototype.setItem;
+  // Saving the marker before publication works; writing the published
+  // message's id into it does not.
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (key.includes("follow-up-handoff") && value.includes('"message"'))
+      throw new Error("Disk full");
+    return setItem.call(this, key, value);
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  // It was published: the row is gone, not stuck as sending with an error at
+  // the head of the queue, and the person is warned.
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(h.queue.storageError()).toContain("was sent");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  h.finish();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.send).toHaveBeenCalledOnce();
 });
 
 it("checks compaction again after fresh membership validation", async () => {

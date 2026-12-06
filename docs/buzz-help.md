@@ -172,6 +172,10 @@ if that desktop app is up and running.
   handles; if one cannot be resolved, that send keeps the draft for you to check.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  Sending to an agent of yours that can't reply there (Viewing only, or not in
+  it) offers **Make member and send**, **Send here anyway**, or **Ask in a Solo
+  chat**, which posts your message, with a link back, in your Solo chat with that
+  agent for that channel.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to

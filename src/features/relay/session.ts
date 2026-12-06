@@ -154,6 +154,7 @@ import {
   type ThreadFollowStorage,
 } from "./thread-follows";
 import { createMessages, replyInvocationIntents } from "./messages";
+import { watchSoloAskDeliveries } from "../messages/solo-ask-provenance";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { messageAuthor } from "./fold";
@@ -1478,6 +1479,11 @@ export function createRelaySession(
   const readScope = transport
     ? transportPartition(transport)
     : relayPartition("offline", "");
+  // Buzz's records of the Solo questions it sent end with their Outbox
+  // entries, from whichever window sees them end, with no composer open.
+  const stopSoloDeliveries = writes
+    ? watchSoloAskDeliveries({ scope: readScope, outbox: writes.outbox })
+    : undefined;
   const readStorage =
     options.readStateStorage ??
     browserReadStateStorage(readScope, transport?.viewer ?? "");
@@ -2948,6 +2954,10 @@ export function createRelaySession(
             fresh: true,
           })) satisfies SnapshotRead)
       : undefined,
+    /** The host's `query` answers `consistency: "strong"` itself (see
+     * `ReadTransport.strongLookup`), so `snapshotRead` of an id with it can
+     * say the relay has no such event. */
+    strongLookup: transport?.strongLookup === true,
     configArtifactWriter: transport?.configArtifacts,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
@@ -4656,6 +4666,7 @@ export function createRelaySession(
       closed = true;
       resumes.clear();
       stopLiveRecovery();
+      stopSoloDeliveries?.();
       recovery?.dispose();
       repositories.clearHomes();
       typing.dispose();

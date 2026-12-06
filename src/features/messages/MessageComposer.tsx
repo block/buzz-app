@@ -51,7 +51,6 @@ import {
   allowsOutsideMentions,
   directMessageAddsAgents,
   FixedDirectMessage,
-  knownAgent,
   outsideMentionReferences,
   pickedAgents,
   mentionAdmission,
@@ -1711,8 +1710,9 @@ function Composer({
     );
   }
   /** A DM or Solo chat adds no people, so the draft shows who it only names:
-   * a DM's outside keys (a New message's recipients are its roster), and a
-   * Solo chat's references. An edit adds no recipients at all. */
+   * a DM's outside keys the strip doesn't speak for (a New message's
+   * recipients are its roster), and a Solo chat's references. An edit adds no
+   * recipients at all. */
   const place = mentionChannel(session, channelId);
   const namedOnly = editing.target
     ? []
@@ -1720,6 +1720,7 @@ function Composer({
       ? value.recipients.filter(
           (person) =>
             person.pubkey !== session.viewer &&
+            !outside.covered.includes(person.pubkey) &&
             !(
               mentionRoster?.map((member) => member.pubkey) ?? place.members
             )?.includes(person.pubkey),
@@ -3853,19 +3854,15 @@ function Composer({
             if (brought === null) return;
             added = brought;
           }
-          let missing = named.filter(
+          const missing = named.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
               !added.includes(person.pubkey),
           );
-          if (missing.length && channel?.channelType === "dm") {
-            // Nobody can be added to a DM, so there is no choice to offer:
-            // outside people become references without a prompt.
-            references = missing.map((person) => person.pubkey);
-            recipients = recipients.filter((key) => !references.includes(key));
-          } else if (missing.length) {
+          if (missing.length) {
             // The draft carries the decision: the viewer's own agents and
             // the people switched on join first, everyone else is a reference.
+            // In a DM only agents have a switch.
             setSending(true);
             setError(undefined);
             const decision = await outside.prepare(
@@ -3876,7 +3873,6 @@ function Composer({
             references = decision.references;
             announceAdded = decision.announce;
             releaseAdded = decision.release;
-            recipients = recipients.filter((key) => !references.includes(key));
           }
           recipients = recipients.filter((key) => !references.includes(key));
         }
@@ -4828,7 +4824,10 @@ function Composer({
                 emoji={emojiCatalog.entries}
                 muted={
                   outsidePlace !== "channel"
-                    ? namedOnly.map((person) => person.pubkey)
+                    ? [
+                        ...namedOnly.map((person) => person.pubkey),
+                        ...(editing.target || submission ? [] : outside.muted),
+                      ]
                     : editing.target || submission
                       ? undefined
                       : outside.muted

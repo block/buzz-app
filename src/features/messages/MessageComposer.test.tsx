@@ -12409,8 +12409,12 @@ function mountGrowableDm(
   members: string[],
   directMessages: object,
   agentsInPlace = true,
+  control?: LocalAgents,
 ) {
-  const h = mount();
+  const h = mount(
+    control ? { scope: `https://relay.example.test:${"d".repeat(64)}` } : {},
+    control,
+  );
   const memberAdd = vi.fn();
   const list = {
     status: "ready",
@@ -12426,69 +12430,10 @@ function mountGrowableDm(
   return { ...h, memberAdd };
 }
 
-it("points two agents a DM's tags cannot add to its Access", async () => {
-  const scout = { pubkey: "c".repeat(64), name: "Scout" };
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], {}, false);
-  h.setProfiles(
-    new Map([
-      [first.pubkey, { name: "Honey", isAgent: true }],
-      [scout.pubkey, { name: "Scout", isAgent: true }],
-    ]),
-  );
-  act(() => h.commands().insertMention(first));
-  act(() => h.commands().insertMention(scout));
-  fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "Honey, Scout are not in this DM. Tagging can't add them here. Add them from the DM's Access, or send without inviting them.",
-  );
-});
+const dmStrip = () =>
+  screen.getByRole("group", { name: "Agents outside this DM" });
 
-it("never invites into a DM on a relay that does not add agents in place", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add }, false);
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveTextContent(
-    "Honey is not in this DM. Tagging can't add it here. Add it from the DM's Access, or send without inviting it.",
-  );
-  expect(
-    screen.queryByRole("button", { name: "Invite" }),
-  ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(1));
-  expect(add).not.toHaveBeenCalled();
-  expect(h.messages.send.mock.calls[0]?.[2]).not.toContain(first.pubkey);
-  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
-});
-
-it("adds an agent tagged in a DM once its sender invites it, then sends", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveTextContent("Mention agents outside this DM?");
-  expect(dialog).toHaveTextContent(
-    "Honey is not in this DM. Invite it to the DM, where it can read earlier messages, or send without inviting it.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Invite" }));
-  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  // The DM's own add, agents only: the relay adds them to this DM alone.
-  expect(add).toHaveBeenCalledWith(
-    "channel",
-    [first.pubkey],
-    "agents",
-    expect.any(AbortSignal),
-  );
-  expect(h.memberAdd).not.toHaveBeenCalled();
-  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
-  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([]);
-});
-
-it("keeps a person tagged in a DM a reference beside an agent it adds", async () => {
+it("gives an agent tagged in a DM a switch, never a person, and adds the agent once before sending", async () => {
   const add = vi.fn(async () => "channel");
   const person = { pubkey: "c".repeat(64), name: "Sam" };
   const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
@@ -12501,197 +12446,149 @@ it("keeps a person tagged in a DM a reference beside an agent it adds", async ()
   act(() => {
     h.commands().insertMention(first);
     h.commands().insertMention(person);
-  });
-  fireEvent.submit(screen.getByRole("form"));
-  // Only the agent is asked about.
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "Honey is not in this DM.",
-  );
-  expect(screen.getByRole("dialog")).not.toHaveTextContent("Sam");
-  fireEvent.click(screen.getByRole("button", { name: "Invite" }));
-  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(add).toHaveBeenCalledWith(
-    "channel",
-    [first.pubkey],
-    "agents",
-    expect.any(AbortSignal),
-  );
-  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
-  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([person.pubkey]);
-});
-
-it("asks about and adds an agent tagged twice in a DM once, keeping both tags", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => {
-    h.commands().insertMention(first);
     h.commands().insertMention(first);
   });
-  fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    /^Mention agents outside this DM\?Honey is not in this DM\./,
+  // The agent's row decides; the person is only named, in the notice.
+  expect(dmStrip()).toHaveTextContent(
+    "Honey isn't in this DM and won't be notified.",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+  expect(within(dmStrip()).getAllByRole("switch")).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent("Sam isn't in this DM");
+  expect(notice).not.toHaveTextContent("Honey");
+  expect(
+    within(h.input()).getAllByRole("img", { name: /^Agent Honey, .*won't be notified$/ }),
+  ).toHaveLength(2);
+  await h.user.click(addSwitch("Honey"));
+  expect(dmStrip()).toHaveTextContent(
+    "Honey will be added to this DM when you send. It will see the DM's full history.",
+  );
+  expect(
+    within(h.input()).queryAllByRole("img", { name: /^Agent Honey, .*won't be notified$/ }),
+  ).toHaveLength(0);
+  fireEvent.submit(screen.getByRole("form"));
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // The DM's own add, agents only and once, then the message notifies it.
   expect(add).toHaveBeenCalledExactlyOnceWith(
     "channel",
     [first.pubkey],
     "agents",
     expect.any(AbortSignal),
   );
-  expect(h.messages.send.mock.calls[0]?.[1]).toBe("@Honey @Honey ");
+  expect(h.memberAdd).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("@Honey @Sam @Honey ");
+  expect(new Set(h.messages.send.mock.calls[0]?.[2])).toEqual(
+    new Set([first.pubkey]),
+  );
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([person.pubkey]);
 });
 
-it("sends an agent tagged in a DM as a reference when its sender does nothing", async () => {
+it("Enter twice sends an agent tagged in a DM as a reference and adds no one", async () => {
   const add = vi.fn(async () => "channel");
   const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
   h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  fireEvent.click(await screen.findByRole("button", { name: "Do nothing" }));
+  h.input().focus();
+  await h.user.keyboard("{Enter}{Enter}");
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(add).not.toHaveBeenCalled();
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
-});
-
-it("keeps the draft when the relay finds a tagged agent is a person", async () => {
-  const add = vi.fn(async () => {
-    throw new Error(ONLY_AGENTS_JOIN);
-  });
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  fireEvent.click(await screen.findByRole("button", { name: "Invite" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Only agents can be added to a DM by mentioning them.",
-  );
-  expect(screen.getByRole("alert")).toHaveTextContent("Your draft is kept.");
-  // A DM's add changes everyone or no one.
-  expect(screen.getByRole("alert")).not.toHaveTextContent("already");
-  expect(h.messages.send).not.toHaveBeenCalled();
-});
-
-it("keeps the draft when the relay moves a tagged agent's add to another DM", async () => {
-  const add = vi.fn(async () => "elsewhere");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  fireEvent.click(await screen.findByRole("button", { name: "Invite" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Only agents can be added to a DM by mentioning them.",
-  );
-  expect(h.messages.send).not.toHaveBeenCalled();
-});
-
-it("reads a tagged name's profile before deciding it is an agent the DM adds", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  // Only the send's own read finds the profile; a chip's background name
-  // read does not.
-  vi.mocked(h.session.profiles.ensure).mockImplementation(
-    async (_ids, priority) => {
-      if (!priority)
-        h.setProfiles(
-          new Map([[first.pubkey, { name: "Honey", isAgent: true }]]),
-        );
-    },
-  );
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "Honey is not in this DM.",
-  );
-  expect(h.session.profiles.ensure).toHaveBeenCalledWith([first.pubkey]);
-});
-
-it("keeps the draft when a DM send cannot read whether a tagged agent is one", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  vi.mocked(h.session.profiles.ensure).mockImplementation(
-    async (_ids, priority) => {
-      if (!priority) throw new Error("offline");
-    },
-  );
-  // The chooser offered Honey as an agent.
-  const offered: MentionRecipient = { ...first, agent: true };
-  act(() => h.commands().insertMention(offered));
-  fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Could not check who you mentioned.",
-  );
-  expect(h.messages.send).not.toHaveBeenCalled();
-  expect(add).not.toHaveBeenCalled();
-  expect(h.input()).toHaveValue("@Honey ");
-});
-
-it("sends a person tagged in a DM as a reference when their profile read fails", async () => {
-  const add = vi.fn(async () => "channel");
-  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  vi.mocked(h.session.profiles.ensure).mockImplementation(
-    async (_ids, priority) => {
-      if (!priority) throw new Error("offline");
-    },
-  );
-  act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(add).not.toHaveBeenCalled();
-  expect(h.messages.send.mock.calls[0]?.[2]).not.toContain(first.pubkey);
-  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
 });
 
-it("reads a tagged name's profile even when only its verified name is known", async () => {
-  const add = vi.fn(async () => "channel");
+it("holds a DM's switches while its add runs, so a second Enter neither adds nor sends again", async () => {
+  const added = deferred<string>();
+  const add = vi.fn(() => added.promise);
   const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
-  // A verified name alone says nothing about being an agent.
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey" }]]));
-  vi.mocked(h.session.profiles.ensure).mockImplementation(
-    async (_ids, priority) => {
-      if (!priority)
-        h.setProfiles(
-          new Map([[first.pubkey, { name: "Honey", isAgent: true }]]),
-        );
-    },
-  );
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "Honey is not in this DM.",
-  );
+  await h.user.click(addSwitch("Honey"));
+  h.input().focus();
+  await h.user.keyboard("{Enter}");
+  await waitFor(() => expect(add).toHaveBeenCalledOnce());
+  expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
+  await h.user.keyboard("{Enter}");
+  expect(add).toHaveBeenCalledOnce();
+  await act(async () => added.resolve("channel"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
 });
 
 it.each([
+  [
+    "finds a tagged agent is a person",
+    () => Promise.reject(new Error(ONLY_AGENTS_JOIN)),
+  ],
+  ["moves the add to another DM", () => Promise.resolve("elsewhere")],
+] as const)(
+  "keeps the draft and the switch on when the relay %s, and Send retries",
+  async (_, refuse) => {
+    const add = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(refuse)
+      .mockResolvedValue("channel");
+    const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    act(() => h.commands().insertMention(first));
+    await h.user.click(addSwitch("Honey"));
+    fireEvent.submit(screen.getByRole("form"));
+    // A DM's add changes everyone or no one.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't add Honey: Only agents can be added to a DM by mentioning them. Your draft is kept.",
+    );
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("@Honey ");
+    expect(addSwitch("Honey")).toBeChecked();
+    fireEvent.submit(screen.getByRole("form"));
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  },
+);
+
+it("gives the viewer's own agent a switch in a DM, since its add has no Undo", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(
+    ["d".repeat(64), second.pubkey],
+    { add },
+    true,
+    control,
+  );
+  Object.assign(h.session, { memberAdministration: {} });
+  pick(h, first);
+  expect(addSwitch(first.name)).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a relay that doesn't add agents in place", "unsupported"],
   ["the relay's moderation DM", "moderation"],
   ["Bestie's one-to-one chat", "bestie"],
 ] as const)(
-  "says an agent tagged in %s cannot be added, and adds none",
+  "says an agent tagged in %s can't be added, and adds none",
   async (_, kind) => {
     const relay = "e".repeat(64);
     const add = vi.fn(async () => "channel");
     const h = mountGrowableDm(
       ["d".repeat(64), kind === "moderation" ? relay : second.pubkey],
       { add },
+      kind !== "unsupported",
     );
     if (kind === "moderation") Object.assign(h.session, { relayAuthor: relay });
-    else h.fixDirectMessage("channel");
+    if (kind === "bestie") h.fixDirectMessage("channel");
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     act(() => h.commands().insertMention(first));
-    fireEvent.submit(screen.getByRole("form"));
-    // Neither points to Access: the moderation DM adds no one, and an add in
-    // Bestie's would move the chat out of Bestie.
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent(
-      "Honey is not in this DM. You cannot add people to this DM. You can still send without inviting them.",
+    expect(dmStrip()).toHaveTextContent(
+      "Honey isn't in this DM and won't be notified. You can't add members here.",
     );
-    expect(dialog).not.toHaveTextContent("Access");
-    expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
+    expect(within(dmStrip()).queryByRole("switch")).toBeNull();
+    fireEvent.submit(screen.getByRole("form"));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
     expect(add).not.toHaveBeenCalled();
     expect(h.memberAdd).not.toHaveBeenCalled();

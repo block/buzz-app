@@ -470,12 +470,23 @@ A sent message marks each key named only by a reference, so readers can tell
 it notified nobody. A thread reply's copy in the channel is not marked: it
 carries every name as a reference, including the people the reply notified.
 
-A DM has fixed participants, so there is no choice to make. The client MUST NOT
-ask. It sends outside keys in a DM as references, which do not notify them. The
-chooser row says so before the user picks the person. The draft says so too:
-the person's chip is muted, and a notice above the composer names them. The
-notice has no control, because nothing can be decided. A New message's composer
-does the same for anyone who is not one of its recipients.
+In a DM, only agents can be added from a tag, in place, as its Access dialog
+does. Each outside agent gets the same row and switch. Switched on, the row
+reads "*name* will be added to this DM when you send. It will see the DM's full
+history." The viewer's own agents take the switch too, because a DM add can't
+be undone. The agents switched on are added together: the relay adds all of
+them or none, and refuses the add if anyone named is a person. Where the DM
+adds no one, such as the relay's moderation DM, a relay that doesn't add agents
+in place, or a DM the viewer isn't in, the row says "You can't add members
+here" and has no switch.
+
+The client MUST NOT offer to add outside people in a DM: who joins a DM, and
+with which history, is chosen in its Access dialog. It sends them as
+references, which do not notify them. The chooser row says so before the user
+picks the person. The draft says so too: the person's chip is muted, and a
+notice above the composer names them. The notice has no control, because
+nothing can be decided. A New message's composer does the same for anyone who
+is not one of its recipients.
 
 A Solo chat MUST NOT ask either, in any Solo chat composer. A composer that
 invites agents adds the viewer's available agents that the draft names. Every

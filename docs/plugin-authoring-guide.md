@@ -96,7 +96,7 @@ Each line is the main call. Read the types for every field.
 | `pluginInstaller` (optional) | Inspect one installed plugin package digest | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no Channels conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
-| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. Fall back to plain elements when missing. |
+| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). Fall back to plain elements when missing. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
@@ -382,6 +382,37 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
   its tab title. Optional `{ label, run }` actions appear in its context menu
   while the panel is mounted. Keep the actions array stable across renders.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
+
+### Menu items
+
+Check `ui.menuItemKinds === true` before passing an item with a `kind` or a
+`description` to `ui.Menu`. Older hosts show every item with a `label` as a
+plain action and drop the rest. An item without a `kind` is an action.
+
+| `kind` | Fields | Notes |
+| --- | --- | --- |
+| `"checkbox"` | `label`, `checked`, `onCheckedChange`, `description?`, `disabled?` | An independent toggle with a check mark |
+| `"radio"` | `label?` or `aria-label`, `value`, `onValueChange`, `options` (`value`, `label`, `description?`, `disabled?`) | One choice; `label` is a heading over the options |
+| `"group"` | `label`, `items` | A heading over related items |
+| `"submenu"` | `label`, `items`, `disabled?` | Opens beside the row by pointer, Enter or the right arrow; the left arrow closes it |
+| `"separator"` | none | A line between groups |
+| `"note"` | `text` | Short supporting text, not an item |
+
+Choosing a checkbox or radio option leaves the menu open so the check mark
+moves; choosing an action closes it. Keep labels unique among their siblings
+and submenus to one level.
+
+```js
+items: [
+  { kind: "submenu", label: "View", items: [
+    { kind: "radio", label: "Order", value: order, onValueChange: setOrder,
+      options: [{ value: "plan", label: "Plan order" }, { value: "attention", label: "Attention first" }] },
+    { kind: "separator" },
+    { kind: "checkbox", label: "Show second line", checked, onCheckedChange: setChecked },
+    { kind: "note", text: "Applies to every task." },
+  ] },
+]
+```
 
 ## Sidebar cards
 

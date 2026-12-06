@@ -8,8 +8,16 @@ import type { RelaySession } from "../relay/session";
 import { AgentAvatar } from "./AgentAvatar";
 
 vi.mock("../../shared/design-system/ui/agent-thinking/ThinkingBadge", () => ({
-  ThinkingBadge: ({ thinking }: { thinking: boolean }) => (
-    <span>{thinking ? "Thinking motion" : "Available motion"}</span>
+  ThinkingBadge: ({
+    thinking,
+    avatarSize,
+  }: {
+    thinking: boolean;
+    avatarSize: number;
+  }) => (
+    <span data-avatar-size={avatarSize}>
+      {thinking ? "Thinking motion" : "Available motion"}
+    </span>
   ),
 }));
 afterEach(() => {
@@ -63,4 +71,62 @@ it("follows only this agent's fresh working activity and returns when the turn e
   expect(screen.getByText("Available motion")).toBeInTheDocument();
   unmount();
   expect(listeners.size).toBe(0);
+});
+
+it("draws a badge that appears after mount at the avatar's reported width, never at a hidden box's", () => {
+  const observed = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observed.set(target, this.callback);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 30, 30),
+  );
+  const report = (target: Element, inlineSize: number) =>
+    act(() =>
+      observed.get(target)?.(
+        [
+          {
+            target,
+            borderBoxSize: [{ inlineSize, blockSize: inlineSize }],
+          } as unknown as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      ),
+    );
+  const avatars = (count: number, working: boolean) => (
+    <div>
+      {["Agent 0", "Agent 1"].slice(0, count).map((name) => (
+        <AgentAvatar
+          key={name}
+          alt={name}
+          fallback="A"
+          shape="squircle"
+          size="small"
+          working={working}
+        />
+      ))}
+    </div>
+  );
+  const sizes = () =>
+    Array.from(document.querySelectorAll("[data-avatar-size]"), (node) =>
+      node.getAttribute("data-avatar-size"),
+    );
+  const { rerender } = render(avatars(1, false));
+  const first = screen.getByRole("img", { name: "Agent 0" });
+  report(first, 30);
+  rerender(avatars(1, true));
+  expect(sizes()).toEqual(["30"]);
+  // A hidden avatar reports an empty box; the next one does not take it.
+  report(first, 0);
+  rerender(avatars(2, true));
+  expect(sizes()[1]).toBe("30");
+  vi.restoreAllMocks();
 });

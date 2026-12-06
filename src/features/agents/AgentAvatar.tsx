@@ -1,4 +1,5 @@
 import {
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -23,6 +24,13 @@ export function AgentAvatar(props: AgentAvatarProps) {
   return <Avatar {...props} />;
 }
 const noSubscribe = () => () => {};
+/**
+ * Widths avatars last reported, which change with the text size: by fixed
+ * size, and for an avatar that fills its box, by that box's class.
+ */
+const reportedWidths = new Map<string, number>();
+const widthKey = (size: string, node: HTMLElement) =>
+  size === "fill" ? `fill ${node.parentElement?.className ?? ""}` : size;
 function ActiveAgentAvatar({
   session,
   agentPubkey,
@@ -63,22 +71,46 @@ function ActiveAgentAvatar({
   );
   const visible = thinking || props.statusBadge === "online";
   const root = useRef<HTMLSpanElement>(null);
-  const [size, setSize] = useState(40);
+  const sized = props.size ?? "default";
+  const [size, setSize] = useState(() => reportedWidths.get(sized) ?? 40);
+  const mountedWidth = useEffectEvent((key: string, node: HTMLElement) => {
+    // Avatars of one size share a width, so one avatar measured or reported
+    // sizes the next without laying it out.
+    const known = reportedWidths.get(key);
+    // A hidden badge draws nothing at any size: it takes what is known and
+    // waits for the observer's report, after the engine's own layout. A shown
+    // one needs its size before it paints; one filling a box reads its own,
+    // as boxes of one class can differ.
+    if (!visible || (known !== undefined && sized !== "fill")) return known;
+    const width = node.getBoundingClientRect().width;
+    if (width > 0) reportedWidths.set(key, width);
+    return width;
+  });
   useLayoutEffect(() => {
     const node = root.current;
     if (!node) return;
-    const resize = () => setSize(node.getBoundingClientRect().width);
-    resize();
-    const observer = new ResizeObserver(resize);
+    const key = widthKey(sized, node);
+    const width = mountedWidth(key, node);
+    if (width !== undefined) setSize(width);
+    const observer = new ResizeObserver((entries) => {
+      const width = entries.at(-1)?.borderBoxSize?.[0]?.inlineSize;
+      if (width === undefined) {
+        setSize(node.getBoundingClientRect().width);
+        return;
+      }
+      // A hidden avatar reports no width.
+      if (width > 0) reportedWidths.set(key, width);
+      setSize(width);
+    });
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [sized]);
   return (
     <>
       <span
         ref={root}
         className="agent-motion-avatar"
-        data-size={props.size ?? "default"}
+        data-size={sized}
         role="img"
         aria-label={
           props.alt

@@ -3409,6 +3409,7 @@ function Composer({
       forwarded.blocked
     )
       return;
+    input.current?.convertEmoticon();
     if (editing.target) {
       if (editDisabled || editing.locked) return;
       if ("saveDraft" in editing.target) {

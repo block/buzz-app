@@ -55,6 +55,8 @@ import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
 import communityMarketplaceManifest from "./community-marketplace/manifest.json";
 import * as communityMarketplace from "./community-marketplace";
+import voiceJumpManifest from "./voice-jump/manifest.json";
+import * as voiceJump from "./voice-jump";
 import * as focus from "./focus";
 import remindersManifest from "./reminders/manifest.json";
 import * as reminders from "./reminders";
@@ -231,6 +233,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
     module: communityMarketplace,
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...voiceJumpManifest, apiVersion: 1 },
+    module: voiceJump,
     enabledByDefault: false,
   },
   {

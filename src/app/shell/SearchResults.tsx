@@ -1525,12 +1525,13 @@ export function SearchResults({
       key,
       rank: rank ?? MatchRank.inOrder + 1,
     });
-    // Usage never lifts letters merely in order past a word match, such as a
-    // group DM found by its members' names; an exact name or the viewer's own
-    // choice for this text (below 0) still leads.
+    // Usage lifts letters merely in order at most halfway to a word match,
+    // such as a group DM found by its members' names, keeping their usage
+    // order; an exact name or the viewer's own choice for this text (below 0)
+    // still leads.
     const capped =
       rank === MatchRank.inOrder && order >= 0
-        ? Math.max(order, MatchRank.words + 0.25)
+        ? MatchRank.inOrder - (MatchRank.inOrder - order) / 2
         : order;
     return capped + (archived ? 0.5 : 0);
   };

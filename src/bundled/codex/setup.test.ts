@@ -388,6 +388,19 @@ it("refuses a release whose own-key provider rejects its key, without asking for
   );
 });
 
+it("keeps a first install's pending candidate signed out while an update retests it", async () => {
+  const { spawn, request, store } = releases("0.169.0", {
+    authError: REFRESH_ERROR,
+  });
+  const setup = new CodexSetup(spawn, request, store);
+  await setup.run("install");
+  const seen: (string | undefined)[] = [];
+  setup.subscribe(() => seen.push(setup.snapshot().status?.state));
+  await setup.update(false);
+  expect(seen).not.toContain("missing");
+  expect(setup.snapshot().status).toMatchObject({ state: "signed-out" });
+});
+
 it("signs in with a downloaded candidate and retests it without downloading again", async () => {
   const { spawn, request, state, store } = releases("0.169.0", {
     authError: REFRESH_ERROR,

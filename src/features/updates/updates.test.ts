@@ -318,7 +318,8 @@ it.each([
       download.resolve();
       await vi.waitFor(() => expect(state()).toBe("ready"));
 
-      const installing = updates.installAndRelaunch();
+      platform.check.mockResolvedValueOnce(null);
+      const installing = updates.installAndRelaunch(updates.snapshot());
       install.reject("Read-only file system (os error 30)");
       await installing;
       expect(updates.snapshot()).toEqual({ state: "error", message });

@@ -212,11 +212,14 @@ export function stats(
   const sessions: Stats["costliest"][number][] = [];
   // Keyed by agent and wake: each agent names its own timers and watches.
   const routines = new Map<string, Routine>();
+  // Whether some agent's harness has lost sessions of the period.
+  let lost = false;
   for (const { agent, harness, sessions: list } of usage) {
     const first = readable.get(harness) ?? -Infinity;
     if (previous < first) previousCost.partial = true;
     // Days before the harness's first are partly gone, from every total.
     const short = start < first;
+    lost ||= short;
     if (short) {
       for (const sum of [cost, tokens, output, read]) sum.partial = true;
       dayCosts.forEach((day, index) => {
@@ -314,6 +317,9 @@ export function stats(
       sessions: agentSessions,
     });
   }
+  // What it lost may have been under Other, which every agent shares.
+  const other = routines.get("");
+  if (lost && other) other.cost.partial = true;
   if (unread.size)
     for (const sum of [
       cost,

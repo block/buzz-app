@@ -636,6 +636,15 @@ describe("markers of another community's agents", () => {
     expect(ours.entries.size).toBe(0);
   });
 
+  it("saves nothing read before a purge into the cache made after it", async () => {
+    const goose = new GooseHistory(fakeSpawn({ home: "/home/test", history }));
+    await read(goose, agent, cacheOf());
+    // As Usage reopened after Clear cache, its sessions still in memory.
+    const cleared = { ...cacheOf(), purged: true };
+    expect(await read(goose, agent, cleared)).toEqual(["mine"]);
+    expect(cleared.entries.size).toBe(0);
+  });
+
   it("restores a community's full session over another's marker", async () => {
     const ours = cacheOf();
     const theirs = cacheOf();

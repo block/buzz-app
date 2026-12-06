@@ -323,8 +323,9 @@ async function listing(
     let restored = current.restored.get(usage);
     if (!restored) {
       // Sessions an earlier read found before this cache joined, which it
-      // lacks; what it restores is in it already.
-      const earlier = [...current.reads.keys()];
+      // lacks; what it restores is in it already. A cache made after a
+      // purge takes none, so what was cleared stays cleared.
+      const earlier = usage.purged ? [] : [...current.reads.keys()];
       const markers = new Set<string>();
       restored = {
         earlier,

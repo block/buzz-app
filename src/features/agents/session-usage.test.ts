@@ -116,6 +116,7 @@ it("drops a community's saves not yet written when it is purged, and deletes aft
   db.log = [];
   const next = usageCache(agent);
   expect(next).not.toBe(cache);
+  expect(next.purged).toBe(true);
   next.save("goose", "writing", "1", {});
   vi.runAllTimers();
   await Promise.resolve();

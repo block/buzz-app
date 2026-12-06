@@ -376,6 +376,28 @@ it("marks what falls before the first day a harness can still read as partial, a
   expect(other.previousCost.partial).toBe(false);
 });
 
+it("marks Other partial when an agent whose harness lost sessions read none", () => {
+  const priced = (id: string, more: Partial<SessionUsage> = {}) =>
+    session(id, [seen(today + HOUR, full(1), "acme-1", 1)], more);
+  const result = stats(
+    [
+      { agent: agent("pixel"), harness: "x/claude", sessions: [] },
+      {
+        agent: agent("relay"),
+        harness: "x/goose",
+        sessions: [priced("a", { wake: "timer/daily" }), priced("b")],
+      },
+    ],
+    lastDays(now, 90),
+    new Set(),
+    new Map([["x/claude", dayStart(today, 29)]]),
+  );
+  const partial = (wake?: string) =>
+    result.routines.find((routine) => routine.wake === wake)?.cost.partial;
+  expect(partial(undefined)).toBe(true);
+  expect(partial("timer/daily")).toBe(false);
+});
+
 it("replaces a session's snapshot only with a complete one, and keeps sessions a read missed", () => {
   const kept = [
     session("a", [seen(today, full(1))]),

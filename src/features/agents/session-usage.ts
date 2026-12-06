@@ -83,6 +83,8 @@ export type UsageCache = Readonly<{
   /** The kept entries whose keys start with `prefix`. */
   load<T>(harness: string, prefix: string): Promise<Map<string, Saved<T>>>;
   save(harness: string, key: string, stamp: string, value: unknown): void;
+  /** Made after its scope was purged: what memory held before is not its. */
+  purged?: boolean;
 }>;
 
 const USAGE_DB = "buzz-usage-v1";
@@ -166,6 +168,7 @@ function scopeCache(scope: string): UsageCache {
     );
   };
   return {
+    purged: generation > 0,
     load: <T>(harness: string, prefix: string) =>
       queue.writing
         .then(() =>

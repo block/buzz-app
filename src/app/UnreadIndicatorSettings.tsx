@@ -4,6 +4,7 @@ import { ToastNotice } from "../shared/design-system/ui/Toast";
 import { useSyncExternalStore } from "react";
 import type { UnreadIndicator } from "../features/notifications/indicator";
 import { Button } from "../shared/design-system/ui/Button";
+import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import { usePermissionCheck } from "./usePermissionCheck";
 
 export function UnreadIndicatorSettings({
@@ -19,12 +20,21 @@ export function UnreadIndicatorSettings({
   return (
     <div className="space-y-3">
       <InlineHeader title="Dock unread badge" />
+      <SettingsGroup>
+        <SwitchPreferenceRow
+          label="Show a dot for other unread messages"
+          description="For the selected community, the badge counts conversations in Activity: mentions, direct messages and replies in threads you follow. With this on, other unread messages show a dot. An enabled plugin can replace the badge with its own count."
+          checked={state.unreadDot}
+          onCheckedChange={indicator.setUnreadDot}
+        />
+      </SettingsGroup>
       <SettingsGroup layout="form">
-        <p className="text-body-sm text-subtle">
-          {state.permission === "unavailable"
-            ? "Dock badges require a bundled macOS app and aren’t available from the development server."
-            : "Shows a dot for unread activity in the selected community. An enabled plugin can replace it with its own attention count."}
-        </p>
+        {state.permission === "unavailable" && (
+          <p className="text-body-sm text-subtle">
+            Dock badges require a bundled macOS app and aren’t available from
+            the development server.
+          </p>
+        )}
         {state.permission !== "unavailable" && (
           <p role="status" className="text-body-sm text-muted">
             {state.requesting

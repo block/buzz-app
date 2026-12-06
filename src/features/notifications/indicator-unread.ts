@@ -1,27 +1,74 @@
 import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
 import { communityDestination } from "../communities/destination";
+import { activityCount } from "../relay/inbox";
 import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 
 /** Notification gates: only conversations they allow light the indicator. */
 export type IndicatorGates = UnreadGates;
 
+/** What the Activity tab counts as unread: its badge's rule and mutes. */
+function observeCommunityActivity(
+  session: RelaySession,
+  scope: Readonly<{ viewer: string; communityOrigin: string }>,
+  publish: (count: number) => void,
+  gates?: IndicatorGates,
+) {
+  const changed = () => {
+    const preferences = session.sidebarPreferences.snapshot();
+    const muted = new Set(
+      preferences.cached ? undefined : preferences.data?.muted,
+    );
+    publish(
+      activityCount(
+        session.unread.inbox(),
+        muted,
+        gates &&
+          ((channelId) =>
+            gates.allows({
+              version: 1,
+              kind: "conversation",
+              scope,
+              channelId,
+            })),
+      ),
+    );
+  };
+  const stops = [
+    session.unread.subscribeInbox(changed),
+    session.sidebarPreferences.subscribe(changed),
+    gates?.subscribe(changed) ?? (() => {}),
+  ];
+  changed();
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
 /** A host projection of the selected community's existing evidence, never a
- * count or a new read owner. */
+ * new read owner: whether any row is unread, and how many conversations
+ * Activity counts. */
 export function bindUnreadIndicator(
   communities: Communities,
   project: (unread: boolean) => void,
   gates?: IndicatorGates,
+  projectActivity?: (count: number) => void,
 ) {
   let closed = false;
   let session: RelaySession | undefined;
   let identity = "";
   let previous: boolean | undefined;
+  let previousActivity: number | undefined;
   let stopObserving = () => {};
   const publish = (unread: boolean) => {
     if (unread === previous) return;
     previous = unread;
     project(unread);
+  };
+  const publishActivity = (count: number) => {
+    if (!projectActivity || count === previousActivity) return;
+    previousActivity = count;
+    projectActivity(count);
   };
   const update = () => {
     if (closed) return;
@@ -41,14 +88,30 @@ export function bindUnreadIndicator(
     session = owned;
     identity = next;
     publish(false);
+    publishActivity(0);
     if (!owned) return;
-    stopObserving = observeCommunityUnread(
-      owned,
-      client.viewer as string,
-      communityDestination(client.selected as string).url,
-      (state) => publish(!!state?.unread),
-      gates,
-    );
+    const viewer = client.viewer as string;
+    const communityOrigin = communityDestination(client.selected as string).url;
+    const stops = [
+      observeCommunityUnread(
+        owned,
+        viewer,
+        communityOrigin,
+        (state) => publish(!!state?.unread),
+        gates,
+      ),
+      projectActivity
+        ? observeCommunityActivity(
+            owned,
+            { viewer, communityOrigin },
+            publishActivity,
+            gates,
+          )
+        : () => {},
+    ];
+    stopObserving = () => {
+      for (const stop of stops) stop();
+    };
   };
   const stop = communities.subscribe(update);
   const stopRelay = communities.relay.subscribe(update);
@@ -61,5 +124,6 @@ export function bindUnreadIndicator(
     stopObserving();
     session = undefined;
     publish(false);
+    publishActivity(0);
   };
 }

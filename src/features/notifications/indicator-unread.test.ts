@@ -88,8 +88,8 @@ function setup(
     relay: { snapshot: () => relayState, subscribe },
   } as unknown as Communities;
   const project = vi.fn();
-  const bind = (gates?: IndicatorGates) => {
-    const stop = bindUnreadIndicator(communities, project, gates);
+  const bind = (gates?: IndicatorGates, activity?: (count: number) => void) => {
+    const stop = bindUnreadIndicator(communities, project, gates, activity);
     cleanups.push(stop);
     return stop;
   };
@@ -384,4 +384,40 @@ it("relights the Dock projection for attention arriving during a background visi
   expect(h.project).toHaveBeenLastCalledWith(true);
   h.session.unread.leaveChannel("room");
   expect(h.project).toHaveBeenLastCalledWith(true);
+});
+
+it("counts the conversations Activity counts, apart from ordinary unread", async () => {
+  vi.useFakeTimers();
+  cleanups.push(() => vi.useRealTimers());
+  const h = setup();
+  h.grant();
+  h.grant("side", 10);
+  // Activity coalesces live arrivals before it projects them.
+  const arrive = (events: readonly RelayEvent[]) => {
+    h.emit(events);
+    vi.runOnlyPendingTimers();
+  };
+  const activity = vi.fn();
+  h.bind(undefined, activity);
+  arrive([message(h.peer, "room", "ordinary", 11)]);
+  expect(h.project).toHaveBeenLastCalledWith(true);
+  expect(activity).toHaveBeenLastCalledWith(0);
+
+  const mention = message(h.peer, "room", "mention", 12, [
+    ["p", h.viewer.pubkey],
+  ]);
+  arrive([mention]);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  arrive([
+    message(h.peer, "side", "another mention", 13, [["p", h.viewer.pubkey]]),
+  ]);
+  expect(activity).toHaveBeenLastCalledWith(2);
+  await h.session.unread.markThrough(target, mention.id);
+  expect(activity).toHaveBeenLastCalledWith(1);
+
+  const root = message(h.viewer, "room", "my thread", 14);
+  arrive([root]);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  arrive([message(h.peer, "room", "reply", 15, [["e", root.id, "", "reply"]])]);
+  expect(activity).toHaveBeenLastCalledWith(2);
 });

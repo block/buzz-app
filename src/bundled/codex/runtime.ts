@@ -1,3 +1,4 @@
+import { scopedAttentionTools } from "../../buzz-mcp/scoped-attention";
 import { withTimeout } from "../../plugins/timeout";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
@@ -72,6 +73,7 @@ import type {
   Agents,
   Delivery,
   Models,
+  ScopedAttentionTurn,
   StandaloneTurn,
   TurnResult,
 } from "../../features/agents/service";
@@ -568,6 +570,22 @@ function textOf(event: EventData, name: string) {
 
 /** A turn's run returns once Codex has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
+
+function disabledMcpServers(
+  servers: Record<string, Record<string, unknown>> | undefined,
+) {
+  return Object.fromEntries(
+    Object.entries(servers ?? {}).map(([name, server]) => [
+      name,
+      {
+        ...(typeof server.command === "string"
+          ? { command: server.command }
+          : { url: server.url }),
+        enabled: false,
+      },
+    ]),
+  );
+}
 
 /** Local agents share one app-server. Each remote session owns its server.
  * Each conversation carries its agent's workspace, instructions and tools.
@@ -3145,9 +3163,159 @@ export class CodexRuntime {
       .catch((error) => console.warn("Codex handover failed", error));
   }
 
-  /** Runs an unaddressed wake without a default posting destination. Community
-   * scope retains it in the shared session; other scopes use an ephemeral
-   * thread. Asks for its prompt when admitted and logs failures without posting. */
+  /** Runs an Attention wake on an isolated worker with its approved tools. */
+  async runScopedWake(turn: ScopedAttentionTurn): Promise<TurnResult> {
+    const { delivery } = turn;
+    const { agent } = delivery;
+    if (
+      this.target ||
+      agent.protection ||
+      delivery.gateway ||
+      delivery.gatewayFallback ||
+      (await this.inspect?.(agent.key))
+    )
+      return {
+        ok: false,
+        error:
+          "Scoped Attention requires a local Codex installation with standard model access.",
+      };
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([turn.signal, stopped.signal]);
+    const active: { finished: boolean; threadId?: string; turnId?: string } = {
+      finished: false,
+    };
+    let scope: ReturnType<typeof scopedAttentionTools> | undefined;
+    let answered = false;
+    const settings = this.resolveConfig(delivery.config);
+    const rpc = new AppServer(async (call, contextTokens) => {
+      if (
+        !scope ||
+        active.finished ||
+        call.namespace !== "buzz" ||
+        !active.threadId ||
+        call.threadId !== active.threadId ||
+        !active.turnId ||
+        call.turnId !== active.turnId
+      )
+        throw new Error("No active scoped Buzz tool for this thread and turn.");
+      if (
+        !call.arguments ||
+        typeof call.arguments !== "object" ||
+        Array.isArray(call.arguments)
+      )
+        throw new Error("Buzz tool arguments must be an object.");
+      const reads = this.reads(agent.key);
+      if (!reads) throw new Error("Connect to the agent's community first.");
+      const client = (check: () => void) =>
+        appClient(agent, {
+          check,
+          signal,
+          relayAuthor: this.reads(agent.key)?.relayAuthor?.(),
+          signingAuthority: relayKeyOf(this.reads(agent.key)),
+          searchFrom: this.reads(agent.key)?.searchFrom?.(),
+          contextTokens: () => contextTokens,
+          read: (path) => this.readAt(settings.workspace, path, signal),
+          memories: (slug, strong) =>
+            this.memories({ agent, scope: reads.scope }, signal, slug, strong),
+          remembered: () =>
+            this.memoryReads.forget(reads.connection, agent.pubkey),
+        });
+      const args = call.arguments as Record<string, unknown>;
+      const reply = await scope.call(client, call.tool, args);
+      if (isFinalMessage(call.tool, args)) answered = true;
+      return toolReply(reply);
+    });
+    const followed = follow(rpc, signal, active);
+    delivery.interruptible?.(async () => {
+      stopped.abort(new Error("The owner stopped the Attention wake"));
+      await rpc.close();
+    });
+    try {
+      signal.throwIfAborted();
+      const pick = delivery.route ? await delivery.route() : delivery;
+      signal.throwIfAborted();
+      if (!pick || !delivery.current()) return { ok: true };
+      await rpc.open((_, options) => this.spawn("scoped-app-server", options));
+      signal.throwIfAborted();
+      const { config: effective } = await rpc.request<{
+        config: { mcp_servers?: Record<string, Record<string, unknown>> };
+      }>("config/read", {});
+      const selected = await this.turnModel(
+        rpc,
+        settings,
+        pick,
+        delivery.synced,
+      );
+      const text = await turn.prompt();
+      signal.throwIfAborted();
+      if (text === undefined || !delivery.current()) return { ok: true };
+      const memory = await this.core(agent.key, signal);
+      signal.throwIfAborted();
+      if (!delivery.current()) return { ok: true };
+      const scopedSettings: Config = { ...settings, scope: "thread" };
+      const base = composeBase(
+        baseFacts(scopedSettings, undefined, "standalone"),
+        agent.promptSections?.(
+          turn.destination?.channel,
+          turn.destination?.root,
+        ),
+      );
+      scope = scopedAttentionTools({ ...turn, signal }, this.added);
+      const started = await rpc.request<{ thread: { id: string } }>(
+        "thread/start",
+        {
+          model: selected.model,
+          developerInstructions: base.text,
+          approvalPolicy: "never",
+          sandbox: "read-only",
+          config: { mcp_servers: disabledMcpServers(effective.mcp_servers) },
+          ephemeral: true,
+          dynamicTools: scope.tools.length
+            ? [
+                {
+                  type: "namespace",
+                  name: "buzz",
+                  description: "Approved Buzz tools for this Interest.",
+                  tools: scope.tools.map((tool) => ({
+                    ...tool,
+                    type: "function",
+                  })),
+                },
+              ]
+            : [],
+        },
+      );
+      active.threadId = started.thread.id;
+      signal.throwIfAborted();
+      if (!delivery.current()) return { ok: true };
+      const begun = await rpc.request<{ turn: { id: string } }>("turn/start", {
+        threadId: active.threadId,
+        model: selected.model,
+        effort: selected.effort,
+        input: input(text),
+        additionalContext: turnContext(
+          agent,
+          scopedSettings,
+          delivery.team ?? "",
+          memory,
+          this.repositories(this.reads(agent.key)?.scope),
+        ),
+      });
+      active.turnId ??= begun.turn.id;
+      const status = await followed.completed;
+      return status === "completed" || answered
+        ? { ok: true }
+        : { ok: false, error: "Codex did not complete the Attention wake." };
+    } catch (error) {
+      return answered ? { ok: true } : { ok: false, error: message(error) };
+    } finally {
+      stopped.abort(new Error("The scoped Attention worker ended"));
+      scope = undefined;
+      followed.stop();
+      await rpc.close();
+    }
+  }
+
   async runOnce(
     turn: StandaloneTurn,
     published?: () => void,
@@ -3975,21 +4143,7 @@ export class CodexRuntime {
         taken.answered();
       }
     }
-    return {
-      success: true,
-      contentItems:
-        typeof reply === "string"
-          ? [{ type: "inputText", text: reply }]
-          : [
-              {
-                type: "inputImage",
-                imageUrl: `data:${reply.type};base64,${reply.data}`,
-              },
-              ...(reply.text
-                ? [{ type: "inputText" as const, text: reply.text }]
-                : []),
-            ],
-    };
+    return toolReply(reply);
   }
   /** The agent's memory, or only entry `slug`, as its community's reads give
    * it. */
@@ -4200,20 +4354,7 @@ export class CodexRuntime {
       };
     }>("config/read", { cwd: workspace });
     const { model, effort } = await this.turnModel(rpc, settings, pick, synced);
-    const mcp = Object.fromEntries(
-      Object.entries(normalized.config.mcp_servers ?? {}).map(
-        ([name, server]) => [
-          name,
-          // CLI overrides replace this table; disabled servers still need a transport.
-          {
-            ...(typeof server.command === "string"
-              ? { command: server.command }
-              : { url: server.url }),
-            enabled: false,
-          },
-        ],
-      ),
-    );
+    const mcp = disabledMcpServers(normalized.config.mcp_servers);
     const features = normalized.config.features;
     const disabled = (features?.hooks ?? features?.codex_hooks) === false;
     const hooks =
@@ -5115,6 +5256,26 @@ type Item = {
 /** Follows `turn`'s thread on `rpc`: notes its turn id, passes its items to
  * `onItem`, and settles `completed` with the turn's status. Rejects when the
  * turn fails, `signal` aborts or the connection closes. */
+function toolReply(
+  reply: Awaited<ReturnType<typeof callSessionTool>>,
+): ToolReply {
+  return {
+    success: true,
+    contentItems:
+      typeof reply === "string"
+        ? [{ type: "inputText", text: reply }]
+        : [
+            {
+              type: "inputImage",
+              imageUrl: `data:${reply.type};base64,${reply.data}`,
+            },
+            ...(reply.text
+              ? [{ type: "inputText" as const, text: reply.text }]
+              : []),
+          ],
+  };
+}
+
 function follow(
   rpc: AppServer,
   signal: AbortSignal | undefined,

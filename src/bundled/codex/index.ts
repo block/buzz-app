@@ -67,7 +67,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
   );
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.codex"}/${TYPE_ID}`;
   const runtime = new CodexRuntime(
-    start,
+    async (id, options) => {
+      if (id === "scoped-app-server") await setup.scopedInstalled();
+      return start(id, options);
+    },
     (key) =>
       ctx.agents.conversationReads?.(key) ??
       ownerReads(ctx.agents.relay(key), pubkeyOf(key)),

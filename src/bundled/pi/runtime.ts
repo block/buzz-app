@@ -1,3 +1,4 @@
+import { scopedAttentionTools } from "../../buzz-mcp/scoped-attention";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -64,7 +65,7 @@ import {
 } from "../../features/agents/conversation-folders";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import { withRevision, withWakes } from "../../features/agents/session-usage";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import { type AgentReads, workflowMarked } from "../../features/agents/reads";
 import {
@@ -82,6 +83,7 @@ import type {
   SessionControlAction,
   SessionPlace,
   SessionState,
+  ScopedAttentionTurn,
   StandaloneTurn,
   TurnResult,
 } from "../../features/agents/service";
@@ -106,7 +108,7 @@ import {
 } from "./pi";
 import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
-import { readUsage } from "./usage";
+import { readUsage, scopedUsage } from "./usage";
 import { parseBinding } from "../../features/agents/gateway/contract";
 import { answerGateway, gatewayRoute, type GatewaySeam } from "./gateway";
 
@@ -576,7 +578,7 @@ export class PiRuntime {
     // it, and it is read whenever it last answered.
     const starts = standaloneSessions(this.storage, "pi", agent).list();
     const standalone = starts.map(({ id }) => ({ conversation: Number(id) }));
-    return withWakes(
+    const ordinary = await withWakes(
       await readUsage(
         this.pi,
         agent,
@@ -585,6 +587,21 @@ export class PiRuntime {
         signal,
       ),
       starts,
+    );
+    const scoped = await Promise.all(
+      this.scopedSessions(agent)
+        .snapshots()
+        .filter((snapshot) => snapshot?.lastAt >= since)
+        .map(withRevision),
+    );
+    return [...ordinary, ...scoped].sort((a, b) => b.lastAt - a.lastAt);
+  }
+
+  private scopedSessions(agent: AgentKey) {
+    return standaloneSessions<ReturnType<typeof scopedUsage>>(
+      this.storage,
+      "pi-scoped",
+      agent,
     );
   }
   /** The conversations a Buzz request of the agent's is working in. */
@@ -1160,6 +1177,159 @@ export class PiRuntime {
       throw error;
     }
   }
+  async runScopedWake({
+    delivery,
+    destination,
+    key,
+    signal: deadline,
+    prompt,
+    approvedTools,
+  }: ScopedAttentionTurn): Promise<TurnResult> {
+    const { agent } = delivery;
+    if (agent.protection || delivery.gateway || delivery.gatewayFallback)
+      return {
+        ok: false,
+        error:
+          "Scoped Attention is unavailable with Pi protection or model gateway routing.",
+      };
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([deadline, stopped.signal]);
+    const settings = config(delivery.config);
+    let scope: ReturnType<typeof scopedAttentionTools> | undefined;
+    let answered = false;
+    const worker = new Pi(
+      () => this.spawn,
+      {
+        event: () => {},
+        tool: async (call, toolSignal) => {
+          const callSignal = AbortSignal.any([signal, toolSignal]);
+          try {
+            callSignal.throwIfAborted();
+            if (!scope || call.agent !== agent.key)
+              throw new Error("No active scoped Attention wake.");
+            const client = (check: () => void) => {
+              const reads = this.reads(agent.key);
+              return appClient(agent, {
+                check,
+                signal: callSignal,
+                relayAuthor: reads?.relayAuthor?.(),
+                signingAuthority: relayKeyOf(reads),
+                searchFrom: reads?.searchFrom?.(),
+                read: (path) =>
+                  this.readFile(path, { cwd: settings.workspace }),
+                memories: (slug, strong) =>
+                  this.memories(agent.key, slug, strong),
+                remembered: () => this.forgetMemory(agent.key),
+              });
+            };
+            const args = call.arguments;
+            const reply = await scope.call(client, call.name, args);
+            const final = isFinalMessage(call.name, args);
+            if (final) answered = true;
+            return { content: content(reply), ...(final && { final }) };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: errorText(error) }],
+              isError: true,
+            };
+          }
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    let stopping: Promise<void> | undefined;
+    const stop = () => {
+      stopping ??= worker.dispose();
+    };
+    delivery.interruptible?.(async () => {
+      stopped.abort(new Error("The owner stopped the Attention wake"));
+      await stopping;
+    });
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      const pick = delivery.route ? await delivery.route() : delivery;
+      signal.throwIfAborted();
+      if (!pick || !delivery.current()) return { ok: true };
+      await worker.request("scopedReady");
+      signal.throwIfAborted();
+      const text = await prompt();
+      signal.throwIfAborted();
+      if (text === undefined || !delivery.current()) return { ok: true };
+      const memory = await this.core(agent.key);
+      signal.throwIfAborted();
+      if (!delivery.current()) return { ok: true };
+      scope = scopedAttentionTools(
+        {
+          delivery,
+          signal,
+          ...(destination && { destination }),
+          approvedTools,
+          prompt,
+          key,
+        },
+        this.added,
+      );
+      const startedAt = Date.now();
+      const request = crypto.randomUUID();
+      const wake = this.usageOn() ? key : undefined;
+      const result = await worker.request<{
+        models?: Record<string, unknown>;
+        error?: string;
+      }>("scopedWake", {
+        agent: agent.key,
+        tools: scope.tools,
+        text,
+        request,
+        provider: settings.provider,
+        model: settings.model,
+        thinking: settings.effort,
+        pick: { model: pick.model, thinking: pick.effort },
+        cwd: settings.workspace,
+        instructions: systemPrompt({
+          scope: "thread",
+          cwd: settings.workspace,
+          repositories: this.repositories(this.reads(agent.key)?.scope),
+          agent,
+          instructions: settings.instructions,
+          ...(delivery.team && { team: delivery.team }),
+          sections: agent.promptSections?.(
+            destination?.channel,
+            destination?.root,
+          ),
+          place: "standalone",
+        }),
+        ...(memory === undefined
+          ? {}
+          : { core: { text: coreMemorySection(memory) } }),
+      });
+      if (result?.models) {
+        const usage = scopedUsage(
+          `scoped:${request}`,
+          startedAt,
+          Date.now(),
+          result.models,
+          wake,
+        );
+        if (usage.observations.length)
+          await this.scopedSessions(agent.key).add(usage.id, wake, usage);
+      }
+      if (result?.error) throw new Error(result.error);
+      return { ok: true };
+    } catch (error) {
+      return answered ? { ok: true } : { ok: false, error: errorText(error) };
+    } finally {
+      stopped.abort(new Error("The scoped Attention worker ended"));
+      scope = undefined;
+      signal.removeEventListener("abort", stop);
+      stop();
+      await stopping;
+    }
+  }
+
   private async standalone(
     { delivery, key, signal, prompt }: StandaloneTurn,
     community = false,

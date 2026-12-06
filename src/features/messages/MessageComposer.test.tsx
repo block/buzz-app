@@ -12457,14 +12457,18 @@ it("gives an agent tagged in a DM a switch, never a person, and adds the agent o
   expect(notice).toHaveTextContent("Sam isn't in this DM");
   expect(notice).not.toHaveTextContent("Honey");
   expect(
-    within(h.input()).getAllByRole("img", { name: /^Agent Honey, .*won't be notified$/ }),
+    within(h.input()).getAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
   ).toHaveLength(2);
   await h.user.click(addSwitch("Honey"));
   expect(dmStrip()).toHaveTextContent(
     "Honey will be added to this DM when you send. It will see the DM's full history.",
   );
   expect(
-    within(h.input()).queryAllByRole("img", { name: /^Agent Honey, .*won't be notified$/ }),
+    within(h.input()).queryAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
   ).toHaveLength(0);
   fireEvent.submit(screen.getByRole("form"));
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());

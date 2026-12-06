@@ -290,7 +290,9 @@ test("a DM sends outside people as references without asking", async ({
 test("a DM adds only the outside agent switched on, then notifies it", async ({
   page,
 }) => {
-  await page.goto("/tests/fixtures/mentions.html?nonmember-admission&dm&dm-agents");
+  await page.goto(
+    "/tests/fixtures/mentions.html?nonmember-admission&dm&dm-agents",
+  );
   const keys = await page.evaluate(() => ({
     person: window.mentionFixture.outsider,
     agent: window.mentionFixture.ownAgent,

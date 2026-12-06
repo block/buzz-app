@@ -15,8 +15,14 @@ import { createMemoryHistory } from "../../features/navigation/history";
 import type { ClaudeConnection } from "./ClaudeSettings";
 import { ClaudeDefaults } from "./defaults";
 import { recommendedRun } from "../../features/agents/recommended";
+import { invoke } from "@tauri-apps/api/core";
+import { HostService, type Host } from "../../features/host/service";
+import { bundledOwner } from "../../plugins/provenance";
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: vi.fn(),
+}));
 const runtimeHosts = vi.hoisted(() => [] as unknown[]);
 vi.mock("./runtime", async (original) => {
   const actual = await original<typeof import("./runtime")>();
@@ -567,3 +573,44 @@ it.each([
     expect(envFolder).toHaveBeenCalledWith("claude", "CLAUDE_CONFIG_DIR");
   },
 );
+
+it("gives the runtime a bundled host's file writes", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const root = new Context();
+  new HostService(root);
+  let host!: Host;
+  await root
+    .extend({
+      pluginOwner: bundledOwner({
+        id: "buzz.claude-code",
+        revision: "bundled",
+      }),
+    })
+    .plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+  apply({
+    settingsCards: { register: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    pluginOwner: { id: "buzz.claude-code", revision: "bundled" },
+    // Still the plugin's own host, without the processes that would start.
+    host: Object.assign(Object.create(host), { spawn: undefined }),
+    agents: { register: vi.fn(), relay: () => undefined },
+    effect: vi.fn(),
+  } as never);
+  const runtime = runtimeHosts.at(-1) as {
+    removeFile?: (path: string) => Promise<void>;
+    writeFile?: unknown;
+  };
+  expect(runtime.writeFile).toBeTypeOf("function");
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  await runtime.removeFile?.("/a");
+  expect(invoke).toHaveBeenCalledWith("plugin_host_remove_file", {
+    id: "buzz.claude-code",
+    revision: "bundled",
+    path: "/a",
+  });
+});

@@ -17737,10 +17737,12 @@ it("clears declined requests and removed agents without late outcomes reviving a
 async function handleOf(
   run: ReturnType<typeof vi.fn<(delivery: Delivery<Config>) => void>>,
   emit: (batch: LiveBatch) => void,
+  pubkey?: string,
 ) {
   emit({
     events: [
       event("hi", {
+        ...(pubkey && { pubkey }),
         tags: [
           ["h", channel],
           ["p", bot],
@@ -18772,7 +18774,7 @@ it("binds run-only placement to the owner, community and just-created confirmed 
     snapshotRead: read,
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   const workspace = handle.workspaces;
   if (!workspace) throw new Error("Missing run workspace capability");
   try {
@@ -18814,6 +18816,16 @@ it("binds run-only placement to the owner, community and just-created confirmed 
       { signal: expect.any(AbortSignal) },
     );
     await expect(file("new-chat")).rejects.toThrow("already attempted");
+    const theirs = eventDto(
+      message(author, channel, "Echo, look up my workspace", nowSeconds() + 1, [
+        ["p", bot],
+      ]),
+    );
+    f.emit({ events: [theirs], channelId: channel });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(handle.workspaceOwnerRequired).toBeUndefined();
+    expect(f.run.mock.calls[1]?.[0].agent.workspaces).toBeUndefined();
+    expect(f.run.mock.calls[1]?.[0].agent.workspaceOwnerRequired).toBe(true);
     const stale = await workspace.prepare("work", withOwner, "new-chat");
     f.connect(false);
     await expect(stale("new-chat")).rejects.toThrow();
@@ -18912,7 +18924,7 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   const client = appClient(handle, {
     read: async () => new Uint8Array(),
     memories: async () => ({ entries: [], partial: false }),
@@ -19069,7 +19081,7 @@ it("keeps a workspace's local folders out of a Solo chat with anyone else", asyn
     },
   ];
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   try {
     const canvas = async (members: string[]) =>
       (await handle.workspaces?.defaults("work", { solo: true, members }))
@@ -19090,7 +19102,7 @@ it.each([
     const f = await setup();
     const { assign } = workspaceSession(f, members);
     await f.service.create({ type: "example/echo", name: "Echo" });
-    const handle = await handleOf(f.run, f.emit);
+    const handle = await handleOf(f.run, f.emit, viewer);
     try {
       const moving = handle.workspaces?.move("chat", "work");
       if (outcome === "filed") {
@@ -19166,7 +19178,7 @@ it.each([
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   try {
     if (
       failure === "cached preferences" ||
@@ -19227,7 +19239,7 @@ it("fences workspace discovery when its community binding changes during the rea
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   const pending = handle.workspaces?.list();
   const refused = expect(pending).rejects.toThrow();
   try {
@@ -19289,7 +19301,7 @@ it("keeps overlapping prepared creates independently fileable through the run", 
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
-  const handle = await handleOf(f.run, f.emit);
+  const handle = await handleOf(f.run, f.emit, viewer);
   const ws = handle.workspaces;
   if (!ws) throw new Error("Missing run capability");
   const create = (id: string) =>
@@ -19381,7 +19393,7 @@ it.each(["authority", "assignment"])(
       },
     });
     await f.service.create({ type: "example/echo", name: "Echo" });
-    const handle = await handleOf(f.run, f.emit);
+    const handle = await handleOf(f.run, f.emit, viewer);
     try {
       const file = await handle.workspaces?.prepare(
         "work",
@@ -19478,7 +19490,7 @@ it.each(["filed", "deleted", "retired"])(
       ],
     });
     await f.service.create({ type: "example/echo", name: "Echo" });
-    const handle = await handleOf(f.run, f.emit);
+    const handle = await handleOf(f.run, f.emit, viewer);
     try {
       const file = await handle.workspaces?.prepare(
         "work",

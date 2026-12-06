@@ -261,6 +261,7 @@ type Entry = {
     string,
     {
       solo: boolean;
+      workspaceAccess?: boolean;
       steerable?(model?: string, effort?: string): boolean;
       /** The running turn's effective model and effort picks. */
       picks?: Readonly<{
@@ -1535,11 +1536,13 @@ export class ClaudeRuntime {
     // A turn keeps the posting policy it was admitted with: a request in a
     // Solo chat shared since, or the reverse, waits for its turns to settle
     // rather than steering into them and changing their tools' context.
+    const workspaceAccess = !!agent.workspaces;
     const same =
-      key === COMMUNITY_SESSION
+      !!prior?.workspaceAccess === workspaceAccess &&
+      (key === COMMUNITY_SESSION
         ? entry.config.scope === "community" &&
           prior?.steerable?.(model, effort) === true
-        : prior?.solo === solo;
+        : prior?.solo === solo);
     const wait =
       key === COMMUNITY_SESSION || entry.policies.has(COMMUNITY_SESSION)
         ? Promise.all(
@@ -1689,6 +1692,7 @@ export class ClaudeRuntime {
           accepted: () => {
             // A background continuation can use the tools after the prompt
             // settles. Keep its publishing handle with the live conversation.
+            entry.sessions.workspaceTurn(key, workspaceAccess);
             entry.contexts.set(key, { context, handle: agent });
             accepted?.();
           },
@@ -1739,6 +1743,7 @@ export class ClaudeRuntime {
       : { model, effort };
     const policy = {
       solo,
+      workspaceAccess,
       steerable: (nextModel?: string, nextEffort?: string) =>
         !interrupted &&
         !foregroundDone &&
@@ -1933,11 +1938,13 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
-                    accepted: () =>
+                    accepted: () => {
+                      entry.sessions.workspaceTurn(COMMUNITY_SESSION, false);
                       entry.contexts.set(COMMUNITY_SESSION, {
                         context: {},
                         handle: agent,
-                      }),
+                      });
+                    },
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     ...this.turnAttribution(
@@ -2354,9 +2361,19 @@ export class ClaudeRuntime {
           ? entry.contexts.get(conversation)
           : undefined;
         const handle = toolContext?.handle ?? entry.handle;
+        const workspaceTurn =
+          conversation && entry.sessions.permitsWorkspaceAccess(conversation)
+            ? toolContext?.handle
+            : undefined;
         const client = () =>
           handle &&
           appClient(handle, {
+            workspaceTurn: workspaceTurn ?? {},
+            ...(toolContext?.handle.workspaces &&
+              !workspaceTurn && {
+                workspaceUnavailableReason:
+                  "Workspace tools are unavailable while Claude background work from another request is still active",
+              }),
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
             // Its PreToolUse hook reviews every tool, Buzz's included.

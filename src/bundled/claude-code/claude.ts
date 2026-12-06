@@ -248,6 +248,9 @@ export class ClaudeProcess {
   private working = false;
   /** Its live background tasks that are activity, as Claude last listed them. */
   private tasks = 0;
+  private workspaceAccess = false;
+  private mixedWorkspaceAccess = false;
+
   private taskIds = new Set<string>();
   /** A completion notification queues its own turn after the task disappears. */
   private continuation: "waiting" | "running" | undefined;
@@ -625,6 +628,19 @@ export class ClaudeProcess {
       this.continuation !== undefined
     );
   }
+  /** Background continuations share the native tool stream with new prompts. */
+  workspaceTurn(granted: boolean) {
+    if (
+      this.workspaceAccess !== granted &&
+      (this.tasks > 0 || this.continuation !== undefined || this.working)
+    )
+      this.mixedWorkspaceAccess = true;
+    this.workspaceAccess = granted;
+  }
+
+  get permitsWorkspaceAccess() {
+    return this.workspaceAccess && !this.mixedWorkspaceAccess;
+  }
   /** Includes background tasks that can start tool-using continuations. */
   idle(): Promise<void> {
     if (!this.alive || !this.active) return Promise.resolve();
@@ -635,6 +651,7 @@ export class ClaudeProcess {
     if (!this.active) this.stopping = false;
     if (active !== this.active) this.onActivity?.();
     if (active && !this.active) {
+      this.mixedWorkspaceAccess = false;
       this.onQuiet?.();
       this.releaseIdle();
     }

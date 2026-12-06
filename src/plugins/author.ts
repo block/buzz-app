@@ -13,6 +13,8 @@ export type {
   HostResponse,
   HostByteRequest,
   HostByteResponse,
+  HostBytePostRequest,
+  HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
   WebhookGatewayError,
@@ -33,6 +35,10 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
 export type {
@@ -48,8 +54,15 @@ export type {
   PluginDialogProps,
   PluginFieldProps,
   PluginInputProps,
+  PluginMenuAction,
+  PluginMenuCheckbox,
+  PluginMenuGroup,
   PluginMenuItem,
+  PluginMenuNote,
   PluginMenuProps,
+  PluginMenuRadioGroup,
+  PluginMenuSeparator,
+  PluginMenuSubmenu,
   PluginSwitchProps,
   PluginUi,
 } from "../features/plugin-ui/contract";
@@ -217,6 +230,7 @@ export type {
   NotificationInput,
   NotificationCategoryDescriptor,
   NotificationGate,
+  NotificationDockBadge,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";
@@ -228,6 +242,7 @@ export type {
 export type {
   Agents,
   AgentAddedTab,
+  AgentAvatarSource,
   AgentHandle,
   AgentInstructions,
   AgentType,

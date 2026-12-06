@@ -2077,6 +2077,28 @@ it("restores the draft when an empty-edit deletion is sent and keeps a refusal r
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });
 
+it("closes the editor and restores the draft when the message being edited is deleted from its menu", async () => {
+  const h = await fixture();
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit message" }), {
+    key: "Escape",
+  });
+  fill("Unsent draft");
+  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+  await edit();
+  fill("Half-finished correction");
+  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete message" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(h.publications).toHaveLength(1));
+  expect(h.publication(0).event.kind).toBe(5);
+  await waitFor(() => expect(screen.queryByText("Editing message")).toBeNull());
+  await act(async () => h.publication(0).result.resolve());
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.getByRole("textbox")).toHaveValue("Unsent draft");
+});
+
 it("does not offer Edit message in a preview without a composer", async () => {
   const t = await fixture();
   expect(

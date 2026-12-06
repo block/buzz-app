@@ -9,6 +9,8 @@ import pairingManifest from "./pairing/manifest.json";
 import * as pairing from "./pairing";
 import huddlesManifest from "./huddles/manifest.json";
 import * as huddles from "./huddles";
+import googleMeetManifest from "./google-meet/manifest.json";
+import * as googleMeet from "./google-meet";
 import builderlabManifest from "./builderlab/manifest.json";
 import * as builderlab from "./builderlab";
 import diffsManifest from "./diffs/manifest.json";
@@ -121,6 +123,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     manifest: { ...huddlesManifest, apiVersion: 1 },
     module: huddles,
     enabledByDefault: true,
+  },
+  {
+    manifest: { ...googleMeetManifest, apiVersion: 1 },
+    module: googleMeet,
+    // Opt-in: it needs a Google OAuth client in the build and each person's
+    // own Google account.
+    enabledByDefault: false,
   },
   {
     manifest: { ...voiceNotesManifest, apiVersion: 1 },

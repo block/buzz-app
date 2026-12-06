@@ -69,6 +69,7 @@ mod claude_key;
 #[cfg(unix)]
 mod cli_link;
 mod clipboard;
+mod google_meet;
 mod jev;
 mod keep_awake;
 #[cfg(target_os = "macos")]
@@ -973,6 +974,11 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
+        google_meet::google_meet_status,
+        google_meet::google_meet_connect,
+        google_meet::google_meet_connect_cancel,
+        google_meet::google_meet_disconnect,
+        google_meet::google_meet_create,
         jev::jev_classifier_status,
         jev::jev_classifier_set_key,
         jev::jev_classifier_clear_key,
@@ -1351,6 +1357,7 @@ pub fn run() {
         .manage(jev::JevHost::new())
         .manage(agent_env::AgentEnvs::new())
         .manage(claude_key::ClaudeKey::new())
+        .manage(google_meet::GoogleMeet::default())
         .manage(decisions::DecisionsHost::new())
         .manage(pairing::Pairing::default())
         .manage(Huddles::default())

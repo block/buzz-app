@@ -380,6 +380,20 @@ ends them. Starting a huddle in a Goose agent's DM adds it only while the switch
 is on. Typed messages in the same conversation wait until Goose leaves voice.
 Each spoken line posts to the transcript after a second of quiet.
 
+## Google Meet
+
+Google Meet is a plugin, off by default, for the desktop app. Turn it on in
+**Settings → Plugins → Manage plugins**. The camera button in a channel or DM
+header creates an instant meeting (no calendar event) and posts **Started a
+Google Meet** with its link; people open the link to join, and Google decides
+who is admitted. The first time, Buzz opens Google sign-in in your browser.
+The Google account is connected per computer user, so every Buzz profile on
+that user account uses it. **Settings → Google Meet** cancels a sign-in in
+progress and removes the account; removing it doesn't revoke Buzz's access in
+your Google account. Buzz keeps the connection in the computer's credential
+store and uses it only to create meetings. A build without a Google sign-in
+client says Google Meet is not set up.
+
 ## Workflows
 
 Workflows are a plugin, off by default. A workflow belongs to a channel and

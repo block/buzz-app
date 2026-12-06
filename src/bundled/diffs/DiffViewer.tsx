@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { scrollParent } from "./LazyDiffViewer";
+export { scrollParent };
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
@@ -58,19 +60,6 @@ function estimatedHeight(
     0,
   );
   return lines * 20 + file.hunks.length * 32 + (hideHeader ? 0 : 60);
-}
-
-/** The element whose scrolling brings `element` into view; null for the
- * page itself. A panel may allow scrolling yet grow with its content and
- * leave the scrolling to its container, so only one that overflows counts. */
-export function scrollParent(element: HTMLElement) {
-  for (let at = element.parentElement; at; at = at.parentElement)
-    if (
-      at.scrollHeight > at.clientHeight &&
-      /auto|scroll|overlay/.test(getComputedStyle(at).overflowY)
-    )
-      return at;
-  return null;
 }
 
 /** Whether `element` has come within a screen of its scroll view. It stays

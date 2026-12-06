@@ -30,9 +30,17 @@ export function canRetryPlugin(
 
 export type BundledPlugin = {
   manifest: PluginManifest;
-  module: PluginModule;
+  module?: PluginModule;
+  load?: () => Promise<PluginModule>;
   enabledByDefault?: boolean;
 };
+
+/** Resolve a bundled plugin's module, awaiting lazy loaders on demand. */
+export function loadBundledPlugin(
+  plugin: Pick<BundledPlugin, "module" | "load">,
+): Promise<PluginModule> | PluginModule | undefined {
+  return plugin.module ?? plugin.load?.();
+}
 
 // One configuration observer drives activation, whether or not Settings is mounted.
 export function createPluginManager(
@@ -77,10 +85,10 @@ export function createPluginManager(
     ctx,
     createModuleLoader(
       Object.fromEntries(
-        [...bundled, ...builtIn].map(({ manifest, module }) => [
-          manifest.id,
-          module,
-        ]),
+        [...bundled, ...builtIn].flatMap(({ manifest, module, load }) => {
+          const source = module ?? load;
+          return source ? [[manifest.id, source] as const] : [];
+        }),
       ),
       storage.readModule,
     ),

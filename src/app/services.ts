@@ -39,7 +39,7 @@ import { ShortcutsService } from "../features/shortcuts/service";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
 import { AgentsService } from "../features/agents/service";
-import { deviceSettings } from "./device-settings";
+import { deviceSettings, provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
 import { ConversationService } from "../features/conversation/service";
 import { createAppearance } from "../shared/theme/service";
@@ -136,6 +136,8 @@ export function createServices() {
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
   ctx.provide("ui", pluginUi);
+  const settings = deviceSettings(appearance);
+  provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
   const settingsCards = new SettingsCardsService(ctx);
@@ -193,7 +195,7 @@ export function createServices() {
     localActivity,
     decisions,
     undefined,
-    deviceSettings(appearance),
+    settings,
   );
   ctx.effect(() =>
     localAgents.bind({

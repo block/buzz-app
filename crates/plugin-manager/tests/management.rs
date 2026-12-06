@@ -1440,6 +1440,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"
+                | "buzz.file-viewer"
                 | "buzz.performance-diagnostics"
                 | "buzz.smart-routing"
                 | "buzz.bitties"

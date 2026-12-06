@@ -2989,7 +2989,8 @@
     outline-offset: -2px;
   }
   /* Floating rows need more separation than controls on a darker panel.
-     Supporting copy follows the brighter fill so it remains readable. */
+     Icons, indicators and metadata follow the brighter fill so they remain
+     readable; a ChoiceRow description in a menu keeps its muted row color. */
   .buzz-menu-item[data-highlighted]:not([data-disabled]),
   .buzz-menu-item[data-popup-open]:not([data-disabled]),
   .buzz-select-option[data-highlighted] {
@@ -3153,6 +3154,9 @@
   }
   .buzz-choice-row-trailing {
     flex: 0 0 auto;
+  }
+  .buzz-menu-item .buzz-choice-row-description {
+    color: var(--text-row-subtle);
   }
   .buzz-menu-item[data-disabled]
     :is(

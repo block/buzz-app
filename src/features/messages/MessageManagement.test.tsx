@@ -1811,7 +1811,7 @@ it("offers no read action on an agents-audience message", async () => {
   ).toHaveLength(1);
 });
 
-it("offers no keyboard unread action on an agents-audience or own message", async () => {
+it("offers no keyboard unread action on an agents-audience or own message, but does on your workflow's", async () => {
   const h = await fixture(false, true);
   cleanup();
   const row = h.owner.session.channels.window("room").rows[0];
@@ -1827,6 +1827,11 @@ it("offers no keyboard unread action on an agents-audience or own message", asyn
       actions.canMarkUnread(row),
       actions.canMarkUnread({ ...row, audience: "agents" }),
       actions.canMarkUnread({ ...row, authorId: viewer }),
+      actions.canMarkUnread({
+        ...row,
+        authorId: viewer,
+        workflowOwnerId: viewer,
+      }),
     );
     return null;
   };
@@ -1835,7 +1840,7 @@ it("offers no keyboard unread action on an agents-audience or own message", asyn
       <Probe />
     </MessageManagement>,
   );
-  expect(seen.slice(-3)).toEqual([true, false, false]);
+  expect(seen.slice(-4)).toEqual([true, false, false, true]);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {
@@ -2070,6 +2075,28 @@ it("restores the draft when an empty-edit deletion is sent and keeps a refusal r
   expect(screen.getByRole("textbox")).toHaveValue("Unsent reply draft");
   expect(screen.queryByText("Editing message")).toBeNull();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("closes the editor and restores the draft when the message being edited is deleted from its menu", async () => {
+  const h = await fixture();
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit message" }), {
+    key: "Escape",
+  });
+  fill("Unsent draft");
+  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+  await edit();
+  fill("Half-finished correction");
+  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete message" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(h.publications).toHaveLength(1));
+  expect(h.publication(0).event.kind).toBe(5);
+  await waitFor(() => expect(screen.queryByText("Editing message")).toBeNull());
+  await act(async () => h.publication(0).result.resolve());
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.getByRole("textbox")).toHaveValue("Unsent draft");
 });
 
 it("does not offer Edit message in a preview without a composer", async () => {

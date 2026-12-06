@@ -2387,7 +2387,6 @@ export function ChannelInventory({
             const closedId = lastContextMenu.current?.channelId;
             lastContextMenu.current = undefined;
             lastContextTarget.current = null;
-            recoveryFocus.current = undefined;
             setContextMenuPresent(undefined);
             if (closedId) rowMenuClosed(closedId);
           }

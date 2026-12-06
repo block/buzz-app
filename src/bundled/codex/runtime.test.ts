@@ -27,6 +27,7 @@ import {
 } from "../../features/agents/local-activity";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { ReadError } from "../../features/relay/errors";
+import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
   localStore,
   fileStore,
@@ -533,6 +534,9 @@ function fixture(
     undefined,
     routes,
   );
+  /** Whether the Usage plugin is on, as the runtime asks at each one-off turn. */
+  const usage = { on: false };
+  runtime.usageOn = () => usage.on;
   runtimes.push(runtime);
   const events: EventData[] = [];
   const query = vi.fn(async (filters: readonly Record<string, unknown>[]) =>
@@ -806,6 +810,7 @@ function fixture(
     failing,
     failures,
     delayedInterruptCompletions,
+    usage,
     held,
     emit,
     emitBatch,
@@ -6867,6 +6872,179 @@ it("runs a watch or timer as a one-off ephemeral turn with the attention tools, 
   await expect(f.workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
     ok: true,
   });
+});
+
+/** A timer whose turns the test wakes, one per call. */
+function timerTurns(f: ReturnType<typeof fixture>) {
+  const timer = {
+    type: "timer",
+    enabled: true,
+    interest_id: "ops",
+    prompt: "Check the deploys",
+  };
+  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
+  f.objects.set("watch/daily", timer);
+  const base = f.delivery("tick");
+  return () =>
+    f.wake({
+      ...base,
+      trigger: {
+        type: "timer",
+        slug: "watch/daily",
+        timer,
+        spent: false,
+      } as unknown as Delivery["trigger"],
+    });
+}
+/** Codex's token breakdown, as `thread/tokenUsage/updated` reports it. */
+const tokenBreakdown = (input: number, output: number) => ({
+  totalTokens: input + output,
+  inputTokens: input,
+  cachedInputTokens: 0,
+  cacheWriteInputTokens: 0,
+  outputTokens: output,
+  reasoningOutputTokens: 0,
+});
+
+it("records a one-off turn's usage from Codex's live updates while Usage is on, and nothing while it is off", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  f.usage.on = true;
+  const wake = timerTurns(f);
+  const turn = async (index: number) => {
+    wake();
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(index + 1));
+    const threadId = `thread-${index + 1}`;
+    // Two responses: Codex reports the thread's running total each time.
+    for (const [total, last] of [
+      [tokenBreakdown(1000, 20), tokenBreakdown(1000, 20)],
+      [tokenBreakdown(2100, 50), tokenBreakdown(1100, 30)],
+    ])
+      f.emit({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId,
+          turnId: `turn-${index + 1}`,
+          tokenUsage: { total, last },
+        },
+      });
+    await f.complete(index, "");
+    await expect(f.workingUntil.mock.calls[index]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+  };
+  await turn(0);
+  f.usage.on = false;
+  await turn(1);
+  for (const wire of f.sent.filter(({ method }) => method === "thread/start"))
+    expect((wire.params as { ephemeral?: boolean }).ephemeral).toBe(true);
+  await vi.waitFor(() =>
+    expect(standaloneSessions(f.store, "codex", pubkey).list()).toHaveLength(1),
+  );
+  const [recorded] = standaloneSessions(f.store, "codex", pubkey).list();
+  expect(recorded).toMatchObject({ id: "thread-1", wake: "timer/daily" });
+  expect(
+    recorded?.usage?.observations.map(({ model, tokens }) => [model, tokens]),
+  ).toEqual([
+    ["test-model", { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 }],
+    ["test-model", { input: 1100, output: 30, cacheRead: 0, cacheWrite: 0 }],
+  ]);
+  // Temporary threads are never named or deleted.
+  expect(
+    f.sent.some(({ method }) =>
+      ["thread/name/set", "thread/delete"].includes(method ?? ""),
+    ),
+  ).toBe(false);
+});
+
+it("expires past days at a one-off turn without asking Codex for a delete, and deletes what an earlier build kept only in maintenance on a server of its own, which yields to a turn at once and is retried after a restart", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  // On one day long past keeping: a thread the earlier build kept, whose
+  // record has no usage, and a temporary turn's recorded usage.
+  const past = standaloneSessions(f.store, "codex", pubkey, () => 0);
+  await past.add("kept", "timer/daily");
+  await past.record(
+    "temporary",
+    0,
+    { lastAt: 1, gaps: [], observations: [] },
+    "timer/daily",
+  );
+  const days = (storage: Map<string, string>) =>
+    [...storage.keys()].filter((key) =>
+      key.startsWith("buzz.standalone-sessions.v1:codex:"),
+    );
+  const cleanup = (storage: Map<string, string>) => {
+    const ids = [...storage]
+      .filter(([key]) => key.startsWith("buzz.standalone-cleanup.v1:codex:"))
+      .flatMap(
+        ([, text]) => (JSON.parse(text) as { sessions: [string][] }).sessions,
+      )
+      .map(([id]) => id);
+    return ids.length ? ids : undefined;
+  };
+  const deletes = (sent: Wire[]) =>
+    sent
+      .filter(({ method }) => method === "thread/delete")
+      .map(({ params }) => params);
+  const appServers = (spawn: typeof f.spawn) =>
+    spawn.mock.calls.filter(([id]) => id === "app-server").length;
+  expect(days(f.storage)).toHaveLength(1);
+  // Usage off and the routine's turn running: the day past keeping goes,
+  // and the kept thread's id waits to be deleted; Codex is asked for none.
+  timerTurns(f)();
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await vi.waitFor(() => expect(days(f.storage)).toEqual([]));
+  expect(cleanup(f.storage)).toEqual(["kept"]);
+  // No maintenance while the turn runs.
+  const servers = appServers(f.spawn);
+  expect(f.runtime.maintain()).toBeUndefined();
+  expect(appServers(f.spawn)).toBe(servers);
+  await f.complete(0, "");
+  await expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+    ok: true,
+  });
+  expect(deletes(f.sent)).toEqual([]);
+  // Idle, with no timer due: maintenance deletes on a server of its own.
+  const cleaner = fixture();
+  const deleting = deferred<void>();
+  cleaner.held.set("thread/delete", deleting.promise);
+  f.spawn.mockImplementationOnce(cleaner.spawn);
+  const pass = f.runtime.maintain();
+  expect(pass).toBeDefined();
+  await vi.waitFor(() =>
+    expect(deletes(cleaner.sent)).toEqual([{ threadId: "kept" }]),
+  );
+  expect(deletes(f.sent)).toEqual([]);
+  // A mention arrives while Codex still works on the delete: its turn
+  // starts without waiting for it, and maintenance ends.
+  await f.runtime.run(f.delivery("hello"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(cleaner.process.end).toHaveBeenCalled();
+  await expect(pass).resolves.toEqual({ deleted: 0, left: 1 });
+  // Never confirmed, so its id stays for a later pass.
+  expect(cleanup(f.storage)).toEqual(["kept"]);
+  await f.complete(1, "HI");
+  deleting.resolve();
+  f.runtime.dispose();
+  // After a restart, the next pass deletes it, and nothing is left due.
+  const restarted = fixture();
+  for (const [key, value] of f.storage) restarted.storage.set(key, value);
+  const next = fixture();
+  restarted.spawn.mockImplementationOnce(next.spawn);
+  await expect(restarted.runtime.maintain()).resolves.toEqual({
+    deleted: 1,
+    left: 0,
+  });
+  expect(deletes(next.sent)).toEqual([{ threadId: "kept" }]);
+  expect(cleanup(restarted.storage)).toBeUndefined();
+  expect(next.process.end).toHaveBeenCalled();
+  // Nothing due: the next pass opens no server.
+  await expect(restarted.runtime.maintain()).resolves.toEqual({
+    deleted: 0,
+    left: 0,
+  });
+  expect(appServers(restarted.spawn)).toBe(1);
 });
 
 it("drops a wake that is no longer current", async () => {

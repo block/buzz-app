@@ -52,6 +52,7 @@ import {
   EACH_TURN,
   sessionPrompts,
 } from "../../features/agents/session-prompts";
+import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
   localStore,
   storeMemo,
@@ -128,6 +129,8 @@ import {
 } from "../../features/agents/agent-config";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
+import { LegacyCleanup } from "./legacy-cleanup";
+import { onceUsage } from "./once-usage";
 import {
   contextText,
   developerInstructions,
@@ -572,6 +575,12 @@ export const HANDOVER_MS = 2 * 60_000;
  * Each conversation carries its agent's workspace, instructions and tools.
  * Tool calls find their agent by thread and turn. */
 export class CodexRuntime {
+  /** Whether the Usage plugin is on, asked as each one-off turn starts: only
+   * then is the turn's usage recorded for Usage. */
+  usageOn: () => boolean = () => false;
+  /** Deletes what an earlier build kept of one-off turns past keeping, on
+   * a server of its own, only while no turn runs; made on first use. */
+  private legacy?: LegacyCleanup;
   private remote = new Map<
     string,
     {
@@ -1520,6 +1529,7 @@ export class CodexRuntime {
   dispose() {
     this.controls.dispose();
     this.disposed = true;
+    this.legacy?.dispose();
     for (const actions of this.actions.values())
       for (const action of actions) action.abort.abort();
     for (const opening of this.opening.values()) opening.abort.abort();
@@ -2145,6 +2155,7 @@ export class CodexRuntime {
     seat: AgentVoiceSeat,
     agent: AgentHandle,
   ): Promise<AgentVoiceConnection> {
+    this.legacy?.yield();
     return this.openVoice(seat, agent);
   }
   private async openVoice(
@@ -2555,6 +2566,8 @@ export class CodexRuntime {
     }
   }
   run(delivery: Delivery): Promise<void> {
+    // Cleanup never runs alongside a turn, nor delays one.
+    this.legacy?.yield();
     return this.admitDelivery(delivery);
   }
   private async admitDelivery(
@@ -3121,6 +3134,7 @@ export class CodexRuntime {
     turn: StandaloneTurn,
     published?: () => void,
   ): Promise<TurnResult> {
+    this.legacy?.yield();
     let answered = false;
     try {
       const result = await this.standalone(turn, false, () => {
@@ -3291,6 +3305,9 @@ export class CodexRuntime {
       }),
     };
     const followed = follow(server.rpc, signal, once);
+    /** The turn's usage as Codex reports it, followed while Usage is on. */
+    let usage: ReturnType<typeof onceUsage> | undefined;
+    let startedAt = 0;
     entry.onces.add(once);
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     try {
@@ -3329,15 +3346,22 @@ export class CodexRuntime {
       if (text === undefined) return { ok: true };
       const memory = await this.core(agent.key, signal);
       signal.throwIfAborted();
-      const started = await rpc.request<{ thread: { id: string } }>(
-        "thread/start",
-        {
-          ...params,
-          ephemeral: true,
-          dynamicTools: dynamicTools(this.added()),
-        },
-      );
+      startedAt = Date.now();
+      const started = await rpc.request<{
+        thread: { id: string };
+        model?: string;
+      }>("thread/start", {
+        ...params,
+        ephemeral: true,
+        dynamicTools: dynamicTools(this.added()),
+      });
       once.threadId = started.thread.id;
+      // Only this device's turns are counted, and only while Usage is on:
+      // the thread is temporary, so what Codex reports as the turn runs is
+      // all Usage will have of it.
+      const local = !this.target;
+      if (local && this.usageOn())
+        usage = onceUsage(rpc, once.threadId, started.model || model || "");
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
       signal.throwIfAborted();
@@ -3360,6 +3384,8 @@ export class CodexRuntime {
         },
       );
       once.turnId ??= turnStarted.turn.id;
+      usage?.turn(once.turnId);
+      if (local) this.expireOnces();
       this.status(agent.key, key, "Working", notice);
       const status = await followed.completed;
       if (status === "interrupted") {
@@ -3386,6 +3412,21 @@ export class CodexRuntime {
       once.finished = true;
       followed.stop();
       const { threadId } = once;
+      // Recorded once its spawned agents finish too, without holding up the
+      // turn's end. A turn that used nothing leaves no record.
+      if (usage && threadId)
+        void usage
+          .finish()
+          .then((found) =>
+            found.observations.length || found.gaps.length
+              ? standaloneSessions(this.storage, "codex", agent.key).record(
+                  threadId,
+                  startedAt,
+                  found,
+                  key,
+                )
+              : undefined,
+          );
       // Nothing resumes the thread, so the shells it left are ended now.
       if (threadId && server.threads.get(threadId) === agent.key) {
         await this.terminals(server.rpc, threadId).catch(() => undefined);
@@ -3397,6 +3438,45 @@ export class CodexRuntime {
       entry.onces.delete(once);
       release();
     }
+  }
+
+  /** Removes one-off turns' records past keeping, of every Codex agent
+   * here, Usage on or off, and never awaited. What an earlier build kept is
+   * deleted only by `maintain`. */
+  private expireOnces() {
+    if (this.disposed) return;
+    void standaloneSessions(this.storage, "codex", "").expire();
+  }
+  /** Starts a bounded pass deleting the threads an earlier build kept for
+   * one-off turns past keeping, of every Codex agent here, since they share
+   * Buzz's Codex home: on an app-server of its own, only while no turn runs
+   * or waits, and ended by the next one to arrive. Timers and Usage need not
+   * be on. Undefined when no pass started. */
+  maintain() {
+    if (this.disposed || this.target) return undefined;
+    this.legacy ??= new LegacyCleanup(
+      this.storage,
+      () => new AppServer().open(this.spawn, defaults.workspace),
+      () => this.busy(),
+    );
+    return this.legacy.run();
+  }
+  /** Whether any turn, voice seat or agent action runs here or waits to. */
+  private busy() {
+    for (const actions of this.actions.values()) if (actions.size) return true;
+    for (const entry of this.entries.values()) {
+      if (entry.onces.size || entry.waiting.size) return true;
+      for (const lane of entry.lanes.values())
+        if (
+          lane.active ||
+          lane.queued.length ||
+          lane.behind ||
+          lane.voice ||
+          lane.voiceOpening
+        )
+          return true;
+    }
+    return this.opening.size > 0 || this.remote.size > 0;
   }
 
   /** Drops a queued community request or stops the turn that took it in.

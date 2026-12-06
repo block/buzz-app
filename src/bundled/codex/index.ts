@@ -16,6 +16,11 @@ import { CodexSetup, explainTurn, managedReleases, reviewHome } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
+import { withRevision, withWakes } from "../../features/agents/session-usage";
+import {
+  standaloneSessions,
+  usageOn,
+} from "../../features/agents/standalone-sessions";
 import { reviewModel } from "./security-review";
 import {
   candidatesFor,
@@ -28,7 +33,10 @@ import { AppServer, listModels } from "./rpc";
 import { CODEX_ROUTES, HARNESS } from "./gateway";
 /** How often Buzz's copy of Codex looks for a new release. */
 const UPDATE_MS = 6 * 60 * 60_000;
-export const inject = ["agents", "host", "agentProtection"];
+/** How often Codex's maintenance may start a pass, which it does only while
+ * no turn runs: deleting what an earlier build kept of one-off turns. */
+export const MAINTENANCE_MS = 15 * 60_000;
+export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 /** A host file read, which only the desktop app has. */
 const unavailable = <T>(read: Promise<T> | undefined) =>
   read ?? Promise.reject(new Error("Codex transcripts are desktop only"));
@@ -114,6 +122,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     CODEX_ROUTES,
   );
+  runtime.usageOn = usageOn(ctx.settingsCards);
   // Failed turns' notices link to where Codex signs in.
   runtime.explain = (notice) =>
     explainTurn(
@@ -250,9 +259,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
   sync();
   const timer =
     spawn && setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
+  // On its own clock, so it runs with every timer off, and never as Buzz
+  // opens; a turn that arrives ends the pass.
+  const maintenance =
+    spawn &&
+    setInterval(() => {
+      if (
+        needed &&
+        !setup.snapshot().running &&
+        providerController.snapshot().readiness === "ready"
+      )
+        void runtime.maintain();
+    }, MAINTENANCE_MS);
   ctx.effect(() => () => {
     needed = false;
     clearInterval(timer);
+    clearInterval(maintenance);
     offAgents();
     offProvider();
     for (const watch of relays.values()) watch.stop();
@@ -401,10 +423,45 @@ export const apply: PluginModule["apply"] = (ctx) => {
         usage: async (agent, { since, signal }) => {
           if (await ctx.agents.inspectExecution(agent.key))
             throw new Error("Usage is unavailable for remote Codex agents.");
-          return runtime.withLauncherSessionIds(
+          // A watch's or timer's turn runs outside any conversation, on a
+          // temporary thread: its record holds the usage Codex reported, and
+          // which watch or timer it was. An earlier build kept those threads
+          // instead, and their records list them to read.
+          const starts = standaloneSessions(
+            ctx.agents.storage,
+            "codex",
             agent.key,
-            await readUsage({ spawn, readFile }, agent, since, signal),
+          ).list();
+          const kept = starts.filter(({ usage }) => !usage);
+          const recorded = await Promise.all(
+            starts.flatMap(({ id, at, wake, usage }) =>
+              usage && usage.lastAt >= since
+                ? [
+                    withRevision({
+                      id,
+                      gaps: usage.gaps,
+                      ...(wake ? { wake } : {}),
+                      startedAt: at,
+                      lastAt: usage.lastAt,
+                      observations: usage.observations,
+                    }),
+                  ]
+                : [],
+            ),
           );
+          return runtime.withLauncherSessionIds(agent.key, [
+            ...(await withWakes(
+              await readUsage(
+                { spawn, readFile },
+                agent,
+                since,
+                signal,
+                new Set(kept.map(({ id }) => id)),
+              ),
+              kept,
+            )),
+            ...recorded,
+          ]);
         },
       }),
     provider: {

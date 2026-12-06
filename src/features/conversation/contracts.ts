@@ -557,6 +557,15 @@ export type ComposerCompletion = Readonly<{
    * edit, it is typed before the swap so Undo brings back what was typed.
    * Inside Markdown code nothing is picked and the key is typed as usual. */
   endKeys?: readonly string[];
+  /** How the host draws this provider's popup; absent, the plain list. `emoji`
+   * is the small grid-like list of the emoji picker, with each row's detail
+   * read as its name. `person` and `channel` open above the caret beside the
+   * text, as the mention and channel pickers do, highlight the row under the
+   * pointer, and truncate only a row's label; `channel` is wider and shows
+   * the key that picks the highlighted row. Any other value is ignored. Only
+   * presentation: the agent mark, identity marks and `group` headings stay
+   * with Buzz's own providers. */
+  style?: "emoji" | "person" | "channel";
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit

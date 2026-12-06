@@ -532,6 +532,8 @@ function setup(
     controlAttention: () => {},
     recommend: () => {},
     gatewayHarnesses: () => {},
+    modelPolicy: () => {},
+    modelPolicyFor: () => undefined,
     registerModelRouter: () => {},
     registerSessionRouter: () => {},
     registerExecution: () => {},

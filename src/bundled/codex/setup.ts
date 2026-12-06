@@ -314,8 +314,7 @@ export class CodexSetup {
     // Held from the first check: until it answers, there may be no copy.
     return this.hold(
       (async () => {
-        const status = await checkCodex(spawn);
-        this.set({ status });
+        const status = await this.check();
         if (!needed && status.state === "missing") return;
         await this.run("install", false);
       })(),

@@ -20,10 +20,22 @@ let unsaved = false;
 /** The system's 24-hour setting, which the webview's locale does not reflect. */
 let system: HourCycle | undefined;
 
-function read(): ClockPreference {
+/** The saved text `current` was parsed from. */
+let parsed: string | null | undefined;
+
+function stored(): string | null {
+  try {
+    return localStorage.getItem(preferenceKey);
+  } catch {
+    return null;
+  }
+}
+
+function read(raw = stored()): ClockPreference {
+  parsed = raw;
   let saved: Record<string, unknown> = {};
   try {
-    saved = Object(JSON.parse(localStorage.getItem(preferenceKey) ?? "{}"));
+    saved = Object(JSON.parse(raw ?? "{}"));
   } catch {}
   const { hourCycle, seconds, messageTimestamps, localTimeDetails } = saved;
   return {
@@ -40,6 +52,11 @@ function read(): ClockPreference {
 
 /** Device-local clock settings. */
 export function clockPreference(): ClockPreference {
+  // Unwatched, nothing hears another window's saves, so check for them.
+  if (current && listeners.size === 0 && !unsaved) {
+    const raw = stored();
+    if (raw !== parsed) current = read(raw);
+  }
   current ??= read();
   return current;
 }
@@ -119,7 +136,9 @@ export function useClockPreference() {
 export function setClockPreference(change: Partial<ClockPreference>): void {
   current = { ...clockPreference(), ...change };
   try {
-    localStorage.setItem(preferenceKey, JSON.stringify(current));
+    const raw = JSON.stringify(current);
+    localStorage.setItem(preferenceKey, raw);
+    parsed = raw;
     unsaved = false;
   } catch {
     // Retain the active choice and its recovery state across settings remounts.

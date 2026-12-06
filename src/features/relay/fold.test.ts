@@ -342,6 +342,34 @@ describe("message fold", () => {
       undefined,
     ]);
   });
+  it("drops message-data from an edit signed by a different key than the original", () => {
+    const original = message(alice, channel, "card", 10, [
+      ["message-data", '{"v":1}'],
+    ]);
+    const edit = (signer: typeof alice, created_at: number) =>
+      signed(signer, {
+        kind: 40003,
+        content: "edited",
+        created_at,
+        tags: [
+          ["e", original.id],
+          ["h", channel],
+          ["message-data", '{"v":2}'],
+        ],
+      });
+    const fold = (events: ReturnType<typeof signed>[]) =>
+      foldMessages(channel, relay.pubkey, [original, ...events], {
+        agentOwner: (pubkey: string) =>
+          pubkey === alice.pubkey ? bob.pubkey : undefined,
+      })[0];
+    expect(fold([edit(alice, 11)])).toMatchObject({
+      content: "edited",
+      messageData: '{"v":2}',
+    });
+    const byOwner = fold([edit(bob, 12)]);
+    expect(byOwner?.content).toBe("edited");
+    expect(byOwner?.messageData).toBeUndefined();
+  });
   it("attributes relay-signed workflow output to its owner, never another signer's claim", () => {
     const tags = (author: string) => [
       ["p", author],

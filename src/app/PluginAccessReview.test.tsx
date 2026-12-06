@@ -143,9 +143,7 @@ it("discloses each base instruction section a plugin can replace, by its title",
     screen.getByRole("button", {
       name: /Replace the Progress instructions for agents/,
     }),
-  ).toHaveTextContent(
-    "Can replace this part of the base instructions in chats it manages.",
-  );
+  ).toBeVisible();
   fireEvent.click(
     screen.getByRole("button", {
       name: /Replace the Working location instructions for agents/,

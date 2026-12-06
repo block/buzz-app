@@ -2,8 +2,9 @@ import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Field } from "../shared/design-system/ui/Field";
 import { Input } from "../shared/design-system/ui/Input";
 import { Radio, RadioGroup } from "../shared/design-system/ui/RadioGroup";
-import { Switch } from "../shared/design-system/ui/Switch";
 import { Button } from "../shared/design-system/ui/Button";
+import { MenuItem } from "../shared/design-system/ui/Menu";
+import { SplitButton } from "../shared/design-system/ui/SplitButton";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { readPluginFolder } from "./plugin-folder-drop";
@@ -19,6 +20,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { FolderOpenIcon } from "../shared/design-system/icons/index";
+import { ExternalLink } from "./ExternalLink";
 import { PluginAccessReview } from "./PluginAccessReview";
 import {
   sharedPluginUpdateChecks,
@@ -343,7 +345,6 @@ export function PluginImport({
       : undefined;
     setError(recoveryHint ? { message, recoveryHint } : { message });
   }
-  const [enableOnInstall, setEnableOnInstall] = useState(true);
   const lifetime = useRef({ active: true, token: "", installing: false });
   const pending = useRef(false);
   const lastClaimed = useRef(0);
@@ -607,7 +608,6 @@ export function PluginImport({
     if (!savedSource) setError(null);
     setPreview(null);
     setShowUnchanged(false);
-    setEnableOnInstall(true);
     const previous = importOperations.get(imports);
     const acquisition = (async () => {
       if (previous) await previous;
@@ -831,7 +831,7 @@ export function PluginImport({
     };
     void load(acquire, !!updateAction, true);
   }
-  async function installCandidate() {
+  async function installCandidate(enable = false) {
     if (
       !imports ||
       !preview ||
@@ -927,7 +927,7 @@ export function PluginImport({
       // Native keeps the prepared preview after install.
       current.token = "";
       await imports.discard(preview.token).catch(() => {});
-      if (!existing && enableOnInstall)
+      if (!existing && enable)
         await plugins.change("enable", candidate.manifest.id);
       if (!current.active) {
         if (requestId !== undefined)
@@ -1100,49 +1100,43 @@ export function PluginImport({
           if (!next) void close();
         }}
         title={
-          showUnchanged ? (
-            "Unchanged declarations"
-          ) : error || !preview ? (
-            updateId ? (
-              "Update plugin"
-            ) : (
-              "Add a plugin"
-            )
-          ) : reviewing ? (
-            duplicate ? (
-              "Already installed"
-            ) : existing ? (
-              `Update ${existing.manifest.name}`
-            ) : (
-              <>
-                Review{" "}
-                <strong>{candidate?.manifest.name ?? "Unknown"} Plugin</strong>{" "}
-                access
-              </>
-            )
-          ) : preview.candidates.length ? (
-            "Choose a plugin"
-          ) : (
-            "No plugins found"
-          )
+          showUnchanged
+            ? "Unchanged declarations"
+            : error || !preview
+              ? updateId
+                ? "Update plugin"
+                : "Add a plugin"
+              : reviewing
+                ? duplicate
+                  ? "Already installed"
+                  : existing
+                    ? `Update ${existing.manifest.name}`
+                    : `Install ${candidate?.manifest.name ?? "Unknown"}?`
+                : preview.candidates.length
+                  ? "Choose a plugin"
+                  : "No plugins found"
         }
         description={
-          updateAction
-            ? "Save unfinished forms and stop active plugin workers before you update. Updating an enabled plugin reloads it immediately."
-            : error || showUnchanged
-              ? undefined
-              : preview
-                ? reviewing
-                  ? updating
-                    ? undefined
-                    : "Only install code you trust."
-                  : preview.candidates.length
-                    ? "Select a plugin to review before installing."
-                    : "Try another folder or repository."
-                : "Load built plugins containing manifest.json and plugin.js. Buzz doesn’t build source code or run install scripts."
+          updateAction ? (
+            "Save unfinished forms and stop active plugin workers before you update. Updating an enabled plugin reloads it immediately."
+          ) : error || showUnchanged ? undefined : preview ? (
+            reviewing ? (
+              !updating && candidate?.manifest.homepage ? (
+                <ExternalLink href={candidate.manifest.homepage}>
+                  Homepage
+                </ExternalLink>
+              ) : undefined
+            ) : preview.candidates.length ? (
+              "Select a plugin to review before installing."
+            ) : (
+              "Try another folder or repository."
+            )
+          ) : (
+            "Load built plugins containing manifest.json and plugin.js. Buzz doesn’t build source code or run install scripts."
+          )
         }
         size={error || (reviewing && updating) ? "compact" : "wide"}
-        footerGap={reviewing && updating ? "compact" : "default"}
+        footerGap={reviewing ? "compact" : "default"}
         leadingActions={
           !error &&
           !showUnchanged &&
@@ -1153,17 +1147,6 @@ export function PluginImport({
             <p className="m-0 text-body-sm text-muted">
               This plugin will stay disabled.
             </p>
-          ) : reviewing &&
-            candidate &&
-            !updateId &&
-            (!existing || loading) &&
-            !error ? (
-            <Switch
-              label="Enable plugin"
-              checked={enableOnInstall}
-              disabled={blocked}
-              onCheckedChange={setEnableOnInstall}
-            />
           ) : undefined
         }
         actions={
@@ -1249,7 +1232,8 @@ export function PluginImport({
                 !upToDate &&
                 !conflict &&
                 !updateError &&
-                (!existing || !!updateId || requested) && (
+                (!existing || !!updateId || requested) &&
+                (updating || updateId ? (
                   <Button
                     ref={installButton}
                     variant="prominent"
@@ -1259,9 +1243,25 @@ export function PluginImport({
                     }
                     onClick={() => void installCandidate()}
                   >
-                    {updating ? "Update" : "Install plugin"}
+                    Update
                   </Button>
-                )}
+                ) : (
+                  <SplitButton
+                    ref={installButton}
+                    variant="prominent"
+                    disabled={blocked || retired}
+                    loading={loading}
+                    onClick={() => void installCandidate(true)}
+                    menuLabel="More install options"
+                    menu={
+                      <MenuItem onClick={() => void installCandidate(false)}>
+                        Install without enabling
+                      </MenuItem>
+                    }
+                  >
+                    Install
+                  </SplitButton>
+                ))}
             </>
           ) : undefined
         }
@@ -1580,6 +1580,11 @@ export function PluginImport({
                   <p>
                     This plugin is already installed. Open its details to manage
                     it.
+                  </p>
+                )}
+                {reviewing && !updating && candidate?.manifest.description && (
+                  <p className="m-0 break-words text-body">
+                    {candidate.manifest.description}
                   </p>
                 )}
                 {reviewing &&

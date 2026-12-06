@@ -46,6 +46,8 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<UpdatePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<Discovery>,
@@ -362,6 +364,13 @@ impl Manifest {
             .is_some_and(|description| description.trim().is_empty() || description.len() > 280)
         {
             return Err("Description must contain 1–280 bytes of text".into());
+        }
+        if self.homepage.as_ref().is_some_and(|homepage| {
+            !homepage.starts_with("https://")
+                || homepage.len() > 2048
+                || homepage.chars().any(char::is_whitespace)
+        }) {
+            return Err("Homepage must be an https:// URL of at most 2048 bytes".into());
         }
         if self.api_version != 1 {
             return Err("Only page plugin API version 1 is supported".into());
@@ -859,12 +868,13 @@ fn is_reserved(id: &str) -> bool {
         || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
 }
 
-fn manifest_without_min_buzz_version<S: serde::Serializer>(
+fn manifest_for_registry<S: serde::Serializer>(
     manifest: &Manifest,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     Manifest {
         min_buzz_version: None,
+        homepage: None,
         ..manifest.clone()
     }
     .serialize(serializer)
@@ -872,9 +882,10 @@ fn manifest_without_min_buzz_version<S: serde::Serializer>(
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
-    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
-    /// whole registry over an unknown key, and the gate reads it from the artifact.
-    #[serde(serialize_with = "manifest_without_min_buzz_version")]
+    /// Saved without `minBuzzVersion` and `homepage`: a Buzz from before a field
+    /// rejects the whole registry over an unknown key, and both are read from the
+    /// artifact.
+    #[serde(serialize_with = "manifest_for_registry")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -2903,6 +2914,7 @@ mod tests {
             "name": "Example",
             "apiVersion": 1,
             "description": "Reconcile invoices without leaving Buzz.",
+            "homepage": "https://example.com/invoices",
             "discovery": {
                 "category": "finance",
                 "tags": ["accounting", "invoices"],
@@ -2927,6 +2939,20 @@ mod tests {
             .unwrap()
             .contains("futureDisplayHint"));
 
+        assert_eq!(
+            parsed.homepage.as_deref(),
+            Some("https://example.com/invoices")
+        );
+        for homepage in [
+            "http://example.com".into(),
+            "javascript:alert(1)".into(),
+            "https://example.com/a b".into(),
+            format!("https://example.com/{}", "x".repeat(2048)),
+        ] {
+            let mut invalid = parsed.clone();
+            invalid.homepage = Some(homepage);
+            assert!(invalid.validate().is_err());
+        }
         for description in ["".into(), "   ".into(), "x".repeat(281)] {
             let mut invalid = parsed.clone();
             invalid.description = Some(description);
@@ -3679,7 +3705,7 @@ mod tests {
             fs::write(
                 source.join("manifest.json"),
                 format!(
-                    r#"{{"id":"example.page","name":"Example","apiVersion":1,"minBuzzVersion":"{min}"}}"#
+                    r#"{{"id":"example.page","name":"Example","apiVersion":1,"minBuzzVersion":"{min}","homepage":"https://example.com"}}"#
                 ),
             )
             .unwrap();
@@ -3713,9 +3739,10 @@ mod tests {
         }
         let current = installed(&manager).unwrap();
         assert_eq!(current.revision, first);
-        // The registry never saves the field, so a Buzz from before it can still read it.
+        // The registry never saves these fields, so a Buzz from before them can still read it.
         let registry = fs::read_to_string(manager.storage_root().join("registry.json")).unwrap();
         assert!(!registry.contains("minBuzzVersion"), "{registry}");
+        assert!(!registry.contains("homepage"), "{registry}");
 
         // After an update to Buzz it installs, and a later downgrade still lists it:
         // an installed manifest is not rechecked against the running Buzz.

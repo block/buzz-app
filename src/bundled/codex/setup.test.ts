@@ -62,7 +62,11 @@ function appServer(
     write: async (text) => {
       const wire: Wire = JSON.parse(text);
       if (wire.id == null) return;
-      if (failure) {
+      // A provider with its own key fails only when asked for models.
+      if (
+        failure &&
+        (account.requiresOpenaiAuth || wire.method === "model/list")
+      ) {
         options.onStderr?.(failure);
         exit(1);
         return;
@@ -239,11 +243,13 @@ function releases(
     current,
     broken,
     authError,
+    account = SIGNED_OUT,
     asset = ASSET,
   }: {
     current?: string;
     broken?: string;
     authError?: string;
+    account?: Account;
     asset?: string;
   } = {},
 ) {
@@ -268,7 +274,7 @@ function releases(
         appServer(
           version === state.broken ? 0 : 1,
           options,
-          SIGNED_OUT,
+          account,
           state.authError,
         ),
         { version },
@@ -367,6 +373,20 @@ it("keeps the copy in use when a new release fails its test", async () => {
 
 const REFRESH_ERROR =
   "failed to load configuration: Your access token could not be refreshed. Please log out and sign in again.";
+
+it("refuses a release whose own-key provider rejects its key, without asking for sign-in", async () => {
+  const error = "Incorrect API key provided: sk-test";
+  const { spawn, request, state, store } = releases("0.169.0", {
+    authError: error,
+    account: { account: null, requiresOpenaiAuth: false },
+  });
+  const setup = new CodexSetup(spawn, request, store);
+  await setup.run("install");
+  expect(state.used).toEqual([]);
+  expect(setup.snapshot().notice).toBe(
+    `Codex 0.169.0 failed its test: ${error}`,
+  );
+});
 
 it("signs in with a downloaded candidate and retests it without downloading again", async () => {
   const { spawn, request, state, store } = releases("0.169.0", {

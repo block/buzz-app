@@ -184,6 +184,9 @@ const pinned =
   (id, options) =>
     spawn(id, { ...options, version });
 
+/** A release test that failed on Codex's own sign-in. */
+class SignInNeeded extends Error {}
+
 /** A downloaded release must start and answer the protocol Buzz drives it
  * with, listing its models without a turn, before any session uses it. */
 async function testRelease(spawn: Spawn, version: string) {
@@ -195,9 +198,17 @@ async function testRelease(spawn: Spawn, version: string) {
     throw new Error(stderr.trim() || "it did not report its version");
   const rpc = new AppServer();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // A provider with its own key isn't fixed by signing in to Codex.
+  let ownKey = false;
   try {
     const models = await Promise.race([
-      rpc.open(release).then(() => listModels(rpc)),
+      rpc.open(release).then(async () => {
+        const { requiresOpenaiAuth } = await rpc.request<{
+          requiresOpenaiAuth?: boolean;
+        }>("account/read");
+        ownKey = requiresOpenaiAuth === false;
+        return listModels(rpc);
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new Error("it did not list its models")),
@@ -206,6 +217,10 @@ async function testRelease(spawn: Spawn, version: string) {
       }),
     ]);
     if (!models.length) throw new Error("it did not list its models");
+  } catch (error) {
+    throw !ownKey && needsCodexSignIn(error)
+      ? new SignInNeeded(message(error))
+      : error;
   } finally {
     clearTimeout(timer);
     await rpc.close();
@@ -476,7 +491,7 @@ export class CodexSetup {
     try {
       await testRelease(spawn, latest);
     } catch (error) {
-      if (needsCodexSignIn(error)) {
+      if (error instanceof SignInNeeded) {
         this.pending = { version: latest, current, reason: message(error) };
         const notice = `Codex ${latest} was downloaded. Sign in again to finish setup.`;
         this.set({ notice });

@@ -5,7 +5,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { PluginUi } from "./contract";
+import type { PluginMenuItem, PluginUi } from "./contract";
 import { pluginUi } from "./service";
 
 afterEach(cleanup);
@@ -295,7 +295,11 @@ it("lets a plugin offer view choices in a submenu with check marks", async () =>
             ],
           },
           // A kind from a newer host is dropped, not shown as a dead action.
-          { kind: "slider", label: "Density", onSelect: opened },
+          {
+            kind: "slider",
+            label: "Density",
+            onSelect: opened,
+          } as unknown as PluginMenuItem,
         ],
       }),
     );

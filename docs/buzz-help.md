@@ -480,6 +480,10 @@ pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
+After restart, Buzz shows **Delivery uncertain** for reminders it still
+can't verify. Use **Check conversation** when the reminder has a
+conversation. **Retry wake** is available for confirmed handoff failures.
+
 ## Smart routing
 
 Smart routing is a bundled plugin, off by default. Turn it on in **Settings →

@@ -55,6 +55,7 @@ export class PluginRuntime {
       },
       on: (id) => id in this.states,
       subscribe: this.subscribe,
+      disposing: () => this.closed,
       settled: () =>
         !configuring() &&
         Object.values(this.states).every(({ status }) => status !== "starting"),
@@ -76,9 +77,12 @@ export class PluginRuntime {
       this.listeners.delete(listener);
     };
   };
-  isActive = (id: string, revision: string) => {
+  isActive = (id: string, revision?: string) => {
     const activation = this.states[id];
-    return activation?.status === "active" && activation.revision === revision;
+    return (
+      activation?.status === "active" &&
+      (revision === undefined || activation.revision === revision)
+    );
   };
   private publish() {
     for (const listener of this.listeners) listener();

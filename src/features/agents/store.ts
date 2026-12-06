@@ -17,6 +17,7 @@ import {
 } from "./attention";
 import { AGENT_KEY, type AgentKey } from "./membership";
 import { loadedRoute, savedRoute } from "./synced-route";
+import { bytesToHex } from "nostr-tools/utils";
 
 /** Agent state as every program that runs this machine's agents shares it.
  * Reads are synchronous, from this program's copy. Each write changes the
@@ -24,21 +25,52 @@ import { loadedRoute, savedRoute } from "./synced-route";
  * It rejects when the write was not saved, and the copy then holds the saved
  * value again. A caller that must know a value is saved awaits the write. */
 export type AgentStore = Readonly<{
+  /** Separate processes can publish entries without updating this copy. */
+  shared?: true;
+  /** Compact completed wakes on quota-limited stores or timer files on disk. */
+  compactCompletedWakes?: true | "timers";
   keys(): readonly string[];
   get(key: string): string | null;
-  /** Reads saved state after this program's pending writes to the key. */
-  read(key: string): Promise<string | null>;
-  /** Reads saved entries under a prefix without changing this program's copy. */
-  scan(prefix: string): Promise<Record<string, string>>;
+  /** Reads saved state, waiting for this program's pending writes by default. */
+  read(
+    key: string,
+    options?: Readonly<{ waitForPending: false }>,
+  ): Promise<string | null>;
+  /** Reads saved entries under a prefix. An incremental scan may omit whole
+   * records with pending writes by mapping each pending key to its record key. */
+  scan(
+    prefix: string,
+    omit?: readonly string[],
+    options?: Readonly<{ omitPending: (key: string) => string }>,
+  ): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. */
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no program saved a value under `key`. Resolves
    * with the value then kept: `value`, or what another program saved first. */
   add(key: string, value: string): Promise<string>;
+  /** Replaces a checkpoint only if its saved value matches, and returns the value kept. */
+  compareAndSwap?(
+    key: string,
+    expected: string | null,
+    value: string,
+  ): Promise<string | null>;
   /** Counts changes to this program's copy. A store without it can change
    * unseen, as localStorage does from another window. */
   revision?(): number;
 }>;
+
+export function savedKeys(prefix: string, omit?: readonly string[]) {
+  if (!omit?.length) return (key: string) => key.startsWith(prefix);
+  const excluded = new Set(omit);
+  return (key: string) => {
+    const part = key.lastIndexOf(".");
+    return (
+      key.startsWith(prefix) &&
+      !excluded.has(key) &&
+      (part === -1 || !excluded.has(key.slice(0, part)))
+    );
+  };
+}
 
 /** A reader that keeps `compute`'s result for each key while `store` is
  * unchanged. A store without a revision is read on every call. `compute`
@@ -61,22 +93,41 @@ export function storeMemo<T>(store: AgentStore) {
 export function localStore(
   storage: Storage = globalThis.localStorage,
 ): AgentStore {
+  const locks = globalThis.navigator?.locks;
   return Object.freeze({
+    compactCompletedWakes: true as const,
+    ...(locks
+      ? {
+          compareAndSwap: (
+            key: string,
+            expected: string | null,
+            value: string,
+          ) =>
+            locks.request(key, () => {
+              const held = storage.getItem(key);
+              if (held !== expected) return held;
+              storage.setItem(key, value);
+              return value;
+            }),
+        }
+      : {}),
     keys: () =>
       Array.from({ length: storage.length }, (_, index) =>
         storage.key(index),
       ).filter((key): key is string => key !== null),
     get: (key: string) => storage.getItem(key),
     read: async (key: string) => storage.getItem(key),
-    scan: async (prefix: string) =>
-      Object.fromEntries(
+    scan: async (prefix: string, omit?: readonly string[]) => {
+      const includes = savedKeys(prefix, omit);
+      return Object.fromEntries(
         Array.from({ length: storage.length }, (_, index) => storage.key(index))
-          .filter((key): key is string => Boolean(key?.startsWith(prefix)))
+          .filter((key): key is string => key !== null && includes(key))
           .flatMap((key) => {
             const value = storage.getItem(key);
             return value === null ? [] : [[key, value]];
           }),
-      ),
+      );
+    },
     set: async (key: string, value: string | null) => {
       if (value === null) storage.removeItem(key);
       else storage.setItem(key, value);
@@ -180,6 +231,8 @@ export type AgentRecord = Readonly<{
   /** Run state of its timers, by slug. Not config, so it never leaves the device;
    * kept here so removing a timer or the agent removes its state with it. */
   timers?: Readonly<Record<string, TimerState>>;
+  timerRetryCancellationId?: string;
+  interestPauseIds?: Readonly<Record<string, string>>;
   /** Terminal source runs, matched to the exact registration. */
   sourceRuns?: Readonly<Record<string, string>>;
   attentionHistory?: Readonly<Record<string, AttentionHistory>>;
@@ -223,6 +276,11 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
     if (read) records[key] = read;
   }
   return records;
+}
+
+export async function readSavedRecord(storage: AgentStore, key: AgentKey) {
+  const saved = await storage.read(recordKey(key), { waitForPending: false });
+  return readRecord(key, parsed(saved) as AgentRecord | undefined);
 }
 
 function parsed(text: string | null): unknown {
@@ -398,6 +456,18 @@ function readRecord(
         }
       : {}),
     timers,
+    ...(typeof record.timerRetryCancellationId === "string"
+      ? { timerRetryCancellationId: record.timerRetryCancellationId }
+      : {}),
+    ...(record.interestPauseIds && {
+      interestPauseIds: Object.fromEntries(
+        Object.entries(record.interestPauseIds).filter(
+          ([slug, id]) =>
+            attention[slug]?.value.type === "interest" &&
+            typeof id === "string",
+        ),
+      ),
+    }),
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
   };
 }
@@ -534,7 +604,8 @@ function skippedValue(
 export async function writeRecord(storage: AgentStore, record: AgentRecord) {
   const text = recordText(record);
   const key = recordKey(record.pubkey);
-  if (storage.get(key) !== text) await storage.set(key, text);
+  if (storage.get(key) !== text || (await storage.read(key)) !== text)
+    await storage.set(key, text);
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it
@@ -562,7 +633,17 @@ export function setAttention(
   const { [slug]: _, ...rest } = record.attention;
   const { [slug]: __, ...skipped } = record.skipped ?? {};
   const { [slug]: state, ...timers } = record.timers ?? {};
-  if (value === null) return { ...record, attention: rest, skipped, timers };
+  if (value === null) {
+    const { [slug]: pauseId, ...interestPauseIds } =
+      record.interestPauseIds ?? {};
+    return {
+      ...record,
+      attention: rest,
+      skipped,
+      timers,
+      ...(pauseId !== undefined && { interestPauseIds }),
+    };
+  }
   const problem = validateObject(slug, value);
   if (problem) throw new Error(problem);
   const kind = group(value);
@@ -572,22 +653,49 @@ export function setAttention(
       .length >= OBJECT_LIMIT
   )
     throw new Error(`An agent can have at most ${OBJECT_LIMIT} ${kind}`);
-  const kept =
-    value.type === "timer"
-      ? {
-          ...timers,
-          [slug]:
-            state && prior?.type === "timer"
-              ? rearmed(value, state, now, schedule, prior)
-              : timerState(value, undefined, now),
-        }
-      : timers;
-  return {
+  const next = {
     ...record,
     attention: { ...rest, [slug]: { slug, value, modifiedAt: now } },
     skipped,
-    timers: kept,
+    timers:
+      value.type === "timer"
+        ? { ...timers, [slug]: scheduled(value, state, prior, now, schedule) }
+        : timers,
   };
+  if (value.type !== "interest") return next;
+  const paused = value.paused && !(prior?.type === "interest" && prior.paused);
+  if (prior?.type === "interest" && !paused) return next;
+  const fenced = {
+    ...next,
+    interestPauseIds: { ...next.interestPauseIds, [slug]: newGeneration() },
+  };
+  return paused ? cancelTimerReservations(fenced, slug, now) : fenced;
+}
+
+/** Invalidates prepared occurrences across an Interest pause or Attention
+ * shutdown without resetting the timers' deadlines or counts. */
+export function cancelTimerReservations(
+  record: AgentRecord,
+  interest?: string,
+  now = Math.floor(Date.now() / 1000),
+): AgentRecord {
+  const cancellationId = newGeneration();
+  const prior = record.timers ?? {};
+  let timers = prior;
+  for (const [slug, { value }] of Object.entries(record.attention)) {
+    if (
+      value.type !== "timer" ||
+      (interest && `interest/${value.interest_id}` !== interest)
+    )
+      continue;
+    timers = {
+      ...timers,
+      [slug]: { ...timerState(value, timers[slug], now), cancellationId },
+    };
+  }
+  if (!interest)
+    return { ...record, timers, timerRetryCancellationId: cancellationId };
+  return timers === prior ? record : { ...record, timers };
 }
 
 /** What one timer pass saw and decided, by slug: `seen` is the run state it
@@ -602,7 +710,10 @@ const sameState = (a: TimerState | undefined, b: TimerState | undefined) =>
     !!b &&
     a.armedAt === b.armedAt &&
     a.nextDue === b.nextDue &&
-    a.used === b.used);
+    a.used === b.used &&
+    a.generation === b.generation &&
+    a.reservationId === b.reservationId &&
+    a.cancellationId === b.cancellationId);
 
 /** `record` with a timer pass's progress, or undefined when that changes
  * nothing. A timer whose state is still what the pass saw takes the pass's
@@ -617,6 +728,7 @@ export function withProgress(
   for (const [slug, { seen, next }] of Object.entries(progress)) {
     if (record.attention[slug]?.value.type !== "timer") continue;
     const state = timers[slug];
+    if (sameState(state, next)) continue;
     const kept =
       !state || sameState(state, seen)
         ? next
@@ -739,6 +851,27 @@ export function writeUnfinished(
  * calendar schedule changed, which moves the next run to the new schedule's
  * first time after `now`, or after a future `armed_at`, and keeps the
  * occurrences already used. */
+/** The timer's run state after a write: disabling a timer voids queued
+ * occurrences. A new schedule also starts a new generation. */
+function scheduled(
+  timer: TimerWatch,
+  state: TimerState | undefined,
+  prior: AttentionValue | undefined,
+  now: number,
+  schedule?: "rearm" | "restart",
+): TimerState {
+  const next =
+    state && prior?.type === "timer"
+      ? rearmed(timer, state, now, schedule, prior)
+      : timerState(timer, undefined, now);
+  const disabled = prior?.type === "timer" && prior.enabled && !timer.enabled;
+  return next === state && state.generation && !disabled
+    ? state
+    : { ...next, generation: newGeneration() };
+}
+export const newGeneration = () =>
+  bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+
 function rearmed(
   timer: TimerWatch,
   state: TimerState,

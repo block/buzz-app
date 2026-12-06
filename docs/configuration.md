@@ -25,6 +25,7 @@ token or other secret in one**. Open-source builds leave them all unset.
 | `BUZZ_DEFAULT_COMMUNITY_URL` | A `wss://` or `https://` relay origin selected once on a fresh install. Any saved choice, including Personal space, wins. It also picks a [packaged gateway](#packaged-gateway-descriptors). |
 | `BUZZ_EXTERNAL_MCP_COMMUNITIES` | Space-separated community origins where external MCP apps may connect. Empty disables external MCP everywhere. |
 | `BUZZ_AGENT_GATEWAY` | An [agent gateway](#agent-gateway) descriptor. |
+| `BUZZ_BUILD_CLAUDE_AUTH_MODULE` | A version 1 [Claude sign-in module](#claude-sign-in-module). Pass this in the build command environment. |
 | `BUZZ_RECOMMENDED_AGENT` | The [recommended agent](#recommended-agent) setup offered as **Automatic**. |
 | `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG` | [Sign-in servers](#federated-identity-build-input) added to the built-in one. Empty means none. |
 | `BUZZ_BUILDERLAB_URL` | Whether the build keeps the built-in Builderlab; see [Builderlab](#builderlab). |
@@ -46,6 +47,77 @@ and [`BUZZ_DEV_FIRST_RUN_ACCOUNT`](#first-run-account-seed-development).
 `BUZZ_BUILD_AGENT_ENV`, `BUZZ_BUILD_BUZZ_AGENT_PROVIDER`,
 `BUZZ_BUILD_AGENT_ACCESS_OWNER_ONLY` and `BUZZ_OWNER_MCP_COMMUNITIES` are no
 longer read. Remove them.
+
+## Claude sign-in module
+
+A distributor can supply a sign-in policy for the bundled Claude plugin.
+Set `BUZZ_BUILD_CLAUDE_AUTH_MODULE` to the path of a TypeScript or TSX module.
+Use an absolute path for a module in a separate release checkout, or a path
+relative to the app checkout. Omit the setting or use an empty value for Buzz's
+normal API-key setup.
+
+From the app checkout, with the app's dependencies installed:
+
+```sh
+export BUZZ_BUILD_CLAUDE_AUTH_MODULE=/path/to/release-checkout/claude-auth.tsx
+./bin/pnpm build
+```
+
+`pnpm build` typechecks the selected module and builds the production client.
+Keep the variable exported when you run `pnpm tauri build`, so its frontend
+build and Cargo use the same setting. Buzz supplies React, React DOM, and their
+types to a module in another checkout. Resolve other dependencies from that
+module's own checkout.
+
+The module is trusted build input. Its code ships in the frontend, so keep
+credentials and other secrets out of it. Import the type
+[`ClaudeAuthPolicyV1`](../src/bundled/claude-code/auth-contract.ts) from
+`#buzz-claude-auth-contract` with `import type`. Export a named `claudeAuthV1`
+object that satisfies that type. See the
+[synthetic example](../tests/fixtures/claude-auth/policy.tsx).
+Buzz checks the managed CLI's sign-in status, runs the
+selected sign-in steps, and owns setup state and protected agent admission.
+The module interprets the status result and supplies its sign-in surfaces.
+Throw when the CLI cannot report its state. Buzz keeps protected admission
+unknown until a valid status result arrives.
+
+In `SignIn`, render the start button for the idle `compact` variant. The
+`full` variant is the default. Full and dialog surfaces provide their own
+start and dismiss controls. Subscribe to `controls.subscribe` and read
+`controls.signingIn()` to show any code entry while sign-in runs. Provide
+inline cancel in compact mode. Pass code to `controls.answer` and cancel
+through `controls.cancel`.
+
+Buzz can render both `SignIn` and `SignedIn` inside a form, including in
+Settings and agent creation. Use a non-form container and `type="button"`
+for auth actions. If Enter submits an auth input, prevent its default action
+and handle the input locally so Buzz's form does not submit.
+
+Only a configured macOS build can save a separate review OAuth credential.
+The module submits it through `saveReviewCredential`. Buzz keeps one private
+line in `~/Library/Application Support/Buzz/claude-code-review-home/token`.
+The host passes it to the verified, contained Claude review in
+`CLAUDE_CODE_OAUTH_TOKEN`. Protected agent admission depends on the account
+reported by the CLI. You can map host errors to the feedback your UI already uses.
+
+Use the V1 export for as long as your build supports it. New V1 fields have
+defaults and remain optional. A change that removes or renames a field, or
+makes a new field required, needs a new version.
+
+### Move from a source overlay
+
+Keep both build paths during rollout. Use your existing overlay for app
+revisions that lack `auth-contract.ts`. For revisions with the V1 contract,
+pass the module to the desktop build and omit the auth source and manifest
+overlays. V1 uses the native host to supply review credentials.
+Use the same app data folder and keep the review file and Claude sign-in in
+place across upgrades and rollbacks. An older build that uses the same private
+one-line review file can read credentials saved by V1, and vice versa.
+
+Before switching Beta to V1, update the distributor's build selector to
+support both paths and validate both app revisions. Keep the legacy path for
+every supported source pin, rebuild and rollback that predates V1. Existing
+signed artifacts can be restored with their original build configuration.
 
 ## Agent gateway
 

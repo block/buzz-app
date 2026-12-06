@@ -7,6 +7,9 @@
   "engines": {
     "node": ">=24"
   },
+  "imports": {
+    "#buzz-claude-auth": "./src/bundled/claude-code/auth-default.ts"
+  },
   "scripts": {
     "dev": "vite --force",
     "dev:desktop": "vite --strictPort --force",
@@ -14,7 +17,7 @@
     "preview": "vite preview",
     "author:build": "node scripts/build-author.mjs",
     "buzz-mcp": "vite build --config vite.buzz-mcp.config.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node scripts/typecheck.mjs",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "tauri": "tauri",

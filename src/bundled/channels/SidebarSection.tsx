@@ -24,6 +24,8 @@ import {
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import {
+  ArrowBarToDownIcon,
+  ArrowBarToUpIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   CaretDownIcon,
@@ -53,6 +55,11 @@ import { isChannelSectionKey } from "./sidebar-sections";
 import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
+
+/** Section reordering; an absent direction is disabled. */
+export type SectionMove = Partial<
+  Record<"top" | "up" | "down" | "bottom", (() => void) | undefined>
+>;
 
 export function SidebarSection({
   sectionKey,
@@ -143,9 +150,7 @@ export function SidebarSection({
       }
     | undefined;
   /** Single-pointer and keyboard reordering; an absent direction is disabled. */
-  move?:
-    | { up?: (() => void) | undefined; down?: (() => void) | undefined }
-    | undefined;
+  move?: SectionMove | undefined;
   children: ReactNode;
 }) {
   const id = useId();
@@ -253,34 +258,30 @@ export function SidebarSection({
                 Create workspace
               </MenuItem>
             )}
-            {!hideMoreActions && move && (
-              <>
+            {!hideMoreActions &&
+              move &&
+              (
+                [
+                  ["top", ArrowBarToUpIcon, "Move to top"],
+                  ["up", ArrowUpIcon, "Move up"],
+                  ["down", ArrowDownIcon, "Move down"],
+                  ["bottom", ArrowBarToDownIcon, "Move to bottom"],
+                ] as const
+              ).map(([direction, Icon, label]) => (
                 <MenuItem
-                  disabled={!move.up}
+                  key={direction}
+                  disabled={!move[direction]}
                   onClick={() => {
-                    move.up?.();
+                    move[direction]?.();
                     setMenuOpen(false);
                   }}
                 >
                   <MenuIcon>
-                    <ArrowUpIcon size={14} />
+                    <Icon size={14} />
                   </MenuIcon>
-                  Move up
+                  {label}
                 </MenuItem>
-                <MenuItem
-                  disabled={!move.down}
-                  onClick={() => {
-                    move.down?.();
-                    setMenuOpen(false);
-                  }}
-                >
-                  <MenuIcon>
-                    <ArrowDownIcon size={14} />
-                  </MenuIcon>
-                  Move down
-                </MenuItem>
-              </>
-            )}
+              ))}
             {!hideMoreActions &&
               menuActions?.(() => setMenuOpen(false), actionsTrigger)}
 

@@ -5951,28 +5951,138 @@ it.each(["local", "target"])(
         method: "item/started",
         params: { threadId, item: { type: "commandExecution", command } },
       });
-    const notified = vi.fn();
-    const listed = vi.fn();
+    const notified = vi.fn(() => f.runtime.sessions(pubkey).at(-1));
+    const listed = vi.fn(() => f.runtime.sessions(pubkey).at(-1)?.status);
     f.runtime.subscribe(notified);
     f.runtime.subscribeSessions(listed);
     step("ls");
+    // A repeated observation of the newest session notifies no one.
+    step("ls");
     expect(notified).toHaveBeenCalledOnce();
-    expect(f.runtime.sessions(pubkey).at(-1)).toMatchObject({
-      status: "Working",
-      detail: "ls",
-    });
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "ls",
+      }),
+    );
     step("pwd");
     expect(notified).toHaveBeenCalledTimes(2);
-    expect(f.runtime.sessions(pubkey).at(-1)?.detail).toBe("pwd");
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "pwd",
+      }),
+    );
     // A listing shows statuses and saved conversations, not details.
     expect(listed).not.toHaveBeenCalled();
     await process.complete(0, "done");
     await vi.waitFor(() =>
       expect(f.runtime.sessions(pubkey).at(-1)?.status).not.toBe("Working"),
     );
-    expect(listed).toHaveBeenCalled();
+    expect(listed).toHaveLastReturnedWith("Idle");
   },
 );
+
+it("publishes matching command notices from different sessions in activity order", async () => {
+  const f = fixture();
+  const acknowledged = vi.fn();
+  await f.runtime.run({ ...f.delivery("first"), acknowledged });
+  await f.runtime.run({
+    ...f.delivery("second", "e".repeat(64)),
+    acknowledged,
+  });
+  await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => {
+    expect(f.runtime.sessions(pubkey).map(({ status }) => status)).toEqual([
+      "Working",
+      "Working",
+    ]);
+  });
+  const [first, second] = f
+    .starts()
+    .map(({ params }) => (params as { threadId: string }).threadId);
+  const step = (threadId: string | undefined) => {
+    if (!threadId) throw new Error("Expected started turn");
+    f.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  };
+  const observed = vi.fn(() =>
+    f.runtime.sessions(pubkey).map(({ key, detail }) => ({ key, detail })),
+  );
+  f.runtime.subscribe(observed);
+  const firstKey = JSON.stringify(["channel", root]);
+  const secondKey = JSON.stringify(["channel", "e".repeat(64)]);
+  step(first);
+  step(second);
+  expect(observed).toHaveLastReturnedWith([
+    { key: firstKey, detail: "ls" },
+    { key: secondKey, detail: "ls" },
+  ]);
+  step(first);
+  expect(observed).toHaveBeenCalledTimes(3);
+  expect(observed).toHaveLastReturnedWith([
+    { key: secondKey, detail: "ls" },
+    { key: firstKey, detail: "ls" },
+  ]);
+  await f.complete(0, "");
+  await f.complete(1, "");
+});
+
+it("refreshes a saved conversation when its remote command notice repeats", async () => {
+  vi.setSystemTime(1000);
+  const saving = deferred<void>();
+  const release = deferred<void>();
+  const store = fileStore(new Map(), async (_key, value) => {
+    if (value?.includes('"threadId"') && !value.includes('"pending":true')) {
+      saving.resolve();
+      await release.promise;
+    }
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    store,
+  );
+  const step = (threadId: string) =>
+    guest.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  const write = guest.process.write;
+  guest.process.write = async (data) => {
+    const wire: Wire = JSON.parse(data);
+    if (wire.method === "turn/start") {
+      step((wire.params as { threadId: string }).threadId);
+      vi.setSystemTime(2000);
+    }
+    return write(data);
+  };
+  const listed = vi.fn(() => f.runtime.conversations(pubkey)[0]?.at);
+  f.runtime.subscribeSessions(listed);
+  const started = f.runtime.run(f.delivery("start"));
+  try {
+    await saving.promise;
+    expect(listed).toHaveLastReturnedWith(1000);
+    const wire = guest.starts()[0];
+    if (!wire) throw new Error("Expected started turn");
+    step((wire.params as { threadId: string }).threadId);
+    expect(listed).toHaveLastReturnedWith(2000);
+  } finally {
+    release.resolve();
+    await started;
+    await guest.complete(0, "");
+    await f.runtime.retire(pubkey);
+    vi.useRealTimers();
+  }
+});
 
 it.each([
   { outcome: "accepted", dm: false },

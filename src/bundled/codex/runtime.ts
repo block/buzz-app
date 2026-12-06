@@ -855,6 +855,7 @@ export class CodexRuntime {
         this.announce(runtime.detailOnly);
       };
       runtime.entry(agent, scope, saved);
+      runtime.listingIsCurrent = this.listingIsCurrent;
       runtime.subscribe(update);
       this.remote.set(key, { agent, runtime, execution });
       this.listing++;
@@ -1273,6 +1274,17 @@ export class CodexRuntime {
     if (!this.entries.has(agent)) return;
     const views = this.sessions(agent);
     const view = { key, status, detail: detail.slice(0, 4000) };
+    const last = views.at(-1);
+    // An identical view can still expose a saved binding or new source.
+    if (
+      views.length <= 32 &&
+      this.listingIsCurrent() &&
+      last?.key === key &&
+      last.status === view.status &&
+      last.detail === view.detail &&
+      !this.viewsWithNewSources.has(last)
+    )
+      return;
     const others = views.filter((other) => other.key !== key);
     this.views.set(agent, [...others.slice(-31), view]);
     // The session list uses the order of saved conversations. An existing
@@ -1287,7 +1299,11 @@ export class CodexRuntime {
   /** What `sessions` lists may have changed since this count, on a write to
    * saved bindings or a change of held runtimes or inventory reads. */
   private listing = 0;
+  private announcedListing = 0;
+  private listingIsCurrent = () => this.announcedListing === this.listing;
+  private readonly viewsWithNewSources = new WeakSet<SessionView>();
   private announce(detailOnly = false) {
+    this.announcedListing = this.listing;
     const prior = this.detailOnly;
     this.detailOnly = detailOnly;
     try {
@@ -1314,6 +1330,10 @@ export class CodexRuntime {
     if (request.conversation.channelId === COMMUNITY_SESSION) return;
     const id = `${agent}\n${key}`;
     const sources = this.sources.get(id) ?? new Set<string>();
+    if (!sources.has(request.conversation.channelId)) {
+      const view = this.sessions(agent).find((view) => view.key === key);
+      if (view) this.viewsWithNewSources.add(view);
+    }
     sources.add(request.conversation.channelId);
     this.sources.set(id, sources);
   }

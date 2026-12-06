@@ -56,7 +56,12 @@ const activateKeyboardActions = (event: KeyboardEvent) => {
 export function useMessageActionBarReady(
   rowRef: RefObject<HTMLDivElement | null> | undefined,
 ) {
-  const [ready, setReady] = useState(() => !rowRef || !snapshot());
+  const [ready, setReady] = useState(
+    () =>
+      !rowRef ||
+      !snapshot() ||
+      document.documentElement.hasAttribute("data-keyboard-navigation"),
+  );
   useEffect(() => {
     // Response activity is a sibling of the painted message. Interaction with
     // either belongs to the same message and must prepare its focus destination.
@@ -75,7 +80,8 @@ export function useMessageActionBarReady(
     if (
       !query?.matches ||
       row.matches(":hover") ||
-      row.contains(document.activeElement)
+      row.contains(document.activeElement) ||
+      document.documentElement.hasAttribute("data-keyboard-navigation")
     ) {
       activate();
       return;

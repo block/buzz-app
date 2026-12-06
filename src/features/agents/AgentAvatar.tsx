@@ -23,15 +23,6 @@ export function AgentAvatar(props: AgentAvatarProps) {
   return <Avatar {...props} />;
 }
 const noSubscribe = () => () => {};
-const AVATAR_SIZE_PX: Record<string, number> = {
-  xs: 18,
-  sm: 24,
-  md: 32,
-  default: 40,
-  lg: 48,
-  xl: 64,
-  "2xl": 88,
-};
 let sharedAvatarResizeObserver: ResizeObserver | undefined;
 const avatarResizeListeners = new WeakMap<Element, (width: number) => void>();
 
@@ -98,14 +89,16 @@ function ActiveAgentAvatar({
   );
   const visible = thinking || props.statusBadge === "online";
   const root = useRef<HTMLSpanElement>(null);
-  const defaultPx = AVATAR_SIZE_PX[props.size ?? "default"] ?? 40;
-  const [size, setSize] = useState(defaultPx);
+  const [size, setSize] = useState(40);
   useLayoutEffect(() => {
-    // Only observe rendered width while the thinking/available badge is shown;
-    // idle agent avatars in message history/sidebar skip ResizeObserver + layout reads.
+    // Only measure and observe rendered width while the thinking/available
+    // badge is shown; idle agent avatars skip ResizeObserver and layout reads.
     if (!visible) return;
     const node = root.current;
     if (!node) return;
+    const initial = node.getBoundingClientRect().width;
+    if (initial > 0)
+      setSize((prev) => (Math.abs(prev - initial) < 0.5 ? prev : initial));
     return observeAvatarSize(node, (width) => {
       setSize((prev) => (Math.abs(prev - width) < 0.5 ? prev : width));
     });

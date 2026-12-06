@@ -1,12 +1,11 @@
 import { useCallback, useState, type ReactNode } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
-import type { MenuPosition } from "../../shared/design-system/ui/Menu";
 
 type Section = { key: string; rows: readonly ChannelSummary[] };
 type RowMenu = {
   channelId: string;
   sectionKey: string;
-  anchor?: MenuPosition["anchor"];
+  anchor?: HTMLElement;
   triggerId?: string;
 };
 
@@ -32,7 +31,7 @@ export function useChannelRowMenu(
     (
       channel: ChannelSummary,
       sectionKey: string,
-      anchor?: MenuPosition["anchor"],
+      anchor?: HTMLElement,
       triggerId?: string,
     ) => {
       setRowMenu({

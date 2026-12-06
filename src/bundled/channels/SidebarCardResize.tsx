@@ -817,15 +817,18 @@ function clip(
       openEnd = ends[open] ?? 0;
     } else {
       const outsideTop = outsideRect.top - top - slideOffset(outside);
-      const afterOutside = rows[open + 1];
-      const afterTop = afterOutside
-        ? afterOutside.getBoundingClientRect().top -
-          top -
-          slideOffset(afterOutside)
-        : list.scrollHeight;
-      openEnd = Math.round(
-        afterTop > outsideTop + 1 ? afterTop : list.scrollHeight,
-      );
+      let nextLine = list.scrollHeight;
+      for (let i = open + 1; i < rows.length; i++) {
+        const afterRow = rows[i];
+        if (!afterRow) continue;
+        const afterTop =
+          afterRow.getBoundingClientRect().top - top - slideOffset(afterRow);
+        if (afterTop > outsideTop + 1) {
+          nextLine = afterTop;
+          break;
+        }
+      }
+      openEnd = Math.round(nextLine);
     }
     room = openEnd - (outsideRect.top - top);
   }
@@ -1000,25 +1003,28 @@ function stops(list: HTMLElement) {
     (row) => row.getBoundingClientRect().top - top - slideOffset(row),
   );
   const scrollHeight = list.scrollHeight;
+  let monotonic = true;
+  for (let i = 1; i < tops.length; i++) {
+    if ((tops[i] ?? 0) < (tops[i - 1] ?? 0)) {
+      monotonic = false;
+      break;
+    }
+  }
+  if (!monotonic) {
+    return tops.map((own, index) => {
+      const next = tops.find(
+        (other, later) => later > index && other > own + 1,
+      );
+      return Math.round(next ?? scrollHeight);
+    });
+  }
   const result = new Array<number>(tops.length);
-  // Single O(N) backward pass instead of O(N^2) forward scan.
-  let nextLineTop = scrollHeight;
+  // Single O(N) backward pass for monotonic tops (all normal lists & tile grids).
   let groupEnd = scrollHeight;
   for (let i = tops.length - 1; i >= 0; i--) {
     const own = tops[i] ?? 0;
-    if (i < tops.length - 1 && (tops[i + 1] ?? 0) > own + 1) {
-      nextLineTop = tops[i + 1] ?? scrollHeight;
-      groupEnd = nextLineTop;
-    } else if (i < tops.length - 1 && nextLineTop <= own + 1) {
-      let found = scrollHeight;
-      for (let j = i + 1; j < tops.length; j++) {
-        if ((tops[j] ?? 0) > own + 1) {
-          found = tops[j] ?? scrollHeight;
-          break;
-        }
-      }
-      groupEnd = found;
-    }
+    if (i < tops.length - 1 && (tops[i + 1] ?? 0) > own + 1)
+      groupEnd = tops[i + 1] ?? scrollHeight;
     result[i] = Math.round(groupEnd);
   }
   return result;

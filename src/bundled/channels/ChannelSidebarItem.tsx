@@ -16,7 +16,6 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
   MenuTrigger,
   type MenuHandle,
-  type MenuPosition,
 } from "../../shared/design-system/ui/Menu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
@@ -110,30 +109,12 @@ type ItemProps = {
   onOpenMenu?: (
     channel: ChannelSummary,
     sectionKey: string,
-    anchor?: MenuPosition["anchor"],
+    anchor?: HTMLElement,
   ) => void;
   actionsMenuHandle?: MenuHandle<unknown> | undefined;
   actionsMenuOpen?: boolean;
   menuOpen?: boolean;
 };
-
-function pointAnchor(x: number, y: number): MenuPosition["anchor"] {
-  const rect =
-    typeof DOMRect !== "undefined"
-      ? new DOMRect(x, y, 0, 0)
-      : ({
-          x,
-          y,
-          top: y,
-          left: x,
-          bottom: y,
-          right: x,
-          width: 0,
-          height: 0,
-          toJSON: () => ({}),
-        } as DOMRect);
-  return { getBoundingClientRect: () => rect };
-}
 
 // Keep the row mounted as activity starts and stops; only its subscriptions change.
 export const ChannelSidebarItem = memo(function ChannelSidebarItem(
@@ -441,18 +422,11 @@ function ChannelSidebarItemCore({
         // Keep popup semantics on separate DOM nodes: activity owns the button,
         // the context menu wraps only its select surface.
         const select = menuEnabled ? (
-          // biome-ignore lint/a11y/noStaticElementInteractions: Delegates right-click and context-menu keys for the nested row button to the shared sidebar context menu.
+          // biome-ignore lint/a11y/noStaticElementInteractions: Delegates context-menu keys for the nested row button to the shared sidebar ContextMenuRoot.
           <div
+            data-channel-row-context={sectionKey ? channel.id : undefined}
+            data-channel-row-section={sectionKey}
             data-context-menu-present={menuOpen || undefined}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              if (sectionKey)
-                onOpenMenu?.(
-                  channel,
-                  sectionKey,
-                  pointAnchor(event.clientX, event.clientY),
-                );
-            }}
             onKeyDown={(event) => {
               if (
                 event.key === "ContextMenu" ||

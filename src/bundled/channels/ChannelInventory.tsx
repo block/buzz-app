@@ -91,6 +91,8 @@ import type { UnreadSnapshot } from "../../features/relay/unread";
 import type { SidebarFrame } from "../../features/channel-navigation/SidebarFrame";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
   createMenuHandle,
   MenuGroup,
   MenuGroupLabel,
@@ -104,7 +106,6 @@ import {
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
   MenuSeparator,
-  type MenuPosition,
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelRowMenu } from "./useChannelRowMenu";
@@ -1805,7 +1806,7 @@ export function ChannelInventory({
     (
       channel: ChannelSummary,
       sectionKey: string,
-      anchor?: MenuPosition["anchor"],
+      anchor?: HTMLElement,
       triggerId?: string,
     ) => {
       readAction.reset();
@@ -1853,6 +1854,41 @@ export function ChannelInventory({
         {readWrite?.error && <p role="alert">{readWrite.error}</p>}
       </>
     ) : undefined;
+  const [contextMenuPresent, setContextMenuPresent] = useState<
+    { channelId: string; sectionKey: string } | undefined
+  >(undefined);
+  if (
+    contextMenuOpen &&
+    contextChannel &&
+    contextRowMenu &&
+    (contextMenuPresent?.channelId !== contextChannel.id ||
+      contextMenuPresent?.sectionKey !== contextRowMenu.sectionKey)
+  ) {
+    setContextMenuPresent({
+      channelId: contextChannel.id,
+      sectionKey: contextRowMenu.sectionKey,
+    });
+  }
+  const lastContextTarget = useRef<EventTarget | null>(null);
+  const openContextForTarget = useCallback(
+    (target: EventTarget | null) => {
+      const element =
+        target instanceof Element
+          ? target.closest<HTMLElement>("[data-channel-row-context]")
+          : null;
+      if (!element) return false;
+      const channelId = element.dataset.channelRowContext;
+      const sectionKey = element.dataset.channelRowSection;
+      if (!channelId || !sectionKey) return false;
+      const channel = shownSections
+        .find((section) => section.key === sectionKey)
+        ?.rows.find((candidate) => candidate.id === channelId);
+      if (!channel) return false;
+      openRowMenu(channel, sectionKey);
+      return true;
+    },
+    [shownSections, openRowMenu],
+  );
   const lastActionsMenu = useRef<
     { channelId: string; label: string; content: ReactNode } | undefined
   >(undefined);
@@ -1860,7 +1896,7 @@ export function ChannelInventory({
     | {
         channelId: string;
         label: string;
-        anchor: MenuPosition["anchor"];
+        anchor: HTMLElement | undefined;
         content: ReactNode;
       }
     | undefined
@@ -2333,523 +2369,594 @@ export function ChannelInventory({
       </>
     ),
     team: (children) => (
-      <ChannelSidebarDnd
-        writable={placementWritable}
-        onMove={(channelId, sectionKey) => {
-          if (prepareSoloMove(queries, channelId)) return;
-          if (sectionKey === "starred") setChannelStar(channelId, true);
-          else
-            assignGroup(
-              channelId,
-              sectionKey.startsWith("group:")
-                ? sectionKey.slice("group:".length)
-                : undefined,
-            );
-        }}
-        onReorder={reorderSection}
-        overlay={(id, group) => {
-          if (group) {
-            const section = sections.find(({ key }) => key === id);
-            const contribution = section
-              ? undefined
-              : orderedContributions.find(
-                  ({ key }) => contributedSidebarSectionKey(key) === id,
-                );
-            const region = soloCards.find(
-              ({ key }) => `solo-region:${key}` === id,
-            );
-            const title =
-              section?.title ?? contribution?.title ?? region?.title;
-            if (!title) return null;
-            const contributionIcon =
-              contribution?.icon ??
-              (() => {
-                const token = contribution
-                  ? soloRegionCardToken(contribution)
-                  : undefined;
-                return token
-                  ? regions.regions.find(
-                      (item) => item.source?.identity === token.identity,
-                    )?.source?.icon
-                  : undefined;
-              })();
-            return (
-              <>
-                {section?.icon ? (
-                  <SidebarGroupIcon icon={section.icon} session={queries} />
-                ) : contribution && contributionIcon ? (
-                  <ContributionBoundary
-                    key={contributionKey(contribution)}
-                    fallback={null}
-                  >
-                    {contributionIcon}
-                  </ContributionBoundary>
-                ) : region?.source?.icon ? (
-                  <ContributionBoundary fallback={null}>
-                    {region.source.icon}
-                  </ContributionBoundary>
-                ) : null}
-                <span className={styles.sectionTitle}>{title}</span>
-              </>
-            );
+      <ContextMenuRoot
+        open={contextMenuOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            if (!currentRowMenu.current)
+              openContextForTarget(lastContextTarget.current);
+          } else if (
+            currentRowMenu.current &&
+            !currentRowMenu.current.triggerId
+          ) {
+            closeRowMenu();
           }
-          const channel = sidebarChannels.find((channel) => channel.id === id);
-          if (!channel) return null;
-          const Icon = channelIcon(channel);
-          return (
-            <div className={styles.channelDragOverlay}>
-              <Icon size={16} />
-              <span>{channel.name}</span>
-            </div>
-          );
+        }}
+        onOpenChangeComplete={(open) => {
+          if (!open) {
+            const closedId = lastContextMenu.current?.channelId;
+            lastContextMenu.current = undefined;
+            lastContextTarget.current = null;
+            recoveryFocus.current = undefined;
+            setContextMenuPresent(undefined);
+            if (closedId) rowMenuClosed(closedId);
+          }
         }}
       >
-        <TeamSidebarSections
-          order={{
-            position: (key) => shownOrder.indexOf(key),
-            index: indexOf,
-            move: sectionMove,
+        <ContextMenuTrigger
+          render={<div className="contents" />}
+          onContextMenu={(event) => {
+            lastContextTarget.current = event.target;
+            if (!openContextForTarget(event.target))
+              event.preventBaseUIHandler();
           }}
-          value={[
-            ...shownSections.map((section) => ({
-              id: section.key,
-              title: section.title,
-              defaultPosition: shownOrder.indexOf(section.key),
-              element: (
-                <TeamSidebarSection
-                  render={() =>
-                    section.key === SIDEBAR_PAGES_SECTION ? (
-                      <DroppableSidebarSection
-                        key={section.key}
-                        groupIndex={topLevelGroupIds.indexOf(section.key)}
-                        // A section drop target that accepts no rows.
-                        accepts={[]}
-                        reorderable={orderWritable}
-                        move={sectionMove(section.key)}
-                        sectionKey={section.key}
-                        title={section.title}
-                        hideMoreActions={!orderWritable}
-                        open={!sidebar.collapsed.includes(section.key)}
-                        onToggle={(open) => sidebar.toggle(section.key, open)}
-                      >
-                        {pages}
-                      </DroppableSidebarSection>
-                    ) : (
-                      <DroppableSidebarSection
-                        key={section.key}
-                        groupIndex={topLevelGroupIds.indexOf(section.key)}
-                        // Cards still land beside it when rows can't move:
-                        // a card's place is local.
-                        accepts={
-                          placementWritable
-                            ? sidebarDropRowKinds(section.key)
-                            : []
-                        }
-                        reorderable={orderWritable}
-                        move={sectionMove(section.key)}
-                        sectionKey={section.key}
-                        title={section.title}
-                        icon={section.icon}
-                        session={queries}
-                        open={
-                          !sidebar.collapsed.includes(section.key) ||
-                          renamingSection === section.key
-                        }
-                        rename={
-                          section.key.startsWith("group:") &&
-                          // An open editor keeps its draft while writes are
-                          // briefly unavailable; its save reports why.
-                          (preferences.sectionRenameWritable ||
-                            namingWorkspace?.key === section.key)
-                            ? {
-                                editing: namingWorkspace?.key === section.key,
-                                start: () =>
-                                  setNamingWorkspace({
-                                    key: section.key,
-                                    edit: ++workspaceEdits.current,
-                                  }),
-                                save: (name, openedWith) =>
-                                  preferences.renameSection(
-                                    section.key.slice("group:".length),
-                                    name,
-                                    openedWith,
-                                  ),
-                                stop: (focus) => {
-                                  const edit = namingWorkspace?.edit;
-                                  setNamingWorkspace((current) =>
-                                    current?.edit === edit
-                                      ? undefined
-                                      : current,
-                                  );
-                                  if (focus)
-                                    requestAnimationFrame(() =>
-                                      sidebar.list.current
-                                        ?.querySelector<HTMLElement>(
-                                          `[data-sidebar-section="${CSS.escape(section.key)}"] [data-sidebar-subnav-back], [data-sidebar-section="${CSS.escape(section.key)}"]:not([inert] *) summary`,
-                                        )
-                                        ?.focus({ preventScroll: true }),
-                                    );
-                                },
-                              }
-                            : undefined
-                        }
-                        onToggle={(open) =>
-                          sidebar.toggle(
-                            section.key,
-                            renamingSection === section.key
-                              ? sidebar.collapsed.includes(section.key)
-                              : open,
-                          )
-                        }
-                        channelCount={section.allRows.length}
-                        onRemove={
-                          preferences.removeSectionWritable &&
-                          section.key.startsWith("group:")
-                            ? async () => {
-                                await preferences.removeSection(
-                                  section.key.slice(6),
-                                );
-                                sidebar.toggle(section.key, true);
-                              }
-                            : undefined
-                        }
-                        menuActions={
-                          section.key.startsWith("group:")
-                            ? (dismiss, trigger) => (
-                                <MenuItem
-                                  onClick={() => {
-                                    dismiss();
-                                    requestAnimationFrame(() => {
-                                      if (mounted.current)
-                                        setWorkspaceSettings({
-                                          id: section.key.slice(6),
-                                          name: section.title,
-                                          icon: section.icon,
-                                          trigger,
-                                        });
-                                    });
-                                  }}
-                                >
-                                  Workspace settings
-                                </MenuItem>
-                              )
-                            : undefined
-                        }
-                        headerActions={
-                          section.key.startsWith("group:") ? (
-                            workspaceNewAction(
-                              section.key.slice(6),
-                              section.title,
-                            )
-                          ) : section.key === "starred" ? (
-                            newMenu({ starred: true }, section.title)
-                          ) : section.key === "solo" ? (
-                            <IconButton
-                              size="compact"
-                              aria-label="New Solo chat"
-                              title="New chat"
-                              icon={<PlusIcon size={15} strokeWidth={2.5} />}
-                              onClick={() => newChat()}
-                            />
-                          ) : null
-                        }
-                        heightScope={scope}
-                        iconView={section.key !== "solo"}
-                        removalFocus={() =>
-                          sidebar.list.current?.querySelector<HTMLButtonElement>(
-                            '[data-sidebar-section="channels"] button',
-                          )
-                        }
-                        createChannel={
-                          section.key === "channels"
-                            ? {
-                                available: queries.channelCreation.available,
-                                open: (trigger) => {
-                                  createChannelTrigger.current = trigger;
-                                  setInitialStarred(false);
-                                  setInitialGroup("");
-                                  setCreateChannelOpen(true);
-                                },
-                              }
-                            : undefined
-                        }
-                        createSection={
-                          section.key === "channels"
-                            ? {
-                                available: preferences.sectionCreationWritable,
-                                open: (trigger) => {
-                                  createSectionTrigger.current = trigger;
-                                  requestAnimationFrame(() => {
-                                    if (mounted.current)
-                                      setCreatingSection(true);
-                                  });
-                                },
-                              }
-                            : undefined
-                        }
-                        newMessage={
-                          section.key === "dms"
-                            ? () => {
-                                if (
-                                  viewer &&
-                                  relay.snapshot().session === queries
-                                )
-                                  void navigator.open(
-                                    newMessageTarget(
-                                      {
-                                        viewer,
-                                        communityOrigin: scope.slice(
-                                          0,
-                                          -(viewer.length + 1),
-                                        ),
-                                      },
-                                      [],
-                                    ),
-                                  );
-                              }
-                            : undefined
-                        }
-                        filter={
-                          preferences.data
-                            ? (() => {
-                                const group = preferenceGroup(section.key);
-                                const mode = preferences.data.filters?.[group];
-                                return {
-                                  unreads: mode === "unreads",
-                                  days:
-                                    mode === "active"
-                                      ? (preferences.data.activeWindowSeconds?.[
-                                          group
-                                        ] ?? DEFAULT_ACTIVE_WINDOW_SECONDS) /
-                                        86400
-                                      : undefined,
-                                  disabled: !preferences.filterWritable,
-                                  change: (
-                                    days: number | "unreads" | undefined,
-                                  ) =>
-                                    days === undefined
-                                      ? setSectionFilter(section.key, "all")
-                                      : days === "unreads"
-                                        ? setSectionFilter(
-                                            section.key,
-                                            "unreads",
-                                          )
-                                        : setSectionFilter(
-                                            section.key,
-                                            "active",
-                                            days * 86400,
-                                          ),
-                                  dismissError: () =>
-                                    preferences.dismissFilterError(group),
-                                };
-                              })()
-                            : undefined
-                        }
-                        sort={
-                          preferences.sortWritable
-                            ? {
-                                value: sectionSort(section.key),
-                                modes: rowSortModes,
-                                change: (mode) =>
-                                  setSectionSort(section.key, mode),
-                              }
-                            : undefined
-                        }
-                      >
-                        <ChannelSidebarRows
-                          open={
-                            !sidebar.collapsed.includes(section.key) ||
-                            renamingSection === section.key
-                          }
-                        >
-                          {[
-                            ...(composedChatSections.has(section.key)
-                              ? []
-                              : sectionDrafts(section.key)),
-                            ...section.rows.map((channel) => {
-                              if (channel.id === renamingChat)
-                                return (
-                                  <SoloChatName
-                                    key={channel.id}
-                                    session={queries}
-                                    id={channel.id}
-                                    title={channel.name}
-                                    className={styles.unifiedChatName}
-                                    onAbandon={() => {
-                                      const ids = section.rows.map(
-                                        ({ id }) => id,
-                                      );
-                                      const index = ids.indexOf(channel.id);
-                                      const neighbors = [
-                                        ...ids.slice(index + 1),
-                                        ...ids.slice(0, index).reverse(),
-                                      ];
-                                      const rows = activeChannelRows(
-                                        sidebar.list.current,
-                                      );
-                                      const target = neighbors
-                                        .map((id) =>
-                                          rows.find(
-                                            (row) =>
-                                              row.dataset.channelId === id,
-                                          ),
-                                        )
-                                        .find(Boolean);
-                                      (
-                                        target ??
-                                        sidebar.list.current?.querySelector<HTMLElement>(
-                                          `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
-                                        )
-                                      )?.focus({ preventScroll: true });
-                                    }}
-                                    close={(focus) => {
-                                      renameFocus.current = focus
-                                        ? {
-                                            id: channel.id,
-                                            from: document.activeElement,
-                                          }
-                                        : undefined;
-                                      setRenamingChat(undefined);
-                                    }}
-                                  />
-                                );
-                              const selected =
-                                !preserveSidebar && current?.id === channel.id
-                                  ? current.id
-                                  : undefined;
-                              // Every row offers Copy link; build items only for the open
-                              // menu. useChannelRowMenu closes a menu left with none.
-                              const rowMenuMatches =
-                                rowMenu?.channelId === channel.id &&
-                                rowMenu.sectionKey === section.key;
-                              const rowContextOpen =
-                                rowMenuMatches && !rowMenu.triggerId;
-                              const rowActionsOpen =
-                                rowMenuMatches && !!rowMenu.triggerId;
-                              // Primitives, so memoized rows still compare equal.
-                              const identity =
-                                channel.channelType === "dm"
-                                  ? dmIdentity(
-                                      channel.participants ?? [],
-                                      dmProfiles,
-                                    )
-                                  : undefined;
-                              return (
-                                <ChannelSidebarItem
-                                  dmFace={
-                                    identity && "face" in identity
-                                      ? identity.face
-                                      : undefined
-                                  }
-                                  dmCount={
-                                    identity && "count" in identity
-                                      ? identity.count
-                                      : undefined
-                                  }
-                                  profile={
-                                    identity && "face" in identity
-                                      ? dmProfiles.get(identity.face)
-                                      : undefined
-                                  }
-                                  key={channel.id}
-                                  channel={channel}
-                                  chatIcon={
-                                    channel.channelType === "solo"
-                                      ? chatIcon
-                                      : undefined
-                                  }
-                                  rowContributions={rowContributions}
-                                  onHiddenChange={setRowHidden}
-                                  session={queries}
-                                  working={workingChannels.has(channel.id)}
-                                  selected={
-                                    composingMessage ? undefined : selected
-                                  }
-                                  held={
-                                    movedId === channel.id ||
-                                    actingOn === channel.id ||
-                                    lifecycleDialog?.channel.id === channel.id
-                                  }
-                                  onSelect={select}
-                                  navigation={navigator}
-                                  pendingClick={pendingChatClick}
-                                  onRename={
-                                    channel.channelType === "solo" &&
-                                    !renamingChat &&
-                                    canEditLifetime(queries, channel)
-                                      ? renameChat
-                                      : undefined
-                                  }
-                                  onOpenThread={openActivityThread}
-                                  onOpenMessage={openActivityMessage}
-                                  onOpenWorkingAgent={openWorkingAgent}
-                                  onOpenAgentActivity={openAgentActivity}
-                                  menuEnabled
-                                  actionsMenuHandle={actionsMenuHandle}
-                                  actionsMenuOpen={rowActionsOpen}
-                                  sectionKey={section.key}
-                                  selectFrame={
-                                    regions.managed.has(channel.id)
-                                      ? undefined
-                                      : DraggableChannel
-                                  }
-                                  onOpenMenu={openRowMenu}
-                                  menuOpen={rowContextOpen}
-                                />
-                              );
-                            }),
-                          ]}
-                        </ChannelSidebarRows>
-                      </DroppableSidebarSection>
-                    )
-                  }
-                />
-              ),
-            })),
-            ...orderedContributions.map((entry) => {
-              const sectionKey = contributedSidebarSectionKey(entry.key);
-              const reorderable = shownOrder.length > 1;
-              const isSoloRegion = !!soloRegionCardToken(entry);
-              return {
-                id: sectionKey,
-                title: entry.title,
-                defaultPosition: shownOrder.indexOf(sectionKey),
-                element: isSoloRegion ? (
-                  <SoloRegionCard
-                    key={entry.key}
-                    entry={entry}
-                    session={queries}
-                    scope={scope}
-                    navigator={navigator}
-                    target={target}
-                    sidebar={sidebar}
-                    pendingClick={pendingChatClick}
-                    groupIndex={indexOf(sectionKey)}
-                    reorderable={reorderable}
-                    move={reorderable ? sectionMove(sectionKey) : undefined}
-                  />
-                ) : (
-                  <SidebarCard
-                    key={entry.key}
-                    entry={entry}
-                    registry={contributedSections ?? emptySidebarSections}
-                    navigator={navigator}
-                    target={target}
-                    open={!sidebar.collapsed.includes(sectionKey)}
-                    onToggle={(open) => sidebar.toggle(sectionKey, open)}
-                    groupIndex={indexOf(sectionKey)}
-                    reorderable={reorderable}
-                    onRowsCommitted={sidebar.retryReveal}
-                    move={reorderable ? sectionMove(sectionKey) : undefined}
-                  />
-                ),
-              };
-            }),
-          ]}
+          onTouchStart={(event) => {
+            lastContextTarget.current = event.target;
+            const element =
+              event.target instanceof Element
+                ? event.target.closest<HTMLElement>(
+                    "[data-channel-row-context]",
+                  )
+                : null;
+            if (!element) event.preventBaseUIHandler();
+          }}
         >
-          {children}
-        </TeamSidebarSections>
-      </ChannelSidebarDnd>
+          <ChannelSidebarDnd
+            writable={placementWritable}
+            onMove={(channelId, sectionKey) => {
+              if (prepareSoloMove(queries, channelId)) return;
+              if (sectionKey === "starred") setChannelStar(channelId, true);
+              else
+                assignGroup(
+                  channelId,
+                  sectionKey.startsWith("group:")
+                    ? sectionKey.slice("group:".length)
+                    : undefined,
+                );
+            }}
+            onReorder={reorderSection}
+            overlay={(id, group) => {
+              if (group) {
+                const section = sections.find(({ key }) => key === id);
+                const contribution = section
+                  ? undefined
+                  : orderedContributions.find(
+                      ({ key }) => contributedSidebarSectionKey(key) === id,
+                    );
+                const region = soloCards.find(
+                  ({ key }) => `solo-region:${key}` === id,
+                );
+                const title =
+                  section?.title ?? contribution?.title ?? region?.title;
+                if (!title) return null;
+                const contributionIcon =
+                  contribution?.icon ??
+                  (() => {
+                    const token = contribution
+                      ? soloRegionCardToken(contribution)
+                      : undefined;
+                    return token
+                      ? regions.regions.find(
+                          (item) => item.source?.identity === token.identity,
+                        )?.source?.icon
+                      : undefined;
+                  })();
+                return (
+                  <>
+                    {section?.icon ? (
+                      <SidebarGroupIcon icon={section.icon} session={queries} />
+                    ) : contribution && contributionIcon ? (
+                      <ContributionBoundary
+                        key={contributionKey(contribution)}
+                        fallback={null}
+                      >
+                        {contributionIcon}
+                      </ContributionBoundary>
+                    ) : region?.source?.icon ? (
+                      <ContributionBoundary fallback={null}>
+                        {region.source.icon}
+                      </ContributionBoundary>
+                    ) : null}
+                    <span className={styles.sectionTitle}>{title}</span>
+                  </>
+                );
+              }
+              const channel = sidebarChannels.find(
+                (channel) => channel.id === id,
+              );
+              if (!channel) return null;
+              const Icon = channelIcon(channel);
+              return (
+                <div className={styles.channelDragOverlay}>
+                  <Icon size={16} />
+                  <span>{channel.name}</span>
+                </div>
+              );
+            }}
+          >
+            <TeamSidebarSections
+              order={{
+                position: (key) => shownOrder.indexOf(key),
+                index: indexOf,
+                move: sectionMove,
+              }}
+              value={[
+                ...shownSections.map((section) => ({
+                  id: section.key,
+                  title: section.title,
+                  defaultPosition: shownOrder.indexOf(section.key),
+                  element: (
+                    <TeamSidebarSection
+                      render={() =>
+                        section.key === SIDEBAR_PAGES_SECTION ? (
+                          <DroppableSidebarSection
+                            key={section.key}
+                            groupIndex={topLevelGroupIds.indexOf(section.key)}
+                            // A section drop target that accepts no rows.
+                            accepts={[]}
+                            reorderable={orderWritable}
+                            move={sectionMove(section.key)}
+                            sectionKey={section.key}
+                            title={section.title}
+                            hideMoreActions={!orderWritable}
+                            open={!sidebar.collapsed.includes(section.key)}
+                            onToggle={(open) =>
+                              sidebar.toggle(section.key, open)
+                            }
+                          >
+                            {pages}
+                          </DroppableSidebarSection>
+                        ) : (
+                          <DroppableSidebarSection
+                            key={section.key}
+                            groupIndex={topLevelGroupIds.indexOf(section.key)}
+                            // Cards still land beside it when rows can't move:
+                            // a card's place is local.
+                            accepts={
+                              placementWritable
+                                ? sidebarDropRowKinds(section.key)
+                                : []
+                            }
+                            reorderable={orderWritable}
+                            move={sectionMove(section.key)}
+                            sectionKey={section.key}
+                            title={section.title}
+                            icon={section.icon}
+                            session={queries}
+                            open={
+                              !sidebar.collapsed.includes(section.key) ||
+                              renamingSection === section.key
+                            }
+                            rename={
+                              section.key.startsWith("group:") &&
+                              // An open editor keeps its draft while writes are
+                              // briefly unavailable; its save reports why.
+                              (preferences.sectionRenameWritable ||
+                                namingWorkspace?.key === section.key)
+                                ? {
+                                    editing:
+                                      namingWorkspace?.key === section.key,
+                                    start: () =>
+                                      setNamingWorkspace({
+                                        key: section.key,
+                                        edit: ++workspaceEdits.current,
+                                      }),
+                                    save: (name, openedWith) =>
+                                      preferences.renameSection(
+                                        section.key.slice("group:".length),
+                                        name,
+                                        openedWith,
+                                      ),
+                                    stop: (focus) => {
+                                      const edit = namingWorkspace?.edit;
+                                      setNamingWorkspace((current) =>
+                                        current?.edit === edit
+                                          ? undefined
+                                          : current,
+                                      );
+                                      if (focus)
+                                        requestAnimationFrame(() =>
+                                          sidebar.list.current
+                                            ?.querySelector<HTMLElement>(
+                                              `[data-sidebar-section="${CSS.escape(section.key)}"] [data-sidebar-subnav-back], [data-sidebar-section="${CSS.escape(section.key)}"]:not([inert] *) summary`,
+                                            )
+                                            ?.focus({ preventScroll: true }),
+                                        );
+                                    },
+                                  }
+                                : undefined
+                            }
+                            onToggle={(open) =>
+                              sidebar.toggle(
+                                section.key,
+                                renamingSection === section.key
+                                  ? sidebar.collapsed.includes(section.key)
+                                  : open,
+                              )
+                            }
+                            channelCount={section.allRows.length}
+                            onRemove={
+                              preferences.removeSectionWritable &&
+                              section.key.startsWith("group:")
+                                ? async () => {
+                                    await preferences.removeSection(
+                                      section.key.slice(6),
+                                    );
+                                    sidebar.toggle(section.key, true);
+                                  }
+                                : undefined
+                            }
+                            menuActions={
+                              section.key.startsWith("group:")
+                                ? (dismiss, trigger) => (
+                                    <MenuItem
+                                      onClick={() => {
+                                        dismiss();
+                                        requestAnimationFrame(() => {
+                                          if (mounted.current)
+                                            setWorkspaceSettings({
+                                              id: section.key.slice(6),
+                                              name: section.title,
+                                              icon: section.icon,
+                                              trigger,
+                                            });
+                                        });
+                                      }}
+                                    >
+                                      Workspace settings
+                                    </MenuItem>
+                                  )
+                                : undefined
+                            }
+                            headerActions={
+                              section.key.startsWith("group:") ? (
+                                workspaceNewAction(
+                                  section.key.slice(6),
+                                  section.title,
+                                )
+                              ) : section.key === "starred" ? (
+                                newMenu({ starred: true }, section.title)
+                              ) : section.key === "solo" ? (
+                                <IconButton
+                                  size="compact"
+                                  aria-label="New Solo chat"
+                                  title="New chat"
+                                  icon={
+                                    <PlusIcon size={15} strokeWidth={2.5} />
+                                  }
+                                  onClick={() => newChat()}
+                                />
+                              ) : null
+                            }
+                            heightScope={scope}
+                            iconView={section.key !== "solo"}
+                            removalFocus={() =>
+                              sidebar.list.current?.querySelector<HTMLButtonElement>(
+                                '[data-sidebar-section="channels"] button',
+                              )
+                            }
+                            createChannel={
+                              section.key === "channels"
+                                ? {
+                                    available:
+                                      queries.channelCreation.available,
+                                    open: (trigger) => {
+                                      createChannelTrigger.current = trigger;
+                                      setInitialStarred(false);
+                                      setInitialGroup("");
+                                      setCreateChannelOpen(true);
+                                    },
+                                  }
+                                : undefined
+                            }
+                            createSection={
+                              section.key === "channels"
+                                ? {
+                                    available:
+                                      preferences.sectionCreationWritable,
+                                    open: (trigger) => {
+                                      createSectionTrigger.current = trigger;
+                                      requestAnimationFrame(() => {
+                                        if (mounted.current)
+                                          setCreatingSection(true);
+                                      });
+                                    },
+                                  }
+                                : undefined
+                            }
+                            newMessage={
+                              section.key === "dms"
+                                ? () => {
+                                    if (
+                                      viewer &&
+                                      relay.snapshot().session === queries
+                                    )
+                                      void navigator.open(
+                                        newMessageTarget(
+                                          {
+                                            viewer,
+                                            communityOrigin: scope.slice(
+                                              0,
+                                              -(viewer.length + 1),
+                                            ),
+                                          },
+                                          [],
+                                        ),
+                                      );
+                                  }
+                                : undefined
+                            }
+                            filter={
+                              preferences.data
+                                ? (() => {
+                                    const group = preferenceGroup(section.key);
+                                    const mode =
+                                      preferences.data.filters?.[group];
+                                    return {
+                                      unreads: mode === "unreads",
+                                      days:
+                                        mode === "active"
+                                          ? (preferences.data
+                                              .activeWindowSeconds?.[group] ??
+                                              DEFAULT_ACTIVE_WINDOW_SECONDS) /
+                                            86400
+                                          : undefined,
+                                      disabled: !preferences.filterWritable,
+                                      change: (
+                                        days: number | "unreads" | undefined,
+                                      ) =>
+                                        days === undefined
+                                          ? setSectionFilter(section.key, "all")
+                                          : days === "unreads"
+                                            ? setSectionFilter(
+                                                section.key,
+                                                "unreads",
+                                              )
+                                            : setSectionFilter(
+                                                section.key,
+                                                "active",
+                                                days * 86400,
+                                              ),
+                                      dismissError: () =>
+                                        preferences.dismissFilterError(group),
+                                    };
+                                  })()
+                                : undefined
+                            }
+                            sort={
+                              preferences.sortWritable
+                                ? {
+                                    value: sectionSort(section.key),
+                                    modes: rowSortModes,
+                                    change: (mode) =>
+                                      setSectionSort(section.key, mode),
+                                  }
+                                : undefined
+                            }
+                          >
+                            <ChannelSidebarRows
+                              open={
+                                !sidebar.collapsed.includes(section.key) ||
+                                renamingSection === section.key
+                              }
+                            >
+                              {[
+                                ...(composedChatSections.has(section.key)
+                                  ? []
+                                  : sectionDrafts(section.key)),
+                                ...section.rows.map((channel) => {
+                                  if (channel.id === renamingChat)
+                                    return (
+                                      <SoloChatName
+                                        key={channel.id}
+                                        session={queries}
+                                        id={channel.id}
+                                        title={channel.name}
+                                        className={styles.unifiedChatName}
+                                        onAbandon={() => {
+                                          const ids = section.rows.map(
+                                            ({ id }) => id,
+                                          );
+                                          const index = ids.indexOf(channel.id);
+                                          const neighbors = [
+                                            ...ids.slice(index + 1),
+                                            ...ids.slice(0, index).reverse(),
+                                          ];
+                                          const rows = activeChannelRows(
+                                            sidebar.list.current,
+                                          );
+                                          const target = neighbors
+                                            .map((id) =>
+                                              rows.find(
+                                                (row) =>
+                                                  row.dataset.channelId === id,
+                                              ),
+                                            )
+                                            .find(Boolean);
+                                          (
+                                            target ??
+                                            sidebar.list.current?.querySelector<HTMLElement>(
+                                              `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
+                                            )
+                                          )?.focus({ preventScroll: true });
+                                        }}
+                                        close={(focus) => {
+                                          renameFocus.current = focus
+                                            ? {
+                                                id: channel.id,
+                                                from: document.activeElement,
+                                              }
+                                            : undefined;
+                                          setRenamingChat(undefined);
+                                        }}
+                                      />
+                                    );
+                                  const selected =
+                                    !preserveSidebar &&
+                                    current?.id === channel.id
+                                      ? current.id
+                                      : undefined;
+                                  // Every row offers Copy link; build items only for the open
+                                  // menu. useChannelRowMenu closes a menu left with none.
+                                  const rowMenuMatches =
+                                    rowMenu?.channelId === channel.id &&
+                                    rowMenu.sectionKey === section.key;
+                                  const rowContextOpen =
+                                    (rowMenuMatches && !rowMenu.triggerId) ||
+                                    (contextMenuPresent?.channelId ===
+                                      channel.id &&
+                                      contextMenuPresent.sectionKey ===
+                                        section.key);
+                                  const rowActionsOpen =
+                                    rowMenuMatches && !!rowMenu.triggerId;
+                                  // Primitives, so memoized rows still compare equal.
+                                  const identity =
+                                    channel.channelType === "dm"
+                                      ? dmIdentity(
+                                          channel.participants ?? [],
+                                          dmProfiles,
+                                        )
+                                      : undefined;
+                                  return (
+                                    <ChannelSidebarItem
+                                      dmFace={
+                                        identity && "face" in identity
+                                          ? identity.face
+                                          : undefined
+                                      }
+                                      dmCount={
+                                        identity && "count" in identity
+                                          ? identity.count
+                                          : undefined
+                                      }
+                                      profile={
+                                        identity && "face" in identity
+                                          ? dmProfiles.get(identity.face)
+                                          : undefined
+                                      }
+                                      key={channel.id}
+                                      channel={channel}
+                                      chatIcon={
+                                        channel.channelType === "solo"
+                                          ? chatIcon
+                                          : undefined
+                                      }
+                                      rowContributions={rowContributions}
+                                      onHiddenChange={setRowHidden}
+                                      session={queries}
+                                      working={workingChannels.has(channel.id)}
+                                      selected={
+                                        composingMessage ? undefined : selected
+                                      }
+                                      held={
+                                        movedId === channel.id ||
+                                        actingOn === channel.id ||
+                                        lifecycleDialog?.channel.id ===
+                                          channel.id
+                                      }
+                                      onSelect={select}
+                                      navigation={navigator}
+                                      pendingClick={pendingChatClick}
+                                      onRename={
+                                        channel.channelType === "solo" &&
+                                        !renamingChat &&
+                                        canEditLifetime(queries, channel)
+                                          ? renameChat
+                                          : undefined
+                                      }
+                                      onOpenThread={openActivityThread}
+                                      onOpenMessage={openActivityMessage}
+                                      onOpenWorkingAgent={openWorkingAgent}
+                                      onOpenAgentActivity={openAgentActivity}
+                                      menuEnabled
+                                      actionsMenuHandle={actionsMenuHandle}
+                                      actionsMenuOpen={rowActionsOpen}
+                                      sectionKey={section.key}
+                                      selectFrame={
+                                        regions.managed.has(channel.id)
+                                          ? undefined
+                                          : DraggableChannel
+                                      }
+                                      onOpenMenu={openRowMenu}
+                                      menuOpen={rowContextOpen}
+                                    />
+                                  );
+                                }),
+                              ]}
+                            </ChannelSidebarRows>
+                          </DroppableSidebarSection>
+                        )
+                      }
+                    />
+                  ),
+                })),
+                ...orderedContributions.map((entry) => {
+                  const sectionKey = contributedSidebarSectionKey(entry.key);
+                  const reorderable = shownOrder.length > 1;
+                  const isSoloRegion = !!soloRegionCardToken(entry);
+                  return {
+                    id: sectionKey,
+                    title: entry.title,
+                    defaultPosition: shownOrder.indexOf(sectionKey),
+                    element: isSoloRegion ? (
+                      <SoloRegionCard
+                        key={entry.key}
+                        entry={entry}
+                        session={queries}
+                        scope={scope}
+                        navigator={navigator}
+                        target={target}
+                        sidebar={sidebar}
+                        pendingClick={pendingChatClick}
+                        groupIndex={indexOf(sectionKey)}
+                        reorderable={reorderable}
+                        move={reorderable ? sectionMove(sectionKey) : undefined}
+                      />
+                    ) : (
+                      <SidebarCard
+                        key={entry.key}
+                        entry={entry}
+                        registry={contributedSections ?? emptySidebarSections}
+                        navigator={navigator}
+                        target={target}
+                        open={!sidebar.collapsed.includes(sectionKey)}
+                        onToggle={(open) => sidebar.toggle(sectionKey, open)}
+                        groupIndex={indexOf(sectionKey)}
+                        reorderable={reorderable}
+                        onRowsCommitted={sidebar.retryReveal}
+                        move={reorderable ? sectionMove(sectionKey) : undefined}
+                      />
+                    ),
+                  };
+                }),
+              ]}
+            >
+              {children}
+            </TeamSidebarSections>
+          </ChannelSidebarDnd>
+        </ContextMenuTrigger>
+        <MenuPopup
+          anchor={activeContextMenu?.anchor}
+          aria-label={activeContextMenu?.label}
+          finalFocus={() =>
+            activeContextMenu
+              ? rowMenuFinalFocus(activeContextMenu.channelId)
+              : false
+          }
+        >
+          {activeContextMenu?.content}
+        </MenuPopup>
+      </ContextMenuRoot>
     ),
     content: (
       <>
@@ -3112,38 +3219,6 @@ export function ChannelInventory({
             }
           >
             {activeActionsMenu?.content}
-          </MenuPopup>
-        </MenuRoot>
-        <MenuRoot
-          open={contextMenuOpen}
-          onOpenChange={(open) => {
-            if (
-              !open &&
-              currentRowMenu.current &&
-              !currentRowMenu.current.triggerId
-            )
-              closeRowMenu();
-          }}
-          onOpenChangeComplete={(open) => {
-            if (!open) {
-              const closedId = lastContextMenu.current?.channelId;
-              lastContextMenu.current = undefined;
-              recoveryFocus.current = undefined;
-              if (closedId) rowMenuClosed(closedId);
-            }
-          }}
-        >
-          <MenuPopup
-            contextActions
-            anchor={activeContextMenu?.anchor}
-            aria-label={activeContextMenu?.label}
-            finalFocus={() =>
-              activeContextMenu
-                ? rowMenuFinalFocus(activeContextMenu.channelId)
-                : false
-            }
-          >
-            {activeContextMenu?.content}
           </MenuPopup>
         </MenuRoot>
       </>

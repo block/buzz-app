@@ -131,9 +131,10 @@ export function turnPrompt(input: TurnInput) {
   // A session shared by a channel's threads (or a DM's) cannot tell which
   // thread a reply is for, so it names the thread itself.
   const root = thread?.rootId ?? event.id;
-  const topLevel = input.topLevel || (channel.dm && !thread);
+  const topLevel = input.topLevel ?? (channel.dm && !thread);
   const channelLevel =
-    input.channelLevel || (!input.topLevel && channel.dm && !thread);
+    input.channelLevel ??
+    (input.topLevel === undefined && channel.dm && !thread);
   const shared = channel.dm || input.scope !== "thread";
   const reply =
     input.scope === "community"
@@ -186,7 +187,7 @@ export function turnPrompt(input: TurnInput) {
         ];
   const parts: string[] = [];
   // First, where the plugin looks for it.
-  const inThread = !topLevel;
+  const inThread = !((channel.dm && !thread) || topLevel);
   if (context.length)
     parts.push(
       section(

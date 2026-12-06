@@ -409,6 +409,25 @@ it("keeps a threaded DM reply in its thread", () => {
   expect(prompt).toContain(`pass \`reply: "${root}"\` to \`send\``);
 });
 
+it("respects explicit topLevel: false for a plugin-placed DM thread", () => {
+  const mention = event("3", "placed in its own thread");
+  const prompt = turnPrompt({
+    agent,
+    event: mention,
+    channel: { id: "dm", dm: true },
+    scope: "thread",
+    topLevel: false,
+    channelLevel: false,
+    context: [event("1", "hi")],
+    total: 2,
+  });
+  expect(prompt).toMatch(/^<conversation-context>\n\{/);
+  expect(prompt).toContain(`pass \`reply: "${mention.id}"\` to \`send\``);
+  expect(prompt).not.toContain(
+    "omit `reply`, so the conversation stays at the top level",
+  );
+});
+
 it("shows a DM's recent messages as conversation context", () => {
   const prompt = turnPrompt({
     agent,

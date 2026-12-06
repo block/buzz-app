@@ -87,13 +87,7 @@ import {
   type Config,
   type Model,
 } from "./config";
-import {
-  AppServer,
-  listModels,
-  voiceCatalog,
-  needsSignIn,
-  type Spawn,
-} from "./rpc";
+import { AppServer, listModels, voiceCatalog, type Spawn } from "./rpc";
 import type { CodexRuntime, SavedConversation, SessionView } from "./runtime";
 import { type CodexSetup, needsCodexSignIn } from "./setup";
 import {
@@ -218,11 +212,18 @@ async function catalog(spawn: Spawn, signal: AbortSignal, host?: PreviewHost) {
     await rpc.close();
   };
   let detached = false;
+  // A provider with its own key isn't fixed by signing in to Codex.
+  let ownKey = false;
   try {
     signal.throwIfAborted();
     await rpc.open(spawn, defaults.workspace);
     signal.throwIfAborted();
-    if (await needsSignIn(rpc)) throw new Error(SIGN_IN_ERROR);
+    const { account, requiresOpenaiAuth } = await rpc.request<{
+      account: unknown;
+      requiresOpenaiAuth?: boolean;
+    }>("account/read");
+    ownKey = requiresOpenaiAuth === false;
+    if (!account && !ownKey) throw new Error(SIGN_IN_ERROR);
     const models = await listModels(rpc);
     // Optional voice RPCs must not hold text-model readiness.
     const voices = Promise.all([
@@ -255,6 +256,8 @@ async function catalog(spawn: Spawn, signal: AbortSignal, host?: PreviewHost) {
       .catch(() => undefined);
     detached = true;
     return { models, voices, previews };
+  } catch (error) {
+    throw !ownKey && needsCodexSignIn(error) ? new Error(SIGN_IN_ERROR) : error;
   } finally {
     if (!detached) await close();
   }
@@ -361,7 +364,7 @@ export class CodexProvider {
         });
       }
     } catch (error) {
-      const reason = needsCodexSignIn(error) ? SIGN_IN_ERROR : message(error);
+      const reason = message(error);
       if (this.abort === abort && !abort.signal.aborted)
         this.set({
           readiness: "attention",

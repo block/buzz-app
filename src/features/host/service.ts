@@ -268,10 +268,13 @@ export type HostMcpOptions = Readonly<{ sharedSession?: boolean }>;
 /** What a rejected gateway call carries. A call rejects on a non-2xx answer,
  * a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a
  * local failure. `status` and the gateway's `error` code are `null` when the
- * gateway never answered with one: `status: null` means not sent or unknown,
- * and a retry with the same `operation_id` and revision is safe. `current` is
- * the gateway's revision when it reports one, as a `stale_revision` conflict
- * does. */
+ * gateway never answered with one. `current` is the gateway's revision when it
+ * reports one, as a `stale_revision` conflict does. A write was refused only
+ * when `status` is a 4xx and `code` is set. Any other rejection may have been
+ * applied, so retry it with the same `operation_id` and revision. A delete has
+ * no `operation_id` and a repeat delete returns 404, so after an uncertain
+ * delete, a 404 or the webhook's absence from `listIntegrations` means it's
+ * gone. */
 export type WebhookGatewayError = Error &
   Readonly<{
     status: number | null;

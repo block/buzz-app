@@ -52,6 +52,12 @@ const ExamplePreview = ({ close }: PagePreviewProps) =>
   createElement("button", { type: "button", onClick: close }, "Open");
 export const inject = ["agents", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
 export function apply(ctx: Context) {
+  const stopReload: (() => void) | undefined = ctx.shortcuts.onReload?.(async () => {});
+  stopReload?.();
+  // @ts-expect-error Reload observers receive no context or event payload.
+  ctx.shortcuts.onReload?.((event: KeyboardEvent) => {});
+  // @ts-expect-error Old hosts omit the observer API; feature-detect it.
+  ctx.shortcuts.onReload(() => {});
   const seen: Seen | undefined = ctx.reflect.get("seen");
   const key = "example.plugin/welcome";
   if (seen?.has(key) === false) seen.mark(key);

@@ -1,4 +1,5 @@
 import {
+  type ContextType,
   useContext,
   useLayoutEffect,
   useRef,
@@ -7,7 +8,7 @@ import {
 } from "react";
 import type { RelaySession } from "../relay/session";
 import { motion, useReducedMotion } from "motion/react";
-import type { ButtonProps } from "../../shared/design-system/ui/Button";
+import { Button, type ButtonProps } from "../../shared/design-system/ui/Button";
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { AgentsContext, useSessionState } from "../agents/react";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
@@ -17,21 +18,27 @@ import {
   XIcon,
   PencilSimpleIcon,
 } from "../../shared/design-system/icons";
-import { followUpQueue } from "./follow-up-queue";
+import { followUpQueue, followUpSubject } from "./follow-up-queue";
 import styles from "./QueuedFollowUps.module.css";
 
 export function QueuedFollowUps({
   session,
   channelId,
   disabled,
+  editDisabled = false,
   focusComposer,
   onEdit,
+  agentName,
 }: {
   session: RelaySession;
   channelId: string;
   disabled: boolean;
+  /** Turns off Edit alone. */
+  editDisabled?: boolean;
   focusComposer(): void;
   onEdit?(id: string): void;
+  /** Names the agent in Send now's tooltip. */
+  agentName?(pubkey: string): string | undefined;
 }) {
   const queue = followUpQueue(session);
   const entries = useSyncExternalStore(queue.subscribe, queue.snapshot).filter(
@@ -41,6 +48,13 @@ export function QueuedFollowUps({
     queue.subscribe,
     queue.storageError,
   );
+  const pause = useSyncExternalStore(queue.subscribe, queue.pauses).get(
+    channelId,
+  );
+  const notice = useSyncExternalStore(queue.subscribe, queue.notices).get(
+    channelId,
+  );
+  const agents = useContext(AgentsContext);
   const section = useRef<HTMLElement>(null);
   const focused = useRef<
     { id: string; action: "send" | "remove" | "preview" | "edit" } | undefined
@@ -62,7 +76,23 @@ export function QueuedFollowUps({
     if (next) next.focus();
     else focusComposer();
   }, [entries, focusComposer]);
-  if (!entries.length && !storageError) return null;
+  // A message that went out after Stop is reported even when it was the
+  // last queued row.
+  const sentAfterStop = !pause && notice?.sentBeforeStop;
+  // Each Remove's answer is reported after its row leaves, too, named by its
+  // message so answers that arrive together can't be mistaken for each other.
+  const removals = notice?.removals ?? [];
+  // Their alerts outlive the last row while the saved pause is still on disk.
+  const resumeUnsaved = notice?.resumeUnsaved && !pause;
+  if (
+    !entries.length &&
+    !storageError &&
+    !sentAfterStop &&
+    !removals.length &&
+    !resumeUnsaved &&
+    !pause?.saveError
+  )
+    return null;
   return (
     <section
       ref={section}
@@ -74,15 +104,70 @@ export function QueuedFollowUps({
           {storageError}
         </p>
       )}
+      {pause && entries.length > 0 && (
+        <div className={styles.paused}>
+          <p className="text-caption" role="status">
+            Queued ({entries.length}) · paused after Stop
+            {pause.sentBeforeStop
+              ? ". One message was already being sent and may still go out."
+              : ""}
+          </p>
+          <Button
+            size="xs"
+            variant="subtle"
+            disabled={disabled}
+            onClick={() => {
+              // Resume removes this button; keep keyboard focus in the chat.
+              focusComposer();
+              // A failed save is the queue's notice while that Resume holds.
+              queue
+                .resume(channelId, (entry) =>
+                  assertNotCompacting(
+                    agents,
+                    entry.channelId,
+                    entry.recipients,
+                  ),
+                )
+                .catch(() => {});
+            }}
+          >
+            Resume queue
+          </Button>
+        </div>
+      )}
+      {pause?.saveError && (
+        <p role="alert" className="text-body-sm text-danger">
+          {pause.saveError}
+        </p>
+      )}
+      {resumeUnsaved && (
+        <p role="alert" className="text-body-sm text-danger">
+          Queue resumed in this window only. Couldn’t save that, so other
+          windows or a restart may keep it paused.
+        </p>
+      )}
+      {sentAfterStop && (
+        <p className="text-caption" role="status">
+          One queued message was already being sent when you pressed Stop and
+          may still go out.
+        </p>
+      )}
+      {removals.map((removal) => (
+        <p key={removal.id} className="text-caption" role="status">
+          <span className={styles.removalSubject}>“{removal.text}”</span>{" "}
+          <span>
+            {removal.outcome === "sent"
+              ? "Already sending, so it can’t be removed."
+              : "This message is no longer queued."}
+          </span>
+        </p>
+      ))}
       <ol className={styles.list}>
         {entries.map((entry) => (
           <li key={entry.id} className={styles.row}>
             <div className={styles.content}>
               <QueuePreview
-                text={
-                  entry.text ||
-                  (entry.message?.forward ? "Forwarded message" : "Attachment")
-                }
+                text={followUpSubject(entry)}
                 onFocus={() => {
                   focused.current = { id: entry.id, action: "preview" };
                 }}
@@ -90,7 +175,7 @@ export function QueuedFollowUps({
               {entry.sending && !entry.error && (
                 <p className="text-caption">Sending…</p>
               )}
-              {entry.restored && !entry.sending && !entry.error && (
+              {entry.restored && !pause && !entry.sending && !entry.error && (
                 <p className="text-caption">
                   {entry.predecessorRemoved
                     ? "Paused because an earlier message was handled in another window. Send when ready."
@@ -129,7 +214,11 @@ export function QueuedFollowUps({
                 size="xs"
                 shape="round"
                 disabled={
-                  disabled || entry.sending || !entry.message || !onEdit
+                  disabled ||
+                  editDisabled ||
+                  entry.sending ||
+                  !entry.message ||
+                  !onEdit
                 }
                 icon={<PencilSimpleIcon size={12} strokeWidth={2.5} />}
                 onClick={() => onEdit?.(entry.id)}
@@ -137,6 +226,11 @@ export function QueuedFollowUps({
               <QueuedSend
                 channelId={channelId}
                 recipients={entry.recipients}
+                name={
+                  entry.recipients.length === 1 && entry.recipients[0]
+                    ? agentName?.(entry.recipients[0])
+                    : undefined
+                }
                 onFocus={() => {
                   focused.current = { id: entry.id, action: "send" };
                 }}
@@ -235,16 +329,33 @@ function QueuePreview({ text, onFocus }: { text: string; onFocus(): void }) {
   );
 }
 
+/** The final check before a queued row publishes into a compacting session. */
+function assertNotCompacting(
+  agents: ContextType<typeof AgentsContext>,
+  channelId: string,
+  recipients: readonly string[],
+) {
+  if (
+    recipients.some((pubkey) => {
+      const key = agents?.find(pubkey)?.key;
+      return key && agents?.sessionState(key, { channelId }) === "compacting";
+    })
+  )
+    throw new Error("Wait for compaction to finish, or interrupt it.");
+}
+
 /** A queued message can target different agents from the current draft. */
 function QueuedSend({
   recipients,
   channelId,
+  name,
   send,
   ...props
 }: Pick<ButtonProps, "disabled" | "onFocus"> & {
   send(check: () => void): void;
   recipients: readonly string[];
   channelId: string;
+  name?: string | undefined;
 }) {
   const agents = useContext(AgentsContext);
   const state = useSessionState(agents, recipients, {
@@ -253,34 +364,25 @@ function QueuedSend({
   const compacting = state === "compacting";
   return (
     <Tooltip
-      content="Wait for compaction to finish, or interrupt it."
-      {...(!compacting ? { open: false } : {})}
+      content={
+        compacting
+          ? "Wait for compaction to finish, or interrupt it."
+          : `Send now. If ${name?.trim() || (recipients.length > 1 ? "an agent" : "the agent")} is busy, it may add this to its current task.`
+      }
+      {...(props.disabled && !compacting ? { open: false } : {})}
       disableHoverablePopup
     >
       <IconButton
         {...props}
         data-queue-action="send"
         onClick={() =>
-          send(() => {
-            if (
-              recipients.some((pubkey) => {
-                const key = agents?.find(pubkey)?.key;
-                return (
-                  key &&
-                  agents?.sessionState(key, { channelId }) === "compacting"
-                );
-              })
-            )
-              throw new Error(
-                "Wait for compaction to finish, or interrupt it.",
-              );
-          })
+          send(() => assertNotCompacting(agents, channelId, recipients))
         }
         variant="prominent"
         size="xs"
         shape="round"
         style={accentButtonStyle}
-        aria-label="Send"
+        aria-label="Send now"
         icon={<ArrowUpIcon size={12} strokeWidth={2.5} />}
         disabled={props.disabled || compacting}
         focusableWhenDisabled={compacting || undefined}

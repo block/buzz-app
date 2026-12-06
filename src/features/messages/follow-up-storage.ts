@@ -19,6 +19,11 @@ export type FollowUpMessage = {
   text: string;
   recipients: readonly string[];
   explicitRecipientIds?: readonly string[];
+  /** In the owner's DM with their agent: the agent this row waits on and
+   * revalidates. Publication tags it as the transport recipient, as the
+   * relay layer tags an immediate DM send's agent partner; the owner's
+   * mention evidence stays `explicitRecipientIds`. */
+  dmAgent?: string;
   attachments: readonly UploadedAttachment[];
   references: readonly string[];
   picks: MentionPicks;
@@ -36,8 +41,46 @@ export type FollowUpHandoff = {
   recipients: readonly string[];
   complete?: true;
   owner?: string;
+  /**
+   * Earlier hand-offs, still in live windows, that a Send now went past.
+   * Later automatic rows wait for them too. Older readers ignore this.
+   */
+  after?: readonly FollowUpHandoff[];
 };
+/**
+ * A chat's saved pause. `seq` counts every intent saved under the chat lock;
+ * `lastStopSeq` is the latest Stop's; `generation` moves on each time the
+ * chat's queue empties.
+ */
+export type FollowUpPauseState = Readonly<{
+  seq: number;
+  paused: boolean;
+  lastStopSeq: number;
+  generation: number;
+}>;
+const NO_PAUSE: FollowUpPauseState = {
+  seq: 0,
+  paused: false,
+  lastStopSeq: 0,
+  generation: 0,
+};
+/** `pauseState` found no saved record for the chat. */
+export const pauseUnsaved = (state: FollowUpPauseState) => state === NO_PAUSE;
 const prefix = "follow-up:";
+/** The agents a queued row waits on: its mentions, plus a DM's agent. The
+ * viewer never answers a turn, so a self-mention is never a target. */
+export const followUpTargets = (
+  message: Pick<FollowUpMessage, "recipients" | "dmAgent">,
+  viewer?: string,
+): readonly string[] => {
+  const targets =
+    message.dmAgent && !message.recipients.includes(message.dmAgent)
+      ? [...message.recipients, message.dmAgent]
+      : message.recipients;
+  return viewer && targets.includes(viewer)
+    ? targets.filter((key) => key !== viewer)
+    : targets;
+};
 export const followUpRecovery = (id: string) => ({
   key: prefix + id,
   value: id,
@@ -46,6 +89,15 @@ export const followUpRecovery = (id: string) => ({
 /** Separate view records avoid overwriting another conversation/window's queue. */
 export function followUpStorage(scope: string) {
   const key = (id: string) => prefix + id;
+  /** A saved true/false decision. A failed or garbled read is not "no decision". */
+  function readDecision(name: string): boolean {
+    const revision = viewRevision(scope, name);
+    if (revision === null) return false;
+    const flag = revision?.trim();
+    if (flag === "true") return true;
+    if (flag === "false") return false;
+    throw new Error("Queued message storage is unavailable. Try again.");
+  }
   let owner: Promise<string> | undefined;
   return {
     owner() {
@@ -118,6 +170,23 @@ export function followUpStorage(scope: string) {
       )
         throw new Error("Could not save queued message delivery. Try again.");
     },
+    /** Where a row stands, from a single read of its record. Only a missing
+     * record is absent: one this build can't decode is still there. */
+    state(id: string): "absent" | "queued" | "sending" | "unreadable" {
+      // One read: a failed read throws instead of looking like no row.
+      const revision = viewRevision(scope, key(id));
+      if (revision === undefined)
+        throw new Error("Queued message storage is unavailable. Try again.");
+      if (revision === null) return "absent";
+      let saved: unknown;
+      try {
+        saved = JSON.parse(revision);
+      } catch {
+        return "unreadable";
+      }
+      if (!valid(saved) || saved.id !== id) return "unreadable";
+      return saved.sending === true ? "sending" : "queued";
+    },
     isSending(id: string) {
       return (
         readView<SavedFollowUp | null>(scope, key(id), null)?.sending === true
@@ -131,6 +200,52 @@ export function followUpStorage(scope: string) {
     },
     remove(id: string) {
       clearView(scope, key(id));
+      clearView(scope, `follow-up-held:${id}`);
+      clearView(scope, `follow-up-removed:${id}`);
+    },
+    /**
+     * Drops a row for a saved Remove and records that a Remove ended it,
+     * apart from the request, which a later click can save again. A window
+     * whose Remove waits for the lock reads the record to know the removal
+     * was its own, then clears it. The record is best-effort: with storage
+     * full the row still goes, and that window then reports it as gone
+     * rather than as its own Remove, which never hides an outcome.
+     */
+    removeRequested(id: string) {
+      writeView(scope, `follow-up-honored:${id}`, true);
+      clearView(scope, key(id));
+      clearView(scope, `follow-up-held:${id}`);
+      clearView(scope, `follow-up-removed:${id}`);
+    },
+    /** Whether a saved Remove, not a send or cleanup, ended the row. */
+    honored(id: string) {
+      return readView<unknown>(scope, `follow-up-honored:${id}`, null) === true;
+    },
+    clearHonored(id: string) {
+      clearView(scope, `follow-up-honored:${id}`);
+    },
+    /**
+     * A Remove click, saved before it waits for the row's lock. The window
+     * holding the lock reads it at its final publication guard and drops the
+     * row instead of sending it.
+     */
+    requestRemoval(id: string) {
+      if (!writeView(scope, `follow-up-removed:${id}`, true))
+        throw new Error("Could not remove the queued message. Try again.");
+    },
+    removalRequested(id: string) {
+      return readDecision(`follow-up-removed:${id}`);
+    },
+    clearRemoval(id: string) {
+      clearView(scope, `follow-up-removed:${id}`);
+    },
+    /** A row behind an unresolved hand-off waits for its own Send, across restarts. */
+    held(id: string) {
+      return readDecision(`follow-up-held:${id}`);
+    },
+    hold(id: string) {
+      if (!writeView(scope, `follow-up-held:${id}`, true))
+        throw new Error("Could not save the hold on a queued message.");
     },
     handoff(channelId: string): FollowUpHandoff | null {
       const name = `follow-up-handoff:${channelId}`;
@@ -139,19 +254,34 @@ export function followUpStorage(scope: string) {
       const value = readView<unknown>(scope, name, null);
       if (
         revision === undefined ||
-        !value ||
-        typeof value !== "object" ||
-        typeof (value as FollowUpHandoff).id !== "string" ||
-        !strings((value as FollowUpHandoff).recipients) ||
-        ((value as FollowUpHandoff).message !== undefined &&
-          typeof (value as FollowUpHandoff).message !== "string") ||
-        ((value as FollowUpHandoff).owner !== undefined &&
-          typeof (value as FollowUpHandoff).owner !== "string") ||
-        ((value as FollowUpHandoff).complete !== undefined &&
-          (value as FollowUpHandoff).complete !== true)
+        !handoffRecord(value) ||
+        (value.after !== undefined &&
+          (!Array.isArray(value.after) ||
+            !value.after.every(
+              (earlier: unknown) =>
+                handoffRecord(earlier) && earlier.after === undefined,
+            )))
       )
         throw new Error("Queued message ordering is unavailable. Try again.");
-      return value as FollowUpHandoff;
+      return value;
+    },
+    /**
+     * The chat's pause record. Every change is written under the chat lock
+     * and takes the next `seq`, so the lock orders all pause intents.
+     */
+    pauseState(channelId: string): FollowUpPauseState {
+      const name = `follow-up-pause:${channelId}`;
+      const revision = viewRevision(scope, name);
+      if (revision === null) return NO_PAUSE;
+      const value = readView<unknown>(scope, name, null);
+      if (revision === undefined || !pauseState(value))
+        throw new Error("The queue pause is unavailable. Try again.");
+      return value;
+    },
+    /** Call only under the chat lock. */
+    savePauseState(channelId: string, state: FollowUpPauseState) {
+      if (!writeView(scope, `follow-up-pause:${channelId}`, state))
+        throw new Error("Could not save the queue pause.");
     },
     claim(channelId: string, handoff: FollowUpHandoff) {
       if (!writeView(scope, `follow-up-handoff:${channelId}`, handoff))
@@ -167,16 +297,6 @@ export function followUpStorage(scope: string) {
         run,
       );
     },
-    async tryLock(id: string, run: () => void | Promise<void>) {
-      if (!navigator.locks) return;
-      await navigator.locks.request(
-        `buzz-follow-up:${scope}:${id}`,
-        { ifAvailable: true },
-        (lock) => {
-          if (lock) return run();
-        },
-      );
-    },
     async lock<T>(id: string, run: () => Promise<T>) {
       if (!navigator.locks)
         throw new Error(
@@ -185,6 +305,29 @@ export function followUpStorage(scope: string) {
       return navigator.locks.request(`buzz-follow-up:${scope}:${id}`, run);
     },
   };
+}
+
+function pauseState(value: unknown): value is FollowUpPauseState {
+  if (!value || typeof value !== "object") return false;
+  const v = value as FollowUpPauseState;
+  return (
+    Number.isSafeInteger(v.seq) &&
+    typeof v.paused === "boolean" &&
+    Number.isSafeInteger(v.lastStopSeq) &&
+    Number.isSafeInteger(v.generation) &&
+    v.lastStopSeq <= v.seq
+  );
+}
+function handoffRecord(value: unknown): value is FollowUpHandoff {
+  if (!value || typeof value !== "object") return false;
+  const v = value as FollowUpHandoff;
+  return (
+    typeof v.id === "string" &&
+    strings(v.recipients) &&
+    (v.message === undefined || typeof v.message === "string") &&
+    (v.owner === undefined || typeof v.owner === "string") &&
+    (v.complete === undefined || v.complete === true)
+  );
 }
 
 function strings(value: unknown): value is string[] {
@@ -216,6 +359,8 @@ function valid(value: unknown): value is SavedFollowUp {
       (strings(v.explicitRecipientIds) &&
         v.explicitRecipientIds.length <= 32 &&
         v.explicitRecipientIds.every((id) => v.recipients.includes(id)))) &&
+    (v.dmAgent === undefined ||
+      (typeof v.dmAgent === "string" && /^[0-9a-f]{64}$/.test(v.dmAgent))) &&
     strings(v.references) &&
     Array.isArray(v.attachments) &&
     v.attachments.every(isUploadedAttachment) &&

@@ -78,6 +78,7 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { undoAgentAdd } from "./agent-add-undo";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
@@ -103,6 +104,8 @@ import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { registerMessageList } from "./message-selection";
 import { setEditWithUpArrowPreference } from "./edit-key-preference";
 import { createRelaySession, type RelaySession } from "../relay/session";
+import { followUpQueue } from "./follow-up-queue";
+import { followUpStorage } from "./follow-up-storage";
 import {
   cachedRoster,
   keypair,
@@ -127,7 +130,11 @@ import {
   writeView,
 } from "../../shared/view-state";
 import { clearDraft } from "../drafts-sent/drafts";
-import { followupDraft, withHumanMentionSelection } from "./mention-draft";
+import {
+  followupDraft,
+  MENTION_END_KEYS,
+  withHumanMentionSelection,
+} from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import { CustomEmoji as CustomEmojiImage } from "../../bundled/emoji/CustomEmoji";
 import { EmojiCompletion } from "../../bundled/emoji/EmojiCompletion";
@@ -148,7 +155,11 @@ import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
 import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
-import { MENTION_END_KEYS } from "./mention-draft";
+import { enableFollowUpRelease } from "./follow-up-release-testing";
+import { followUpRelease } from "./follow-up-release";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
 
 // Pass-through spies: the real renderers run; tests count chip redraws.
 vi.mock("./MessageMarkdown", async (importOriginal) => {
@@ -167,6 +178,37 @@ vi.mock(
   "./solo-model-picks-storage",
   () => import("./solo-model-picks-storage-testing"),
 );
+
+// Pass-through recorders: toasts still render where a test mounts a
+// ToastProvider; tests read what each toast said and offered.
+const toasts = vi.hoisted(() => ({
+  shown: [] as {
+    title: string;
+    tone: string;
+    action?: { label: string; onClick(): void };
+  }[],
+}));
+vi.mock("../../shared/design-system/ui/Toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../shared/design-system/ui/Toast")
+    >();
+  return {
+    ...actual,
+    useToastNotification: () => {
+      const notify = actual.useToastNotification();
+      return (...args: Parameters<typeof notify>) => {
+        const [title, tone, action] = args;
+        toasts.shown.push({ title, tone, ...(action ? { action } : {}) });
+        return notify(...args);
+      };
+    },
+  };
+});
+vi.mock("./agent-add-undo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-add-undo")>();
+  return { ...actual, undoAgentAdd: vi.fn(actual.undoAgentAdd) };
+});
 
 composerDOMFixture();
 
@@ -207,6 +249,7 @@ const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
 beforeEach(() => {
   localStorage.clear();
+  toasts.shown.length = 0;
   sessionStorage.clear();
   forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
@@ -680,6 +723,7 @@ function mount(
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
+    extensions: () => props.extensions,
     completionRequests,
     publish(index: number, text = "chosen") {
       const request = completionRequests[index];
@@ -9673,6 +9717,86 @@ it("adds and notifies an own agent named twice once, even when only one span was
   expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
 });
 
+/** A stream channel the viewer's own agent Honey isn't in yet; adding it
+ * makes it a member at once. */
+function mountAddableHoney() {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  return { h, add };
+}
+
+const added = () => toasts.shown.filter(({ title }) => /^Added /.test(title));
+
+it("offers Undo once, on the message it sent, for an own agent the send added", async () => {
+  const { h, add } = mountAddableHoney();
+  vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  const [toast] = added();
+  expect(toast).toMatchObject({
+    tone: "success",
+    action: { label: "Undo" },
+  });
+  act(() => toast?.action?.onClick());
+  expect(undoAgentAdd).toHaveBeenCalledOnce();
+  expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2)).toEqual([
+    "channel",
+    first.pubkey,
+    { messageId: "channel-id", threadRootId: "channel-id" },
+  ]);
+  await waitFor(() =>
+    expect(toasts.shown.at(-1)?.title).toMatch(/^Removed .* from #/),
+  );
+  expect(added()).toHaveLength(1);
+});
+
+it("names an agent the send added without Undo when the relay then refuses the post, and keeps the draft", async () => {
+  const { h, add } = mountAddableHoney();
+  h.messages.send.mockImplementationOnce(() => {
+    throw new Error("restricted: Posting is paused.");
+  });
+  pick(h, first);
+  await userEvent.type(h.input(), "status?");
+  const draft = h.input().value;
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+  expect(h.input().value).toBe(draft);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  expect(added()[0]).toMatchObject({ tone: "success" });
+  expect(added()[0]?.action).toBeUndefined();
+  expect(undoAgentAdd).not.toHaveBeenCalled();
+});
+
 it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
   const control = localAgentsFixture([
     { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
@@ -17300,6 +17424,790 @@ it("queues an agent follow-up that also references a person outside the Solo cha
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["queues", "your own agent", { managed: true }, true],
+  ["queues", "your hosted agent", { managed: false, messageable: true }, true],
+  ["sends now", "another owner's agent", { managed: false }, true],
+  ["sends now", "an archived or deleting agent", { managed: true }, false],
+] as const)(
+  "%s an untagged DM message to %s while it works",
+  async (outcome, _label, ownership, selectable) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, ...ownership };
+    const choices = {
+      ...real.snapshot(),
+      complete: true,
+      identities: [choice],
+      selectable: selectable ? [choice] : [],
+    };
+    const activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: first.pubkey,
+          channelId: "channel",
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: () => () => {},
+        snapshot: () => activity,
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    if (outcome === "sends now") {
+      await waitFor(() =>
+        expect(h.messages.send).toHaveBeenCalledWith(
+          "channel",
+          "Use the other repo",
+          [],
+          [],
+        ),
+      );
+      expect(followUpQueue(h.session).snapshot()).toEqual([]);
+      return;
+    }
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    expect(h.messages.send).not.toHaveBeenCalled();
+    // The row waits on the DM's agent; publication keeps the typed mentions.
+    const [row] = followUpQueue(h.session).snapshot();
+    expect(row?.recipients).toEqual([first.pubkey]);
+    expect(row?.message).toMatchObject({
+      recipients: [],
+      dmAgent: first.pubkey,
+    });
+  },
+);
+
+it.each([
+  ["once discovery has found your agent", true],
+  ["while agent discovery is still loading", false],
+] as const)(
+  "sends into your own working agent's DM at once while queued DMs are off, %s",
+  async (_label, discovered) => {
+    followUpRelease.agentDmQueue = false;
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: discovered,
+      pending: !discovered,
+      identities: discovered ? [choice] : [],
+      selectable: discovered ? [choice] : [],
+    };
+    const activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: first.pubkey,
+          channelId: "channel",
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: () => () => {},
+        snapshot: () => activity,
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByRole("region", { name: "Queued follow-ups" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText("Checking the recipient. Try sending again shortly."),
+    ).toBeNull();
+    expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  },
+);
+
+it("waits for agent discovery before sending into a DM that may be your agent's", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  let discovered = false;
+  // Until discovery ends the agent is not yet known to be the viewer's.
+  const loading = {
+    ...real.snapshot(),
+    complete: false,
+    pending: true,
+    identities: [],
+    selectable: [],
+  };
+  const loaded = {
+    ...loading,
+    complete: true,
+    pending: false,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => (discovered ? loaded : loading) },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  expect(
+    await screen.findByText(
+      "Checking the recipient. Try sending again shortly.",
+    ),
+  ).toBeInTheDocument();
+  // It neither jumped the queue nor left the draft.
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  expect(h.input()).toHaveValue("Use the other repo");
+  discovered = true;
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps waiting before sending into a DM that may be your agent's when agent discovery failed", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const refresh = vi.fn(async () => {});
+  // Discovery ended with an error, so the agent is still not known to be the
+  // viewer's. Messages already queued for it must not be passed.
+  const failed = {
+    ...real.snapshot(),
+    complete: false,
+    pending: false,
+    error: "Could not load agents.",
+    identities: [],
+    selectable: [],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => failed, refresh },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  expect(
+    await screen.findByText(
+      "Checking the recipient. Try sending again shortly.",
+    ),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  expect(h.input()).toHaveValue("Use the other repo");
+  // The failed discovery is read again, so trying again can succeed.
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["holds", true],
+  ["refuses", { refuse: "Not in this DM." }],
+  ["allows", false],
+] as const)(
+  "a send gate that %s an untagged message to your own working agent's DM decides before it is queued",
+  async (verdict, answer) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: true,
+      identities: [choice],
+      selectable: [choice],
+    };
+    const working = {
+      agent: first.pubkey,
+      channelId: "channel",
+      messageId: "previous",
+      state: "working",
+      scope: "scope",
+      threadRootId: "",
+      startedAt: 1,
+    };
+    let activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [working],
+    };
+    const listeners = new Set<() => void>();
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        snapshot: () => activity,
+      },
+    });
+    const hold = vi.fn((_message: OutgoingMessage) => answer);
+    const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+    const extensions = h.extensions();
+    if (!extensions) throw new Error("The composer has no extensions.");
+    h.retarget({
+      extensions: {
+        ...extensions,
+        sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "Use the other repo",
+      recipients: [],
+    });
+    if (verdict === "allows") {
+      // Allowed, it waits on the turn like any queued message, then sends once.
+      await screen.findByRole("region", { name: "Queued follow-ups" });
+      expect(h.messages.send).not.toHaveBeenCalled();
+      act(() => {
+        activity = { ...activity, local: [{ ...working, state: "done" }] };
+        for (const listener of listeners) listener();
+      });
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use the other repo");
+      expect(hold).toHaveBeenCalledOnce();
+      return;
+    }
+    if (verdict === "refuses")
+      expect(await screen.findByText("Not in this DM.")).toBeVisible();
+    else
+      await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
+    // Held or refused, it is never queued, so the turn ending sends nothing.
+    expect(followUpQueue(h.session).snapshot()).toEqual([]);
+    expect(
+      screen.queryByRole("region", { name: "Queued follow-ups" }),
+    ).not.toBeInTheDocument();
+    act(() => {
+      activity = { ...activity, local: [{ ...working, state: "done" }] };
+      for (const listener of listeners) listener();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(hold).toHaveBeenCalledOnce();
+    if (verdict === "refuses")
+      expect(screen.getByRole("textbox")).toHaveValue("Use the other repo");
+  },
+);
+
+it.each([
+  ["refuses", { refuse: "Not in this DM." }],
+  ["holds", true],
+  ["allows", false],
+] as const)(
+  "asks a send gate again when a queued DM's text is edited, and it %s the change",
+  async (_name, answer) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: true,
+      identities: [choice],
+      selectable: [choice],
+    };
+    const working = {
+      agent: first.pubkey,
+      channelId: "channel",
+      messageId: "previous",
+      state: "working",
+      scope: "scope",
+      threadRootId: "",
+      startedAt: 1,
+    };
+    let activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [working],
+    };
+    const listeners = new Set<() => void>();
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        snapshot: () => activity,
+      },
+    });
+    const hold = vi.fn((outgoing: OutgoingMessage) =>
+      outgoing.text.includes("restricted") ? answer : false,
+    );
+    const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+    const extensions = h.extensions();
+    if (!extensions) throw new Error("The composer has no extensions.");
+    h.retarget({
+      extensions: {
+        ...extensions,
+        sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "Use the other repo",
+      recipients: [],
+    });
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+    );
+    await h.user.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    const input = h.input();
+    act(() => {
+      input.setSelectionRange(0, input.value.length);
+      h.commands().insertText("restricted text");
+    });
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(hold).toHaveBeenCalledTimes(2));
+    expect(hold.mock.calls[1]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "restricted text",
+      recipients: [],
+    });
+    const queue = followUpQueue(h.session);
+    if (answer === false)
+      // Allowed: the change is saved in the row's place.
+      await waitFor(() =>
+        expect(queue.snapshot().map((row) => row.text)).toEqual([
+          "restricted text",
+        ]),
+      );
+    else if (answer === true)
+      // Held: the gate delivers it, so the queue lets the row go.
+      await waitFor(() => expect(queue.snapshot()).toEqual([]));
+    else {
+      // Refused: the edit stays open with the reason, and the row is unchanged.
+      expect(await screen.findByText("Not in this DM.")).toBeTruthy();
+      expect(h.input().value).toBe("restricted text");
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+      expect(queue.snapshot().map((row) => row.text)).toEqual([
+        "Use the other repo",
+      ]);
+    }
+    act(() => {
+      activity = { ...activity, local: [{ ...working, state: "done" }] };
+      for (const listener of listeners) listener();
+    });
+    const published = answer === false ? ["restricted text"] : [];
+    await waitFor(() =>
+      expect(h.messages.send.mock.calls.map((call) => call[1])).toEqual(
+        published,
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(h.messages.send.mock.calls.map((call) => call[1])).toEqual(
+      published,
+    );
+    expect(hold).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("saves a shorter queued edit when storage is full and no send gate is registered", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const working = {
+    agent: first.pubkey,
+    channelId: "channel",
+    messageId: "previous",
+    state: "working",
+    scope: "scope",
+    threadRootId: "",
+    startedAt: 1,
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => ({
+        status: "listening",
+        records: [],
+        turns: [],
+        typing: [],
+        local: [working],
+      }),
+    },
+  });
+  act(() =>
+    h.commands().insertText("A longer first message that fills the space"),
+  );
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+  );
+  const queue = followUpQueue(h.session);
+  const id = queue.snapshot()[0]?.id;
+  if (!id) throw new Error("The message was not queued.");
+  const rowKey = `buzz-view.v1:${JSON.stringify(["scope", `follow-up:${id}`])}`;
+  const original = localStorage.getItem(rowKey);
+  if (!original) throw new Error("The queued row was not saved.");
+  await h.user.click(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  );
+  const input = h.input();
+  act(() => {
+    input.setSelectionRange(0, input.value.length);
+    h.commands().insertText("Short");
+  });
+  // Storage is full: the row can't grow, but a smaller row still fits.
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key === rowKey && value.length > original.length)
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(queue.snapshot().map((row) => row.text)).toEqual(["Short"]),
+    );
+  } finally {
+    full.mockRestore();
+  }
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("hands a held edit off once if deleting its queued row fails", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const working = {
+    agent: first.pubkey,
+    channelId: "channel",
+    messageId: "previous",
+    state: "working",
+    scope: "scope",
+    threadRootId: "",
+    startedAt: 1,
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [working],
+  };
+  const listeners = new Set<() => void>();
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      snapshot: () => activity,
+    },
+  });
+  const hold = vi.fn((outgoing: OutgoingMessage) =>
+    outgoing.text.includes("restricted"),
+  );
+  const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+  const extensions = h.extensions();
+  if (!extensions) throw new Error("The composer has no extensions.");
+  h.retarget({
+    extensions: {
+      ...extensions,
+      sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+  expect(hold.mock.calls[0]?.[0]).toMatchObject({
+    channelId: "channel",
+    text: "Use the other repo",
+    recipients: [],
+  });
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+  );
+  await h.user.click(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  );
+  const input = h.input();
+  act(() => {
+    input.setSelectionRange(0, input.value.length);
+    h.commands().insertText("restricted text");
+  });
+  const removeItem = Storage.prototype.removeItem;
+  let failed = false;
+  const cleanup = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (!failed && key.includes("follow-up:")) {
+        failed = true;
+        throw new Error("Could not remove the saved row");
+      }
+      return removeItem.call(this, key);
+    });
+  try {
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Could not remove the saved row");
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(followUpQueue(h.session).snapshot()).toEqual([]),
+    );
+    expect(
+      hold.mock.calls.filter(([message]) => message.text === "restricted text"),
+    ).toHaveLength(1);
+  } finally {
+    cleanup.mockRestore();
+  }
+});
+
+it("sends now an untagged DM message to a person", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  const person = "e".repeat(64);
+  h.setProfiles(new Map([[person, { name: "Teammate" }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Teammate",
+        channelType: "dm",
+        members: ["viewer", person],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+  });
+  act(() => h.commands().insertText("Lunch?"));
+  h.submit();
+  await waitFor(() =>
+    expect(h.messages.send).toHaveBeenCalledWith("channel", "Lunch?", [], []),
+  );
+  expect(followUpQueue(h.session).snapshot()).toEqual([]);
+});
+
 it("sends now a shared Solo chat message whose only tag is a reference, like untagged conversation", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount();
@@ -17614,11 +18522,11 @@ it.each([
     h.submit();
     await screen.findByRole("region", { name: "Queued follow-ups" });
     expect(h.messages.send).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send now" })).toBeVisible();
     h.fill("Keep typing");
     if (mode === "compacting") {
       act(() => agents?.setSessionState("compacting"));
-      expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Send now" })).toHaveAttribute(
         "aria-disabled",
         "true",
       );
@@ -17652,7 +18560,7 @@ it.each([
       );
       if (mode === "compacting") {
         act(() => agents?.setSessionState("idle"));
-        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        fireEvent.click(screen.getByRole("button", { name: "Send now" }));
         await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
         expect(h.input()).toHaveValue("Keep typing");
         return;
@@ -18083,6 +18991,153 @@ it("recovers an uploaded follow-up instead of queuing it after its chat disappea
     ).toBeVisible(),
   );
 });
+
+it.each([
+  ["plain text", "its sequence"],
+  ["plain text", "the row"],
+  ["a background attachment", "its sequence"],
+  ["a background attachment", "the row"],
+] as const)(
+  "restores the draft of a follow-up with %s when the queue can't save %s",
+  async (kind, failing) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount();
+    h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+    const gate = deferred<ReturnType<typeof uploadDescriptor>>();
+    const upload = vi.fn(() => gate.promise);
+    // The agent is still answering, so the follow-up queues.
+    const activity = {
+      status: "unavailable",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: first.pubkey,
+          channelId: "channel",
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    const list = {
+      status: "ready",
+      channels: [{ id: "channel", channelType: "solo", creator: "viewer" }],
+    };
+    h.retarget({
+      ownSoloConversation: true,
+      requireMention: true,
+      session: {
+        ...h.session,
+        // A community scope gives the queue its saved storage.
+        scope: "wss://relay.example",
+        viewer: "viewer",
+        attachments: { upload },
+        channels: { ...h.session.channels, list: () => list },
+        channelWrites: {
+          refreshMembership: async () => ({
+            id: "channel",
+            members: [first.pubkey],
+          }),
+          addAgents: vi.fn(),
+        },
+        agentActivity: {
+          activate: () => () => {},
+          subscribe: () => () => {},
+          snapshot: () => activity,
+        },
+      } as unknown as RelaySession,
+    });
+    // Saved rows need Web Locks; jsdom has none, so a FIFO stand-in.
+    const held = new Map<string, Promise<unknown>>();
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        query: async () => ({
+          held: [...held.keys()].map((name) => ({ name })),
+          pending: [],
+        }),
+        request(
+          name: string,
+          options: unknown,
+          callback?: (lock: unknown) => unknown,
+        ) {
+          if (callback)
+            return Promise.resolve(callback(held.has(name) ? null : {}));
+          const next = (held.get(name) ?? Promise.resolve()).then(
+            options as () => unknown,
+          );
+          const tail = next.catch(() => {});
+          held.set(name, tail);
+          void tail.then(() => {
+            if (held.get(name) === tail) held.delete(name);
+          });
+          return next;
+        },
+      },
+    });
+    // The queue saves the chat's `seq` first, then the row.
+    const key =
+      failing === "its sequence" ? '"follow-up-pause:' : '"follow-up:';
+    const setItem = Storage.prototype.setItem;
+    const writes = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (name.includes(key)) throw new Error("Disk full");
+        return setItem.call(this, name, value);
+      });
+    try {
+      act(() => {
+        h.commands().insertMention(first);
+        h.commands().insertText("Follow up");
+      });
+      await choicesLoaded();
+      if (kind === "a background attachment") {
+        fireEvent.change(screen.getByLabelText("Choose attachments"), {
+          target: {
+            files: [
+              new NodeFile(["notes"], "notes.txt", { type: "text/plain" }),
+            ],
+          },
+        });
+        h.submit();
+        await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+        await act(async () => gate.resolve(uploadDescriptor()));
+      } else h.submit();
+      // The queue tried to save it, and that save failed.
+      await waitFor(() =>
+        expect(writes.mock.calls.some(([name]) => name.includes(key))).toBe(
+          true,
+        ),
+      );
+      await waitFor(() => expect(h.input()).toHaveValue("@Honey Follow up"));
+      if (kind === "a background attachment")
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Remove notes.txt" }),
+          ).toBeVisible(),
+        );
+      expect(h.input().readOnly).toBe(false);
+      expect(screen.queryByText("Saving…")).toBeNull();
+      expect(h.messages.send).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole("region", { name: "Queued follow-ups" }),
+      ).toBeNull();
+      // Nothing was queued, so the restored draft is the only copy.
+      expect(
+        Object.keys(localStorage).filter((name) =>
+          name.includes('"follow-up:'),
+        ),
+      ).toEqual([]);
+    } finally {
+      writes.mockRestore();
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  },
+);
 
 it("replaces recipients atomically while preserving prose, selection and undo", async () => {
   const h = mount();
@@ -20972,3 +22027,362 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+/** An owner's DM with an agent that is working, so a follow-up queues, and a
+ * chat lock the test holds: the queued row shows while its save waits. */
+function queuedDmSave(channelType: "dm" | "solo" = "dm") {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType,
+        ...(channelType === "solo" ? { creator: "viewer" } : {}),
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  let settle!: (saved: boolean) => void;
+  const gate = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  onTestFinished(() => {
+    if (locks) Object.defineProperty(navigator, "locks", locks);
+    else delete (navigator as { locks?: unknown }).locks;
+  });
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: async (
+        name: string,
+        options: unknown,
+        callback?: (lock: unknown) => unknown,
+      ) => {
+        if (!callback && name.startsWith("buzz-follow-up-chat:")) {
+          if (!(await gate))
+            throw new Error("Could not save the queued message.");
+        }
+        return callback ? callback({}) : (options as () => unknown)();
+      },
+    },
+  });
+  return { h, settle };
+}
+
+it("locks the draft while a queued follow-up saves, then clears it", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  // A key pressed in the same task as Enter, before the composer renders the
+  // send, is refused rather than taken and then wiped when the save lands.
+  let typed: unknown;
+  act(() => {
+    fireEvent.submit(within(h.container).getByRole("form"));
+    typed = h.input().insertText("x");
+  });
+  expect(typed).toBe(false);
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  // The save is still waiting on the chat lock: the draft is read-only and
+  // says so.
+  expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+  expect(h.input().readOnly).toBe(true);
+  expect(h.input()).toHaveValue("Keep typing");
+  // Edit would do nothing until the save lands, so it is off meanwhile.
+  expect(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  ).toBeDisabled();
+  settle(true);
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  ).toBeEnabled();
+  expect(h.input()).toHaveValue("");
+  expect(
+    followUpStorage(h.session.scope as string)
+      .load()
+      .map((row) => row.text),
+  ).toEqual(["Keep typing"]);
+  // The next message types and queues whole.
+  await h.user.type(h.input(), "abcdef");
+  expect(h.input()).toHaveValue("abcdef");
+});
+
+it("names no agent in Send now's tooltip when its profile only has a stand-in name", async () => {
+  const { h, settle } = queuedDmSave();
+  // A profile with no usable name carries the pubkey's first characters.
+  h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        {
+          name: first.pubkey.slice(0, 10),
+          nameIsFallback: true,
+          isAgent: true,
+        },
+      ],
+    ]),
+  );
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await h.user.hover(screen.getByRole("button", { name: "Send now" }));
+  expect(
+    await screen.findByText(
+      "Send now. If the agent is busy, it may add this to its current task.",
+    ),
+  ).toBeInTheDocument();
+  await act(async () => settle(true));
+});
+
+it("unlocks a queued draft whose save fails, with its text still in place", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.input().readOnly).toBe(true);
+  settle(false);
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.queryByRole("region", { name: "Queued follow-ups" }),
+  ).toBeNull();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(
+    await screen.findByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
+
+it.each([
+  { saved: true, outcome: "one queued row" },
+  { saved: false, outcome: "the original draft, editable" },
+])(
+  "holds a Solo chat follow-up while its queue save is open, refusing typing and a second submit, then leaves $outcome",
+  async ({ saved }) => {
+    const { h, settle } = queuedDmSave("solo");
+    h.retarget({ ownSoloConversation: true, requireMention: true });
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("Keep typing");
+    });
+    await choicesLoaded();
+    const draft = h.input().value;
+    // A key pressed in the same task as Enter is refused, as is one after.
+    let typed: unknown;
+    act(() => {
+      fireEvent.submit(within(h.container).getByRole("form"));
+      typed = h.input().insertText("x");
+    });
+    expect(typed).toBe(false);
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+    expect(h.input().readOnly).toBe(true);
+    act(() => {
+      typed = h.input().insertText("x");
+    });
+    expect(typed).toBe(false);
+    h.submit();
+    expect(h.input()).toHaveValue(draft);
+    expect(h.messages.send).not.toHaveBeenCalled();
+    await act(async () => settle(saved));
+    await waitFor(() => expect(h.input().readOnly).toBe(false));
+    expect(screen.queryByText("Saving…")).toBeNull();
+    const rows = followUpStorage(h.session.scope as string)
+      .load()
+      .map((row) => row.text);
+    if (saved) {
+      expect(rows).toEqual([draft]);
+      expect(
+        screen.getAllByRole("button", { name: "Edit queued message" }),
+      ).toHaveLength(1);
+      expect(h.input()).toHaveValue("");
+    } else {
+      expect(rows).toEqual([]);
+      expect(
+        screen.queryByRole("region", { name: "Queued follow-ups" }),
+      ).toBeNull();
+      expect(h.input()).toHaveValue(draft);
+      expect(
+        await screen.findByText("Could not save the queued message."),
+      ).toBeInTheDocument();
+      // The original draft is editable again.
+      act(() => {
+        typed = h.input().insertText(" now");
+      });
+      expect(typed).toBe(true);
+      expect(h.input().value).toContain(" now");
+      expect(h.input().value.replace(" now", "")).toBe(draft);
+    }
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the submitted draft locked when the composer reopens before admission", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.input().readOnly).toBe(true);
+  h.remount();
+  expect(h.input()).toHaveValue("Keep typing");
+  const stillLocked = h.input().readOnly;
+  h.submit();
+  await act(async () => settle(true));
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  const saved = followUpStorage(h.session.scope as string).load();
+  expect(saved.map((row) => row.text)).toEqual(["Keep typing"]);
+  expect(stillLocked).toBe(true);
+});
+
+it("unlocks a reopened composer when the held save fails, with the draft still there", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(h.input().readOnly).toBe(true);
+  expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+  await act(async () => settle(false));
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(followUpStorage(h.session.scope as string).load()).toEqual([]);
+});
+
+it("unlocks the composer once a background attachment has queued", async () => {
+  const { h, settle } = queuedDmSave();
+  const upload = deferred<ReturnType<typeof uploadDescriptor>>();
+  const startUpload = vi.fn(() => upload.promise);
+  Object.assign(h.session, { attachments: { upload: startUpload } });
+  h.remount();
+  attachByPaste(h.input());
+  await waitFor(() => expect(startUpload).toHaveBeenCalled());
+  act(() => h.commands().insertText("Draft with attachment"));
+  h.submit();
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  upload.resolve(uploadDescriptor());
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  expect(queue).toHaveTextContent("Draft with attachment");
+  settle(true);
+  await waitFor(() => expect(followUpStorage("scope").load()).toHaveLength(1));
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+});
+
+it("reports a failed queue save in the reopened composer", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(screen.getByText("Saving…")).toBeInTheDocument();
+  await act(async () => settle(false));
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.queryByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
+
+it("disables Send while the reopened draft is read-only", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(h.input().readOnly).toBe(true);
+  const send = screen.getByRole("button", { name: "Send message" });
+  const disabledWhileSaving = (send as HTMLButtonElement).disabled;
+  await act(async () => settle(true));
+  expect(disabledWhileSaving).toBe(true);
+});
+
+it("reports a failed queue save when reopening after it has already failed", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.rerender(<></>);
+  await act(async () => settle(false));
+  expect(followUpStorage("scope").load()).toEqual([]);
+  h.remount();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(
+    await screen.findByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
+
+it("keeps the failed queue save until a closed chat is reopened", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.retarget({ channelId: "another-chat" });
+  await act(async () => settle(false));
+  h.retarget({ channelId: "channel" });
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Could not save the queued message.",
+  );
+});
+
+it("keeps a failed queue save after a hidden chat's composer is removed", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.present(false);
+  await act(async () => settle(false));
+  h.retarget({ channelId: "another-chat" });
+  h.present(true);
+  h.retarget({ channelId: "channel" });
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(
+    screen.queryByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});

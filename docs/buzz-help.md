@@ -97,7 +97,10 @@ if that desktop app is up and running.
   same. Cards that plugins add, including extra Solo sections, start at the
   bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
   menu. Plugin cards and extra Solo sections keep their position on this device.
-  Drag a card's bottom edge to choose how many rows it shows.
+  Drag a card's bottom edge to choose how many rows it shows. In the desktop
+  app, **⌘D** (Ctrl+D on Windows and Linux) moves focus to the **Plugins** card
+  and numbers its first nine rows: **1–9** or **Return** opens one, and **Esc**
+  goes back to where you were.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you

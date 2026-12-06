@@ -453,7 +453,8 @@ export interface Host {
   writeClipboardText?: (text: string) => Promise<void>;
   /** Present only on desktop, for a plugin whose manifest declares
    * `host.webhookGateway`. `relay` names one of the user's communities by its
-   * `wss://` or `https://` origin; any other is refused before a request.
+   * `wss://` or `https://` origin; any other is refused here before a
+   * request, though the native command itself accepts any relay.
    * Every call re-reads the gateway from its relay info and signs as the
    * signed-in user. */
   readonly webhookGateway?: WebhookGatewayHost | undefined;

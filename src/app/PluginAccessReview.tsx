@@ -191,11 +191,13 @@ function hostDeclarations(
             icon: GlobeIcon,
             details: (
               <p className="m-0">
-                The plugin names one of your communities, never an address. Buzz
-                reads that community's relay info for its webhook gateway, then
-                creates, updates, lists and deletes your webhooks there, signing
-                each request with your identity. Settings the plugin sends,
-                including a provider's secret, go to the gateway.
+                The plugin names one of your communities rather than an address,
+                and Buzz checks that it is one. A plugin that gets around that
+                check could name another relay. Buzz reads the relay's info for
+                its webhook gateway, then creates, updates, lists and deletes
+                your webhooks there, signing each request with your identity.
+                Settings the plugin sends, including a provider's secret, go to
+                the gateway.
               </p>
             ),
           },

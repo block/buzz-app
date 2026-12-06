@@ -161,11 +161,12 @@ if that desktop app is up and running.
 ## Conversations
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
-  notified. Your own agents join a channel when you mention them, with Undo.
-  Anyone else who isn't in the channel shows a row above the composer: they
-  won't be notified unless you switch on **Add when I send**. A DM or Solo chat
-  adds no people: someone outside it is named but not notified, and the
-  composer says so.
+  notified. Your own agents join a channel when you mention them, and a toast
+  rises behind the composer with **Remove**; close it with its X or Escape to
+  dismiss it. Anyone else who isn't in the channel shows a
+  row above the composer: they won't be notified unless you switch on **Add**.
+  A DM or Solo chat adds no people: someone outside it is named but not
+  notified, and the composer says so.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending

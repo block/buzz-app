@@ -41,7 +41,8 @@ and token in both themes.
 | A one-time tip about a control | `EducationHint`: `PreviewCard tone="inverse"`; using the feature marks it seen |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
-| A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
+| A transient result | The shared Toast; an action that can show its result in its own button does, see [Action feedback](#action-feedback) |
+| What a send just did in a conversation | `useComposerToast`, the Toast's composer variant: one quiet line tucked behind the composer's top edge that slides down to leave |
 | A person or agent | `Avatar`; see [Identity shapes](#identity-shapes) |
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
@@ -146,6 +147,28 @@ focus opens it at once. Each hover surface belongs to one bucket in
 control). Components accept a bucket, never a delay; to change a timing, change
 the bucket.
 
+## Motion
+
+Anything that moves uses a preset from `tokens/motion.ts`. In CSS, write
+`transition: transform var(--motion-edge-small)`. In Motion, pass
+`MOTION_PRESETS.edgeSmall.transition`. Never type a duration or curve. If no
+preset fits, add one here for that use rather than tuning your own. Colour and
+opacity changes in place keep the `duration-*` and `easing-*` tokens.
+
+Pick the preset by what the thing is doing, then by its size:
+
+- **Against an edge or beside content:** it stops softly and never bounces,
+  because a bounce nudges its neighbours and reflows text. `edge-small` is for
+  a note, row or menu.
+- **Leaving:** quicker than any entrance, and no bounce. `leaving-small`.
+- **Into open space:** a toast or floating popover may bounce a little. There
+  is no preset for this yet.
+
+Every preset moves most of the way quickly, then settles. The CSS variables
+become an instant change with reduced motion, so CSS callers handle neither.
+Motion code skips the animation when `useReducedMotion()` is true. Things that
+move together share one preset, so they read as one move.
+
 ## Focus appearance
 
 Keyboard focus is always visible. Shared components draw the ring, shown when
@@ -153,15 +176,28 @@ Keyboard focus is always visible. Shared components draw the ring, shown when
 behind. Shared text fields replace the ring with a border stroke. Don't add
 local focus rings.
 
-## Copy feedback
+## Action feedback
 
-A new copy button that stays in view shows a copy that works in the button
-itself, for 1.5 seconds, and raises no toast: a labelled button's label becomes
-a check and “Copied” without changing width, and an icon button's icon becomes a
-check. The button keeps its accessible name, and a screen-reader status beside
-it says “Copied”. That status is in the page, empty, as soon as the button is.
-Build these from `useCopyFeedback`, which hands back that status, and
-`CopyLabel`, in `src/shared/CopyFeedback.tsx`.
+Show an action's success where it happened, not in a new toast. A button
+that stays in place, such as Copy, becomes a check and "Copied" without
+changing width; build its label with `ActionLabel` in `ui/ActionLabel.tsx`.
+An action in a toast instead changes the toast's words to say what happened,
+such as "Removed Ivy from #design", and the button goes, so the button never
+holds room for words it isn't showing. While it runs, the button shows it's
+busy. The toast stays for 3 seconds after it changes, then leaves on its own;
+`useComposerToast` does this for its actions. If the button held focus, focus
+moves to the toast's X. A failure still says in words what went wrong and how
+to recover.
+
+Screen readers hear the result too: a status announces it, either the
+surface's own live region, as the composer toast's does, or one beside the
+button, as copy's does. The button keeps its accessible name.
+
+A new copy button that stays in view shows a copy that works this way, for 1.5
+seconds, and raises no toast. The button keeps its accessible name, and a
+screen-reader status beside it says “Copied”. That status is in the page,
+empty, as soon as the button is. Build these from `useCopyFeedback`, which
+hands back that status, and `CopyLabel`, in `src/shared/CopyFeedback.tsx`.
 
 - Keep the button focusable while the copy is pending
   (`focusableWhenDisabled`), so focus, and a surface that follows it, stays.
@@ -173,7 +209,7 @@ Build these from `useCopyFeedback`, which hands back that status, and
 - Report a refusal in words: keep the line, notice or toast that says how to
   recover, or let a labelled button hold a warning and “Couldn’t copy” until
   the next attempt.
-- A menu item or toast action closes when chosen, so a toast confirms its copy.
+- A menu item closes when chosen, so a toast confirms its copy.
 
 Some older copy buttons confirm in a hint or in their own way. Don't copy their
 feedback into new work; converting one is its own change.

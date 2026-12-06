@@ -119,9 +119,10 @@ test("without add permission, an outside person is named in the strip and sent a
   const outside = page.getByRole("group", {
     name: "People outside this channel",
   });
-  await expect(outside).toHaveText(
-    "Outside Person isn't in this channel and won't be notified. You can't add members here.",
+  await expect(outside).toContainText(
+    "Outside Person isn't in this channel and won't be notified.",
   );
+  await expect(outside).toContainText("You can't add people to this channel.");
   await expect(outside.getByRole("switch")).toHaveCount(0);
   await input.pressSequentially("hello");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -195,7 +196,10 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(two).toBeChecked();
   await expect(two).toBeFocused();
   await expect(outside).toContainText(
-    "Outside Two will be added to this channel when you send. This channel is private, so they'll see its full history.",
+    "Outside Two will be added to this channel when you send.",
+  );
+  await expect(outside).toContainText(
+    "This channel is private, so anyone you add will see its full history.",
   );
   // Switched on, the chip reads as an ordinary mention again.
   const chips = input.locator(".inline-chip");
@@ -214,7 +218,7 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(outside).toHaveCount(0);
 });
 
-test("the viewer's own agent joins on send with an Undo toast, and is notified", async ({
+test("the viewer's own agent joins on send with a Remove toast, and is notified", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -237,11 +241,57 @@ test("the viewer's own agent joins on send with an Undo toast, and is notified",
       { kind: 9000, p: [agent], mention: [] },
       { kind: 9, p: [agent], mention: [] },
     ]);
-  // No prompt, only the toast. A private channel's name shows without a
-  // hash, as the sidebar shows it.
-  const toast = page.getByRole("dialog");
-  await expect(toast).toHaveAccessibleName("Added Scout to General");
-  await expect(toast.getByRole("button", { name: "Undo" })).toBeVisible();
+  // No prompt, only a toast behind the composer. A private channel's name
+  // shows without a hash, as the sidebar shows it.
+  const notice = page
+    .getByRole("region", { name: "Send updates" })
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "Added Scout to General" });
+  await expect(notice.getByText("Added Scout to General")).toBeVisible();
+  await expect(notice.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+test("the agent toast stays put under a drag and leaves by its X, sliding down", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
+  const input = page.getByRole("textbox", { name: "Message General" });
+  await pick(page, input, "Sco", "Scout");
+  await input.pressSequentially("draft the checklist");
+  await input.press("Enter");
+  const note = page.locator(".buzz-composer-toaster [data-sonner-toast]");
+  await expect(note).toHaveAttribute("data-mounted", "true");
+  await note.evaluate((el) =>
+    Promise.all(el.getAnimations().map((animation) => animation.finished)),
+  );
+  const box = await note.boundingBox();
+  if (!box) throw new Error("The toast has no box");
+  // Dragging it does nothing: it isn't swiped away.
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height, {
+    steps: 8,
+  });
+  expect((await note.boundingBox())?.y).toBe(box.y);
+  await page.mouse.up();
+  await expect(note).not.toHaveAttribute("data-removed", "true");
+  // Record where it is on every frame from before the click, so the short
+  // exit can't slip between polls.
+  await note.evaluate((el) => {
+    const ys = [];
+    window.composerToastExit = ys;
+    const sample = () => {
+      if (!el.isConnected) return;
+      ys.push(el.getBoundingClientRect().y);
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await note.getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(note).toHaveCount(0);
+  // It slid down behind the composer before it went.
+  const ys = await page.evaluate(() => window.composerToastExit);
+  expect(Math.max(...ys)).toBeGreaterThan(box.y + 8);
 });
 
 // Nobody can be added to a DM, so there is no choice to ask about.

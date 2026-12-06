@@ -36,9 +36,11 @@ import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
+import toastLine from "./ComposerToastLine.module.css";
 import { animate, useReducedMotion } from "motion/react";
 import {
   ToastNotice,
+  useComposerToast,
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -1474,7 +1476,9 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
+  const notice = useComposerToast({ presented: active && !submission });
   const outside = useOutsideMentions({
+    confirm: notice.show,
     session,
     channelId,
     channelName,
@@ -4546,6 +4550,13 @@ function Composer({
         {active && !editing.target && !submission ? outside.strip : null}
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
+        ) : null}
+        {/* Not tied to presentation, so a retained conversation keeps its
+            toasts while another is shown. */}
+        {!submission && notice.element ? (
+          <div className={toastLine.line} data-composer-toast-line="">
+            {notice.element}
+          </div>
         ) : null}
         <form
           ref={form}

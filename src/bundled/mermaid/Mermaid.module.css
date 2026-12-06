@@ -18,6 +18,11 @@
   --pele-font: var(--font-sans);
   --pele-font-mono: var(--font-mono);
 }
+/* Pele zooms within its container's box, so the expanded diagram claims the
+   whole dialog body rather than only its fitted height. */
+.expanded {
+  min-height: 100%;
+}
 .diagram > svg {
   display: block;
   margin-inline: auto;

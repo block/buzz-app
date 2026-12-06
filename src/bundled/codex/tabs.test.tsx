@@ -140,23 +140,27 @@ function fixture({
 } = {}) {
   const processes: { end: ReturnType<typeof vi.fn> }[] = [];
   const items = new Map<string, unknown[]>();
-  // Buzz's copy, as its launcher answers: its `login` step runs until it ends.
+  // Buzz's copy, as its launcher answers: its sign-in runs until it ends,
+  // or until it is stopped.
   const disk = { signedIn, installed, startupError };
   const logins: ReturnType<typeof deferred<number | null>>[] = [];
+  const login = vi.fn(
+    async (
+      _output: (text: string) => void,
+      signal?: AbortSignal,
+      _version?: string,
+    ) => {
+      const exit = deferred<number | null>();
+      logins.push(exit);
+      signal?.addEventListener("abort", () => exit.resolve(null));
+      return exit.promise;
+    },
+  );
   const spawn = vi.fn(async (id: string, options?: HostProcessOptions) => {
     const exit = deferred<number | null>();
-    if (id === "read" || id === "read-from") {
-      return {
-        write: async () => {},
-        end: async () => {},
-        kill: async () => {},
-        exited: Promise.resolve(0),
-      };
-    }
-    if (id === "codex" || id === "login") {
+    if (id === "codex") {
       const args = options?.args?.join(" ");
-      if (id === "login") logins.push(exit);
-      else if (!disk.installed && !options?.version) exit.resolve(127);
+      if (!disk.installed && !options?.version) exit.resolve(127);
       else if (args === "login status") exit.resolve(disk.signedIn ? 0 : 1);
       else {
         queueMicrotask(() =>
@@ -298,7 +302,7 @@ function fixture({
     processes.push(process);
     return process;
   });
-  const setup = new CodexSetup(spawn);
+  const setup = new CodexSetup(spawn, undefined, undefined, login);
   const provider = new CodexProvider(spawn, storage, setup, previewHost);
   const relay = {
     snapshot: () => ({
@@ -357,6 +361,7 @@ function fixture({
     tabs,
     props,
     disk,
+    login,
     logins,
   };
 }
@@ -2297,7 +2302,7 @@ it("replaces sign-in with available models after Codex login succeeds", async ()
   fireEvent.click(buttons[0]);
   if (!buttons[1]) throw new Error("Missing second sign-in");
   fireEvent.click(buttons[1]);
-  expect(f.spawn.mock.calls.filter(([id]) => id === "login")).toHaveLength(1);
+  expect(f.login).toHaveBeenCalledOnce();
   expect(
     screen.queryByRole("combobox", { name: "Model" }),
   ).not.toBeInTheDocument();
@@ -2467,6 +2472,7 @@ it("recovers the first install through the open dialog without a second download
       }),
     }),
     store,
+    f.login,
   );
   const provider = new CodexProvider(spawn, localStore(), setup);
   const { CreateModel } = createTabs(
@@ -2493,9 +2499,7 @@ it("recovers the first install through the open dialog without a second download
   expect(f.disk.installed).toBe(false);
   fireEvent.click(signIn);
   await waitFor(() => expect(f.logins).toHaveLength(1));
-  expect(f.spawn.mock.calls.find(([id]) => id === "login")?.[1]?.version).toBe(
-    "0.169.0",
-  );
+  expect(f.login.mock.calls[0]?.[2]).toBe("0.169.0");
   f.disk.startupError = undefined;
   f.logins[0]?.resolve(0);
   expect(await screen.findByRole("combobox", { name: "Model" })).toBeVisible();
@@ -2661,7 +2665,7 @@ it("separates identity fields from runtime settings without changing the stored 
   expect(props.save).not.toHaveBeenCalled();
 });
 
-it("cancels a Codex login from its card and kills the process", async () => {
+it("cancels a Codex login from its card and stops it", async () => {
   const f = fixture({ signedIn: false });
   render(
     <f.tabs.CreateModel
@@ -2672,10 +2676,9 @@ it("cancels a Codex login from its card and kills the process", async () => {
   );
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
   const cancel = await screen.findByRole("button", { name: "Cancel" });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(cancel);
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
 });
 
@@ -2692,10 +2695,9 @@ it("cancels a Codex login when its setup dialog closes", async () => {
   const dialog = await screen.findByRole("dialog", {
     name: "Sign in to Codex",
   });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );

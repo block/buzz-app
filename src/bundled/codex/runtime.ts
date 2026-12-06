@@ -19,7 +19,8 @@ import type {
 } from "../../features/agents/execution";
 import { CodexExecution } from "./execution";
 import { callbackHookArgs, openHookBridge } from "./hook-bridge";
-import type { Host } from "../../features/host/service";
+import type { Host, ProcessProtection } from "../../features/host/service";
+import type { CodexHome } from "./launcher";
 import { nativeHookState } from "./hooks";
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
 import type { WorkOutcome } from "../../features/agents/local-activity";
@@ -672,6 +673,8 @@ export class CodexRuntime {
     /** The gateway's routes while Codex's gateway mode is on; without
      * them no turn or compaction consults the gateway. */
     private readonly routes?: CodexRoutes,
+    /** Buzz's Codex home and files there, which only the desktop app has. */
+    private readonly launcher?: CodexHome,
   ) {
     // Saved bindings and execution pointers are what `sessions` lists. An
     // `add` can keep another program's value once it settles.
@@ -1244,30 +1247,38 @@ export class CodexRuntime {
         "Choose an absolute workspace path or ~/.buzz in Codex settings first.",
       );
     const workspace = await this.workspace(saved);
+    return this.readAt(workspace, path, signal);
+  }
+  /** A file under `cwd`; a protected agent's through its protected read. */
+  private async readAt(
+    cwd: string,
+    path: string,
+    signal: AbortSignal,
+    protection?: ProcessProtection,
+  ) {
+    if (protection) return readFile(this.spawn, cwd, path, signal, protection);
     signal.throwIfAborted();
-    return readFile(this.spawn, workspace, path, signal);
+    const bytes = await this.home.readFile(path, cwd);
+    signal.throwIfAborted();
+    return bytes;
+  }
+  private get home(): CodexHome {
+    if (!this.launcher)
+      throw new Error("Codex agents run only in the desktop app");
+    return this.launcher;
   }
   private async workspace(path: string) {
     if (this.target) return this.target.resolveDirectory(this.target.workspace);
     if (absoluteWorkspace(path)) return path;
-    let directory = "";
-    const process = await this.spawn("workspace", {
-      cwd: path,
-      onStdout: (data) => {
-        directory += data;
-      },
-    });
-    const code = await process.exited;
-    const workspace = directory.trim();
-    if (code !== 0 || !absoluteWorkspace(workspace))
+    const workspace = await this.home.resolveWorkspace(path).catch(() => "");
+    if (!absoluteWorkspace(workspace))
       throw new Error(`Could not resolve the Codex workspace ${path}.`);
     return workspace;
   }
   /** Copies `threadId` from the user's Codex home, if it is there. */
   private async adopt(threadId: string) {
-    if (this.target) return;
-    const process = await this.spawn("adopt", { args: [threadId] });
-    await process.exited;
+    if (this.target || !this.launcher) return;
+    await this.launcher.adopt(threadId).catch(() => undefined);
   }
   private status(agent: AgentKey, key: string, status: string, detail = "") {
     // A stopped agent's draining turns don't bring its sessions back.
@@ -1616,7 +1627,7 @@ export class CodexRuntime {
         try {
           // Buzz's home, as the launcher sets it, so the engine's state and
           // sign-in are not the user's `~/.codex`; no home, no engine.
-          const home = await buzzHome(this.spawn);
+          const home = await buzzHome(this.home);
           return await rpc.open(
             (_id, options) =>
               protection.spawn({
@@ -3888,8 +3899,7 @@ export class CodexRuntime {
         read: (path) =>
           this.target
             ? this.target.readFile(path, { cwd: turn.workspace })
-            : readFile(
-                this.spawn,
+            : this.readAt(
                 turn.workspace,
                 path,
                 signal,

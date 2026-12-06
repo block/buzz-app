@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createEmojiDirectory } from "./emoji-directory";
 import {
   EMOJI_SET,
@@ -1372,4 +1372,147 @@ it("jitters each catalog retry within the upper half of its capped delay", async
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("forwardEmoji never reads; verify confirms with a complete read that prunes deleted sets", async () => {
+  let reply: RelayEvent[] = [
+    set(member, 1, [["emoji", "party", "https://a.test/m"]]),
+    set(viewer, 1, [["emoji", "party", "https://a.test/v"]]),
+  ];
+  const reader = { read: vi.fn(async () => reply) };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  // Pure: a cold forward check reports "checking" and starts nothing.
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  expect(reader.read).not.toHaveBeenCalled();
+  await directory.queries.verify();
+  const ready = directory.forwardEmoji();
+  assert(ready.state === "ready");
+  // Both members' URLs, not only the shortcode winner.
+  expect([...ready.urls].sort()).toEqual([
+    "https://a.test/m",
+    "https://a.test/v",
+  ]);
+  // Stale: forwarding waits for a new check, which drops the deleted set.
+  const later = Date.now() + 2 * 60_000;
+  expect(directory.forwardEmoji(later)).toEqual({ state: "checking" });
+  reply = [set(viewer, 1, [["emoji", "party", "https://a.test/v"]])];
+  await directory.queries.verify();
+  expect(reader.read).toHaveBeenCalledTimes(2);
+  expect(directory.forwardEmoji()).toEqual({
+    state: "ready",
+    urls: ["https://a.test/v"],
+  });
+  expect(directory.queries.snapshot().entries).toEqual([
+    { shortcode: "party", url: "https://a.test/v" },
+  ]);
+  // A complete read returning nothing empties the catalog.
+  reply = [];
+  await directory.queries.refresh();
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
+});
+it("a capped read cannot verify forwards, and a permanent failure is a retryable error without render reads", async () => {
+  const capped = createEmojiDirectory({
+    read: vi.fn(async () => Array(500).fill(set()) as RelayEvent[]),
+  });
+  owners.push(capped);
+  await capped.queries.verify();
+  expect(capped.forwardEmoji()).toMatchObject({
+    state: "error",
+    message: expect.stringContaining("too large"),
+  });
+  const read = vi.fn(async () => {
+    throw new Error("denied");
+  });
+  const failing = createEmojiDirectory({ read });
+  owners.push(failing);
+  await failing.queries.verify();
+  expect(failing.forwardEmoji()).toMatchObject({
+    state: "error",
+    message: expect.stringContaining("Try forwarding it again"),
+  });
+  // Rechecking the problem (as render does) never reads again.
+  failing.forwardEmoji();
+  failing.forwardEmoji();
+  expect(read).toHaveBeenCalledOnce();
+  // Opening a new forward retries once.
+  await failing.queries.verify();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+it("a set deleted inside the freshness window cannot pass a newly opened forward", async () => {
+  let reply: RelayEvent[] = [
+    set(member, 1, [["emoji", "party", "https://a.test/m"]]),
+  ];
+  let release = () => {};
+  let hold = false;
+  const reader = {
+    read: vi.fn(async () => {
+      if (hold) await new Promise<void>((resolve) => (release = resolve));
+      return reply;
+    }),
+  };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  // One forward confirms the set.
+  await directory.queries.verify();
+  expect(directory.forwardEmoji()).toEqual({
+    state: "ready",
+    urls: ["https://a.test/m"],
+  });
+  // Seconds later the member deletes it, and another forward opens.
+  reply = [];
+  hold = true;
+  const second = directory.queries.verify();
+  // The earlier grant is withdrawn at once: no send passes on it.
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  // A second open while this read is out shares it rather than restarting.
+  void directory.queries.verify();
+  expect(reader.read).toHaveBeenCalledTimes(2);
+  release();
+  await second;
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
+  expect(directory.queries.snapshot().entries).toEqual([]);
+});
+it("verify supersedes a passive read already in flight", async () => {
+  const resolvers: ((events: RelayEvent[]) => void)[] = [];
+  const reader = {
+    read: vi.fn(
+      () => new Promise<RelayEvent[]>((resolve) => resolvers.push(resolve)),
+    ),
+  };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  void directory.queries.ensure();
+  const verified = directory.queries.verify();
+  expect(reader.read).toHaveBeenCalledTimes(2);
+  // The passive read, begun before the forward opened, cannot confirm it.
+  resolvers[0]?.([set(member, 1, [["emoji", "party", "https://a.test/m"]])]);
+  await Promise.resolve();
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  resolvers[1]?.([]);
+  await verified;
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
+});
+it("a Send's fresh verify never joins a preview read that began before a deletion", async () => {
+  const resolvers: ((events: RelayEvent[]) => void)[] = [];
+  const reader = {
+    read: vi.fn(
+      () => new Promise<RelayEvent[]>((resolve) => resolvers.push(resolve)),
+    ),
+  };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  // The preview's read goes out while the set still exists.
+  const preview = directory.queries.verify();
+  // The member deletes the set; then Send checks.
+  const send = directory.queries.verify(true);
+  expect(reader.read).toHaveBeenCalledTimes(2);
+  // The older read still returns the deleted set: it cannot confirm Send.
+  resolvers[0]?.([set(member, 1, [["emoji", "party", "https://a.test/m"]])]);
+  await preview;
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  resolvers[1]?.([]);
+  await send;
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
 });

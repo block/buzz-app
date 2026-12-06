@@ -3295,6 +3295,7 @@ export function createRelaySession(
           ).values(),
         ],
         invocationScope,
+        emoji.forwardEmoji,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

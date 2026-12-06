@@ -147,12 +147,15 @@ function setup({
   nested = false,
   content = <Trigger />,
   unavailable = false,
+  emoji = false,
 }: {
   saved?: OutgoingEvent[];
   nested?: boolean;
   content?: ReactNode;
   /** The source message can't be read: deleted, or no longer the viewer's. */
   unavailable?: boolean;
+  /** The source carries a custom emoji, so the dialog checks the catalog. */
+  emoji?: boolean;
 } = {}) {
   const history = createMemoryHistory();
   const controller = createNavigationController(history);
@@ -214,6 +217,9 @@ function setup({
     ),
   };
   const messages = {
+    forwardChecksEmoji: vi.fn<RelaySession["messages"]["forwardChecksEmoji"]>(
+      () => emoji,
+    ),
     forwardProblem: vi.fn<RelaySession["messages"]["forwardProblem"]>(
       () => undefined,
     ),
@@ -247,6 +253,30 @@ function setup({
       },
     ),
   };
+  let emojiCatalog = { status: "ready", entries: [], mine: [] } as object;
+  const emojiListeners = new Set<() => void>();
+  const catalog = {
+    snapshot: () => emojiCatalog,
+    subscribe: (listener: () => void) => {
+      emojiListeners.add(listener);
+      return () => emojiListeners.delete(listener);
+    },
+    verify: vi.fn(async () => {}),
+    /** Publish a catalog change, as a completed relay read does. */
+    change() {
+      emojiCatalog = { ...emojiCatalog };
+      for (const listener of [...emojiListeners]) listener();
+    },
+  };
+  const row = emoji
+    ? {
+        ...sourceRow,
+        content: "Cheers :party:",
+        emoji: [
+          { shortcode: "party", url: "https://relay.example/media/p.gif" },
+        ],
+      }
+    : sourceRow;
   const session = {
     viewer,
     scope,
@@ -267,15 +297,16 @@ function setup({
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
     agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
+    emoji: catalog,
     media: (url: string) => url,
     thread: () => {
       const snapshot = unavailable
         ? { status: "ready", replies: [], canLoadMore: false }
         : {
             status: "ready",
-            root: sourceRow,
+            root: row,
             replies: [],
-            target: sourceRow,
+            target: row,
             targetStatus: "ready",
             canLoadMore: false,
           };
@@ -312,6 +343,7 @@ function setup({
   return {
     navigation,
     directMessages,
+    catalog,
     messages,
     outbox,
     operations: () => operations,
@@ -1171,6 +1203,36 @@ it("shows a forwarding problem before submission and offers a working Copy link"
   );
 });
 
+it("checks a custom emoji's catalog once, outside render, and rechecks the forward when it loads", async () => {
+  const user = userEvent.setup();
+  const { messages, catalog } = setup({ emoji: true });
+  let loaded = false;
+  messages.forwardProblem.mockImplementation(() =>
+    loaded ? undefined : "Checking this message’s custom emoji…",
+  );
+  await choose(user);
+  expect(screen.getByRole("alert")).toHaveTextContent("Checking");
+  expect(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  ).toBeDisabled();
+  // Re-renders recheck the problem but start no further catalog reads.
+  expect(catalog.verify).toHaveBeenCalledOnce();
+  loaded = true;
+  act(() => catalog.change());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  ).toBeEnabled();
+  expect(catalog.verify).toHaveBeenCalledOnce();
+});
+
+it("does not check the emoji catalog for a message without custom emoji", async () => {
+  const user = userEvent.setup();
+  const { catalog } = setup();
+  await choose(user);
+  expect(catalog.verify).not.toHaveBeenCalled();
+});
+
 const pasteHint = "Paste the copy in any message box to forward it.";
 /** Everything the dialog's copy statuses say. Each copy button shown has one,
  * and only the one pressed speaks. */
@@ -1255,4 +1317,39 @@ it("reports a refused Copy as forward in a toast, and leaves the button's label 
   expect(refusal.closest(".buzz-toast")).not.toBeNull();
   expect(copy).toHaveTextContent(/^Copy as forward$/);
   expect(copyStatus()).toBe("");
+});
+
+it("confirms a custom emoji again on Send, so one deleted after the preview is refused", async () => {
+  const user = userEvent.setup();
+  const { messages, catalog, operations } = setup({ emoji: true });
+  // The preview's check passed; the set is deleted before Send.
+  let deleted = false;
+  let reads = 0;
+  catalog.verify.mockImplementation(async () => {
+    reads++;
+    if (reads > 1) deleted = true;
+    Object.assign(catalog.snapshot(), { verifiedAt: Date.now() });
+    catalog.change();
+  });
+  messages.forward.mockImplementation(() => {
+    if (deleted)
+      throw new Error(
+        "This message contains a custom emoji that was removed, so it can’t be forwarded. Copy its link instead.",
+      );
+    return "f".repeat(64);
+  });
+  await choose(user);
+  expect(catalog.verify).toHaveBeenCalledOnce();
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "custom emoji that was removed",
+  );
+  // Send's own fresh read came first, then the guard refused.
+  expect(catalog.verify).toHaveBeenCalledTimes(2);
+  expect(catalog.verify.mock.invocationCallOrder[1] ?? Infinity).toBeLessThan(
+    messages.forward.mock.invocationCallOrder[0] ?? 0,
+  );
+  expect(operations()).toEqual([]);
 });

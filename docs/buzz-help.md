@@ -537,6 +537,9 @@ computer running Buzz, then select **Retry upload**.
 
 - **Buzz couldn't open** or **Buzz stopped working**: **Reload** or **Restart
   Buzz**. Messages and settings are safe.
+- **Buzz needs a newer version of macOS**: the Mac's web engine is older than
+  Safari 17.4. Install every update in Software Update, including Safari on
+  macOS 12 or 13, then reopen Buzz.
 - **Having trouble connecting**: Buzz keeps retrying, and saved conversations
   stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,

@@ -76,6 +76,47 @@ Set `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` to require signatures, or use a
 [plugin trust file](plugin-trust.md) to allow only signed plugins from specific
 publishers. Manage the file with `buzzodz plugin trust`.
 
+### Saved credentials
+
+A plugin can declare credential slots in `host.secrets`; entering a value isn't
+available yet. Saved values live
+outside every app data folder and profile, under the OS account's home in
+`.buzz-foundation/plugin-vaults/<build>/`, one vault per signed-in identity.
+Each value is encrypted with that identity's own key from the OS credential
+store, bound to its profile, plugin, slot and request policy. The plugin, slot,
+profile hash and identity stay readable so management can remove rows without
+any key; that metadata is only checked for shape until a row is decrypted.
+
+- A row whose key is missing, denied or wrong is unreadable, never treated as
+  absent. Only an explicit reset clears it. Reading never creates a key.
+- Changing a slot's request policy, disabling, uninstalling or recovering a
+  plugin removes its saved values before the change applies. Changing only a
+  label keeps them. While any credential is in use, plugin management may
+  briefly report it's busy, even for an unrelated plugin.
+- Sign out removes the departing identity's key and vault on the next launch,
+  before the rest of sign-out; other identities are left alone. Sign out and
+  erase removes every identity's vault in that build. The sign-out is recorded
+  with its cleanup, so the next launch of any copy of that build finishes it,
+  even one using different app storage. A sign-out recorded by an older Buzz
+  finishes only in a launch using the same app storage. Until it finishes,
+  saved credentials refuse every use in every copy.
+- If Buzz can't read a pending sign-out, it doesn't start and removes nothing.
+  Open the newest Buzz you've used: an older build can't read a newer build's
+  record. If it still won't start, the record is damaged or its folders can't
+  be trusted. Leave it in place and ask for help in the Buzz community.
+  Deleting, renaming or changing the permissions of the record or vault folder
+  can leave keys you meant to erase.
+- If that home folder can't be found, Buzz can't tell whether a sign-out is
+  pending there, so it doesn't open; enabling, updating or recovering a plugin
+  is refused too. Disabling and removing still work.
+- On macOS and Linux, files and folders are synced before a first key is
+  created, so an erase finds every key even after a crash or power loss. Windows
+  flushes files but can't flush folder entries: after a Windows crash or power
+  loss, a new vault's registration, a pending sign-out, its finished record, a
+  saved change or a removal may be lost. Buzz then works from what the disk
+  kept, so a key may outlive an erase, or a sign-out may need repeating. Older
+  Buzz builds don't know about these vaults and don't remove them.
+
 Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with
 `BUZZODZ_SAFE_MODE=1` to pause installed plugins for that launch.

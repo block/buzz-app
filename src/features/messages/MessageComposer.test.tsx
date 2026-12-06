@@ -2412,13 +2412,13 @@ it("attaches the picked files that fit and names an empty one", async () => {
     name: "Could not attach 1 of 5 files",
   });
   expect(notice).toHaveAccessibleDescription("cloud-placeholder.png is empty.");
-  // The chips fade in.
-  for (const name of names)
-    await waitFor(() =>
+  // The chips enter independently of the notification.
+  await waitFor(() => {
+    for (const name of names)
       expect(
         screen.getByRole("button", { name: `Remove ${name}` }),
-      ).toBeVisible(),
-    );
+      ).toBeVisible();
+  });
   expect(
     screen.queryByRole("button", { name: "Remove cloud-placeholder.png" }),
   ).toBeNull();

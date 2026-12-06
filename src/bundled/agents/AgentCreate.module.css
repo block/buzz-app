@@ -6,10 +6,6 @@
 .form[hidden] {
   display: none;
 }
-.form[data-error] {
-  /* Let the error scroll clear the footer's negative outer gutter. */
-  padding-bottom: var(--space-3);
-}
 
 .createStack {
   display: grid;

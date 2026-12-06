@@ -10,6 +10,14 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import {
+  fn,
+  oneOf,
+  pluginProps,
+  records,
+  str,
+  validator,
+} from "../plugin-props";
 
 // null is an ordinary menu; a boolean is a context menu's visible lifetime.
 const ContextMenuPresence = createContext<boolean | null>(null);
@@ -305,3 +313,142 @@ export function MenuTrailing({ children }: { children: ReactNode }) {
 export function MenuNote(props: Omit<ComponentProps<"p">, "className">) {
   return <p {...props} className="buzz-menu-note text-body-sm" />;
 }
+
+/**
+ * Keys that stay put when entries are inserted or reordered: a repeated
+ * identity adds its occurrence, so even duplicates never collide.
+ */
+function stableKeys() {
+  const seen = new Map<string, number>();
+  return (...identity: unknown[]) => {
+    const id = JSON.stringify(identity);
+    const count = seen.get(id) ?? 0;
+    seen.set(id, count + 1);
+    return JSON.stringify([...identity, count]);
+  };
+}
+
+/** One level of plugin menu entries; groups and submenus recurse. */
+function pluginEntries(value: unknown): ReactNode[] {
+  // Key by type and label so an insert above keeps an open submenu and the
+  // focus inside it. An unlabelled group or radio group goes by its first
+  // labelled child; only separators and entries with neither use their
+  // position.
+  const keyOf = stableKeys();
+  return records(value).map((entry, index) => {
+    const label = str(entry.label);
+    const type = typeof entry.type === "string" ? entry.type : "item";
+    const firstChild =
+      type === "group" || type === "radio"
+        ? records(type === "group" ? entry.items : entry.options)
+            .map((child) => str(child.label))
+            .find((text) => text !== undefined)
+        : undefined;
+    const key =
+      type === "separator"
+        ? JSON.stringify([type, index])
+        : label !== undefined
+          ? keyOf(type, label)
+          : firstChild !== undefined
+            ? keyOf(type, null, firstChild)
+            : JSON.stringify([type, index]);
+    const disabled = entry.disabled === true;
+    switch (entry.type) {
+      case "separator":
+        return <MenuSeparator key={key} />;
+      case "checkbox": {
+        const onCheckedChange = fn(entry.onCheckedChange);
+        if (label === undefined) return null;
+        return (
+          <MenuCheckboxItem
+            key={key}
+            checked={entry.checked === true}
+            onCheckedChange={(checked) => onCheckedChange?.(checked)}
+            disabled={disabled}
+          >
+            {label}
+          </MenuCheckboxItem>
+        );
+      }
+      case "radio": {
+        const onValueChange = fn(entry.onValueChange);
+        const optionKey = stableKeys();
+        return (
+          <MenuRadioGroup
+            key={key}
+            value={str(entry.value) ?? null}
+            onValueChange={(next) => {
+              if (typeof next === "string") onValueChange?.(next);
+            }}
+          >
+            {label !== undefined && <MenuGroupLabel>{label}</MenuGroupLabel>}
+            {records(entry.options).map((option) => {
+              const value = str(option.value);
+              const text = str(option.label);
+              if (value === undefined || text === undefined) return null;
+              return (
+                <MenuRadioItem
+                  key={optionKey(value)}
+                  value={value}
+                  disabled={option.disabled === true}
+                >
+                  {text}
+                </MenuRadioItem>
+              );
+            })}
+          </MenuRadioGroup>
+        );
+      }
+      case "group":
+        return (
+          <MenuGroup key={key}>
+            {label !== undefined && <MenuGroupLabel>{label}</MenuGroupLabel>}
+            {pluginEntries(entry.items)}
+          </MenuGroup>
+        );
+      case "submenu":
+        if (label === undefined) return null;
+        return (
+          <MenuSubmenu key={key} disabled={disabled}>
+            <MenuSubmenuTrigger disabled={disabled}>{label}</MenuSubmenuTrigger>
+            <MenuSubmenuPopup size="compact">
+              {pluginEntries(entry.items)}
+            </MenuSubmenuPopup>
+          </MenuSubmenu>
+        );
+      case undefined:
+      case "item": {
+        const select = fn(entry.onSelect);
+        if (label === undefined) return null;
+        return (
+          <MenuItem
+            key={key}
+            tone={entry.tone === "destructive" ? "danger" : "default"}
+            disabled={disabled}
+            onClick={select && (() => select())}
+          >
+            {label}
+          </MenuItem>
+        );
+      }
+      default:
+        return null;
+    }
+  });
+}
+
+/**
+ * Plugin menu entries: items, checkboxes, radio groups, groups, submenus and
+ * separators. `SplitButton` takes the same ones.
+ */
+export const menuEntries = validator<unknown, ReactNode[]>(pluginEntries);
+
+/**
+ * The popup a plugin's `Menu` opens. The adapter makes its trigger from
+ * `label`, `aria-label`, `icon` and `disabled`.
+ */
+export const plugin = pluginProps<PopupProps>()({
+  align: oneOf("start", "end").or("start"),
+  "aria-label": str.from("aria-label", "label"),
+  children: menuEntries.from("items"),
+});

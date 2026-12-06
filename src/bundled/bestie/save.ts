@@ -10,6 +10,7 @@ import {
   FEATURES,
   type Feature,
   featureState,
+  fingerprint,
   hasFeature,
   LEGACY,
   memory,
@@ -17,12 +18,23 @@ import {
   restoredFeature,
   upgradedFeature,
   withFeature,
+  withoutRetired,
 } from "./features";
 
 /** What saving a feature needs. A caller of agents here only can leave out
- * `hostedInstructions`. */
+ * `hostedInstructions`; one without `snapshot` checks what a check-in
+ * requires on the agent as it was read. */
 export type FeatureAgents = Pick<Agents, "save" | "types"> &
-  Partial<Pick<Agents, "hostedInstructions">>;
+  Partial<Pick<Agents, "hostedInstructions" | "snapshot">>;
+
+/** `agent`'s membership as the agents service holds it now, with the
+ * instructions its communities share as last saved. A hosted agent's come
+ * from its provider, so it is `agent` as it was read. */
+function currentMembership(agents: FeatureAgents, agent: Agent) {
+  if (agent.place === "hosted" || !agents.snapshot) return agent;
+  const { agents: here = [], running = [] } = agents.snapshot();
+  return [...here, ...running].find((each) => each.key === agent.key) ?? agent;
+}
 
 /** The agent's instructions, as its synced editor shows them. */
 export function instructionsOf(agent: Agent) {
@@ -171,6 +183,12 @@ export async function saveFeature(
     throw new Error(
       `${feature.title} was edited in Instructions; restore it first.`,
     );
+  // As its switch says, but on the instructions as last saved: another
+  // community may have turned the feature it requires off since this one
+  // read them.
+  const required = on && FEATURES.find(({ id }) => id === feature.requires);
+  if (required && !featureOn(currentMembership(agents, agent), required))
+    throw new Error(`Turn on ${required.title} first.`);
   const off = offWith(feature, on);
   const attention = featureAttention(agent, feature, on, { channel, paused });
   const timer = on && feature.timer;
@@ -208,6 +226,31 @@ export async function saveFeature(
   }
 }
 
+/** The Attention change that gives each check-in's Interest that an earlier
+ * build saved, with its instructions still as that build saved them, today's
+ * instructions, paused if it was. An Interest the owner edited is theirs and
+ * stays as it is. */
+export function upgradedInterests(agent: Agent) {
+  const attention: Record<string, AttentionValue> = {};
+  for (const { timer } of FEATURES) {
+    if (!timer?.earlier) continue;
+    const slug = interestSlug(timer.id);
+    const value = agent.attention[slug]?.value;
+    if (
+      value?.type === "interest" &&
+      timer.earlier.includes(fingerprint(value.instructions))
+    )
+      attention[slug] = { ...value, instructions: timer.interest };
+  }
+  return attention;
+}
+
+/** Bestie's instructions with its memory section of an earlier version
+ * upgraded, and each section an earlier build added that nothing reads now
+ * taken away, while their text is still as it shipped. */
+export const upgradedInstructions = (instructions: string) =>
+  withoutRetired(upgradedFeature(instructions, memory));
+
 /** Replaces the hourly check-in of an earlier version, which keeps its steps
  * in the instructions, with Hourly notes and Nightly review. If it was on,
  * with memory, they are turned on in the DM its timer was delivered to. The
@@ -220,9 +263,12 @@ export async function saveFeature(
  * memory section of an earlier version is replaced where it is by the
  * current one, whose chat turns keep no prose in mem/memory for the nightly
  * review to rebuild. A failure there leaves the section to be tried again.
- * With no old check-in, only the memory section is upgraded. With
+ * Each Interest an earlier build saved is upgraded in the same Attention
+ * change (`upgradedInterests`), and each retired section taken out with the
+ * memory section's upgrade (`upgradedInstructions`). With no old check-in,
+ * only these are upgraded. With
  * `timerOnly`, the instructions, which each of the agent's communities
- * shares, are left as they are. */
+ * shares, are left as they are, but for the retired sections. */
 export async function replaceCheckIn(
   agents: FeatureAgents,
   agent: Agent,
@@ -248,6 +294,7 @@ export async function replaceCheckIn(
     old.some((feature) => hasFeature(instructions, feature));
   const attention: Record<string, AttentionValue | null> = Object.assign(
     {},
+    upgradedInterests(agent),
     ...old.map((feature) => featureAttention(agent, feature, false)),
     ...(on
       ? [notes, dream].map((feature) =>
@@ -258,14 +305,17 @@ export async function replaceCheckIn(
   options.signal?.throwIfAborted();
   if (Object.keys(attention).length)
     await agents.save(agent.key, { attention });
-  if (options.timerOnly) return;
-  const next = upgradedFeature(
-    old.reduce(
-      (text, feature) => withFeature(text, feature, false),
-      instructions,
-    ),
-    memory,
-  );
+  // A retired section is no community's, so it goes even from the
+  // instructions an agent in another community shares, while its text is
+  // still as a build added it.
+  const next = options.timerOnly
+    ? withoutRetired(instructions)
+    : upgradedInstructions(
+        old.reduce(
+          (text, feature) => withFeature(text, feature, false),
+          instructions,
+        ),
+      );
   if (next === instructions) return;
   // The caller may have stopped while Attention saved.
   options.signal?.throwIfAborted();

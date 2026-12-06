@@ -20,7 +20,7 @@ import {
   startHostedRead,
 } from "./former";
 import { validateObject } from "../../features/agents/attention";
-import { memory, notes, withFeature } from "./features";
+import { dream, memory, notes, selfReview, withFeature } from "./features";
 
 afterEach(() => {
   cleanup();
@@ -449,7 +449,7 @@ it("turns a hosted Bestie's memory on and off through its provider, and never to
     expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
   expect(
     screen.getAllByText("Not available with remote agents yet."),
-  ).toHaveLength(2);
+  ).toHaveLength(3);
 });
 
 it("never replaces a hosted Bestie's instructions edited elsewhere since the tab read them", async () => {
@@ -712,8 +712,49 @@ it("offers no switch while the agent's instructions can't be read here", () => {
   // Each setting's row says why, check-ins too.
   expect(
     screen.getAllByText("This agent's instructions could not be read"),
-  ).toHaveLength(3);
+  ).toHaveLength(4);
   expect(save).not.toHaveBeenCalled();
+});
+
+it("shows Self-review under Check-ins, after Nightly review, and turns it on as an Interest and a daily timer alone", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
+  const remembering = withFeature("Be brief.", memory, true);
+  render(
+    <Tab
+      agent={
+        {
+          ...ada,
+          config: { instructions: remembering },
+          configBase: { instructions: "head-1" },
+        } as Agent
+      }
+    />,
+  );
+  const self = screen.getByRole("switch", { name: "Self-review" });
+  const after = (node: Node) =>
+    !!(node.compareDocumentPosition(self) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(after(screen.getByText("Check-ins"))).toBe(true);
+  expect(after(screen.getByRole("switch", { name: dream.title }))).toBe(true);
+  expect(self).not.toBeChecked();
+  await user.click(self);
+  // One Attention change: the instructions every community shares stay.
+  expect(save).toHaveBeenCalledTimes(1);
+  const [[, timers]] = save.mock.calls as [[string, AgentChange]];
+  expect(Object.keys(timers)).toEqual(["attention"]);
+  expect(Object.keys(timers.attention ?? {})).toEqual([
+    "interest/bestie-self-review",
+    "watch/bestie-self-review",
+  ]);
+  expect(timers.attention?.["interest/bestie-self-review"]).toMatchObject({
+    instructions: selfReview.timer?.interest,
+  });
+  expect(timers.attention?.["watch/bestie-self-review"]).toMatchObject({
+    interval_secs: 86_400,
+    channel: DM,
+  });
 });
 
 it("checks in only while memory is on, hourly and nightly apart, each as an Interest and a timer in the owner's DM", async () => {
@@ -734,7 +775,7 @@ it("checks in only while memory is on, hourly and nightly apart, each as an Inte
   // Memory is off, so check-ins can't be turned on.
   expect(hourly()).toHaveAttribute("aria-disabled", "true");
   expect(nightly()).toHaveAttribute("aria-disabled", "true");
-  expect(screen.getAllByText("Turn on Remembers you first.")).toHaveLength(2);
+  expect(screen.getAllByText("Turn on Remembers you first.")).toHaveLength(3);
 
   const on = { ...off, config: { instructions: remembering } } as Agent;
   rerender(<Tab agent={on} />);
@@ -974,7 +1015,7 @@ it("shows a Former Bestie tab while a former Bestie has a setting on, with a way
   expect(screen.getByRole("switch", { name: "Remembers you" })).toBeChecked();
   const hourly = screen.getByRole("switch", { name: "Hourly notes" });
   expect(hourly).toHaveAttribute("aria-disabled", "true");
-  expect(screen.getAllByText("Only your Bestie checks in.")).toHaveLength(2);
+  expect(screen.getAllByText("Only your Bestie checks in.")).toHaveLength(3);
   expect(screen.getByText("Private channels Ada can read")).toBeVisible();
 
   await user.click(

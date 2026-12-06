@@ -23,6 +23,41 @@ export function AgentAvatar(props: AgentAvatarProps) {
   return <Avatar {...props} />;
 }
 const noSubscribe = () => () => {};
+const AVATAR_SIZE_PX: Record<string, number> = {
+  xs: 18,
+  sm: 24,
+  md: 32,
+  default: 40,
+  lg: 48,
+  xl: 64,
+  "2xl": 88,
+};
+let sharedAvatarResizeObserver: ResizeObserver | undefined;
+const avatarResizeListeners = new WeakMap<Element, (width: number) => void>();
+
+function observeAvatarSize(node: Element, onWidth: (width: number) => void) {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!sharedAvatarResizeObserver) {
+    sharedAvatarResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const listener = avatarResizeListeners.get(entry.target);
+        if (!listener) continue;
+        const width =
+          entry.borderBoxSize?.[0]?.inlineSize ??
+          entry.contentRect.width ??
+          entry.target.getBoundingClientRect().width;
+        if (width > 0) listener(width);
+      }
+    });
+  }
+  avatarResizeListeners.set(node, onWidth);
+  sharedAvatarResizeObserver.observe(node);
+  return () => {
+    avatarResizeListeners.delete(node);
+    sharedAvatarResizeObserver?.unobserve(node);
+  };
+}
+
 function ActiveAgentAvatar({
   session,
   agentPubkey,
@@ -63,16 +98,18 @@ function ActiveAgentAvatar({
   );
   const visible = thinking || props.statusBadge === "online";
   const root = useRef<HTMLSpanElement>(null);
-  const [size, setSize] = useState(40);
+  const defaultPx = AVATAR_SIZE_PX[props.size ?? "default"] ?? 40;
+  const [size, setSize] = useState(defaultPx);
   useLayoutEffect(() => {
+    // Only observe rendered width while the thinking/available badge is shown;
+    // idle agent avatars in message history/sidebar skip ResizeObserver + layout reads.
+    if (!visible) return;
     const node = root.current;
     if (!node) return;
-    const resize = () => setSize(node.getBoundingClientRect().width);
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+    return observeAvatarSize(node, (width) => {
+      setSize((prev) => (Math.abs(prev - width) < 0.5 ? prev : width));
+    });
+  }, [visible]);
   return (
     <>
       <span

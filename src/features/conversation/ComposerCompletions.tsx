@@ -62,8 +62,15 @@ function EmojiCompletionName({
   const name = useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const active = selected || hovered;
+  // Measure truncation and mount ResizeObserver + Tooltip only for the active
+  // (selected or hovered) row instead of every unselected/offscreen suggestion.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Text can change overflow without resizing the label's box.
   useLayoutEffect(() => {
+    if (!active) {
+      setTruncated(false);
+      return;
+    }
     const element = name.current;
     if (!element) return;
     const measure = () =>
@@ -72,7 +79,18 @@ function EmojiCompletionName({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [label]);
+  }, [active, label]);
+  const span = (
+    <span
+      ref={name}
+      className={styles.name}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      {label}
+    </span>
+  );
+  if (!active) return span;
   return (
     <Tooltip
       content={label}
@@ -80,9 +98,7 @@ function EmojiCompletionName({
       onOpenChange={setHovered}
       follow={keyboardSelected ? "trigger" : "pointer"}
     >
-      <span ref={name} className={styles.name}>
-        {label}
-      </span>
+      {span}
     </Tooltip>
   );
 }

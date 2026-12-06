@@ -297,7 +297,8 @@ function ChooserItems({ items }: { items: () => ReactNode }) {
   return items();
 }
 
-/** Incoming conversation activity over existing stores; no reads or capture. */
+/** Incoming conversation activity over existing stores. It reads only the
+ * missing profiles of the people it names; no capture. */
 export function TypingIndicator({
   session,
   channelId,
@@ -307,8 +308,11 @@ export function TypingIndicator({
   previousAuthor,
   inFlow = false,
   audience = "all",
+  presented = true,
 }: {
   audience?: "all" | "humans" | "agents";
+  /** False while a covered tab keeps this mounted: nobody sees the label. */
+  presented?: boolean | undefined;
   previousAuthor?: string | undefined;
   inFlow?: boolean;
   session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
@@ -418,6 +422,30 @@ export function TypingIndicator({
       !details.has(entry.pubkey) &&
       !replaced.has(entry.pubkey),
   );
+  // A typer need not have a loaded message here. While the label is shown,
+  // read the named typers' profiles as a live want, so a fleet seeing one pulse
+  // staggers its reads. A cancelled background read counts as an eviction.
+  const readEvictions = () => session.profiles.evictions?.() ?? 0;
+  const evictions = useSyncExternalStore(
+    session.profiles.subscribe,
+    readEvictions,
+    readEvictions,
+  );
+  const unloaded = presented
+    ? humans
+        .slice(0, 2)
+        .map((entry) => entry.pubkey)
+        .filter((pubkey) => !profiles.has(pubkey))
+        .sort()
+        .join(":")
+    : "";
+  useEffect(() => {
+    void evictions;
+    if (unloaded)
+      void session.profiles
+        .ensure(unloaded.split(":"), "background", { live: true })
+        .catch(() => {});
+  }, [session, unloaded, evictions]);
   const name = (pubkey: string) =>
     resolveName(pubkey, profiles.get(pubkey)?.name ?? pubkey.slice(0, 10));
   const scopeLabel = (pubkey: string, workRoot?: string) => {

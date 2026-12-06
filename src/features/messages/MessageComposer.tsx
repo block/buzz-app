@@ -4407,6 +4407,7 @@ function Composer({
       {!cached && !submission && (
         <TypingIndicator
           audience="humans"
+          presented={presented}
           session={session}
           channelId={channelId}
           threadRootId={threadRootId}

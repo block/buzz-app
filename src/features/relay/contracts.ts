@@ -94,6 +94,8 @@ export type Profile = Readonly<{
   nip05?: string;
   /** Self-declared IANA time zone, already checked to be one this runtime knows. */
   tz?: string;
+  /** Self-declared pronouns, trimmed; dropped when over 40 characters. */
+  pronouns?: string;
   /** Self-declared display hint, not proof of ownership, membership or authority. */
   isAgent?: true;
   /** Owner named by the profile auth tag; display metadata, never authorization. */

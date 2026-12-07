@@ -1290,3 +1290,62 @@ it("unchecking then checking a saved zone offers the saved zone again", async ()
   );
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 });
+
+it("saves pronouns into the profile, keeps other keys, and clears the key when emptied", async () => {
+  const inspect = vi.spyOn(communityApi, "inspectProfile").mockResolvedValue({
+    exists: true,
+    existing: { website: "https://example.test", tz: "Asia/Kolkata" },
+    profile: { name: "Community name", picture: "", about: "" },
+  });
+  const publish = vi
+    .spyOn(communityApi, "publishProfile")
+    .mockImplementation(async (_id, profile, existing) => {
+      inspect.mockResolvedValue({ exists: true, existing, profile });
+    });
+  const user = userEvent.setup();
+  render(
+    <ProfileSettings
+      communities={communities()}
+      community={{ id: "community-id", name: "Acme" }}
+    />,
+    { wrapper: ToastProvider },
+  );
+  const pronouns = await screen.findByLabelText(/^Pronouns/);
+  await waitFor(() => expect(pronouns).toBeEnabled());
+  expect(pronouns).toHaveValue("");
+
+  // Over the limit cannot be saved.
+  await user.type(pronouns, "x".repeat(41));
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+  await user.clear(pronouns);
+  await user.type(pronouns, " she/they ");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+  expect(publish.mock.lastCall?.[1]).toEqual({
+    name: "Community name",
+    picture: "",
+    about: "",
+  });
+  expect(publish.mock.lastCall?.[2]).toEqual({
+    website: "https://example.test",
+    tz: "Asia/Kolkata",
+    pronouns: "she/they",
+  });
+  await screen.findByText("Profile updated");
+  expect(pronouns).toHaveValue("she/they");
+  expect(
+    within(screen.getByRole("region", { name: "Profile preview" })).getByRole(
+      "heading",
+    ),
+  ).toHaveTextContent("Community name (she/they)");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+  await user.clear(pronouns);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+  expect(publish.mock.lastCall?.[2]).toEqual({
+    website: "https://example.test",
+    tz: "Asia/Kolkata",
+  });
+});

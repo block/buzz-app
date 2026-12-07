@@ -4992,6 +4992,28 @@ it("reads users by id without the name search", async () => {
   expect(client.searchProfiles).not.toHaveBeenCalled();
 });
 
+it("shows stated pronouns from the profile, quoted, and only when stated", async () => {
+  const carol = "c".repeat(64);
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 0,
+      pubkey: carol,
+      content: JSON.stringify({
+        display_name: "Carol",
+        pronouns: " she/they ",
+        about: "Designer",
+      }),
+    }),
+  ]);
+  expect(await callTool(client, {}, "users", { ids: [carol, bob] })).toBe(
+    [
+      `${bob} "Bob"`,
+      `${carol} "Carol" (pronouns: "she/they") — "Designer"`,
+    ].join("\n"),
+  );
+});
+
 function archivedPeople(forge = false, extra: readonly BuzzEvent[] = []) {
   const relay = keypair();
   const list = {

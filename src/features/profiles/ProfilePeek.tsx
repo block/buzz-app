@@ -66,6 +66,21 @@ function OtherName({
   ) : null;
 }
 
+/** Their stated pronouns, read only while the preview is open. */
+function Pronouns({
+  session,
+  pubkey,
+}: {
+  session: RelaySession;
+  pubkey: string;
+}) {
+  const pronouns = useSyncExternalStore(
+    session.profiles.subscribe,
+    () => session.profiles.snapshot().get(pubkey)?.pronouns,
+  );
+  return pronouns ? <span className="text-secondary">({pronouns})</span> : null;
+}
+
 /** Their shared local time, read only while the preview is open. */
 function LocalTime({
   session,
@@ -273,6 +288,7 @@ export function ProfilePeek({
             <div className={`${styles.name} text-label-sm`}>
               {agent && <RobotIcon aria-label="Agent" size={14} />}
               {name}
+              {session && <Pronouns session={session} pubkey={pubkey} />}
             </div>
             {session && <OtherName session={session} pubkey={pubkey} />}
             {session && <LocalTime session={session} pubkey={pubkey} />}

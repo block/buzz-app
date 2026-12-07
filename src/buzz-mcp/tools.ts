@@ -40,6 +40,7 @@ import { hasEventProof, newer } from "../features/relay/events";
 import { createIdentityArchives } from "../features/relay/identity-archives";
 import type { RelayReader } from "../features/relay/reader";
 import { normalizeName } from "../features/search/person-match";
+import { profilePronouns } from "../features/profiles/pronouns";
 import {
   VERIFIED_PROFILE_BATCH,
   type VerifiedProfile,
@@ -477,7 +478,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "users",
-    "Profiles by pubkey or name: each row's quoted profile name, then (verified: …) when the relay verified a different name, then @username, the handle to mention them by, when the relay verified one, then the quoted about text, then archived for an identity the relay archived. A name search leaves archived identities out unless include_archived is true; ids always returns them.",
+    "Profiles by pubkey or name: each row's quoted profile name, then (verified: …) when the relay verified a different name, then @username, the handle to mention them by, when the relay verified one, then (pronouns: …) when they stated pronouns in their profile, then the quoted about text, then archived for an identity the relay archived. A name search leaves archived identities out unless include_archived is true; ids always returns them.",
     { ids: strs, q: str, include_archived: { type: "boolean" } },
   ),
   tool(
@@ -1492,6 +1493,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ...newest(profiles).map((event) => {
         const profile = parse(event.content);
         const name = profileName(profile) ?? "";
+        const pronouns = profilePronouns(profile.pronouns);
+        const stated = pronouns
+          ? ` (pronouns: ${JSON.stringify(pronouns)})`
+          : "";
         const about =
           typeof profile.about === "string" && profile.about.trim()
             ? ` — ${JSON.stringify(profile.about.trim().slice(0, 120))}`
@@ -1503,7 +1508,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
               ...profileNames(profile),
               ...verifiedAliases(verified.get(event.pubkey)),
             ],
-            row: `${event.pubkey} ${JSON.stringify(name)}${shown(event.pubkey, name)}${about}${archived?.has(event.pubkey) ? " archived" : ""}`,
+            row: `${event.pubkey} ${JSON.stringify(name)}${shown(event.pubkey, name)}${stated}${about}${archived?.has(event.pubkey) ? " archived" : ""}`,
           },
         ] as const;
       }),

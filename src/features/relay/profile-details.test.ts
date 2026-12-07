@@ -326,6 +326,41 @@ it("reacts to NIP-05-only replacements and removal without asserting verificatio
   }
 });
 
+it("reacts to pronoun-only replacements and drops unusable pronouns", () => {
+  const wire = scriptedTransport(user.pubkey, keypair().pubkey);
+  const reader = createRelayReader(wire.transport);
+  const directory = createProfileDirectory(reader.reader);
+  const selection = selectProfiles(directory.queries, [user.pubkey]);
+  const changed = vi.fn();
+  const unsubscribe = selection.subscribe(changed);
+  try {
+    directory.accept([profile(user, { name: "Mic" }, 1)]);
+    changed.mockClear();
+    directory.accept([
+      profile(user, { name: "Mic", pronouns: " they/them " }, 2),
+    ]);
+    expect(selection.snapshot().get(user.pubkey)?.pronouns).toBe("they/them");
+    expect(changed).toHaveBeenCalledTimes(1);
+    directory.accept([
+      profile(user, { name: "Mic", pronouns: "they/them" }, 3),
+    ]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    for (const [pronouns, at] of [
+      [{ unsafe: true }, 4],
+      ["   ", 5],
+      ["x".repeat(41), 6],
+    ] as const) {
+      directory.accept([profile(user, { name: "Mic", pronouns }, at)]);
+      expect(selection.snapshot().get(user.pubkey)).toEqual({ name: "Mic" });
+    }
+    expect(changed).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+    directory.dispose();
+    reader.dispose();
+  }
+});
+
 it("retains safe inline profile pictures through parsing and media routing", async () => {
   const { mediaUrl } = await import("./transport");
   for (const picture of [

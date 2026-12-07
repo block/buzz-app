@@ -1489,3 +1489,48 @@ it("marks an agent's name with the robot icon, and not a person's", () => {
     owner.dispose();
   }
 });
+
+it("shows stated pronouns beside the name", async () => {
+  const person = keypair();
+  const owner = createRelaySession({
+    viewer: keypair().pubkey,
+    relayAuthor: keypair().pubkey,
+    scope: "wss://relay.example.test",
+    query: async (filters) =>
+      filters.some((filter) => filter.kinds?.includes(0))
+        ? [profile(person, { name: "Morgan", pronouns: "they/them" })]
+        : [],
+    media: () => undefined,
+    subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
+  });
+  const snapshot = {
+    status: "ready" as const,
+    generation: 1,
+    session: owner.session,
+  };
+  const relay: RelayData = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  try {
+    render(
+      <ProfilePanel
+        relay={relay}
+        target={profileTarget(person.pubkey) ?? ""}
+        close={() => {}}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "Morgan (they/them)",
+      ),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

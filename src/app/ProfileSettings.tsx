@@ -40,6 +40,13 @@ import { communityName } from "../features/communities/names";
 import { profileTimeZone } from "../features/profiles/local-time";
 import { TimeZoneField } from "../features/profiles/TimeZoneField";
 import {
+  PRONOUNS_MAX_LENGTH,
+  profilePronouns,
+  withPronouns,
+} from "../features/profiles/pronouns";
+import { Field } from "../shared/design-system/ui/Field";
+import { Input } from "../shared/design-system/ui/Input";
+import {
   deviceTimeZone,
   withDeviceTimeZone,
 } from "../features/profiles/share-time-zone";
@@ -137,6 +144,8 @@ export function ProfileSettings({
   const [draft, setDraft] = useState<PersonalProfile | null>(null);
   // Unset until the time zone is edited; null clears the shared zone.
   const [tzDraft, setTzDraft] = useState<string | null>();
+  // Unset until pronouns are edited; an empty draft clears them.
+  const [pronounsDraft, setPronounsDraft] = useState<string>();
   const latestPersisted = useRef<PersonalProfile>(client.profile);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -159,6 +168,7 @@ export function ProfileSettings({
     previousScope.current = profileScope;
     setDraft(null);
     setTzDraft(undefined);
+    setPronounsDraft(undefined);
     setLoaded(cachedProfile(selectedProfileSession(communities, communityId)));
     setLoadStatus(communityId ? "idle" : "ready");
     setSaved(false);
@@ -264,8 +274,20 @@ export function ProfileSettings({
       : undefined;
   const tz = tzDraft === undefined ? persistedTz : (tzDraft ?? undefined);
   const tzChanged = tzDraft !== undefined && tz !== persistedTz;
+  const persistedPronouns =
+    (community && loaded && profilePronouns(loaded.existing.pronouns)) || "";
+  const pronouns = pronounsDraft ?? persistedPronouns;
+  // Compared with the stored text, so clearing also removes a value too long
+  // to show.
+  const storedPronouns =
+    community && loaded && typeof loaded.existing.pronouns === "string"
+      ? loaded.existing.pronouns.trim()
+      : "";
+  const pronounsChanged =
+    pronounsDraft !== undefined && pronounsDraft.trim() !== storedPronouns;
+  const pronounsTooLong = pronouns.trim().length > PRONOUNS_MAX_LENGTH;
   const profileEdited = draft !== null && !profilesEqual(edited, persisted);
-  const hasChanges = profileEdited || tzChanged;
+  const hasChanges = profileEdited || tzChanged || pronounsChanged;
   // A dispatched save continues after Settings closes, so it is not
   // discardable. Before then (the fresh read), closing would drop the edit.
   const discardable = hasChanges && !dispatched;
@@ -359,6 +381,12 @@ export function ProfileSettings({
                   <h3 className="text-body-lg">
                     {verifiedName?.name ??
                       (profile.name.trim() || "Your profile")}
+                    {pronouns.trim() && !pronounsTooLong && (
+                      <span className="text-secondary">
+                        {" "}
+                        ({pronouns.trim()})
+                      </span>
+                    )}
                   </h3>
                   {profile.about?.trim() ? (
                     <p className={`${styles.about} text-body-sm text-muted`}>
@@ -375,6 +403,7 @@ export function ProfileSettings({
                       saving ||
                       uploading ||
                       !hasChanges ||
+                      pronounsTooLong ||
                       !canSaveProfile(profile) ||
                       (community && (!loaded || loadStatus !== "ready"))
                     )
@@ -408,8 +437,8 @@ export function ProfileSettings({
                           // Preserve fields outside this editor even if another client edited them.
                           const latest = await inspect(community.id);
                           if (!mounted.current) return;
-                          // A save about `tz` alone keeps fields another
-                          // client changed since Settings opened.
+                          // A save about `tz` or pronouns alone keeps fields
+                          // another client changed since Settings opened.
                           if (
                             !profileEdited &&
                             latest.exists &&
@@ -421,16 +450,19 @@ export function ProfileSettings({
                               about: latest.profile.about?.trim() ?? "",
                             };
                           setDispatched(true);
+                          const existing = tzChanged
+                            ? withTimeZone(latest.existing, tz)
+                            : // Any save shares the default zone the box
+                              // shows, unless a zone arrived since.
+                              tzByDefault
+                              ? withDeviceTimeZone(latest.existing, tz)
+                              : latest.existing;
                           await communityApi.publishProfile(
                             community.id,
                             next,
-                            tzChanged
-                              ? withTimeZone(latest.existing, tz)
-                              : // Any save shares the default zone the box
-                                // shows, unless a zone arrived since.
-                                tzByDefault
-                                ? withDeviceTimeZone(latest.existing, tz)
-                                : latest.existing,
+                            pronounsChanged
+                              ? withPronouns(existing, pronouns)
+                              : existing,
                           );
                           // Once dispatched, finish on this session even if Settings closes.
                           const confirmed = await inspect(community.id);
@@ -438,7 +470,10 @@ export function ProfileSettings({
                             !confirmed.exists ||
                             !profilesEqual(confirmed.profile, next) ||
                             (tzChanged &&
-                              profileTimeZone(confirmed.existing.tz) !== tz)
+                              profileTimeZone(confirmed.existing.tz) !== tz) ||
+                            (pronounsChanged &&
+                              (profilePronouns(confirmed.existing.pronouns) ??
+                                "") !== pronouns.trim())
                           )
                             throw new Error(
                               "Your profile change is not current. Your edits are retained; save again to retry.",
@@ -455,6 +490,7 @@ export function ProfileSettings({
                           );
                         setDraft(null);
                         setTzDraft(undefined);
+                        setPronounsDraft(undefined);
                         setSaved(true);
                       } catch (reason) {
                         if (mounted.current)
@@ -485,6 +521,28 @@ export function ProfileSettings({
                     }}
                   />
                   {community && (
+                    <Field
+                      label="Pronouns"
+                      optional
+                      error={
+                        pronounsTooLong
+                          ? `Shorten pronouns to ${PRONOUNS_MAX_LENGTH} characters before saving.`
+                          : undefined
+                      }
+                    >
+                      <Input
+                        autoComplete="off"
+                        disabled={saving || !previewReady}
+                        value={pronouns}
+                        onChange={(event) => {
+                          setPronounsDraft(event.target.value);
+                          setSaved(false);
+                          setError("");
+                        }}
+                      />
+                    </Field>
+                  )}
+                  {community && (
                     <TimeZoneField
                       value={tz}
                       fallback={persistedTz}
@@ -513,6 +571,7 @@ export function ProfileSettings({
                         onClick={() => {
                           setDraft(null);
                           setTzDraft(undefined);
+                          setPronounsDraft(undefined);
                           setSaved(false);
                           setError("");
                         }}
@@ -524,6 +583,7 @@ export function ProfileSettings({
                         loading={saving}
                         disabled={
                           uploading ||
+                          pronounsTooLong ||
                           !canSaveProfile(profile) ||
                           (!!community && loadStatus !== "ready")
                         }

@@ -3,6 +3,7 @@ import { newer } from "./events";
 import type { EventData } from "./events";
 import type { Profile } from "./contracts";
 import { profileTimeZone } from "../profiles/local-time";
+import { profilePronouns } from "../profiles/pronouns";
 
 // Events are immutable; the directory refolds every retained profile per change.
 const projected = new WeakMap<EventData, Profile>();
@@ -53,6 +54,7 @@ export function foldProfiles(
         about?: unknown;
         nip05?: unknown;
         tz?: unknown;
+        pronouns?: unknown;
         is_agent?: unknown;
         isAgent?: unknown;
       };
@@ -60,6 +62,7 @@ export function foldProfiles(
       const name = profileName(body.display_name) ?? handle;
       const picture = avatarSource(body.picture);
       const tz = profileTimeZone(body.tz);
+      const pronouns = profilePronouns(body.pronouns);
       profiles.set(
         pubkey,
         Object.freeze({
@@ -75,6 +78,7 @@ export function foldProfiles(
             ? { nip05: body.nip05.trim() }
             : {}),
           ...(tz ? { tz } : {}),
+          ...(pronouns ? { pronouns } : {}),
           ...(body.is_agent === true || body.isAgent === true
             ? { isAgent: true as const }
             : {}),

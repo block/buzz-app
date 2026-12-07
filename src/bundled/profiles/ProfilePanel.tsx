@@ -719,6 +719,9 @@ function ProfileDetails({
             <h2 className="text-body-lg">
               {displayAgent && <RobotIcon className={styles.agentIcon} />}
               {name}
+              {profile?.pronouns && (
+                <span className="text-secondary"> ({profile.pronouns})</span>
+              )}
             </h2>
             {profile?.verified && (
               <p

@@ -407,6 +407,7 @@ export function createProfileDirectory(
         old?.about === value.about &&
         old?.nip05 === value.nip05 &&
         old?.tz === value.tz &&
+        old?.pronouns === value.pronouns &&
         old?.isAgent === value.isAgent &&
         old?.ownerPubkey === value.ownerPubkey &&
         (old?.verified === value.verified ||

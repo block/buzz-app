@@ -1340,6 +1340,30 @@ it("reads metadata again when settings change before Claude lists its models", a
   pool.dispose();
 });
 
+it("reads a live process's metadata when the lookup it shares is stopped", async () => {
+  let release!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes } = sessions({ initialized });
+  const first = pool.metadata();
+  await flush();
+  const [discovery] = claudes();
+  if (!discovery) throw new Error("no discovery process");
+  discovery.withhold = "initialize";
+  release();
+  await flush();
+  await pool.deliver("c/root", "hello", 1);
+  const second = pool.metadata();
+  const results = Promise.allSettled([first, second]);
+  await flush();
+  pool.reconfigure();
+  await results;
+  pool.dispose();
+  await expect(first).resolves.toMatchObject({ model: "claude-opus-5-5" });
+  await expect(second).resolves.toMatchObject({ model: "claude-opus-5-5" });
+});
+
 it("does not start metadata discovery after its agent is disposed during launch", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {

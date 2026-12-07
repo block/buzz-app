@@ -285,7 +285,7 @@ export class AgentSessions {
         const metadata = await read(live.process);
         const discovered =
           this.discovery?.fingerprint === fingerprint
-            ? await this.discovery.result
+            ? await this.discovery.result.catch(() => undefined)
             : undefined;
         return {
           metadata: { ...metadata, model: metadata.model ?? discovered?.model },

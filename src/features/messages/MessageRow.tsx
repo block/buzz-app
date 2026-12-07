@@ -143,6 +143,7 @@ import { isAttachmentOnly, ownsSurface } from "./message-grouping";
 import { LinkPreviews } from "./LinkPreviews";
 import { LinkDismissalScope } from "./LinkDismissalScope";
 import { previewCards } from "./preview-links";
+import { splitPartition } from "../relay/partition";
 import { usesLargeEmojiPresentation } from "./emoji-size";
 import { MessageReactionControls, MessageReactions } from "./MessageReactions";
 
@@ -995,12 +996,16 @@ function MessageRowContent({
     messageRenderer !== failedRenderer ? messageRenderer : undefined,
   );
   const linkPreviewRegistry = extensions?.linkPreviews;
+  const communityOrigin = splitPartition(
+    scope ?? session?.scope ?? "",
+  )?.communityOrigin;
   const previewed = useMemo(
     () =>
       linkPreviewRegistry && markdownBody && !row.agentEnvelope
         ? previewCards(
             displayRow.content,
             row.attachments.map((attachment) => attachment.url),
+            communityOrigin,
           )
         : [],
     [
@@ -1009,6 +1014,7 @@ function MessageRowContent({
       row.agentEnvelope,
       displayRow.content,
       row.attachments,
+      communityOrigin,
     ],
   );
   const claimed = (attachment: ChannelMessage["attachments"][number]) => {

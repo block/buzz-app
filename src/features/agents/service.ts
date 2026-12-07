@@ -2175,10 +2175,10 @@ export type Agents = {
    * other. The agent sees the owner's request, not a plugin's data; `note`
    * is private text a plugin adds to that turn, such as why it delivered it.
    * Only for an agent this copy runs, from a plugin while it is enabled. It
-   * does nothing for an agent the message tags, one it was already
-   * delivered to, or one a watch turn was already queued for (`watched`),
-   * which then answers it; one
-   * refused as `busy` can be tried again. The event needs the owner's valid
+   * does nothing for an agent the message tags or one it was already
+   * delivered to; one refused as `busy` can be tried again. Like a tag, it
+   * keeps any later watch turn for the message from starting, but not one
+   * already queued. The event needs the owner's valid
    * signature, not a relay record: a plugin can publish as the owner
    * anyway. Feature-detect. */
   deliverMention?(

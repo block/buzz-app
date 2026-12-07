@@ -8,7 +8,12 @@ import english from "@emoji-mart/data/i18n/en.json";
 import { Data, FrequentlyUsed, Picker, SearchIndex } from "emoji-mart";
 import type { CustomEmoji } from "../../features/relay/emoji";
 import { rankShortcodes } from "./emoji-search";
-import { addEmojiUsage, customEmojiId, frequentEmoji } from "./emoji-usage";
+import {
+  addEmojiUsage,
+  customEmojiId,
+  frequentEmoji,
+  pickerEmojiUsage,
+} from "./emoji-usage";
 import { PREVIEW_ACTION_SLOT } from "./add-emoji";
 import {
   SKIN_TONE_SLOT,
@@ -20,6 +25,27 @@ import {
 import { rootFontSize, spaciousGrid } from "./picker-layout";
 
 const martSearch = SearchIndex.search;
+/** Mart's own order, with its A–Z tie-break replaced by the reader's picks:
+ * Mart scores only the last query word, by where it starts a search term. */
+function rankByUsage<T extends { id: string; search?: string }>(
+  value: string,
+  results: readonly T[],
+  uses: (id: string) => number,
+) {
+  const words = value
+    .toLowerCase()
+    .replace(/(\w)-/, "$1 ")
+    .split(/[\s|,]+/)
+    .filter((word, i, all) => word.trim() && all.indexOf(word) === i);
+  const word = words.at(-1);
+  if (!word) return [...results];
+  const score = (emoji: T) =>
+    emoji.id === word ? 0 : (emoji.search ?? "").indexOf(`,${word}`) + 1;
+  return results
+    .map((emoji) => ({ emoji, score: score(emoji), uses: uses(emoji.id) }))
+    .sort((a, b) => a.score - b.score || b.uses - a.uses)
+    .map(({ emoji }) => emoji);
+}
 /** Mart 5.6's private Picker component; `dispose` cancels its prop timer. */
 const martComponent = (picker: HTMLElement) =>
   (picker as { component?: { nextStateTimer?: ReturnType<typeof setTimeout> } })
@@ -926,11 +952,16 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
   // Keep Mart's word-prefix results first, then fill its result limit with the
   // composer's fuzzy shortcode matches (`pointup`, `bufo_pray`, `bfpray`).
   SearchIndex.search = async (value, options) => {
-    const results: { id: string }[] | null | undefined = await martSearch(
-      value,
-      options,
-    );
+    // Glyph lookups (`getEmojiDataFromNative`) want Mart's one best match.
+    if (options?.caller) return martSearch(value, options);
     const limit = options?.maxResults || 90; // Mart's own default limit
+    // Rank every match before cutting, so a frequent emoji that Mart's A–Z
+    // tie-break pushed past the limit still makes it in.
+    const matches: { id: string; search?: string }[] | null | undefined =
+      await martSearch(value, { maxResults: Infinity, caller: undefined });
+    const results =
+      matches &&
+      rankByUsage(String(value), matches, pickerEmojiUsage()).slice(0, limit);
     if (!results || results.length >= limit) return results;
     const found = new Set(results.map(({ id }) => id));
     const emojis: Record<string, { id: string; search?: string }> = Data.emojis;

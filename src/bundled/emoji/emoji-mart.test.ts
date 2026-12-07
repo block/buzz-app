@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { FrequentlyUsed, SearchIndex } from "emoji-mart";
+import {
+  FrequentlyUsed,
+  SearchIndex,
+  getEmojiDataFromNative,
+} from "emoji-mart";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { mountEmojiMart } from "./emoji-mart";
@@ -10,6 +14,7 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 it("cancels Mart's pending theme update when the picker closes", async () => {
@@ -152,6 +157,96 @@ it("adds fuzzy shortcode matches after Mart's own results", async () => {
       // Mart's multi-word name match stays ahead of fuzzy fallbacks.
       if (query === "thumbs up") expect(results()[0]).toBe("Thumbs Up");
     }
+  } finally {
+    dispose();
+  }
+  expect(SearchIndex.search).toBe(martSearch);
+});
+
+it("ranks the reader's more chosen emoji first among equal matches", async () => {
+  const martSearch = SearchIndex.search;
+  for (const name of ["ResizeObserver", "IntersectionObserver"])
+    vi.stubGlobal(
+      name,
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  // More equal `sta` matches than Mart's 90-result limit sort ahead of stamp.
+  const crowd = Array.from(
+    { length: 95 },
+    (_, i) => `sta-${String(i).padStart(2, "0")}`,
+  );
+  localStorage.setItem(
+    "buzz.emoji-usage.v1",
+    JSON.stringify({
+      "buzz-custom/fixture/stamp": 10,
+      "buzz-custom/fixture/books-pile": 9,
+      "buzz-custom/fixture/stamp-books": 4,
+    }),
+  );
+  const host = document.body.appendChild(document.createElement("div"));
+  const dispose = mountEmojiMart({
+    host,
+    autoFocus: false,
+    scope: "fixture",
+    perLine: 8,
+    emojiSize: 24,
+    emojiButtonSize: 36,
+    search: "",
+    searchSelection: { current: undefined },
+    searchChange() {},
+    entries: [
+      ...crowd,
+      "stack-of-books",
+      "stamp",
+      "stamp-books",
+      "books-pile",
+    ].map((shortcode) => ({
+      shortcode,
+      url: `https://a.test/${shortcode}.png`,
+    })),
+    media: (url) => url,
+    select() {},
+    close() {},
+  });
+  try {
+    const root = () => host.querySelector("em-emoji-picker")?.shadowRoot;
+    const results = () =>
+      [
+        ...(root()?.querySelectorAll(
+          ".category:not([data-id]) button[aria-posinset]",
+        ) ?? []),
+      ].map((button) => button.getAttribute("title"));
+    const input = await vi.waitFor(() => {
+      const element = root()?.querySelector<HTMLInputElement>("input");
+      if (!element) throw new Error("Search has not rendered");
+      return element;
+    });
+    const search = async (query: string, first: string) => {
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() => expect(results()).toEqual([]));
+      input.value = query;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() => expect(results()[0], query).toBe(first));
+    };
+    await search("sta", ":stamp:");
+    expect(results()).toHaveLength(90);
+    // Unchosen equal matches keep Mart's A–Z order behind the chosen ones.
+    expect(results().slice(1, 4)).toEqual([
+      ":stamp-books:",
+      ":sta-00:",
+      ":sta-01:",
+    ]);
+    // An exact name still beats a more chosen prefix match.
+    await search("books", "Books");
+    // Mart scores only the last word; usage breaks its ties.
+    await search("books st", ":stamp-books:");
+    // Glyph lookups still resolve to Mart's single best match.
+    expect((await getEmojiDataFromNative("📚"))?.id).toBe("books");
   } finally {
     dispose();
   }

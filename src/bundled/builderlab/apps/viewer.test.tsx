@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { createElement, type ComponentType } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BrowserViewProps } from "../../../features/browser/api";
 import type { PanelProps } from "../../../features/panels/service";
 import { applyApps } from "./index";
 import { deferred, createTestSession } from "../test-helpers";
 import type { Credential } from "../session";
+import { BuilderlabSettings } from "../BuilderlabSettings";
+import { MessageLink } from "../../../features/conversation/MessageLink";
+import { ToastProvider } from "../../../shared/design-system/ui/Toast";
 
 const APP = "https://counter--workspace.apps.example/report/42";
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -50,6 +62,77 @@ function setup(loginAvailable = true, openSignIn?: () => void) {
   };
   return { session, acquire, revoke, viewed, panel };
 }
+
+it("lets Builderlab links open externally immediately and remembers the choice", async () => {
+  const { session, panel } = setup();
+  const settings = (
+    <BuilderlabSettings
+      active={() => true}
+      account={null}
+      communities={() => null}
+      agents={null}
+    />
+  );
+  const user = userEvent.setup();
+  const view = render(settings);
+  render(
+    <ToastProvider>
+      <MessageLink
+        url={APP}
+        registry={undefined}
+        onOpenLink={(url) => panel.matches(url)}
+      />
+    </ToastProvider>,
+  );
+  const link = screen.getByRole("link");
+  const toggle = screen.getByRole("switch", {
+    name: "Open Builderlab apps in Buzz",
+  });
+  expect(toggle).toBeChecked();
+  expect(fireEvent.click(link)).toBe(false);
+  await user.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(fireEvent.click(link)).toBe(true);
+  expect(link).toHaveAttribute("href", APP);
+  expect(link).toHaveAttribute("target", "_blank");
+  view.unmount();
+  render(settings);
+  const restored = screen.getByRole("switch");
+  expect(restored).not.toBeChecked();
+  expect(fireEvent.click(link)).toBe(true);
+  restored.focus();
+  await user.keyboard(" ");
+  expect(restored).toBeChecked();
+  expect(fireEvent.click(link)).toBe(false);
+  session.dispose();
+});
+
+it("keeps app link routing unchanged if the preference cannot be saved, then allows retry", async () => {
+  const { session, panel } = setup();
+  render(
+    <BuilderlabSettings
+      active={() => true}
+      account={null}
+      communities={() => null}
+      agents={null}
+    />,
+  );
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Storage unavailable");
+    });
+  await userEvent.click(screen.getByRole("switch"));
+  expect(screen.getByRole("switch")).toBeChecked();
+  expect(panel.matches(APP)).toBe(true);
+  expect(screen.getByRole("alert")).toBeVisible();
+  write.mockRestore();
+  await userEvent.click(screen.getByRole("switch"));
+  expect(screen.getByRole("switch")).not.toBeChecked();
+  expect(panel.matches(APP)).toBe(false);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  session.dispose();
+});
 
 it("app links and apps_open use the Settings account and replace its guest lifetime on account change", async () => {
   const { session, acquire, revoke, viewed, panel } = setup();

@@ -19,6 +19,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import type { OverviewSnapshot } from "./overview";
 import styles from "./BuilderlabSettings.module.css";
+import { LinkSettings } from "./apps/LinkSettings";
 
 const sections = [
   {
@@ -157,6 +158,7 @@ export function BuilderlabSettings({
         <SettingsGroup layout="form">{account}</SettingsGroup>
       </div>
       <div hidden={!!selected} inert={!!selected}>
+        <LinkSettings active={() => active() && !selected} />
         <div className={styles.grid}>
           {ordered.map(({ id, title, icon: Icon, description, action }) => {
             const state = summaries?.[id] ?? { kind: "empty" };

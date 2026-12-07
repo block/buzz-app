@@ -141,6 +141,9 @@ if that desktop app is up and running.
     checks.
   - **Plugins**: **Manage plugins**, plus each plugin's own page (Builderlab,
     Attention, Claude, GitHub, Focus and so on).
+    To open Builderlab app links in your system browser, open **Builderlab →
+    Links** and turn off **Open Builderlab apps in Buzz**. The choice applies
+    immediately and is saved for all communities on this device.
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.

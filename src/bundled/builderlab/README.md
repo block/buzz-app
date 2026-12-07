@@ -30,6 +30,11 @@ note. Only the creation introduction speaks in the agent’s voice.
 
 ## Apps pilot
 
+App links open in Buzz by default on supported desktop hosts. In Settings →
+Plugins → Builderlab → Links, turn off **Open Builderlab apps in Buzz** to use
+the system browser. The choice applies immediately to new openings and persists
+across restarts for all communities on the device.
+
 Local agents can create, deploy, inspect readiness, share and open Apps Platform
 apps using the Builderlab sign-in, the native NIP-FI session: native sends it to
 the control plane, so the renderer never holds it. `apps_contract` reports the selected

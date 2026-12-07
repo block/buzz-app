@@ -712,6 +712,7 @@ it("preloads enabled lazy bundled plugins before activating in catalog order and
   expect(loadDisabled).not.toHaveBeenCalled();
   expect(order).toEqual([]);
   expect(plugins.startup()).toBe("loading");
+  expect(plugins.snapshot().configuration.status).toBe("loading");
   expect(root.pluginStatus?.bundledSettled?.()).toBe(false);
 
   resolveSlow({

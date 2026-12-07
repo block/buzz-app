@@ -90,7 +90,7 @@ export function createPluginManager(
     storage.readModule,
   );
   let preloading = false;
-  let reconciledReady = false;
+  let pendingKey: string | null = null;
   let reconcileSeq = 0;
   const runtime = new PluginRuntime(
     ctx,
@@ -129,11 +129,13 @@ export function createPluginManager(
   const unsubscribe = runtime.subscribe(publish);
 
   function accept(next: StorageResult) {
-    if (JSON.stringify(configuration) === JSON.stringify(next) && !refreshError)
+    const nextKey = JSON.stringify(next);
+    if (
+      (nextKey === JSON.stringify(configuration) || nextKey === pendingKey) &&
+      !refreshError
+    )
       return;
-    configuration = next;
-    refreshError = null;
-    const desired = desiredPlugins();
+    const desired = desiredPlugins(next);
     const pendingLazy = desired.filter(
       (plugin) =>
         plugin.source === "bundled" &&
@@ -142,16 +144,19 @@ export function createPluginManager(
     );
     const seq = ++reconcileSeq;
     if (!pendingLazy.length) {
+      pendingKey = null;
       preloading = false;
-      if (configuration.status === "ready") reconciledReady = true;
+      configuration = next;
+      refreshError = null;
       runtime.reconcile(desired);
       publish();
       return;
     }
+    pendingKey = nextKey;
     preloading = true;
-    publish();
-    // Load enabled lazy bundled chunks in parallel before activating any
-    // optional plugin so contributions register in catalog order.
+    // Load enabled lazy bundled chunks in parallel before committing
+    // configuration and reconciling activation so contributions register in
+    // catalog order and readers never see ready configuration without activations.
     void Promise.allSettled(
       pendingLazy.map((plugin) =>
         withTimeout(
@@ -164,14 +169,15 @@ export function createPluginManager(
       ),
     ).then(() => {
       if (closed || seq !== reconcileSeq) return;
+      pendingKey = null;
       preloading = false;
-      if (configuration.status === "ready") reconciledReady = true;
+      configuration = next;
+      refreshError = null;
       runtime.reconcile(desiredPlugins());
       publish();
     });
   }
-  function desiredPlugins() {
-    const current = configuration;
+  function desiredPlugins(current: ConfigurationState = configuration) {
     const optional =
       current.status === "ready"
         ? current.catalog.plugins.filter(
@@ -292,10 +298,7 @@ export function createPluginManager(
   void refresh();
   const manager = {
     snapshot: () => snapshot,
-    startup: () =>
-      preloading && configuration.status === "ready" && !reconciledReady
-        ? ("loading" as const)
-        : configuration.status,
+    startup: () => configuration.status,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

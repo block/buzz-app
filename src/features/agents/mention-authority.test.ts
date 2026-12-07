@@ -6,7 +6,7 @@ import { eventDto } from "../relay/events";
 import { createProfileDirectory } from "../relay/profile-directory";
 import type { RelayReader } from "../relay/reader";
 import { keypair, signed } from "../relay/testing";
-import { mentionAuthority } from "./owner-attestation";
+import { mayDirect, mentionAuthority } from "./owner-attestation";
 
 const relay = keypair(),
   owner = keypair(),
@@ -128,4 +128,24 @@ it("names a sibling's workflow from its already-read profile", async () => {
     ),
   ).toBe("workflow");
   expect(read).toHaveBeenCalledOnce();
+});
+
+it("takes as a mention only what may pass the check, from its tags alone", () => {
+  const may = (event: ReturnType<typeof message>) =>
+    mayDirect(event, owner.pubkey, agent.pubkey);
+  expect(may(message(owner))).toBe(true);
+  expect(may(message(sibling, [auth(sibling)]))).toBe(true);
+  // A claim is enough here; the check still verifies it.
+  expect(may(message(stranger, [auth(stranger)]))).toBe(true);
+  expect(may(message(stranger))).toBe(false);
+  expect(may(message(stranger, [["auth", stranger.pubkey, "", "00"]]))).toBe(
+    false,
+  );
+  // The owner's workflow, named or not, and anyone's that names this agent.
+  expect(may(workflow(owner.pubkey))).toBe(true);
+  expect(may(workflow(owner.pubkey, false))).toBe(true);
+  expect(may(workflow(sibling.pubkey))).toBe(true);
+  expect(may(workflow(stranger.pubkey))).toBe(true);
+  expect(may(workflow(sibling.pubkey, false))).toBe(false);
+  expect(may(workflow(stranger.pubkey, false))).toBe(false);
 });

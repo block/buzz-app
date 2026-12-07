@@ -114,6 +114,36 @@ function satisfied(
   });
 }
 
+/** Whether `event` could direct `owner`'s `agent`, from its tags alone, with
+ * no signature or profile read: the owner wrote it, it has one `auth` tag
+ * naming the owner, or it says a workflow posted it that the owner created or
+ * that names this agent as a step's mention. Every mention a harness acts on,
+ * or notes as refused for the owner's workflow, passes it, so a tagged event
+ * that doesn't is heard as if it were untagged: watches may take it, as
+ * information, with no more authority than the same message untagged.
+ * `mentionAuthority` still decides what passes. Change both together. */
+export function mayDirect(
+  event: Pick<EventData, "pubkey"> &
+    Readonly<{ tags: readonly (readonly string[])[] }>,
+  owner: string,
+  agent: string,
+): boolean {
+  if (event.pubkey === owner) return true;
+  const auth = event.tags.filter((tag) => tag[0] === "auth");
+  if (auth.length === 1 && auth[0]?.[1] === owner) return true;
+  if (
+    !event.tags.some(
+      ([name, value]) => name === "buzz:workflow" && value === "true",
+    )
+  )
+    return false;
+  return event.tags.some(
+    ([name, value]) =>
+      (name === "buzz:workflow-owner" && value === owner) ||
+      (name === "buzz:workflow-mention" && value === agent),
+  );
+}
+
 /** How a mention from a relay workflow is checked: the community's workflow
  * key, and its creators' profiles. */
 export type WorkflowCheck = {

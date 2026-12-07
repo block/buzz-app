@@ -1162,20 +1162,12 @@ it("purges deletion recovery on access loss", async () => {
   ).toBeNull();
 });
 
-it("resumes a paused read from the deletion toast and never republishes", async () => {
+it("rereads from the deletion toast and never republishes", async () => {
   const fixture = mount();
   await confirmDeletion();
   await act(async () => {
     fixture.finish("unknown");
   });
-  act(() =>
-    fixture.definitions.update({
-      status: "error",
-      error: "Read unavailable",
-      data: { items: [fixtureDefinition], partial: false },
-    }),
-  );
-  expect(screen.getByText(/Workflow discovery paused/)).toBeVisible();
   const original = fixture.capability.definitions;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {

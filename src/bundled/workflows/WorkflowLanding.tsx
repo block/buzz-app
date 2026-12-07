@@ -14,6 +14,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -87,6 +88,7 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { WorkflowDeletionNotices } from "./WorkflowDeletionNotices";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { messages } from "./WorkflowOperations";
 import { ConfirmAction } from "./ConfirmAction";
@@ -120,6 +122,9 @@ const EMPTY_DEFINITIONS: WorkflowDefinitions = Object.freeze({
 type DefinitionsSnapshot = ReturnType<
   WorkflowView<WorkflowDefinitions>["snapshot"]
 >;
+
+/** Why discovery stopped short. A `wait` resumes without the user. */
+type DiscoveryStall = Readonly<{ wait: boolean; reason: string }>;
 
 /** Whether this workflow's configuration still has a write in flight or a save
  * awaiting readback. Delivered run requests never lock configuration, and a
@@ -166,7 +171,6 @@ function useLandingDefinitions(
   capability: WorkflowCapability,
   channels: readonly ChannelSummary[],
   refreshRequest: number,
-  retryRequest: number,
   operationRefreshKey: string,
   saveReadback: Pick<WorkflowDefinition, "channelId" | "revision"> | undefined,
 ) {
@@ -175,9 +179,11 @@ function useLandingDefinitions(
   const observedReadback = useRef(saveReadback);
   const store = useMemo(() => {
     let snapshots: Readonly<Record<string, DefinitionsSnapshot>> = {};
-    let paused = false;
+    let stall: DiscoveryStall | undefined;
+    /** Armed only for a relay admission pause, for its retry-after. */
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let purgeGeneration = 0;
-    let state = { snapshots, paused, purgeGeneration };
+    let state = { snapshots, stall, purgeGeneration };
     let channelIds: readonly string[] = [];
     const queued = new Map<string, boolean>();
     const listeners = new Set<() => void>();
@@ -193,8 +199,13 @@ function useLandingDefinitions(
     // discovery finishes. All other views are disposed; at most two are live.
     let retained: Read | undefined;
     const emit = () => {
-      state = { snapshots, paused, purgeGeneration };
+      state = { snapshots, stall, purgeGeneration };
       for (const listener of listeners) listener();
+    };
+    const resume = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      stall = undefined;
     };
     const release = (read: Read | undefined) => {
       read?.stop();
@@ -204,7 +215,7 @@ function useLandingDefinitions(
       // Clears can repeat before every recovery batch has left the idle state.
       purgeGeneration++;
       invalidated = true;
-      paused = false;
+      resume();
       queued.clear();
       const previous = active;
       active = undefined;
@@ -252,16 +263,38 @@ function useLandingDefinitions(
         };
       }
     };
+    /** The active read failed. Its channels wait; completed ones are kept. */
     const pause = (owned: Read, snapshot: DefinitionsSnapshot) => {
-      paused = true;
-      for (const id of owned.ids) queued.set(id, false);
-      if (active) {
-        for (const id of active.ids) queued.set(id, false);
-        if (active !== owned) release(active);
-      }
       active = undefined;
       if (retained !== owned) release(retained);
       retained = owned;
+      if (snapshot.cause === "access") {
+        // Not a failure: these wait for a membership change or a refresh.
+        for (const id of owned.ids)
+          snapshots = {
+            ...snapshots,
+            [id]: { status: "unavailable", data: EMPTY_DEFINITIONS },
+          };
+        emit();
+        readNext();
+        return;
+      }
+      for (const id of owned.ids) queued.set(id, false);
+      resume();
+      stall = {
+        wait: !!snapshot.cause,
+        reason:
+          snapshot.cause === "interrupted"
+            ? "Reconnecting. Workflows refresh when the connection is back."
+            : snapshot.cause === "paused"
+              ? "Relay requests paused. Workflows refresh when the pause ends."
+              : (snapshot.error ?? "Couldn't read workflow data. Try again."),
+      };
+      if (snapshot.cause === "paused")
+        timer = setTimeout(
+          store.retry,
+          Math.max(snapshot.retryAfterMs ?? 0, 1000),
+        );
       record(owned, snapshot);
       emit();
     };
@@ -273,17 +306,17 @@ function useLandingDefinitions(
         const snapshot = view.snapshot();
         if (snapshot.status === "idle" || snapshot.status === "unavailable") {
           purge(snapshot);
-        } else if (snapshot.status === "error") {
-          pause(owned, snapshot);
-        } else {
+        } else if (snapshot.status !== "error") {
           record(owned, snapshot);
           emit();
+        } else if (owned === active) {
+          pause(owned, snapshot);
         }
       });
       return owned;
     };
     const readNext = () => {
-      if (active || paused) return;
+      if (active || stall) return;
       const ids = channelIds
         .filter((id) => queued.has(id))
         .slice(0, WORKFLOW_CHANNEL_BATCH);
@@ -321,11 +354,11 @@ function useLandingDefinitions(
           snapshots = { ...snapshots, [id]: failure(id) };
           queued.set(id, false);
         }
-        paused = true;
+        stall = { wait: false, reason: failure(first).error };
         emit();
       }
     };
-    return {
+    const store = {
       snapshot: () => state,
       subscribe(listener: () => void) {
         listeners.add(listener);
@@ -360,7 +393,7 @@ function useLandingDefinitions(
           Object.entries(snapshots).filter(([id]) => wanted.has(id)),
         );
         for (const id of ids)
-          if (!snapshots[id]) {
+          if (!snapshots[id] || snapshots[id].status === "unavailable") {
             snapshots = {
               ...snapshots,
               [id]: { status: "loading", data: EMPTY_DEFINITIONS },
@@ -371,13 +404,17 @@ function useLandingDefinitions(
         readNext();
       },
       retry() {
-        paused = false;
+        resume();
         readNext();
         emit();
       },
+      reconnect() {
+        // An admission pause keeps its own retry-after.
+        if (stall && !timer) store.retry();
+      },
       refresh(ids = channelIds, afterPending = false) {
         invalidated = false;
-        if (!afterPending) paused = false;
+        if (!afterPending) resume();
         for (const id of ids)
           if (channelIds.includes(id)) queued.set(id, false);
         // A pending read already satisfies refresh; never cancel and repeat it.
@@ -394,10 +431,11 @@ function useLandingDefinitions(
         release(retained);
         retained = undefined;
         snapshots = {};
-        paused = false;
-        state = { snapshots, paused, purgeGeneration };
+        resume();
+        state = { snapshots, stall, purgeGeneration };
       },
     };
+    return store;
   }, [capability]);
   const channelIdsKey = channels
     .map((channel) => channel.id)
@@ -412,9 +450,7 @@ function useLandingDefinitions(
     observedRefresh.current = refreshRequest;
     store.refresh();
   }, [refreshRequest, store]);
-  useEffect(() => {
-    if (retryRequest) store.retry();
-  }, [retryRequest, store]);
+  useEffect(() => capability.onReconnect(store.reconnect), [capability, store]);
   useEffect(() => {
     if (operationRefreshKey)
       store.refresh(
@@ -440,7 +476,39 @@ function useLandingDefinitions(
   return {
     ...useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot),
     refresh: store.refresh,
+    retry: store.retry,
   };
+}
+
+/** Discovery stopped short of some channels: a spinner while it resumes
+ * without the user, a warning once it needs them. Either retries on click. */
+function WorkflowDiscoveryIndicator({
+  stall,
+  focusAfter,
+  onRetry,
+}: {
+  stall: DiscoveryStall;
+  /** Takes focus when recovery removes the focused button. */
+  focusAfter: RefObject<HTMLElement | null>;
+  onRetry: () => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(
+    () => () => {
+      if (document.activeElement === button.current)
+        focusAfter.current?.focus();
+    },
+    [focusAfter],
+  );
+  return (
+    <LoadStatusIndicator
+      state={stall.wait ? "reconnecting" : "error"}
+      label="Retry workflow discovery"
+      reason={stall.reason}
+      buttonRef={button}
+      onRetry={onRetry}
+    />
+  );
 }
 
 function WorkflowIcon({ kind }: { kind: WorkflowCardIcon }) {
@@ -1436,7 +1504,6 @@ export function WorkflowLanding({
   const statusTriggerRef = useRef<HTMLButtonElement>(null);
   const triggerTypeRef = useRef<HTMLButtonElement>(null);
   const channelsTriggerRef = useRef<HTMLButtonElement>(null);
-  const [retryRequest, setRetryRequest] = useState(0);
   // Feedback outlives the card, which a filter may unmount.
   const [runRequests, setRunRequests] = useState<readonly string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -1471,14 +1538,14 @@ export function WorkflowLanding({
         `${operation.workflow.channelId}/${operation.eventId}/${operation.outcome}${operation.action === "delete" ? `/${operation.delivery}/${!!operation.error}` : ""}`,
     )
     .join(":");
-  const { snapshots, paused, purgeGeneration, refresh } = useLandingDefinitions(
-    capability,
-    channels,
-    refreshRequest,
-    retryRequest,
-    operationRefreshKey,
-    saveReadback,
-  );
+  const { snapshots, stall, purgeGeneration, refresh, retry } =
+    useLandingDefinitions(
+      capability,
+      channels,
+      refreshRequest,
+      operationRefreshKey,
+      saveReadback,
+    );
   const filteredSnapshots = useMemo(() => {
     if (!mineOnly && status === "all" && triggers.length === 0)
       return snapshots;
@@ -1574,7 +1641,7 @@ export function WorkflowLanding({
   // Global clears reset presence; membership changes retire only removed content.
   const channelIds = new Set(channels.map((channel) => channel.id));
   const settledEmpty =
-    !paused &&
+    !stall &&
     !reading &&
     visible.every(
       (channel) =>
@@ -1730,6 +1797,13 @@ export function WorkflowLanding({
           )}
         </div>
         <span className="workflow-sort-control">
+          {stall && (
+            <WorkflowDiscoveryIndicator
+              stall={stall}
+              focusAfter={ownerTriggerRef}
+              onRetry={retry}
+            />
+          )}
           <MenuRoot>
             <MenuTrigger
               render={
@@ -1873,21 +1947,13 @@ export function WorkflowLanding({
         className="workflow-page-status text-body-sm text-secondary"
         role="status"
       >
-        {paused
-          ? "Workflow discovery paused. Some channels could not be checked. Loaded workflows are still shown."
+        {stall
+          ? null
           : reading
             ? "Reading workflows…"
             : cleared
               ? "Workflow data cleared or unavailable. Refresh to check access."
               : null}
-        {paused && (
-          <Button
-            size="sm"
-            onClick={() => setRetryRequest((request) => request + 1)}
-          >
-            Retry
-          </Button>
-        )}
       </p>
       {operations
         .filter(

@@ -741,6 +741,41 @@ test("landing scan survives channel presentation churn without restarting", asyn
   expect(await open.boundingBox()).toEqual(openBounds);
 });
 
+test("an interrupted landing scan resumes on reconnect with no click", async ({
+  page,
+}) => {
+  await page.goto(
+    url.replace("/fixture.html", "/session-fixture.html?many&hold"),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.workflowSessionFixture.definitionReadHeld()),
+    )
+    .toBe(true);
+  await page.evaluate(() => window.workflowSessionFixture.state("retrying"));
+  const retry = page.getByRole("button", {
+    name: "Retry workflow discovery",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const queries = await page.evaluate(() =>
+    window.workflowSessionFixture.definitionQueries(),
+  );
+  await page.evaluate(() => {
+    window.workflowSessionFixture.releaseDefinitionRead();
+    window.workflowSessionFixture.state("connected");
+    window.workflowSessionFixture.established();
+  });
+  await expect(retry).toHaveCount(0);
+  await expect(landingStatus(page)).toHaveText("");
+  expect(
+    await page.evaluate(() =>
+      window.workflowSessionFixture.definitionQueries(),
+    ),
+  ).toBe(queries + 1);
+});
+
 test("a failed landing scan shows one recovery action instead of an error-card grid", async ({
   page,
 }) => {
@@ -758,10 +793,13 @@ test("a failed landing scan shows one recovery action instead of an error-card g
   });
   await expect(open).toBeVisible();
   await page.evaluate(() => window.workflowSessionFixture.failDefinitionRead());
-  await expect(page.getByRole("status")).toContainText(
-    "Workflow discovery paused.",
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't read workflow data.",
   );
-  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  const retry = page.getByRole("button", {
+    name: "Retry workflow discovery",
+    exact: true,
+  });
   await expect(retry).toHaveCount(1);
   await expect(page.locator(".workflow-collection > *")).toHaveCount(1);
   // Browser-only acceptance: the real card stays onscreen, not buried beneath

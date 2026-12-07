@@ -154,6 +154,7 @@ export function createWorkflowFixture(
       trigger: true,
       delete: true,
     },
+    onReconnect: () => () => {},
     definitions: () => {
       const owned = fixtureView(definitionState.data);
       owned.update(definitionState);

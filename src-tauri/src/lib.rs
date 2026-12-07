@@ -18,6 +18,7 @@ mod pairing;
 mod qr;
 #[cfg(unix)]
 mod quit_signal;
+mod seen;
 mod sharing;
 use browser::{
     browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
@@ -42,7 +43,6 @@ mod enterprise_adapter_url;
 #[cfg(test)]
 #[path = "enterprise_auth_build.rs"]
 mod enterprise_auth_build;
-#[cfg(test)]
 mod enterprise_relay_url;
 mod host_command;
 mod host_files;
@@ -107,6 +107,7 @@ mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
+mod relay_policy;
 mod saved_downloads;
 mod sign_out;
 mod speech;
@@ -161,7 +162,7 @@ use host_process::{
     plugin_host_process_tool_credential, plugin_host_process_write, HostProcesses,
 };
 use host_request::{
-    plugin_host_call_context, plugin_host_read_page, plugin_host_request,
+    plugin_host_call_context, plugin_host_post_bytes, plugin_host_read_page, plugin_host_request,
     plugin_host_request_bytes, plugin_host_upload, plugin_host_upload_bytes_once, HostCalls,
 };
 use notifications::{notification_show, Notifications};
@@ -844,6 +845,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_agent_resolve,
         relay_agent_log_proof,
         relay_archive,
+        seen::seen_merge,
         relay_agent_observer,
         relay_agent_control,
         relay_agent_memories_read,
@@ -889,6 +891,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_call_context,
         plugin_host_request,
         plugin_host_request_bytes,
+        plugin_host_post_bytes,
         plugin_host_read_page,
         plugin_host_upload_bytes_once,
         plugin_host_save_bytes,
@@ -974,6 +977,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_release,
         agent_env::agent_env_status,
         agent_env::agent_env_set,
+        agent_env::agent_mcp_env_status,
+        agent_env::agent_mcp_env_values,
+        agent_env::agent_mcp_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
@@ -990,6 +996,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         notifications::macos::notification_permission_state,
         #[cfg(target_os = "macos")]
         notifications::macos::request_notification_access,
+        #[cfg(target_os = "macos")]
+        notifications::macos::open_notification_settings,
         deep_link_take,
         deep_link_watch,
         dock_permission,

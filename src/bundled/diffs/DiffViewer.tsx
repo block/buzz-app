@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { scrollParent } from "./LazyDiffViewer";
+import { RawDiff, scrollParent } from "./LazyDiffViewer";
 export { scrollParent };
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
@@ -103,21 +103,6 @@ function ReactFileDiff(props: ComponentProps<typeof PierreFileDiff>) {
     <WorkerPoolContext.Provider value={workers}>
       <PierreFileDiff key={workers ? "worker" : "main"} {...props} />
     </WorkerPoolContext.Provider>
-  );
-}
-
-function RawDiff({ content }: { content: string }) {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: Preserve keyboard-scrollable literal diff fallback.
-    <pre
-      className={styles.raw}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: The raw scrollport needs keyboard panning.
-      tabIndex={0}
-      role="region"
-      aria-label="Raw diff"
-    >
-      {content}
-    </pre>
   );
 }
 

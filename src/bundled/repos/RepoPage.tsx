@@ -19,10 +19,7 @@ import {
   buzzLinkTarget,
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
-import {
-  useRelayConnection,
-  useChannelRoster,
-} from "../../features/relay/react";
+import { useRelayConnection, useChannelList } from "../../features/relay/react";
 import { useReauthorizedRetry } from "../../features/relay/RecoveryNotice";
 import {
   isSignInRefusal,
@@ -202,7 +199,7 @@ function Destination({
     refused?: number;
   }>();
   const heading = useRef<HTMLHeadingElement>(null);
-  useChannelRoster(session.channels);
+  useChannelList(session.channels);
   const current = state?.owner === owner ? state : undefined;
   const stored = current?.data;
   const revoked =

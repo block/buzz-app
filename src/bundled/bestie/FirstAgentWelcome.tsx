@@ -4,6 +4,10 @@ import messageStyles from "../../features/messages/Messages.module.css";
 import { RobotIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
+  MESSAGE_AVATAR,
+  useMessageAvatarSize,
+} from "../../shared/theme/message-density";
+import {
   replaceView,
   subscribeView,
   viewRevision,
@@ -25,7 +29,7 @@ export function useFirstAgentWelcome(
   channel: string,
 ) {
   const revision = useSyncExternalStore(
-    (listener) => subscribeView(scope, listener),
+    (listener) => subscribeView(scope, listener, key(agent)),
     () => viewRevision(scope, key(agent)),
   );
   let savedChannel: string | null | undefined;
@@ -56,6 +60,7 @@ export function FirstAgentWelcome({
   community?: string | undefined;
 }) {
   const { src } = useAgentPortraitSource({ name, picture }, community);
+  const avatarSize = useMessageAvatarSize();
   return (
     <article
       className={`${messageStyles.message} ${styles.welcome}`}
@@ -71,6 +76,7 @@ export function FirstAgentWelcome({
               alt={`${name} avatar`}
               fallback={name}
               shape="squircle"
+              size={MESSAGE_AVATAR[avatarSize]}
             />
           </div>
           <div className={messageStyles.byline}>

@@ -1,5 +1,13 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
+import {
+  ArtifactFrameTooLarge,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
+  createArtifactSummaryReader,
+  type ArtifactSummaryReader,
+} from "./artifact-summaries";
 import type { VerifiedProfileAuthority } from "./verified-profile";
 import type { ReminderHost } from "./reminders";
 import {
@@ -8,6 +16,7 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import { publicationRefusal } from "../developer/traffic";
+import { migrationSource } from "./migration";
 import { avatarSource } from "../../shared/avatar-source";
 import { brokerUpload, hostUpload, type AttachmentUpload } from "./attachments";
 import type { ChannelKitHost } from "../channel-templates/host";
@@ -105,12 +114,14 @@ export interface RelayWriter {
  * its agents left behind. `"ask"` lets
  * the relay decide: agents join, and people joining a DM of two or more
  * people are refused with `NEEDS_HISTORY_CHOICE` so the adder chooses.
+ * `"agents"` adds agents alone to this DM, and the relay refuses an add
+ * naming anyone else with `ONLY_AGENTS_JOIN`, changing nothing.
  * Without `channelId`, it opens a DM: with `includeHistory`, the DM of these
  * people, adding any named agents to it; otherwise the DM of exactly these
  * members. */
 export type DirectMessageHistory =
   | { readonly channelId?: string; readonly includeHistory: boolean }
-  | { readonly channelId: string; readonly includeHistory: "ask" };
+  | { readonly channelId: string; readonly includeHistory: "ask" | "agents" };
 
 export interface ReadTransport {
   /** Hear the relay refuse this account for the whole community, on any
@@ -120,6 +131,7 @@ export interface ReadTransport {
     listener: (kind: CommunityRefusal) => void,
   ) => () => void;
   readonly artifactIncremental?: ArtifactIncrementalReader;
+  readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;
   /** Session-scoped owner proof, not an arbitrary signing capability. */
@@ -174,6 +186,14 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
+  /** The relay advertises `buzz-dm-agents`: kind:41011 with
+   * `["history","agents"]` adds agents to this DM in place or changes
+   * nothing. Older relays ignore the tag and may start another DM, so
+   * without it the tag is never sent. */
+  readonly directMessageAgents?: true;
+  /** The relay advertises `buzz-search-from`: bridge search accepts
+   * `search_from: "people" | "agents"`. Older relays silently ignore it. */
+  readonly searchFrom?: true;
   /** The relay advertises NIP-AR sync (`artifacts.sync.version` 1 in NIP-11):
    * a REQ with `"artifact": "current"` streams a complete set, then live heads. */
   readonly artifactSync?: true;
@@ -216,7 +236,7 @@ export interface ReadTransport {
   ): Promise<string | undefined>;
   readonly profiling?: RelayProfiler;
   /** Verifies events read back from device storage as a relay read does, with
-   * the host's native batch check; only present with one. Rejects on any bad record or host failure. */
+   * the host's batch check. Rejects on any bad record or host failure. */
   verifyStored?(values: readonly unknown[]): Promise<RelayEvent[]>;
   /** Verified incoming traffic. The session owns this subscription and fences late delivery. */
   subscribe?(callbacks: LiveCallbacks): LiveSubscription;
@@ -260,15 +280,21 @@ export interface ReadTransport {
     signal: AbortSignal,
     priority: "foreground" | "background",
   ): Promise<RelayEvent[]>;
-  /** Display URL for a media URL, or undefined when this transport cannot fetch it. */
-  media(url: string, size?: "small"): string | undefined;
+  /** Display URL for a media URL, or undefined when this transport cannot
+   * fetch it. A channel scopes the native cache, and null bypasses it. */
+  media(
+    url: string,
+    size?: "small",
+    channel?: string | null,
+  ): string | undefined;
 }
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
-  relayProxy: ((url: string) => string) | undefined,
+  relayProxy: ((url: string, channel?: string | null) => string) | undefined,
   relayOrigin: string | undefined,
   size?: "small",
+  channel?: string | null,
 ): string | undefined {
   if (url.startsWith("data:")) return avatarSource(url);
   if (url.startsWith(`${relayOrigin}/media/`)) {
@@ -282,7 +308,7 @@ export function mediaUrl(
             "/$1.thumb.webp",
           )
         : still;
-    return relayProxy?.(media);
+    return relayProxy?.(media, channel);
   }
   return /^https:\/\//.test(url) ? url : undefined;
 }
@@ -293,10 +319,11 @@ export interface Signer {
   request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
-  /** Native hosts serve relay `/media/` URLs through an authenticated proxy. */
-  media?(url: string): string;
-  /** Native hosts check incoming signatures with libsecp256k1, off the main thread. */
-  verifySignatures?: SignatureVerifier;
+  /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
+   * and save images by channel when given one. Null bypasses the cache. */
+  media?(url: string, channel?: string | null): string;
+  /** Hosts check incoming BIP-340 signatures off the main thread. */
+  verifySignatures: SignatureVerifier;
 }
 
 /** The host's explicit HTTP base wins; otherwise translate the ws(s) relay URL's scheme. */
@@ -325,29 +352,19 @@ export async function parseEvents(
       "invalid-response",
       "Relay response is not an event array",
     );
-  const { native } = verify;
-  // Signature checks are CPU work too. Yield between small batches so speculative
-  // head/profile responses cannot monopolize input and foreground rendering.
-  // A native host checks signatures; JS still validates and hashes each event.
-  const checkChunks = async <T>(check: (value: unknown) => T) => {
-    const checked: T[] = [];
-    for (let index = 0; index < raw.length; index += 12) {
-      if (signal?.aborted)
-        throw new DOMException("Read cancelled", "AbortError");
-      const started = performance.now();
-      const batch = raw.slice(index, index + 12).map(check);
-      clientMetrics.cpu(
-        "verify.read",
-        performance.now() - started,
-        batch.length,
-      );
-      checked.push(...batch);
-      if (index + 12 < raw.length) await yieldToHost();
-    }
-    return checked;
-  };
-  if (!native) return checkChunks(verify);
-  const events = await native.settle(await checkChunks(native.prepare));
+  // Hashing and shape validation are CPU work too. Yield between small batches so
+  // speculative head/profile responses cannot monopolize input and rendering; the
+  // host verifies uncached BIP-340 signatures off the main thread in `settle`.
+  const prepared = [];
+  for (let index = 0; index < raw.length; index += 12) {
+    if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
+    const started = performance.now();
+    const batch = raw.slice(index, index + 12).map(verify.prepare);
+    clientMetrics.cpu("verify.read", performance.now() - started, batch.length);
+    prepared.push(...batch);
+    if (index + 12 < raw.length) await yieldToHost();
+  }
+  const events = await verify.settle(prepared, signal);
   if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
   if (!events.every((event) => event !== undefined))
     throw new ReadError(
@@ -426,12 +443,13 @@ async function parsePresence(
   raw: unknown,
   authors: readonly string[],
   relay: string,
+  verify: EventVerifier,
   signal: AbortSignal,
 ) {
   if (!Array.isArray(raw) || raw.length > authors.length)
     throw new Error("Invalid presence snapshot");
   const values = new Map<string, "online" | "away" | "offline" | "unknown">();
-  for (const event of await parseEvents(raw, eventDto, signal)) {
+  for (const event of await parseEvents(raw, verify, signal)) {
     const subjects = event.tags.filter(([tag]) => tag === "p");
     const subject = subjects[0]?.[1];
     let status: unknown = event.content;
@@ -502,6 +520,18 @@ async function readResponseError(response: Response) {
   );
 }
 
+/** A failed relay read. Only the relay's own 401/403 is a denial; an edge or
+ * proxy page with that status (a VPN still reconnecting) is an outage. */
+async function relayReadError(response: Response) {
+  const failure = await readApiFailure(response);
+  return new ReadError(
+    failure.denied ? "denied" : "unavailable",
+    failure.error,
+    response.status,
+    failure.retryAfterMs,
+  );
+}
+
 /** The broker marks any response whose upstream relay request met a community
  * refusal with `x-buzz-refusal` (`relay-broker.mjs`), whatever its route does
  * with the relay's body. Every broker request below goes through here. */
@@ -522,6 +552,60 @@ function brokerRefusals() {
   };
 }
 
+const BROKER_VERIFY_BATCH = 1024;
+const BROKER_VERIFY_TIMEOUT_MS = 15_000;
+function brokerVerifySignatures(base: string): SignatureVerifier {
+  return async (claims, signal) => {
+    if (!claims.length) return [];
+    const results: boolean[] = [];
+    for (
+      let offset = 0;
+      offset < claims.length;
+      offset += BROKER_VERIFY_BATCH
+    ) {
+      signal?.throwIfAborted();
+      const slice = claims.slice(offset, offset + BROKER_VERIFY_BATCH);
+      const bounded = signal
+        ? AbortSignal.any([
+            signal,
+            AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS),
+          ])
+        : AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS);
+      const response = await fetch(`${base}/api/relay/verify-signatures`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ claims: slice }),
+        signal: bounded,
+      });
+      if (!response.ok) {
+        const failure = await readApiFailure(response);
+        // The local verifier never checks channel membership; a 401/403 here is
+        // a host failure, not channel access revocation.
+        throw new ReadError(
+          "unavailable",
+          failure.error,
+          response.status,
+          failure.retryAfterMs,
+        );
+      }
+      const checked: unknown = await response.json();
+      bounded.throwIfAborted();
+      if (
+        !Array.isArray(checked) ||
+        checked.length !== slice.length ||
+        checked.some((entry) => typeof entry !== "boolean")
+      )
+        throw new ReadError(
+          "invalid-response",
+          "Relay broker signature verification is malformed",
+        );
+      results.push(...checked);
+    }
+    return results;
+  };
+}
+
 /** Dev-only: a same-origin broker (see browser-host/relay-broker.mjs) holds the key and signs reads. */
 export async function connectBrokerTransport(
   base = "",
@@ -533,7 +617,8 @@ export async function connectBrokerTransport(
   if (community) await registerBrokerCommunity(community, signal, base);
   const endpoint = `${base}/api/relay${community ? `/${encodeURIComponent(community)}` : ""}`;
   const profiling = createRelayProfiler();
-  const verify = createEventVerifier();
+  const verifySignatures = brokerVerifySignatures(base);
+  const verify = createEventVerifier(verifySignatures);
   const response = await fetch(`${endpoint}/session`, {
     credentials: "same-origin",
     signal: signal ?? null,
@@ -566,7 +651,11 @@ export async function connectBrokerTransport(
     channelIdentity?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
+    directMessageAgents?: boolean;
+    searchFrom?: boolean;
     artifactSync?: boolean;
+    artifactSummaries?: boolean;
+    artifactFrameBytes?: number;
     sidebarPreferenceWrites?: boolean;
     sidebarSectionRemoval?: boolean;
     sidebarSectionOrder?: boolean;
@@ -627,7 +716,11 @@ export async function connectBrokerTransport(
       body: JSON.stringify(template),
       signal,
     });
-    if (!result.ok) throw new Error(`Signing failed (${result.status})`);
+    if (!result.ok) {
+      if (template.kind === ARTIFACT_KIND && result.status === 413)
+        throw new ArtifactFrameTooLarge();
+      throw new Error(`Signing failed (${result.status})`);
+    }
     const event = eventDto(await result.json());
     recordServerTiming(result, profiling, event.id);
     return event;
@@ -658,6 +751,7 @@ export async function connectBrokerTransport(
   });
   return {
     profiling,
+    verifyStored: (values) => parseEvents(values, verify),
     observeRefusal,
     ...(session.attachmentUploads === true && session.relayUrl
       ? { uploadAttachment: brokerUpload(endpoint, session.relayUrl, fetch) }
@@ -699,6 +793,7 @@ export async function connectBrokerTransport(
               JSON.parse(await presenceText(result)),
               authors,
               session.relayAuthor as string,
+              verify,
               bounded,
             );
           },
@@ -714,6 +809,7 @@ export async function connectBrokerTransport(
                 ...callbacks,
                 presence: presence.receive,
               }),
+              verifySignatures,
             );
             presence.attach(traffic);
             return { ...traffic, publishTyping: publish };
@@ -935,7 +1031,28 @@ export async function connectBrokerTransport(
       ? { workspaceMigration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
+    ...(session.directMessageAgents === true
+      ? { directMessageAgents: true as const }
+      : {}),
+    ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
+    ...(session.artifactSummaries === true
+      ? {
+          artifactSummaries: createArtifactSummaryReader(
+            (filter, signal, priority) =>
+              fetch(`${endpoint}/query`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Buzz-Read-Priority": priority,
+                },
+                body: JSON.stringify([filter]),
+                signal,
+              }),
+          ),
+        }
+      : {}),
     ...(session.channelKit
       ? {
           channelKit: {
@@ -1376,7 +1493,16 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const event = await sign(template, signal);
+              // Leave space for the frame wrapper under the browser host cap.
+              const limit = Math.min(
+                session.artifactFrameBytes ?? 65536,
+                65536,
+              );
+              const event = await signArtifactWithinFrame(
+                template,
+                limit,
+                (candidate) => sign(candidate, signal),
+              );
               if (
                 event.kind !== ARTIFACT_KIND ||
                 event.pubkey !== session.viewer
@@ -1415,7 +1541,7 @@ export async function connectBrokerTransport(
                 ),
                 signal,
               });
-              if (!result.ok) throw httpReadError(result.status);
+              if (!result.ok) throw await relayReadError(result);
               return parseEvents(
                 JSON.parse(sized(await result.text())),
                 verify,
@@ -1444,10 +1570,11 @@ export async function connectBrokerTransport(
           signal,
         );
       }),
-    media: (url, size) =>
+    media: (url, size, channel) =>
       mediaUrl(
         url,
-        (target) => `${endpoint}/media?url=${encodeURIComponent(target)}`,
+        (target) =>
+          `${endpoint}/media?url=${encodeURIComponent(target)}${channel === null ? "&cache=no-store" : ""}`,
         session.relayUrl,
         size,
       ),
@@ -1463,15 +1590,7 @@ export async function connectBrokerTransport(
           body: JSON.stringify(filters),
           signal: signal ?? null,
         });
-        if (!result.ok) {
-          const failure = await readApiFailure(result);
-          throw new ReadError(
-            failure.denied ? "denied" : "unavailable",
-            failure.error,
-            result.status,
-            failure.retryAfterMs,
-          );
-        }
+        if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
           parseEvents(JSON.parse(sized(await result.text())), verify, signal),
@@ -1520,14 +1639,12 @@ export async function connectSignedTransport(
   httpOrigin = relayOrigin(httpOrigin);
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
-  const verify = createEventVerifier(undefined, signer.verifySignatures);
+  const verify = createEventVerifier(signer.verifySignatures);
   const presence = presenceObservation();
   const upload = signer.upload?.bind(signer);
   return {
     profiling,
-    ...(verify.native
-      ? { verifyStored: (values) => parseEvents(values, verify) }
-      : {}),
+    verifyStored: (values) => parseEvents(values, verify),
     ...(upload ? { uploadAttachment: hostUpload(upload, httpOrigin) } : {}),
     observePresence: presence.observe,
     async presenceSnapshot(authors, signal) {
@@ -1564,6 +1681,7 @@ export async function connectSignedTransport(
           JSON.parse(await presenceText(response)),
           authors,
           relayAuthor,
+          verify,
           bounded,
         );
       } finally {
@@ -1583,13 +1701,9 @@ export async function connectSignedTransport(
             ...callbacks,
             presence: presence.receive,
           }),
+          signer.verifySignatures,
           socketFactory,
           owner.live,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          signer.verifySignatures,
         );
       } catch (error) {
         owner.streams--;
@@ -1611,8 +1725,8 @@ export async function connectSignedTransport(
     relayHttpUrl: httpOrigin,
     viewer,
     relayAuthor,
-    media: (url, size) =>
-      mediaUrl(url, signer.media?.bind(signer), httpOrigin, size),
+    media: (url, size, channel) =>
+      mediaUrl(url, signer.media?.bind(signer), httpOrigin, size, channel),
     writer: {
       sign: (event) => signer.signEvent(event),
       async publish(event, signal) {
@@ -1628,6 +1742,8 @@ export async function connectSignedTransport(
             event.kind === ARTIFACT_KIND ? "artifact" : "foreground",
             false,
             refusalText,
+            (event.kind === 9000 || event.kind === 9007) &&
+              migrationSource(event.tags) !== undefined,
           ).catch((error) => {
             if (error instanceof ApiPaused || error instanceof ApiNotSent)
               throw new PublishNotSent(error.message);
@@ -1668,15 +1784,7 @@ export async function connectSignedTransport(
           principal().api,
           priority,
         );
-        if (!result.ok) {
-          const failure = await readApiFailure(result);
-          throw new ReadError(
-            failure.denied ? "denied" : "unavailable",
-            failure.error,
-            result.status,
-            failure.retryAfterMs,
-          );
-        }
+        if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
           parseEvents(JSON.parse(sized(await result.text())), verify, signal),
@@ -1696,11 +1804,19 @@ async function signedPost(
   priority: Parameters<typeof admittedApiRequest>[3] = "foreground",
   optionalPresence = false,
   reason?: (body: unknown, status: number) => string | undefined,
+  migrationWrite = false,
 ) {
   const dispatch = (request: () => Promise<Response>) =>
     optionalPresence
       ? admission.prepare(request)
-      : admittedApiRequest(admission, request, signal, priority, reason);
+      : admittedApiRequest(
+          admission,
+          request,
+          signal,
+          priority,
+          reason,
+          migrationWrite,
+        );
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
@@ -1747,10 +1863,16 @@ const KEPT_PREFIXES = new Set(["rate-limited", "conflict", "auth-required"]);
  * can answer the same statuses with JSON `{error}`, so only relay-shaped
  * text (a NIP-01 prefix) is kept. The prefix is a shape, not proof of origin. */
 const refusalText = (body: unknown, status: number) => {
-  const error = (body as { error?: unknown } | null)?.error;
-  return REFUSAL_STATUSES.includes(status) &&
-    typeof error === "string" &&
-    NIP01_PREFIX.test(error)
+  const { error, sent } =
+    (body as { error?: unknown; sent?: unknown } | null) ?? {};
+  if (typeof error !== "string") return;
+  if (
+    (status === 429 || status === 503) &&
+    sent === false &&
+    error.startsWith("rate-limited:")
+  )
+    return publicationRefusal(error);
+  return REFUSAL_STATUSES.includes(status) && NIP01_PREFIX.test(error)
     ? error
     : undefined;
 };

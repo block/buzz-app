@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArtifactStorageService } from "../features/artifact-storage/service";
 import { provideArtifactStoreSync } from "../features/relay/artifact-store-sync";
 import { createAdminAccess } from "../bundled/admin-access";
@@ -23,6 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
   createRejectedLinks,
@@ -37,6 +39,7 @@ import {
 import { AccountActionsService } from "../features/account-actions/service";
 import { ShortcutsService } from "../features/shortcuts/service";
 import { DecisionsService } from "../features/decisions/service";
+import { SpeechService } from "../features/speech/service";
 import { AgentsService } from "../features/agents/service";
 import { deviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
@@ -64,12 +67,14 @@ import {
 import { createUpdates } from "../features/updates/updates";
 import { PanelsService } from "../features/panels/service";
 import { BackdropsService } from "../features/backdrops/service";
+import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
 import { pluginUi } from "../features/plugin-ui/service";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
 import { SeenService } from "../features/seen/service";
+import { ToursService } from "../features/tours/service";
 import { SoloNavigationService } from "../features/channel-navigation/solo-navigation";
 import { SidebarRowsService } from "../features/channel-navigation/sidebar-rows-service";
 import { SidebarSectionsService } from "../features/channel-navigation/sidebar-sections-service";
@@ -115,20 +120,21 @@ export function createServices() {
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
   const decisions = new DecisionsService(ctx);
+  const speech = new SpeechService(ctx);
   const pages = new PagesService(ctx);
   const sidebarSections = new SidebarSectionsService(ctx);
   const pluginInstallRequests = createPluginInstallRequests();
   const pluginInstallCore = createPluginInstallCore({
     plugins,
     requests: pluginInstallRequests,
-    openPlugins: () =>
-      navigation.open({ version: 1, kind: "settings", section: "plugins" }),
+    openPlugins: () => openPluginsForRequest(navigation),
   });
   createPluginInstallerService(ctx, { core: pluginInstallCore });
   const sidebarScope = new SidebarScopeService(ctx);
   const sidebarRows = new SidebarRowsService(ctx);
   const panels = new PanelsService(ctx);
   const backdrops = new BackdropsService(ctx);
+  const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
   ctx.provide("ui", pluginUi);
   const accountActions = new AccountActionsService(ctx);
@@ -148,7 +154,14 @@ export function createServices() {
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
   );
-  const seen = new SeenService(ctx, communities);
+  const seen = new SeenService(
+    ctx,
+    communities,
+    isTauri()
+      ? (viewer, marks) => invoke<string[]>("seen_merge", { viewer, marks })
+      : undefined,
+  );
+  new ToursService(ctx, seen, identity);
   ctx.provide("communityReader", {
     snapshot: communities.snapshot,
     subscribe: communities.subscribe,
@@ -449,6 +462,7 @@ export function createServices() {
     navigationHost,
     shortcuts,
     decisions,
+    speech,
     agents,
     accountActions,
     shortcutBindings,
@@ -464,6 +478,7 @@ export function createServices() {
     sidebarRows,
     panels,
     backdrops,
+    notices,
     plugins,
     federatedIdentity,
     firstRunFederatedIdentity,

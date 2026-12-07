@@ -1,7 +1,11 @@
+import { createHuddleVoices } from "../huddle/voice";
+import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
+import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
 import { bundledOwner } from "../../plugins/provenance";
+import type { ModelRouteRequest } from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
 import type {
@@ -49,9 +53,13 @@ import { Context } from "@deepseek-ai/cordis";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
-import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { PublishRejected } from "../relay/outbox";
+import { attentionD, revision } from "./attention-relay";
+import type { AttentionValue } from "./attention";
 import {
   afterEach,
+  assert,
   beforeAll,
   beforeEach,
   describe,
@@ -79,6 +87,7 @@ import { huddleDescription } from "../huddle/lifecycle";
 import type { AgentIdentity } from "./native";
 import {
   type Agent,
+  type AgentAvatarSource,
   type Agents,
   type AgentHandle,
   type AgentSession,
@@ -102,16 +111,30 @@ import {
 } from "../decisions/service";
 import { TypeSafeKey } from "../../bundled/typesafe/key";
 import { typesafeProvider } from "../../bundled/typesafe";
-import { CATCH_UP_PREFIX, MENTIONS, readCheckpoints } from "./catch-up";
+import {
+  CATCH_UP_PREFIX,
+  MENTIONS,
+  PRIVATE_MENTIONS,
+  readCheckpoints,
+  streamKey,
+  writeCheckpoints,
+} from "./catch-up";
 import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
-import { readInterrupted, writeInterrupted } from "./interrupted";
+import {
+  INTERRUPTED_PREFIX,
+  readInterrupted,
+  writeInterrupted,
+} from "./interrupted";
+import { saveOwnerSections } from "./prompt-sections";
+import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
 import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
+import { NoticesService, type ShownNotice } from "../notices/service";
 import { readTeams, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
@@ -153,7 +176,9 @@ import {
   recommendationReady,
   recommendedSetup,
   setRuntimeRecommendation,
+  SOURCE_MS,
 } from "./recommended";
+import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
 
 /** The tag that the echo type's default watch matches. */
 const DEPLOY = ["t", "deploy"];
@@ -167,6 +192,16 @@ const deploy = (id: string, patch: Partial<RelayEvent> = {}) =>
 
 // Cleanup's channel step has its own coverage (relay-removal); here only its
 // place in the order matters.
+/** Owner messages a test treats as the relay's verified records. */
+const proven = vi.hoisted(() => new WeakSet<object>());
+vi.mock("../relay/events", async (original) => {
+  const actual = await original<typeof import("../relay/events")>();
+  return {
+    ...actual,
+    hasEventProof: (event: Parameters<typeof actual.hasEventProof>[0]) =>
+      proven.has(event) || actual.hasEventProof(event),
+  };
+});
 const leaveChannels = vi.hoisted(() => vi.fn());
 // The viewer's kind 30177 records, as the community's outbox writes them.
 const records = vi.hoisted(() => ({
@@ -219,8 +254,9 @@ vi.mock("./relay-removal", async (actual) => ({
 }));
 vi.mock("./agent-share", () => ({ unshare: records.unshare }));
 
-const UNFINISHED =
-  "Echo isn't deleted yet and may still be in some channels. It stays stopped; Delete it again to finish.";
+const unfinishedDelete = (detail?: string) =>
+  `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
+const UNFINISHED = unfinishedDelete();
 
 type Config = { reply: string };
 /** Turns on a plugin that shows Attention, as the Attention plugin does. */
@@ -246,10 +282,12 @@ async function setup({
     | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
     | undefined,
   resumes = false,
+  invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
   protection = undefined as true | undefined,
+  protectionUnavailable = undefined as string | undefined,
   retire = undefined as AgentType<Config>["retire"],
   readFile = undefined as AgentType<Config>["readFile"],
   /** How `run` answers, from the first delivery on. */
@@ -268,7 +306,19 @@ async function setup({
   /** The example type's id, "echo" unless a test needs a real harness's. */
   typeId = "echo",
   conversationFolders = undefined as true | undefined,
+  conversationSections = undefined as true | undefined,
+  execution = undefined as true | undefined,
+  /** The base prompt sections the example plugin's manifest declares. */
+  promptSections = [] as readonly string[],
   sessions = undefined as AgentType<Config>["sessions"],
+  /** Extends the community's session and the native fake before anything
+   * binds them. */
+  extend = undefined as
+    | ((fakes: {
+        session: ReturnType<typeof fakeRelay>["session"];
+        native: ReturnType<typeof fakeNative>;
+      }) => void)
+    | undefined,
 } = {}) {
   const ctx = new Context();
   let settled = false;
@@ -278,8 +328,14 @@ async function setup({
     settled = true;
     for (const listener of statusListeners) listener();
   };
+  /** The plugins that are active, by id. */
+  const owners = new Map<string, NonNullable<Context["pluginOwner"]>>();
+  /** The plugins that are on and not active: starting, or failed to start. */
+  const inactive = new Set<string>();
   ctx.provide("pluginStatus", {
     isActive: pluginActive,
+    promptSections: (id) => owners.get(id)?.agentPromptSections,
+    on: (id) => owners.has(id) || inactive.has(id),
     subscribe: (listener: () => void) => {
       statusListeners.add(listener);
       const stop = subscribePlugin(listener);
@@ -294,6 +350,7 @@ async function setup({
   const second = fakeRelay("https://other.example.test");
   const client = fakeCommunities(fake, second);
   const native = fakeNative(identities);
+  extend?.({ session: fake.session, native });
   fake.listed.push(...listed);
   fake.history.push(...history);
   for (const id of pendingChannels) fake.pending.add(id);
@@ -325,12 +382,17 @@ async function setup({
     binding,
     deviceSettings,
   );
-  const plugin = ctx.extend({
-    pluginOwner: Object.freeze({ id: "example", revision }),
+  const example = Object.freeze({
+    id: "example",
+    revision,
+    agentPromptSections: promptSections,
   });
+  owners.set(example.id, example);
+  const plugin = ctx.extend({ pluginOwner: example });
   const run =
     vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
   const type: AgentType<Config> = {
+    ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     id: typeId,
     title: "Echo",
@@ -386,6 +448,7 @@ async function setup({
     run,
     ...(voice ? { voice } : {}),
     ...(protection ? { protection } : {}),
+    ...(protectionUnavailable ? { protectionUnavailable } : {}),
     ...(retire ? { retire } : {}),
     ...(readFile ? { readFile } : {}),
     ...(runOnce ? { runOnce } : {}),
@@ -401,6 +464,8 @@ async function setup({
     ...(resumes ? { resumes } : {}),
     ...(syncedSettings ? { syncedSettings } : {}),
     ...(conversationFolders ? { conversationFolders } : {}),
+    ...(conversationSections ? { conversationSections } : {}),
+    ...(execution ? { execution } : {}),
     ...(sessions ? { sessions } : {}),
   };
   plugin.agents.register(type);
@@ -415,6 +480,8 @@ async function setup({
   return {
     activity,
     service,
+    owners,
+    inactive,
     typesafe,
     /** Ends startup, as when the last plugin finishes starting. */
     settleStartup: settle,
@@ -526,6 +593,33 @@ it("creates an agent in the community shown, with its type's defaults, and publi
     "watch/channel",
   ]);
   expect(service.find(bot)).toEqual(agent);
+});
+
+it("creates nothing when the selected community is not the one Create was prepared for", async () => {
+  const { service, native, second, select } = await setup();
+  select(second.origin);
+  await expect(
+    service.create({
+      type: "example/echo",
+      name: "Echo",
+      picture: "https://images.example/face",
+      community: "https://relay.example.test",
+    }),
+  ).rejects.toMatchObject({ name: "CommunityChanged" });
+  expect(native.create).not.toHaveBeenCalled();
+  expect(native.setPicture).not.toHaveBeenCalled();
+  select("https://relay.example.test");
+  await service.create({
+    type: "example/echo",
+    name: "Echo",
+    community: "https://relay.example.test/",
+  });
+  expect(native.create).toHaveBeenCalledWith(
+    "https://relay.example.test",
+    viewer,
+    "example/echo",
+    "Echo",
+  );
 });
 
 it("brings over an identity not already an agent, with its type's defaults and what it adopts, and publishes its profile", async () => {
@@ -1692,7 +1786,12 @@ it("keeps handed-off activity local, and pulses typing in the thread until the t
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     await settle();
     expect(activity.reader.work()[0]?.state).toBe("working");
-    expect(activity.reader.work()[0]?.messageId).toBe(mention.id);
+    expect(activity.reader.work()[0]).toMatchObject({
+      messageId: mention.id,
+      // In the thread its turn and typing are in, before any reply.
+      thread: true,
+      threadRootId: mention.id,
+    });
     expect(activity.reader.work()[0]).not.toHaveProperty("syntheticMessage");
     expect(activity.reader.work()[0]).not.toHaveProperty("requestText");
     expect(native.publish).toHaveBeenCalledWith(member(bot), {
@@ -1894,6 +1993,114 @@ describe("a conversation folder", () => {
     expect(list).toHaveBeenCalledWith(f.agent.key);
   });
 
+  it("waits for a harness that reads its sessions in the background, and is refused when it cannot read them", async () => {
+    let listed: readonly AgentSession[] = [];
+    const loaded = vi.fn(async () => {
+      listed = [thread];
+    });
+    const f = await ready({
+      conversationFolders: true,
+      sessions: {
+        list: () => listed,
+        ready: loaded,
+        subscribe: () => () => {},
+      },
+    });
+    const { agents } = f.plugin;
+    await expect(
+      agents.assignConversationFolder(f.agent.key, thread, "~/work"),
+    ).rejects.toThrow(
+      "This conversation already started in the agent's workspace",
+    );
+    expect(loaded).toHaveBeenCalledWith(f.agent.key, `${channel}/${root}`);
+    // Sessions it cannot read may hold the conversation.
+    loaded.mockRejectedValue(new Error("The agent is not running"));
+    const other = { channelId: channel, root: "f".repeat(64) };
+    await expect(
+      agents.assignConversationFolder(f.agent.key, other, "~/work"),
+    ).rejects.toThrow("The agent is not running");
+    expect(agents.conversationFolder(f.agent.key, other)).toBeUndefined();
+  });
+
+  it("is refused when the conversation's first session starts while the check waits on another's sessions", async () => {
+    const storage = memoryStorage();
+    let hold: Promise<void> | undefined;
+    const entered = vi.fn();
+    const f = await ready({
+      storage,
+      conversationFolders: true,
+      sessions: {
+        // Nothing lists a session that is starting, as a harness reads them.
+        list: () => [],
+        ready: async () => {
+          entered();
+          await hold;
+        },
+        subscribe: () => () => {},
+      },
+    });
+    const { agents } = f.plugin;
+    // The community's storage scope, from a folder given first.
+    const first = { channelId: channel, root: "f".repeat(64) };
+    await agents.assignConversationFolder(f.agent.key, first, "~/work");
+    const [scope] = JSON.parse(
+      (
+        storage.keys().find((key) => key.includes("conversation-folder")) ?? ""
+      ).replace(/^[^:]*:/, ""),
+    ) as string[];
+    let start!: () => void;
+    hold = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    entered.mockClear();
+    const assigning = agents.assignConversationFolder(
+      f.agent.key,
+      thread,
+      "~/work",
+    );
+    const refused = expect(assigning).rejects.toThrow(
+      "This conversation already started in the agent's workspace",
+    );
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1));
+    // The conversation's first launch picks the workspace before the check
+    // ends, and no session lists it yet.
+    await expect(
+      startingFolder(storage, scope ?? "", f.agent.key, `${channel}/${root}`),
+    ).resolves.toBeUndefined();
+    start();
+    await refused;
+    expect(agents.conversationFolder(f.agent.key, thread)).toBeUndefined();
+  });
+
+  it("is refused for a conversation the harness itself holds history for, and when that cannot be read", async () => {
+    const history = vi.fn(async (_agent: Agent, _conversation: string) => true);
+    const f = await ready({
+      conversationFolders: true,
+      sessions: { list: () => [], history, subscribe: () => () => {} },
+    });
+    const { agents } = f.plugin;
+    await expect(
+      agents.assignConversationFolder(f.agent.key, thread, "~/work"),
+    ).rejects.toThrow(
+      "This conversation already started in the agent's workspace",
+    );
+    expect(history).toHaveBeenCalledWith(
+      expect.objectContaining({ key: f.agent.key }),
+      `${channel}/${root}`,
+    );
+    expect(agents.conversationFolder(f.agent.key, thread)).toBeUndefined();
+    // History it cannot read may hold the conversation.
+    history.mockRejectedValue(new Error("goose is unavailable"));
+    await expect(
+      agents.assignConversationFolder(f.agent.key, thread, "~/work"),
+    ).rejects.toThrow("goose is unavailable");
+    // Without any, the conversation is given its folder.
+    history.mockResolvedValue(false);
+    await expect(
+      agents.assignConversationFolder(f.agent.key, thread, "~/work"),
+    ).resolves.toBe("/home/me/work");
+  });
+
   it.each(["solo", "dm"] as const)(
     "is given to a %s conversation whole, refusing a root",
     async (channelType) => {
@@ -1939,7 +2146,7 @@ describe("a conversation folder", () => {
       ).rejects.toThrow("Conversation folders are unavailable in a huddle");
   });
 
-  it("is refused by a harness without folders, such as goose or Pi", async () => {
+  it("is refused by a harness without folders", async () => {
     const f = await ready();
     await expect(
       f.plugin.agents.assignConversationFolder(f.agent.key, thread, "~/work"),
@@ -2162,6 +2369,545 @@ describe("a conversation's instructions", () => {
   });
 });
 
+describe("a conversation's sections", () => {
+  const root = "e".repeat(64);
+  const thread = { channelId: channel, root };
+  const DECLARED = ["working-location", "progress", "publishing", "routing"];
+  const ready = async (options: Parameters<typeof setup>[0] = {}) => {
+    const f = await setup({
+      conversationSections: true,
+      promptSections: DECLARED,
+      ...options,
+    });
+    const agent = await f.service.create({
+      type: "example/echo",
+      name: "Echo",
+    });
+    await vi.waitFor(() => expect(f.native.claim).toHaveBeenCalledWith(bot, 0));
+    await settle();
+    return { ...f, agent };
+  };
+  /** The handle of the agent's first run. */
+  const handle = async (f: Awaited<ReturnType<typeof ready>>) => {
+    f.emit({
+      events: [
+        event("1", {
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    const [delivery] = f.run.mock.calls[0] ?? [];
+    if (!delivery) throw new Error("no run");
+    return delivery.agent;
+  };
+  /** Another plugin that is on and declares the same sections. */
+  const another = (f: Awaited<ReturnType<typeof ready>>) => {
+    const pluginOwner = Object.freeze({
+      id: "other",
+      revision: "one",
+      agentPromptSections: DECLARED,
+    });
+    f.owners.set(pluginOwner.id, pluginOwner);
+    return f.ctx.extend({ pluginOwner }).agents;
+  };
+  const saved = (f: Awaited<ReturnType<typeof ready>>) =>
+    f.storage
+      .keys()
+      .filter((key) => key.startsWith("buzz.agents.conversation-sections"));
+
+  it("are built into a turn's prompt while its community reconnects", async () => {
+    const f = await ready();
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      "working-location": "Work in the task's folder.",
+    });
+    const agent = await handle(f);
+    // A reconnect keeps the community's storage scope, as the conversation's
+    // folder lookup does.
+    vi.spyOn(f.relay, "snapshot").mockReturnValue({
+      ...f.relay.snapshot(),
+      status: "connecting",
+    });
+    expect(agent.promptSections?.(channel, root)?.plugin?.sections).toEqual({
+      "working-location": "Work in the task's folder.",
+    });
+  });
+
+  it("are set, replaced and cleared by a plugin, and built into the agent's prompt there", async () => {
+    const f = await ready();
+    const { agents } = f.plugin;
+    await expect(
+      f.service.setConversationSections(f.agent.key, thread, { progress: "x" }),
+    ).rejects.toThrow("Only a plugin");
+    await agents.setConversationSections(f.agent.key, thread, {
+      "working-location": "  Work in the task's folder. ",
+      progress: "Report to the task.",
+    });
+    await expect(
+      agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      "working-location": { text: "Work in the task's folder.", applied: true },
+      progress: { text: "Report to the task.", applied: true },
+    });
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)).toEqual({
+      owner: {},
+      plugin: {
+        id: "example",
+        sections: {
+          "working-location": "Work in the task's folder.",
+          progress: "Report to the task.",
+        },
+      },
+    });
+    // Only that conversation's prompt: no other thread's, and no turn's
+    // outside any conversation, such as a watch's or a timer's.
+    expect(agent.promptSections?.(channel, "f".repeat(64))).toEqual({
+      owner: {},
+    });
+    expect(agent.promptSections?.(channel)).toEqual({ owner: {} });
+    expect(agent.promptSections?.()).toEqual({ owner: {} });
+    // The whole set is replaced.
+    await agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report once.",
+    });
+    expect(agent.promptSections?.(channel, root)?.plugin?.sections).toEqual({
+      progress: "Report once.",
+    });
+    await agents.setConversationSections(f.agent.key, thread, {});
+    await expect(
+      agents.conversationSections(f.agent.key, thread),
+    ).resolves.toBeUndefined();
+    expect(agent.promptSections?.(channel, root)).toEqual({ owner: {} });
+    expect(saved(f)).toEqual([]);
+  });
+
+  it("refuse a section the plugin may not replace, and save nothing of a call with one", async () => {
+    const f = await ready();
+    const set = (sections: Record<string, string>) =>
+      f.plugin.agents.setConversationSections(f.agent.key, thread, sections);
+    // The plugin's manifest lists four others.
+    await expect(set({ autonomy: "Ask first." })).rejects.toThrow(
+      'does not declare the agent prompt section "autonomy"',
+    );
+    await expect(set({ progress: "Fine.", trust: "x" })).rejects.toThrow(
+      'A plugin cannot replace the agent prompt section "trust"',
+    );
+    expect(saved(f)).toEqual([]);
+    await set({ progress: "Fine." });
+    expect(saved(f)).toHaveLength(1);
+  });
+
+  it("are refused by a harness without them", async () => {
+    const f = await ready({ conversationSections: undefined });
+    await expect(
+      f.plugin.agents.setConversationSections(f.agent.key, thread, {
+        progress: "x",
+      }),
+    ).rejects.toThrow("Echo agents do not support conversation sections");
+  });
+
+  it("are not used once the agent has a type without them", async () => {
+    const f = await ready();
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    const run = vi.fn();
+    f.plugin.agents.register({
+      id: "plain",
+      title: "Plain",
+      defaults: () => ({ config: {} }),
+      run,
+    });
+    await f.service.retype(f.agent.key, "example/plain");
+    await expect(
+      f.plugin.agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      progress: { text: "Report to the task.", applied: false },
+    });
+    f.emit({
+      events: [
+        event("1", {
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    const [delivery] = run.mock.calls[0] ?? [];
+    expect(delivery.agent.promptSections?.(channel, root)?.plugin).toBe(
+      undefined,
+    );
+  });
+
+  it("are refused for one community session, and unused once an agent has one", async () => {
+    let scope: "thread" | "community" = "thread";
+    const f = await ready({
+      sessionControls: {
+        state: () => "idle",
+        run: async () => {},
+        scope: () => scope,
+      } as never,
+    });
+    const { agents } = f.plugin;
+    await agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    const agent = await handle(f);
+    // The owner gives the agent one session for its whole community, which
+    // takes in every conversation's turns.
+    scope = "community";
+    expect(agent.promptSections?.(channel, root)).toEqual({ owner: {} });
+    await expect(
+      agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      progress: {
+        text: "Report to the task.",
+        applied: false,
+        reason: "community",
+      },
+    });
+    await expect(
+      agents.setConversationSections(f.agent.key, thread, { progress: "x" }),
+    ).rejects.toThrow("A community session has one prompt");
+    scope = "thread";
+    expect(agent.promptSections?.(channel, root)?.plugin?.sections).toEqual({
+      progress: "Report to the task.",
+    });
+  });
+
+  it("follow the place rules of a conversation's instructions", async () => {
+    const whole = await ready({
+      sessionControls: {
+        state: () => "idle",
+        run: async () => {},
+        scope: () => "channel",
+      } as never,
+    });
+    await expect(
+      whole.plugin.agents.setConversationSections(whole.agent.key, thread, {
+        progress: "x",
+      }),
+    ).rejects.toThrow("give its sections without a root");
+    const f = await ready();
+    await expect(
+      f.plugin.agents.setConversationSections(sibling, thread, {
+        progress: "x",
+      }),
+    ).rejects.toThrow("No such local agent on this device");
+    await expect(
+      f.plugin.agents.conversationSections(sibling, thread),
+    ).resolves.toBeUndefined();
+    const list = f.session.channels.list();
+    vi.spyOn(f.session.channels, "list").mockReturnValue({
+      ...list,
+      channels: list.channels.map((row) =>
+        row.id === channel
+          ? { ...row, description: huddleDescription(crypto.randomUUID()) }
+          : row,
+      ),
+    });
+    await expect(
+      f.plugin.agents.setConversationSections(f.agent.key, thread, {
+        progress: "x",
+      }),
+    ).rejects.toThrow("Conversation sections are unavailable in a huddle");
+  });
+
+  it("have one managing plugin, until that plugin is off", async () => {
+    const f = await ready();
+    const other = another(f);
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    for (const sections of [{ progress: "Mine." }, {}])
+      await expect(
+        other.setConversationSections(f.agent.key, thread, sections),
+      ).rejects.toThrow("Another plugin manages this conversation");
+    // Nor does it read what the managing plugin gave.
+    await expect(
+      other.conversationSections(f.agent.key, thread),
+    ).resolves.toBeUndefined();
+    // It manages another conversation of the same agent.
+    await other.setConversationSections(
+      f.agent.key,
+      { channelId: channel, root: "f".repeat(64) },
+      { progress: "Mine." },
+    );
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)?.plugin?.id).toBe("example");
+    // While it restarts or after it failed to start, its record is not used,
+    // and stays its own: it is still on.
+    const example = f.owners.get("example");
+    f.owners.delete("example");
+    f.inactive.add("example");
+    expect(agent.promptSections?.(channel, root)).toEqual({ owner: {} });
+    await expect(
+      f.plugin.agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      progress: { text: "Report to the task.", applied: false },
+    });
+    for (const sections of [{ progress: "Mine." }, {}])
+      await expect(
+        other.setConversationSections(f.agent.key, thread, sections),
+      ).rejects.toThrow("Another plugin manages this conversation");
+    if (example) f.owners.set("example", example);
+    f.inactive.delete("example");
+    expect(agent.promptSections?.(channel, root)?.plugin?.id).toBe("example");
+    // Turned off, its record is not used, and the other plugin takes over.
+    f.owners.delete("example");
+    expect(agent.promptSections?.(channel, root)).toEqual({ owner: {} });
+    await other.setConversationSections(f.agent.key, thread, {
+      progress: "Mine.",
+    });
+    expect(agent.promptSections?.(channel, root)?.plugin).toEqual({
+      id: "other",
+      sections: { progress: "Mine." },
+    });
+  });
+
+  it("are claimed by the plugin whose first save is still being written", async () => {
+    const f = await ready();
+    const other = another(f);
+    // The first save shows at once and is held while it is written.
+    const set = f.storage.set.bind(f.storage);
+    let release = () => {};
+    const written = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(f.storage, "set").mockImplementationOnce(async (key, value) => {
+      const done = set(key, value);
+      await written;
+      return done;
+    });
+    const first = f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    await vi.waitFor(() => expect(saved(f)).toHaveLength(1));
+    try {
+      for (const sections of [{ progress: "Mine." }, {}])
+        await expect(
+          other.setConversationSections(f.agent.key, thread, sections),
+        ).rejects.toThrow("Another plugin manages this conversation");
+      // A turn still takes no text that is not saved yet.
+      const agent = await handle(f);
+      expect(agent.promptSections?.(channel, root)?.plugin).toBeUndefined();
+    } finally {
+      release();
+    }
+    await first;
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)?.plugin).toEqual({
+      id: "example",
+      sections: { progress: "Report to the task." },
+    });
+  });
+
+  it("stay claimed by their plugin until its removal is saved", async () => {
+    // The device's file write for the removal is held, then fails.
+    let write: Promise<void> | undefined;
+    let entered = () => {};
+    const storage = fileStore(new Map(), async () => {
+      if (!write) return;
+      entered();
+      await write;
+    });
+    const f = await ready({ storage });
+    const other = another(f);
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    let fail = () => {};
+    write = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error("Disk full"));
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const clear = f.plugin.agents.setConversationSections(
+      f.agent.key,
+      thread,
+      {},
+    );
+    await started;
+    try {
+      // The removal shows at once, and the other plugin still may not take over.
+      expect(saved(f)).toHaveLength(0);
+      for (const sections of [{ progress: "Mine." }, {}])
+        await expect(
+          other.setConversationSections(f.agent.key, thread, sections),
+        ).rejects.toThrow("Another plugin manages this conversation");
+    } finally {
+      fail();
+    }
+    await expect(clear).rejects.toThrow("Disk full");
+    write = undefined;
+    expect(saved(f)).toHaveLength(1);
+    // It still manages the conversation, and its record is still used.
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)?.plugin).toEqual({
+      id: "example",
+      sections: { progress: "Report to the task." },
+    });
+    await expect(
+      other.setConversationSections(f.agent.key, thread, { progress: "Mine." }),
+    ).rejects.toThrow("Another plugin manages this conversation");
+    // Once its removal is saved, the other plugin can take over.
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {});
+    await other.setConversationSections(f.agent.key, thread, {
+      progress: "Mine.",
+    });
+    expect(agent.promptSections?.(channel, root)?.plugin).toEqual({
+      id: "other",
+      sections: { progress: "Mine." },
+    });
+  });
+
+  it("use only the sections the plugin's manifest declares now", async () => {
+    const f = await ready();
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      "working-location": "Work in the task's folder.",
+      progress: "Report to the task.",
+    });
+    // The plugin's update declares one section fewer.
+    const pluginOwner = Object.freeze({
+      id: "example",
+      revision: "two",
+      agentPromptSections: ["progress"],
+    });
+    f.owners.set(pluginOwner.id, pluginOwner);
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)?.plugin?.sections).toEqual({
+      progress: "Report to the task.",
+    });
+    await expect(
+      f.ctx
+        .extend({ pluginOwner })
+        .agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      "working-location": {
+        text: "Work in the task's folder.",
+        applied: false,
+      },
+      progress: { text: "Report to the task.", applied: true },
+    });
+  });
+
+  it("say when the owner's choice for a section wins", async () => {
+    const f = await ready();
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      "working-location": "Work in the task's folder.",
+      progress: "Report to the task.",
+    });
+    await saveOwnerSections(f.storage, { progress: { mode: "off" } });
+    await expect(
+      f.plugin.agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      "working-location": { text: "Work in the task's folder.", applied: true },
+      progress: {
+        text: "Report to the task.",
+        applied: false,
+        reason: "owner",
+      },
+    });
+    // The builder gets both, and prints the owner's.
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)).toEqual({
+      owner: { progress: { mode: "off" } },
+      plugin: {
+        id: "example",
+        sections: {
+          "working-location": "Work in the task's folder.",
+          progress: "Report to the task.",
+        },
+      },
+    });
+  });
+
+  it("keep Working location from an agent on an execution target, which has no conversation folders", async () => {
+    const f = await ready({ execution: true, retire: vi.fn(async () => {}) });
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      "working-location": "Work in the task's folder.",
+      progress: "Report to the task.",
+    });
+    const adapter = f.ctx.extend({
+      pluginOwner: {
+        id: "internal",
+        revision: "one",
+        agentExecution: ["example/echo"],
+      },
+    });
+    adapter.agents.registerExecution({
+      id: "remote",
+      harnesses: ["example/echo"],
+      connect: vi.fn(),
+    });
+    await adapter.agents.bindExecution(f.agent.key, { id: "remote" });
+    await expect(
+      f.plugin.agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      "working-location": {
+        text: "Work in the task's folder.",
+        applied: false,
+        reason: "target",
+      },
+      progress: { text: "Report to the task.", applied: true },
+    });
+    const agent = await handle(f);
+    expect(agent.promptSections?.(channel, root)?.plugin?.sections).toEqual({
+      progress: "Report to the task.",
+    });
+  });
+
+  it("are kept for a protected agent, whose prompt uses none", async () => {
+    const identities: AgentIdentity[] = [];
+    const f = await ready({ identities, protection: true });
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    const sections = () =>
+      f.plugin.agents.handle(bot)?.promptSections?.(channel, root);
+    expect(sections()?.plugin?.id).toBe("example");
+    const identity = identities[0];
+    if (!identity) throw new Error("Missing native identity");
+    identities[0] = {
+      ...identity,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    await f.service.refresh();
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.protection).toBeDefined(),
+    );
+    expect(sections()).toEqual({ owner: {} });
+    expect(saved(f)).toHaveLength(1);
+    await expect(
+      f.plugin.agents.conversationSections(f.agent.key, thread),
+    ).resolves.toEqual({
+      progress: {
+        text: "Report to the task.",
+        applied: false,
+        reason: "protected",
+      },
+    });
+  });
+
+  it("are dropped when the agent is deleted", async () => {
+    const f = await ready();
+    await f.plugin.agents.setConversationSections(f.agent.key, thread, {
+      progress: "Report to the task.",
+    });
+    expect(saved(f)).toHaveLength(1);
+    await f.service.remove(bot);
+    expect(saved(f)).toEqual([]);
+  });
+});
+
 describe("a plugin's wake", () => {
   const root = "e".repeat(64);
   /** Once this copy holds the agent. */
@@ -2233,14 +2979,27 @@ describe("a plugin's wake", () => {
         expect(work.messageId).toBe(
           delivery?.trigger.type === "plugin" ? delivery.trigger.id : undefined,
         );
+        const coordination = await delivery?.agent.publish({
+          kind: 9,
+          content: "Background coordination",
+          tags: [
+            ["h", channel],
+            ["audience", "agents"],
+          ],
+        });
+        expect(f.activity.reader.work()[0]).not.toHaveProperty(
+          "hasUserVisibleReply",
+        );
         const reply = await delivery?.agent.publish({
           kind: 9,
           content: "Please approve the preview",
           tags: [["h", channel]],
         });
         expect(f.activity.reader.work()[0]?.publishedMessageIds).toEqual([
+          coordination?.id,
           reply?.id,
         ]);
+        expect(f.activity.reader.work()[0]?.hasUserVisibleReply).toBe(true);
         const target = completionTarget(work, {
           viewer,
           communityOrigin: "https://buzz.example",
@@ -2283,6 +3042,7 @@ describe("a plugin's wake", () => {
           expect(f.activity.reader.work()[0]?.state).toBe("done"),
         );
         expect(f.activity.reader.work()[0]?.publishedMessageIds).toEqual([
+          coordination?.id,
           reply?.id,
         ]);
       } finally {
@@ -2915,40 +3675,123 @@ it("wakes on a reply in a thread it started only by a mention or a watch", async
   ]);
 });
 
-it("publishes an agent's reply in a chat its owner is still starting once the start lands", async () => {
-  const { service, run, emit, native, session } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  let land = () => {};
-  const starting = new Promise<void>((resolve) => {
-    land = resolve;
-  });
-  vi.spyOn(session.channelWrites, "starting").mockImplementation((id) =>
-    id === channel ? starting : undefined,
-  );
-  let replied = false;
-  run.mockImplementationOnce(async ({ agent }) => {
-    await agent.publish({ kind: 9, content: "hi", tags: [["h", channel]] });
-    replied = true;
-  });
-  emit({
-    events: [
-      event("m", {
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
-      }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  await settle();
-  expect(await published(native, 9)).toEqual([]);
-  land();
-  await vi.waitFor(() => expect(replied).toBe(true));
-  expect(await published(native, 9)).toHaveLength(1);
-});
+it.each([
+  "ordinary",
+  "checked",
+  "withdrawn",
+  "host-refused",
+  "turn-ended",
+  "caller-retires-host",
+] as const)(
+  "keeps %s tool publication guarded across channel startup",
+  async (mode) => {
+    const { service, run, emit, native, session, ctx } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, { attentionEnabled: true });
+    const entered = runnerGate();
+    const starting = runnerGate();
+    const completed = runnerGate<
+      { event: Awaited<ReturnType<BuzzClient["publish"]>> } | { error: unknown }
+    >();
+    let current = true;
+    let hostLive = true;
+    let released = false;
+    const turn = new AbortController();
+    const hostEnded = new Error("Community ended");
+    vi.spyOn(session.channelWrites, "starting").mockImplementation((id) => {
+      if (id !== channel) return undefined;
+      entered.resolve();
+      return starting.promise;
+    });
+    run.mockImplementationOnce(async ({ agent }) => {
+      const client = appClient(agent, {
+        read: vi.fn(),
+        memories: async () => ({ entries: [], partial: false }),
+        signal: turn.signal,
+        check: () => {
+          if (!hostLive) throw hostEnded;
+        },
+      });
+      const message = { kind: 9, content: "hi", tags: [["h", channel]] };
+      try {
+        await callSessionTool(client, { channel }, "example_publish", {}, [
+          {
+            name: "example_publish",
+            description: "Publish a pending message",
+            inputSchema: { type: "object" },
+            call: async (toolClient) => {
+              if (mode === "ordinary") {
+                completed.resolve({ event: await toolClient.publish(message) });
+              } else {
+                assert(
+                  toolClient.publishChecked,
+                  "Checked publication is unsupported",
+                );
+                completed.resolve({
+                  event: await toolClient.publishChecked(message, () => {
+                    if (mode === "caller-retires-host" && released)
+                      hostLive = false;
+                    return current;
+                  }),
+                });
+              }
+              return "published";
+            },
+          },
+        ]);
+      } catch (error) {
+        completed.resolve({ error });
+      }
+    });
+    emit({
+      events: [
+        event("m", {
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    try {
+      await Promise.race([
+        entered.promise,
+        completed.promise.then((result) => {
+          throw "error" in result
+            ? result.error
+            : new Error("Published before channel startup completed");
+        }),
+      ]);
+      expect(await published(native, 9)).toEqual([]);
+      if (mode === "withdrawn") current = false;
+      if (mode === "host-refused") hostLive = false;
+      if (mode === "turn-ended") turn.abort(hostEnded);
+      released = true;
+      starting.resolve();
+      const result = await completed.promise;
+      if (mode === "ordinary" || mode === "checked") {
+        expect(result).toMatchObject({ event: { pubkey: bot, content: "hi" } });
+        expect(await published(native, 9)).toEqual([
+          expect.objectContaining({ pubkey: bot, content: "hi" }),
+        ]);
+      } else {
+        expect(result).toEqual({
+          error:
+            mode === "withdrawn"
+              ? expect.objectContaining({
+                  message: "Publication is no longer current",
+                })
+              : hostEnded,
+        });
+        expect(await published(native, 9)).toEqual([]);
+      }
+    } finally {
+      starting.resolve();
+      await ctx.fiber.dispose();
+    }
+  },
+);
 
 it.each(["dm", "huddle"] as const)(
   "retains supported %s reply placement in local evidence",
@@ -3095,7 +3938,20 @@ it("captures runner handoff with a pending publication and a background watch", 
       }),
     );
     await reply;
-    expect(f.activity.reader.work()[0]?.evidence).toBe(handoff);
+    const confirmed = f.activity.reader.work()[0];
+    expect(confirmed?.state).toBe("done");
+    expect(confirmed?.publishing).toBeUndefined();
+    expect(confirmed?.evidence).toMatchObject({
+      lifecycle: { id: handoff?.lifecycle.id, phase: "handoff" },
+      messages: [
+        handoff?.messages[0],
+        { ...handoff?.messages[1], delivery: "published" },
+      ],
+      omitted: handoff?.omitted,
+    });
+    expect(confirmed?.evidence?.lifecycle.revision).toBeGreaterThan(
+      handoff?.lifecycle.revision ?? 0,
+    );
   } finally {
     turn.resolve();
     publication.resolve(event("local-reply"));
@@ -3543,6 +4399,281 @@ it("passes the model and effort its owner asked for, and no other", async () => 
   ]);
 });
 
+it("lets the harness ask a model route as its turn starts, once", async () => {
+  const { service, run, emit, ctx } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const select = vi.fn(async () => ({
+    model: "deep",
+    effort: "max",
+    rationale: "Hard task",
+  }));
+  ctx
+    .extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    })
+    .agents.registerModelRouter({
+      id: "router",
+      routes: (harness) =>
+        harness === "echo"
+          ? { routes: [{ id: "auto", label: "Auto" }] }
+          : undefined,
+      select,
+    });
+  const asked = (id: string, pubkey: string) =>
+    event(id, {
+      pubkey,
+      tags: [
+        ["h", channel],
+        ["p", bot],
+        ["model", bot, "route:auto"],
+      ],
+    });
+  emit({ events: [asked("1d1e", viewer)] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  const delivery = run.mock.calls[0]?.[0];
+  // Nothing is chosen until the harness starts a turn: a steer never asks.
+  expect(delivery?.model).toBeUndefined();
+  expect(delivery?.effort).toBeUndefined();
+  expect(select).not.toHaveBeenCalled();
+  await expect(delivery?.route?.()).resolves.toEqual({
+    model: "deep",
+    effort: "max",
+  });
+  await expect(delivery?.route?.()).resolves.toEqual({
+    model: "deep",
+    effort: "max",
+  });
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(select).toHaveBeenCalledWith(
+    expect.objectContaining({
+      harness: "echo",
+      route: "auto",
+      models: [
+        expect.objectContaining({ id: "fast" }),
+        expect.objectContaining({ id: "deep" }),
+      ],
+    }),
+  );
+  // Anyone else's mention never reaches the router.
+  emit({ events: [asked("57ee", "f".repeat(64))] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls[1]?.[0]?.route).toBeUndefined();
+});
+
+it("lets the owner stop a model route while it chooses, running nothing", async () => {
+  const { service, run, emit, ctx, activity } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  let asked: AbortSignal | undefined;
+  const select = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise<undefined>((_, reject) => {
+        asked = signal;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  ctx
+    .extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    })
+    .agents.registerModelRouter({
+      id: "router",
+      routes: (harness) =>
+        harness === "echo"
+          ? { routes: [{ id: "auto", label: "Auto" }] }
+          : undefined,
+      select,
+    });
+  // As a harness does, it asks the route as its turn starts.
+  let choosing: Promise<unknown> | undefined;
+  run.mockImplementationOnce(async ({ route }) => {
+    choosing = route?.();
+    await choosing;
+  });
+  emit({
+    events: [
+      event("1d1e", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+          ["model", bot, "route:auto"],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(select).toHaveBeenCalled());
+  const work = activity.reader.work()[0];
+  if (!work) throw new Error("no work");
+  expect(work.stoppable).toBe(true);
+  await activity.reader.interrupt?.(work);
+  await expect(choosing).resolves.toBeUndefined();
+  expect(asked?.aborted).toBe(true);
+});
+
+it("gives a model route the turn's context and its conversation's last routed turn", async () => {
+  const earlier = (
+    id: string,
+    at: number,
+    pubkey: string,
+    tags: string[][] = [["h", dm]],
+  ) => event(id, { pubkey, created_at: at, tags });
+  const thread = "a1".padEnd(64, "0");
+  const { service, run, emit, ctx, session } = await setup({
+    history: [earlier("e1", 50, viewer), earlier("e2", 60, bot)],
+  });
+  await service.create({ type: "example/echo", name: "Echo" });
+  const seen: unknown[] = [];
+  const select = vi.fn(async (request: ModelRouteRequest) => {
+    seen.push({
+      context: await request.context(),
+      history: await request.history(),
+    });
+    return { model: "deep", effort: "max" };
+  });
+  ctx
+    .extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    })
+    .agents.registerModelRouter({
+      id: "router",
+      routes: (harness) =>
+        harness === "echo"
+          ? { routes: [{ id: "auto", label: "Auto" }] }
+          : undefined,
+      select,
+    });
+  const asked = (id: string, at: number, tags: string[][] = []) =>
+    event(id, {
+      pubkey: viewer,
+      created_at: at,
+      tags: [["h", dm], ["p", bot], ["model", bot, "route:auto"], ...tags],
+    });
+  emit({
+    events: [
+      asked("1d1e", 70, [
+        [
+          "imeta",
+          "url https://x.test/a.png",
+          "m image/png",
+          "size 12",
+          "filename a.png",
+        ],
+      ]),
+    ],
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  await run.mock.calls[0]?.[0]?.route?.();
+  // A DM's top-level message reads the DM's earlier messages.
+  expect(seen[0]).toEqual({
+    context: {
+      trigger: "mention",
+      conversation: "dm",
+      channelHistory: true,
+      skills: [],
+      attachments: [{ name: "a.png", type: "image/png", size: 12 }],
+    },
+    history: [
+      { pubkey: viewer, content: "hello e1", createdAt: 50 },
+      { pubkey: bot, content: "hello e2", createdAt: 60 },
+    ],
+  });
+  // The next turn in the DM knows what the route chose last, and when.
+  emit({ events: [asked("2d2e", 80)] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  await run.mock.calls[1]?.[0]?.route?.();
+  expect(seen[1]).toMatchObject({
+    context: {
+      attachments: [],
+      previous: {
+        route: "auto",
+        model: "deep",
+        effort: "max",
+        chosenAt: expect.any(Number),
+        endedAt: expect.any(Number),
+      },
+    },
+  });
+  // A reply in a thread reads the thread up to its own message.
+  emit({
+    events: [
+      event("3d3e", {
+        pubkey: viewer,
+        created_at: 90,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+          ["e", thread, "", "reply"],
+          ["model", bot, "route:auto"],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+  const reply = (id: string, at: number) =>
+    earlier(id, at, bot, [
+      ["h", channel],
+      ["e", thread, "", "reply"],
+    ]);
+  // The thread as the relay has it now: a reply came after the message.
+  vi.mocked(session.read).mockResolvedValueOnce([
+    earlier("a1", 50, viewer, [["h", channel]]),
+    reply("a2", 85),
+    reply("a3", 95),
+  ]);
+  await run.mock.calls[2]?.[0]?.route?.();
+  expect(seen[2]).toMatchObject({
+    context: { thread: true },
+    history: [
+      { pubkey: viewer, content: "hello a1", createdAt: 50 },
+      { pubkey: bot, content: "hello a2", createdAt: 85 },
+    ],
+  });
+});
+
+it("offers model routes only to agents whose turns can run on them", async () => {
+  const { service, ctx } = await setup();
+  const agent = await service.create({ type: "example/echo", name: "Echo" });
+  ctx
+    .extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    })
+    .agents.registerModelRouter({
+      id: "router",
+      routes: (harness) =>
+        harness === "echo"
+          ? { routes: [{ id: "auto", label: "Auto" }] }
+          : undefined,
+      select: async () => undefined,
+    });
+  const type = service.types().find((item) => item.key === "example/echo");
+  const ids = async (listed: Agent) =>
+    (await type?.models?.(listed))?.models.map(({ id }) => id);
+  expect(await ids(agent)).toContain("route:auto");
+  // On another execution target it runs on that one's models.
+  expect(
+    await ids({ ...agent, executionBinding: { provider: "example.vm" } }),
+  ).not.toContain("route:auto");
+});
+
+it("lists model routes only from bundled plugins", async () => {
+  const { plugin } = await setup();
+  expect(() =>
+    plugin.agents.registerModelRouter({
+      id: "router",
+      routes: () => undefined,
+      select: async () => undefined,
+    }),
+  ).toThrow();
+});
+
 it("ignores the model and effort asked of an agent on Automatic", async () => {
   // A synthetic recommendation for the example type.
   setRuntimeRecommendation({
@@ -3680,6 +4811,209 @@ it("asks the first plugin that recommends, and waits for plugins to start before
     expect(recommendedSetup().candidates).toEqual([]);
   } finally {
     setRuntimeRecommendation(undefined);
+    warn.mockRestore();
+  }
+});
+
+it("gives the first bundled plugin's harness list to gateway routes, and keeps the access check's when none calls", async () => {
+  const select = vi.spyOn(gatewayRoutes, "selectHarnesses");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const start = () => {
+    const ctx = new Context();
+    let settled = false;
+    const listeners = new Set<() => void>();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      settled: () => settled,
+    });
+    const client = fakeCommunities(fakeRelay());
+    new AgentsService(ctx, client.communities, fakeNative(), memoryStorage());
+    const selection = select.mock.lastCall?.[0];
+    if (!selection) throw new Error("No harness selection");
+    const owner = (id: string) =>
+      ctx.extend({
+        pluginOwner: bundledOwner(Object.freeze({ id, revision: "bundled" })),
+      });
+    const settle = () => {
+      settled = true;
+      for (const listener of listeners) listener();
+    };
+    return { owner, settle, selection };
+  };
+  try {
+    // The first plugin to call is asked at once; its list, deduplicated.
+    const first = start();
+    const other = vi.fn();
+    first
+      .owner("org.example")
+      .agents.gatewayHarnesses(() => ["codex", "goose", "codex"]);
+    first.owner("org.other").agents.gatewayHarnesses(other);
+    await expect(first.selection).resolves.toEqual(["codex", "goose"]);
+    expect(other).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("org.other's gateway harnesses are ignored"),
+    );
+    expect(() =>
+      first.owner("org.bad").agents.gatewayHarnesses("nope" as never),
+    ).toThrow(/needs a function/);
+    // Only the runtime's bundled mark counts.
+    expect(() =>
+      first
+        .owner("org.example")
+        .extend({
+          pluginOwner: Object.freeze({ id: "org.poser", revision: "bundled" }),
+        })
+        .agents.gatewayHarnesses(other),
+    ).toThrow(/only to bundled plugins/);
+
+    // None calling once plugins have started: the access check's list
+    // stands, and a later call is too late.
+    const second = start();
+    second.settle();
+    await expect(second.selection).resolves.toBeUndefined();
+    second.owner("org.late").agents.gatewayHarnesses(other);
+    expect(other).not.toHaveBeenCalled();
+
+    // Anything but a list of harness names, or a failure, enables none.
+    for (const answer of [
+      () => "codex",
+      () => ["Codex"],
+      () => Array.from({ length: 33 }, (_, i) => `h${i}`),
+      () => Promise.reject(new Error("unreadable")),
+      () => undefined,
+    ]) {
+      const next = start();
+      next.owner("org.example").agents.gatewayHarnesses(answer);
+      await expect(next.selection).resolves.toEqual([]);
+    }
+
+    // A late answer enables none, and its signal aborts; plugins that never
+    // finish starting with none calling keep the access check's list. Both
+    // are bounded by one deadline from start-up.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stuck = start();
+    await vi.advanceTimersByTimeAsync(SOURCE_MS);
+    await expect(stuck.selection).resolves.toBeUndefined();
+    stuck.owner("org.late").agents.gatewayHarnesses(other);
+    expect(other).not.toHaveBeenCalled();
+    const sparse = start();
+    // biome-ignore lint/suspicious/noSparseArray: a hole must not pass
+    sparse.owner("org.example").agents.gatewayHarnesses(() => [, "codex"]);
+    await expect(sparse.selection).resolves.toEqual([]);
+    const late = start();
+    let signal!: AbortSignal;
+    late.owner("org.example").agents.gatewayHarnesses((given) => {
+      signal = given;
+      return new Promise(() => {});
+    });
+    await vi.advanceTimersByTimeAsync(SOURCE_MS);
+    await expect(late.selection).resolves.toEqual([]);
+    expect(signal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    select.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+/** A promise and its resolver, for a test to settle when it chooses. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("waits for a gateway harness list only through bundled start-up, and gives a late call's answer its own time", async () => {
+  const select = vi.spyOn(gatewayRoutes, "selectHarnesses");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const start = () => {
+    const ctx = new Context();
+    let bundled = false;
+    const listeners = new Set<() => void>();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      // An installed plugin never finishes starting.
+      settled: () => false,
+      bundledSettled: () => bundled,
+    });
+    const client = fakeCommunities(fakeRelay());
+    new AgentsService(ctx, client.communities, fakeNative(), memoryStorage());
+    const selection = select.mock.lastCall?.[0];
+    if (!selection) throw new Error("No harness selection");
+    const owner = ctx.extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    });
+    const settleBundled = () => {
+      bundled = true;
+      for (const listener of listeners) listener();
+    };
+    return { ctx, owner, settleBundled, selection };
+  };
+  try {
+    // Bundled plugins started with none calling: the access check's list
+    // stands at once, whatever installed plugins are doing.
+    const quick = start();
+    let known = false;
+    void quick.selection.then(() => {
+      known = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(known).toBe(false);
+    quick.settleBundled();
+    await expect(quick.selection).resolves.toBeUndefined();
+
+    // A call late in start-up still gets `SOURCE_MS` for its answer.
+    const late = start();
+    await vi.advanceTimersByTimeAsync(SOURCE_MS - 1_000);
+    const answer = deferred<string[]>();
+    let signal!: AbortSignal;
+    late.owner.agents.gatewayHarnesses((given) => {
+      signal = given;
+      return answer.promise;
+    });
+    await vi.advanceTimersByTimeAsync(SOURCE_MS - 1);
+    expect(signal.aborted).toBe(false);
+    answer.resolve(["pi"]);
+    await expect(late.selection).resolves.toEqual(["pi"]);
+    expect(signal.aborted).toBe(true);
+
+    // But no more than that.
+    const slow = start();
+    let slowSignal!: AbortSignal;
+    slow.owner.agents.gatewayHarnesses((given) => {
+      slowSignal = given;
+      return new Promise(() => {});
+    });
+    await vi.advanceTimersByTimeAsync(SOURCE_MS);
+    await expect(slow.selection).resolves.toEqual([]);
+    expect(slowSignal.aborted).toBe(true);
+
+    // Stopped while its answer is pending: the wait is over at once.
+    const stopped = start();
+    let stoppedSignal!: AbortSignal;
+    stopped.owner.agents.gatewayHarnesses((given) => {
+      stoppedSignal = given;
+      return new Promise(() => {});
+    });
+    void stopped.ctx.fiber.dispose();
+    await expect(stopped.selection).resolves.toEqual([]);
+    expect(stoppedSignal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    select.mockRestore();
     warn.mockRestore();
   }
 });
@@ -5066,6 +6400,25 @@ it("claims an agent as it comes into view, and releases it as it leaves, without
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
 });
 
+it("gives a harness the owner's base section choices as they are saved now", async () => {
+  const { service, plugin, storage } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(plugin.agents.handle(bot)).toBeDefined());
+  const choices = () => plugin.agents.handle(bot)?.promptSections?.();
+  expect(choices()).toEqual({ owner: {} });
+  await saveOwnerSections(storage, {
+    progress: { mode: "off" },
+    etiquette: { mode: "custom", text: "Be brief." },
+  });
+  // Read at each call, so the next prompt has them without a restart.
+  expect(choices()).toEqual({
+    owner: {
+      progress: { mode: "off" },
+      etiquette: { mode: "custom", text: "Be brief." },
+    },
+  });
+});
+
 it("hands a plugin its own agents outside any run, while this copy runs them", async () => {
   const { service, plugin, ctx, native, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -5557,6 +6910,24 @@ describe("an agent in several communities", () => {
     ]);
   });
 
+  it("signs a joined agent in to the community it joined, not its home", async () => {
+    const { service, native, select } = await joined();
+    native.publishProfile.mockClear();
+    await service.ensure(bot);
+    expect(native.publishProfile).toHaveBeenCalledOnce();
+    expect(native.publishProfile.mock.calls[0]?.[0]).toMatchObject({
+      pubkey: bot,
+      relay: "wss://other.example.test",
+    });
+    select("https://relay.example.test");
+    native.publishProfile.mockClear();
+    await service.ensure(bot);
+    expect(native.publishProfile.mock.calls[0]?.[0]).toMatchObject({
+      pubkey: bot,
+      relay: "wss://relay.example.test",
+    });
+  });
+
   describe("with config channels", () => {
     const home = "https://relay.example.test";
     const instructions = (community: string): Subject => ({
@@ -5738,7 +7109,7 @@ describe("an agent in several communities", () => {
       f.connect(true);
       await settle();
       await expect(f.service.remove(bot)).rejects.toThrow(
-        `${UNFINISHED} Its home community isn't connected.`,
+        unfinishedDelete("Its home community isn't connected."),
       );
       expect(c.get(home)?.remove).not.toHaveBeenCalled();
       expect(f.service.memberships(bot)).toHaveLength(2);
@@ -6179,7 +7550,9 @@ describe("an agent in several communities", () => {
       await settle();
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       departed?.();
-      await expect(removing).rejects.toThrow(UNFINISHED);
+      await expect(removing).rejects.toThrow(
+        unfinishedDelete("It is still in relay.example.test."),
+      );
       warn.mockRestore();
       expect(c.get(home)?.remove).not.toHaveBeenCalled();
       expect(f.service.memberships(bot)).toEqual([
@@ -6195,7 +7568,7 @@ describe("an agent in several communities", () => {
       c.get(home)?.remove.mockRejectedValueOnce(new Error("offline"));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       await expect(f.service.remove(away)).rejects.toThrow(
-        `${UNFINISHED} Its home community isn't connected.`,
+        unfinishedDelete("Its home community isn't connected."),
       );
       warn.mockRestore();
       expect(f.service.memberships(bot)).toHaveLength(1);
@@ -6226,6 +7599,91 @@ describe("an agent in several communities", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("leaves a community whose relay has no NIP-CL system channels", async () => {
+    const { service, second } = await joined();
+    Object.assign(second.session, { relayAuthor: "c".repeat(64) });
+    // NIP-11 lacks nip-cl, so the relay store's findLabeled throws: such a
+    // relay holds no system channel, so none to leave.
+    Object.assign(second.session.channels, {
+      channelIdentity: () => false,
+      findLabeled: vi.fn(async () => {
+        throw new Error(
+          "This community's relay does not support channel labels or system channels yet.",
+        );
+      }),
+    });
+    await service.leave(away);
+    expect(service.memberships(bot).map(({ key }) => key)).toEqual([bot]);
+  });
+
+  it("takes it out of its attention channel there when it leaves", async () => {
+    const attention = "6a1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b";
+    /** Leaves with the channel as given; a removal whose answer is lost
+     * applies or not, as `applied` says. */
+    const leave = async (
+      options: { archived?: true; lost?: boolean; applied?: boolean } = {},
+    ) => {
+      const { service, second } = await joined();
+      let change: object | undefined;
+      let members = [viewer, bot];
+      const run = vi.fn(async (_channel: string, next: object) => {
+        change = next;
+        if (!options.lost || options.applied)
+          members = members.filter((key) => key !== bot);
+      });
+      Object.assign(second.session, {
+        relayAuthor: "c".repeat(64),
+        memberAdministration: {
+          refresh: async () => {},
+          snapshot: () => ({
+            status: "ready",
+            authority: { roles: { [bot]: "member", [viewer]: "owner" } },
+            ...(change && {
+              operation: {
+                change,
+                status: options.lost ? "uncertain" : "confirmed",
+              },
+            }),
+          }),
+          run,
+        },
+      });
+      Object.assign(second.session.channels, {
+        findLabeled: vi.fn(async () => [
+          {
+            id: attention,
+            name: "Attention",
+            channelType: "system",
+            visibility: "private",
+            creator: viewer,
+            labels: ["agent-attention", bot],
+            members,
+            ...(options.archived && { archived: true }),
+          },
+        ]),
+      });
+      const left = service.leave(away);
+      return { left, run };
+    };
+    const { left, run } = await leave();
+    await left;
+    // The channel and its records stay its owner's.
+    expect(run).toHaveBeenCalledWith(attention, {
+      pubkey: bot,
+      expectedRole: "member",
+      role: "remove",
+    });
+    // A removal whose answer was lost is decided by the roster.
+    await (await leave({ lost: true, applied: true })).left;
+    await expect((await leave({ lost: true })).left).rejects.toThrow(
+      "Couldn't finish removing",
+    );
+    // An archived channel takes no member change, so it never blocks leaving.
+    const archived = await leave({ archived: true });
+    await archived.left;
+    expect(archived.run).not.toHaveBeenCalled();
   });
 
   it("leaves one community and stays in its others, never its last, and comes back with its key", async () => {
@@ -6285,7 +7743,7 @@ describe("an agent in several communities", () => {
     leave("https://other.example.test");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(service.remove(bot)).rejects.toThrow(
-      "Echo isn't deleted yet and may still be in some channels. It stays stopped; Delete it again to finish. It is still in other.example.test.",
+      unfinishedDelete("It is still in other.example.test."),
     );
     warn.mockRestore();
     // It stays here, stopped, so the owner can give up on the other.
@@ -6375,7 +7833,7 @@ describe("an agent in several communities", () => {
     leaveChannels.mockRejectedValueOnce(new Error("offline"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(service.leave(away)).rejects.toThrow(
-      "Echo hasn't left other.example.test yet",
+      "Couldn't finish removing Echo from other.example.test",
     );
     warn.mockRestore();
     // Shown there, stopped: its plugins stop it, and a turn still working
@@ -6519,6 +7977,254 @@ describe("an agent in several communities", () => {
     await vi.waitFor(() => service.retype(bot, "other/relay"));
     expect(native.setType).toHaveBeenCalledWith(bot, "other/relay");
     expect(service.find(bot)?.type).toBe("other/relay");
+  });
+
+  const restarter = (ctx: Context) =>
+    ctx.extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "buzz.agents", revision: "bundled" }),
+      ),
+    }).agents;
+
+  it("restarts an agent by retiring each of its memberships, for bundled plugins only", async () => {
+    const retire = vi.fn(async (_key: string) => {});
+    const { ctx, plugin } = await joined({ retire });
+    await expect(plugin.agents.restartAgent(bot)).rejects.toThrow(
+      "available only to bundled plugins",
+    );
+    expect(retire).not.toHaveBeenCalled();
+    await restarter(ctx).restartAgent(bot);
+    expect(retire.mock.calls.map(([key]) => key).sort()).toEqual(
+      [bot, away].sort(),
+    );
+  });
+
+  it("refuses to restart an agent while a turn is working or a call is open", async () => {
+    const retire = vi.fn(async (_key: string) => {});
+    const voice = vi.fn(async (_seat: AgentVoiceSeat<Config>) => ({
+      input: vi.fn(),
+      close: vi.fn(),
+    }));
+    const { service, ctx, run, second } = await joined({ retire, voice });
+    const agents = restarter(ctx);
+    let finish = () => {};
+    run.mockImplementationOnce(async ({ workingUntil }) =>
+      workingUntil(new Promise<void>((resolve) => (finish = resolve))),
+    );
+    second.emit({ events: [mention("there")] });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await expect(agents.restartAgent(bot)).rejects.toThrow(
+      "Echo is answering; restart it when it finishes",
+    );
+    finish();
+    await vi.waitFor(() =>
+      expect(service.sessionState(away, { channelId: channel })).not.toBe(
+        "working",
+      ),
+    );
+    const agent = service.find(bot);
+    const open = service
+      .types()
+      .find((type) => type.key === "example/echo")?.voice;
+    if (!agent || !open) throw new Error("Missing voice fixture");
+    const call = new AbortController();
+    await open({
+      agent,
+      conversation: { channelId: channel },
+      signal: call.signal,
+      output: async () => {},
+      ended: () => {},
+    });
+    await expect(agents.restartAgent(bot)).rejects.toThrow(
+      "Echo is in a call; restart it when the call ends",
+    );
+    expect(retire).not.toHaveBeenCalled();
+    call.abort();
+    await agents.restartAgent(bot);
+    expect(retire).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a restart while a Huddle seat is opening, and a seat while it restarts", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const retire = vi.fn(() => held);
+    const { ctx } = await joined({ retire });
+    const agents = restarter(ctx);
+    // A seat reserved before its bridge opens, as the Huddle owner does.
+    const end = agents.reserveVoice(bot);
+    await expect(agents.restartAgent(bot)).rejects.toThrow(
+      "Echo is in a call; restart it when the call ends",
+    );
+    expect(retire).not.toHaveBeenCalled();
+    end();
+    const restarting = agents.restartAgent(bot);
+    await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+    expect(() => agents.reserveVoice(bot)).toThrow(
+      "This agent is restarting or changing provider",
+    );
+    release();
+    await restarting;
+    agents.reserveVoice(bot)();
+  });
+
+  /** The real Huddle owner seating `agent`, whose bridge opens only when
+   * `opened` resolves; reservation and restart are the service's own. */
+  function huddleOwner(agents: Agents, agent: Agent, opened: Promise<void>) {
+    const owner = "owner";
+    const destination = {
+      viewer: owner,
+      scope: "scope",
+      relayUrl: "https://relay.example.test",
+      channelId: "parent",
+      channelName: "Parent",
+    };
+    const seated = {
+      ...agent,
+      owner,
+      place: "here" as const,
+      relay: destination.relayUrl,
+    };
+    const quiet = () => () => {};
+    const bridge = {
+      available: true,
+      open: vi.fn(() => opened),
+      close: vi.fn(async () => {}),
+      touch: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+    };
+    const report = vi.fn();
+    const relayed = {
+      status: "ready",
+      scope: "scope",
+      viewer: owner,
+      session: {
+        channels: {
+          get: () => ({
+            id: "room",
+            name: "Room",
+            members: [owner, agent.pubkey],
+          }),
+          subscribeList: quiet,
+          resolve: async () => {},
+        },
+      },
+    };
+    const relay = {
+      snapshot: () => relayed,
+      subscribe: quiet,
+    } as unknown as RelayData;
+    const start = () =>
+      createHuddleVoices(
+        {
+          snapshot: () => ({
+            phase: "connected",
+            id: "call",
+            room: "room",
+            muted: false,
+            participants: [owner],
+            destination,
+          }),
+          subscribe: quiet,
+          voiceListening: () => {},
+          voiceThinking: () => {},
+        },
+        {
+          snapshot: () => ({
+            status: "ready",
+            running: [seated],
+          }),
+          subscribe: quiet,
+          types: () => [
+            {
+              key: agent.type,
+              voice: async () => ({ input() {}, close() {} }),
+            },
+          ],
+          reserveVoice: (key: Agent["key"]) => agents.reserveVoice(key),
+        } as unknown as Agents,
+        relay,
+        bridge,
+        report,
+      );
+    return { bridge, report, start };
+  }
+
+  it("refuses a restart while the Huddle owner's bridge is still opening", async () => {
+    const retire = vi.fn(async (_key: string) => {});
+    const { ctx, service } = await joined({ retire });
+    const agents = restarter(ctx);
+    const agent = service.find(bot);
+    if (!agent) throw new Error("Missing agent");
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    const huddle = huddleOwner(agents, agent, opened);
+    const stop = huddle.start();
+    try {
+      await vi.waitFor(() => expect(huddle.bridge.open).toHaveBeenCalled());
+      // The bridge is still opening: the seat holds.
+      await expect(agents.restartAgent(bot)).rejects.toThrow(
+        "Echo is in a call; restart it when the call ends",
+      );
+      expect(retire).not.toHaveBeenCalled();
+      open();
+      await settle();
+      await expect(agents.restartAgent(bot)).rejects.toThrow("in a call");
+      expect(retire).not.toHaveBeenCalled();
+      // The seat ends with the call; the restart goes ahead.
+      await stop();
+      await agents.restartAgent(bot);
+      expect(retire).toHaveBeenCalled();
+    } finally {
+      open();
+      await stop();
+    }
+  });
+
+  it("opens no Huddle seat while the agent restarts", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const retire = vi.fn(() => held);
+    const { ctx, service } = await joined({ retire });
+    const agents = restarter(ctx);
+    const agent = service.find(bot);
+    if (!agent) throw new Error("Missing agent");
+    const restarting = agents.restartAgent(bot);
+    const huddle = huddleOwner(agents, agent, Promise.resolve());
+    let stop: (() => Promise<void>) | undefined;
+    try {
+      await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+      stop = huddle.start();
+      await vi.waitFor(() =>
+        expect(huddle.report).toHaveBeenCalledWith(
+          "call",
+          expect.stringContaining("restarting or changing provider"),
+        ),
+      );
+      expect(huddle.bridge.open).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await restarting;
+      await stop?.();
+    }
+  });
+
+  it("admits no turn while an agent restarts", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const retire = vi.fn(() => held);
+    const { ctx, run, second } = await joined({ retire });
+    const restarting = restarter(ctx).restartAgent(bot);
+    await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+    second.emit({ events: [mention("during-restart")] });
+    await settle();
+    expect(run).not.toHaveBeenCalled();
+    release();
+    await restarting;
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   });
 });
 
@@ -7298,6 +9004,49 @@ it("records each timer wake in its activity", async () => {
   );
 });
 
+it("runs a weekly Hobart timer once after sleep, then at its next local time", async () => {
+  const utc = (month: number, day: number, hour: number) =>
+    Date.UTC(2027, month - 1, day, hour);
+  // Saturday 27 March 2027, 12:00 AEDT.
+  vi.useFakeTimers({ now: utc(3, 27, 1) });
+  const { service, run } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await service.save(bot, { attentionEnabled: true });
+  await service.save(bot, {
+    attention: {
+      "watch/weekly": {
+        type: "timer",
+        interest_id: "default",
+        prompt: "weekly review",
+        enabled: true,
+        schedule: {
+          time: "09:00",
+          days: ["sun"],
+          time_zone: "Australia/Hobart",
+        },
+        armed_at: utc(3, 27, 1) / 1000,
+        max_occurrences: null,
+        expires_at: null,
+      },
+    },
+  });
+  // Asleep through Sundays 28 March (AEDT), 4 and 11 April (AEST).
+  vi.setSystemTime(utc(4, 14, 0));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(run).toHaveBeenCalledTimes(1);
+  // Next: Sunday 18 April, 09:00 AEST.
+  const next = utc(4, 17, 23);
+  expect(service.find(bot)?.timers["watch/weekly"]).toMatchObject({
+    nextDue: next / 1000,
+    used: 1,
+  });
+  vi.setSystemTime(next - 60_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(run).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
 it("pauses an interest's timer without changing its enabled setting and resumes overdue work", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const { service, run } = await setup();
@@ -7729,6 +9478,77 @@ it("refuses a blank name before making anything", async () => {
   ).rejects.toThrow("Name the agent");
   expect(native.create).not.toHaveBeenCalled();
   expect(service.snapshot().agents).toEqual([]);
+});
+
+it("refuses an agent type with more skill folders than the composer can list", async () => {
+  const { plugin, service } = await setup();
+  const type = {
+    id: "skills",
+    title: "Skills",
+    defaults: () => ({ config: {} }),
+    run: vi.fn(),
+  };
+  expect(() =>
+    plugin.agents.register({
+      ...type,
+      skillFolders: Array.from({ length: 9 }, (_, n) => `~/.skills/${n}`),
+    }),
+  ).toThrow("skillFolders");
+  const skillFolders = Array.from({ length: 8 }, (_, n) => `~/.skills/${n}`);
+  plugin.agents.register({ ...type, skillFolders });
+  expect(
+    service.types().find((entry) => entry.key === "example/skills")
+      ?.skillFolders,
+  ).toEqual(skillFolders);
+});
+
+it("keeps the skill folders an agent type registered when the caller changes its list later", async () => {
+  const { plugin, service } = await setup();
+  const skillFolders = ["~/.skills/a"];
+  plugin.agents.register({
+    id: "skills",
+    title: "Skills",
+    defaults: () => ({ config: {} }),
+    run: vi.fn(),
+    skillFolders,
+  });
+  skillFolders.push("~/.skills/b");
+  expect(
+    service.types().find((entry) => entry.key === "example/skills")
+      ?.skillFolders,
+  ).toEqual(["~/.skills/a"]);
+});
+
+it("drops blank skill folder entries on registration and refuses sparse lists", async () => {
+  const { plugin, service } = await setup();
+  const type = {
+    id: "skills",
+    title: "Skills",
+    defaults: () => ({ config: {} }),
+    run: vi.fn(),
+  };
+  const sparse = new Array<string>(2);
+  sparse[0] = "~/.skills/a";
+  expect(() =>
+    plugin.agents.register({ ...type, skillFolders: sparse }),
+  ).toThrow("skillFolders");
+  plugin.agents.register({
+    ...type,
+    skillFolders: [" ~/.skills/a ", "", "   ", "~/.skills/b"],
+  });
+  expect(
+    service.types().find((entry) => entry.key === "example/skills")
+      ?.skillFolders,
+  ).toEqual(["~/.skills/a", "~/.skills/b"]);
+  plugin.agents.register({
+    ...type,
+    id: "blank-skills",
+    skillFolders: [" ", ""],
+  });
+  expect(
+    service.types().find((entry) => entry.key === "example/blank-skills")
+      ?.skillFolders,
+  ).toEqual([]);
 });
 
 it("returns the created agent after the community changes mid-create", async () => {
@@ -8789,7 +10609,7 @@ it("deletes nothing outside the agent's community, and leaves it stopped for Del
   await service.create({ type: "example/echo", name: "Echo" });
   connect(false);
   await expect(service.remove(bot)).rejects.toThrow(
-    `${UNFINISHED} Its community isn't connected.`,
+    unfinishedDelete("Its community isn't connected."),
   );
   expect(native.remove).not.toHaveBeenCalled();
   connect(true);
@@ -8927,6 +10747,57 @@ async function classifiedAgent(jev: FakeJev) {
   if (!typesafe) throw new Error("no TypeSafe key");
   return { ...harness, typesafe };
 }
+
+it("delivers a message its watch's classifier turned down, or one it still classifies, as a plugin's mention, and runs it once", async () => {
+  const jev = fakeJev();
+  const app = await classifiedAgent(jev);
+  await vi.waitFor(() => expect(app.service.classifier()).toBe("available"));
+  let deliver!: NonNullable<Agents["deliverMention"]>;
+  await app.ctx
+    .extend({ pluginOwner: { id: "router", revision: "one" } })
+    .plugin((plugin) => {
+      const bound = plugin.agents.deliverMention;
+      if (!bound) throw new Error("Expected deliverMention");
+      deliver = bound.bind(plugin.agents);
+    })
+    .await();
+  const owned = (content: string) => {
+    const event = {
+      ...eventDto(message(author, channel, content, nowSeconds())),
+      pubkey: viewer,
+    };
+    proven.add(event);
+    return event;
+  };
+  jev.decide.mockResolvedValueOnce(answered(0.1));
+  const turnedDown = owned("What's for lunch?");
+  app.emit({ events: [turnedDown], channelId: channel });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledOnce());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(app.run).not.toHaveBeenCalled();
+  await expect(deliver(bot, turnedDown)).resolves.toEqual({
+    status: "delivered",
+  });
+  await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+  // Delivered while its classifier still thinks: the watch doesn't run it.
+  let answer!: (result: DecisionResult) => void;
+  jev.decide.mockImplementationOnce(
+    () => new Promise((resolve) => (answer = resolve)),
+  );
+  const pending = owned("Is the deploy done?");
+  app.emit({ events: [pending], channelId: channel });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledTimes(2));
+  await expect(deliver(bot, pending)).resolves.toEqual({
+    status: "delivered",
+  });
+  answer(yes);
+  await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(app.run.mock.calls.map(([input]) => input.trigger.type)).toEqual([
+    "mention",
+    "mention",
+  ]);
+});
 
 it("runs a watch's classifier after its selectors and passes the event with each answer", async () => {
   const jev = fakeJev();
@@ -9737,7 +11608,12 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 /** The saved checkpoints of watch streams, without the mention streams'. */
 const watchCheckpoints = (storage: Parameters<typeof readCheckpoints>[0]) =>
   Object.entries(readCheckpoints(storage))
-    .filter(([key]) => (JSON.parse(key) as unknown[])[1] !== MENTIONS)
+    .filter(
+      ([key]) =>
+        ![MENTIONS, PRIVATE_MENTIONS].includes(
+          (JSON.parse(key) as unknown[])[1] as string,
+        ),
+    )
     .map(([, checkpoint]) => checkpoint);
 
 it.each([false, true])(
@@ -9938,18 +11814,26 @@ describe("a turn closing or reloading the app stopped", () => {
     for (const key of from.keys()) next.setItem(key, from.get(key) ?? "");
     return next;
   };
+  const placementFor = (asked: RelayEvent) => {
+    const source = { channelId: channel, root: asked.id };
+    return { source, conversation: source };
+  };
   /** An app that stopped while Echo worked on `asked`, as it left storage. */
-  const stopped = async (asked: RelayEvent) => {
+  const stopped = async (asked: RelayEvent, beforeRouting = false) => {
     const first = await setup({ identities: [echo], resumes: true });
-    first.run.mockImplementationOnce(({ workingUntil }) =>
-      workingUntil(working()),
+    first.run.mockImplementationOnce(
+      async ({ routeConversation, workingUntil }) => {
+        if (!beforeRouting) await routeConversation?.(placementFor(asked));
+        workingUntil(working());
+      },
     );
     first.emit({ events: [asked], channelId: channel });
     await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
     await settle();
-    expect(readInterrupted(first.storage)).toEqual({
-      [bot]: { [asked.id]: channel },
-    });
+    if (!beforeRouting)
+      expect(readInterrupted(first.storage)).toEqual({
+        [bot]: { [asked.id]: channel },
+      });
     first.connect(false);
     return reopen(first.storage);
   };
@@ -9999,6 +11883,418 @@ describe("a turn closing or reloading the app stopped", () => {
     await settle();
     expect(third.run).not.toHaveBeenCalled();
   });
+
+  it("resumes a placed mention in the place, and with the notes, its first turn was given", async () => {
+    const first = await setup({ identities: [echo], resumes: true });
+    await first.ctx
+      .extend({ pluginOwner: { id: "where", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({
+          id: "where",
+          place: async () => ({ topLevel: true, note: "Answer up top." }),
+        });
+      })
+      .await();
+    first.run.mockImplementationOnce(({ workingUntil }) =>
+      workingUntil(working()),
+    );
+    const asked = { ...mention(), pubkey: viewer };
+    proven.add(asked);
+    first.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(readInterrupted(first.storage)[bot]?.[asked.id]).toMatchObject({
+        mention: { placement: { topLevel: true }, notes: ["Answer up top."] },
+      }),
+    );
+    // It shows typing where it answers: the top level.
+    await vi.waitFor(async () =>
+      expect(
+        (await published(first.native, 20002)).map(({ tags }) => tags),
+      ).toEqual([[["h", channel]]]),
+    );
+    first.connect(false);
+    // No placer this time: the saved answer is the turn's.
+    const second = await setup({
+      storage: reopen(first.storage),
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    // Its activity is where it was placed from the start, even while queued.
+    const shown: unknown[] = [];
+    second.activity.reader.subscribeWork(() => {
+      const row = second.activity.reader
+        .work()
+        .find((work) => work.messageId === asked.id);
+      if (row && !shown.length) shown.push(row);
+    });
+    second.service.resumeInterrupted();
+    await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+    expect(shown[0]).toMatchObject({ threadRootId: asked.id });
+    expect(shown[0]).not.toHaveProperty("thread");
+    const delivery = second.run.mock.calls[0]?.[0];
+    expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
+    expect(delivery?.place).toEqual({ channel, topLevel: true });
+    expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
+  });
+
+  it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
+    const app = await setup({ identities: [echo] });
+    const place = vi.fn(async () => ({
+      topLevel: true as const,
+      note: "It asks for #release-notes.",
+    }));
+    await app.ctx
+      .extend({ pluginOwner: { id: "where", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({ id: "where", place });
+      })
+      .await();
+    // The owner's mention: only those are placed.
+    const asked = { ...mention(), pubkey: viewer };
+    app.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const delivery = app.run.mock.calls[0]?.[0];
+    if (!delivery) throw new Error("Expected a delivery");
+    expect(place).toHaveBeenCalledWith(
+      expect.objectContaining({ channel, event: asked }),
+      expect.any(AbortSignal),
+    );
+    expect(delivery.placement).toEqual({ topLevel: true });
+    // The host decides where the turn lives; harnesses only read it.
+    expect(delivery.place).toEqual({ channel, topLevel: true });
+    // The owner's own activity moves there too, off the thread it began in.
+    const work = app.activity.reader
+      .work()
+      .find((row) => row.messageId === asked.id);
+    expect(work).toMatchObject({ threadRootId: asked.id });
+    expect(work).not.toHaveProperty("thread");
+    // A top-level turn takes the channel's notes.
+    expect(delivery.agent.notes?.(channel)).toEqual([
+      "It asks for #release-notes.",
+    ]);
+    const reply = {
+      ...eventDto(
+        message(author, channel, "Echo, and this", nowSeconds(), [
+          ["e", asked.id, "", "reply"],
+          ["p", bot],
+        ]),
+      ),
+      pubkey: viewer,
+    };
+    app.emit({ events: [reply], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    expect(place).toHaveBeenCalledOnce();
+    expect(app.run.mock.calls[1]?.[0].placement).toBeUndefined();
+    expect(app.run.mock.calls[1]?.[0].place).toEqual({
+      channel,
+      root: asked.id,
+    });
+    // Someone else's mention keeps its native place too.
+    const theirs = eventDto(
+      message(author, channel, "Echo, from me", nowSeconds() + 1, [["p", bot]]),
+    );
+    app.emit({ events: [theirs], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(3));
+    expect(place).toHaveBeenCalledOnce();
+    expect(app.run.mock.calls[2]?.[0].place).toEqual({
+      channel,
+      root: theirs.id,
+    });
+  });
+
+  it("delivers the owner's own message to an agent as a mention a plugin asked for, once, and placed like any other", async () => {
+    const app = await setup({ identities: [echo] });
+    // The plugin names a reply in an earlier thread; the turn goes to that
+    // thread's root, once the agent reads it in this channel.
+    let answer: { root: string } = { root: "f".repeat(64) };
+    const place = vi.fn(async () => answer);
+    let deliver!: NonNullable<Agents["deliverMention"]>;
+    await app.ctx
+      .extend({ pluginOwner: { id: "router", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({ id: "where", place });
+        const bound = plugin.agents.deliverMention;
+        if (!bound) throw new Error("Expected deliverMention");
+        deliver = bound.bind(plugin.agents);
+      })
+      .await();
+    const owned = (content: string, tags: string[][] = []) => {
+      const event = {
+        ...eventDto(message(author, channel, content, nowSeconds(), tags)),
+        pubkey: viewer,
+      };
+      proven.add(event);
+      return event;
+    };
+    const earlier = owned("Did the deploy finish?");
+    const followUp = owned("And the build?", [["e", earlier.id, "", "reply"]]);
+    const elsewhere = {
+      ...followUp,
+      id: "f".repeat(64),
+      tags: [["h", "private"]],
+    };
+    app.native.query.mockImplementation(async (_member, filters) =>
+      [earlier, followUp, elsewhere].filter((event) =>
+        (filters as { ids?: string[] }[])[0]?.ids?.includes(event.id),
+      ),
+    );
+    // Its lane full: refused, and still deliverable once it has room.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    app.run.mockImplementationOnce(({ workingUntil }) => workingUntil(held));
+    const busy = owned("Busy");
+    await expect(deliver(bot, busy)).resolves.toEqual({ status: "delivered" });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    // A root in another channel keeps the native place.
+    expect(app.run.mock.calls[0]?.[0].place).toEqual({
+      channel,
+      root: busy.id,
+    });
+    const queued: RelayEvent[] = [];
+    let refused: RelayEvent | undefined;
+    for (let i = 0; i < 40 && !refused; i++) {
+      const next = owned(`Queued ${i}`);
+      const result = await deliver(bot, next);
+      if (result.status === "delivered") queued.push(next);
+      else {
+        expect(result).toEqual({ status: "dropped", reason: "busy" });
+        refused = next;
+      }
+    }
+    if (!refused) throw new Error("Expected a full lane");
+    release();
+    await vi.waitFor(() =>
+      expect(app.run).toHaveBeenCalledTimes(queued.length + 1),
+    );
+    await expect(deliver(bot, refused)).resolves.toEqual({
+      status: "delivered",
+    });
+    await vi.waitFor(() =>
+      expect(app.run).toHaveBeenCalledTimes(queued.length + 2),
+    );
+    app.run.mockClear();
+    answer = { root: followUp.id };
+    let done!: () => void;
+    app.run.mockImplementationOnce(({ workingUntil }) =>
+      workingUntil(new Promise<void>((resolve) => (done = resolve))),
+    );
+    const asked = owned("Is the build green?");
+    await expect(
+      deliver(bot, asked, { note: "Smart routing picked you." }),
+    ).resolves.toEqual({ status: "delivered" });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const delivery = app.run.mock.calls[0]?.[0];
+    if (!delivery) throw new Error("Expected a delivery");
+    // An ordinary mention: the owner's request, asked about and placed.
+    expect(delivery.trigger).toEqual({ type: "mention", event: asked });
+    expect(place).toHaveBeenCalledWith(
+      expect.objectContaining({ event: asked }),
+      expect.any(AbortSignal),
+    );
+    expect(delivery.place).toEqual({ channel, root: earlier.id });
+    expect(
+      app.activity.reader.work().find((row) => row.messageId === asked.id),
+    ).toMatchObject({ thread: true, threadRootId: earlier.id });
+    // The note is the turn's own, whatever conversation its harness keys,
+    // and never another request's.
+    expect(delivery.agent.notes?.(channel, asked.id)).toEqual([
+      "Smart routing picked you.",
+    ]);
+    expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([]);
+    // It shows typing in the thread it answers in.
+    await vi.waitFor(async () =>
+      expect((await published(app.native, 20002)).at(-1)?.tags).toEqual([
+        ["h", channel],
+        ["e", earlier.id, "", "reply"],
+      ]),
+    );
+    done();
+    // Once only, never for an agent the message tags, and only the owner's
+    // verified messages.
+    await expect(deliver(bot, asked)).resolves.toEqual({
+      status: "dropped",
+      reason: "delivered",
+    });
+    await expect(
+      deliver(bot, owned("@Echo look", [["p", bot]])),
+    ).resolves.toEqual({ status: "dropped", reason: "tagged" });
+    const copied = { ...owned("A copy") };
+    await expect(deliver(bot, copied)).resolves.toEqual({
+      status: "dropped",
+      reason: "not-owner",
+    });
+    await expect(
+      deliver(bot, eventDto(message(author, channel, "Theirs", nowSeconds()))),
+    ).resolves.toEqual({ status: "dropped", reason: "not-owner" });
+    await expect(deliver(other, owned("Nobody runs it"))).resolves.toEqual({
+      status: "dropped",
+      reason: "unavailable",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(app.run).toHaveBeenCalledOnce();
+    // Only a plugin delivers one.
+    await expect(
+      app.ctx.agents.deliverMention?.(bot, owned("No plugin")),
+    ).rejects.toThrow("Only an enabled plugin");
+    // One message is one turn: a watch's, or the delivered mention's.
+    app.run.mockClear();
+    await app.service.save(bot, {
+      attentionEnabled: true,
+      attention: everything,
+    });
+    const watched = owned("Anyone around?");
+    app.emit({ events: [watched], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    expect(app.run.mock.calls[0]?.[0].trigger.type).toBe("watch");
+    await expect(deliver(bot, watched)).resolves.toEqual({
+      status: "dropped",
+      reason: "watched",
+    });
+    const first = owned("Delivered first");
+    await expect(deliver(bot, first)).resolves.toEqual({
+      status: "delivered",
+    });
+    app.emit({ events: [first], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(app.run.mock.calls.map(([input]) => input.trigger.type)).toEqual([
+      "watch",
+      "mention",
+    ]);
+    // Delivery eligibility tracks whether this copy actually runs the agent.
+    expect(app.ctx.agents.canDeliverMention?.(bot)).toBe(true);
+    expect(app.ctx.agents.canDeliverMention?.("f".repeat(64))).toBe(false);
+  });
+
+  it("reports canDeliverMention false for a local agent whose type has no runner", async () => {
+    const noRunner = {
+      ...echo,
+      pubkey: sibling,
+      name: "Other",
+      type: "other/missing",
+    };
+    const app = await setup({ identities: [echo, noRunner] });
+    try {
+      expect(app.service.snapshot().running.map((a) => a.pubkey)).toEqual(
+        expect.arrayContaining([echo.pubkey, noRunner.pubkey]),
+      );
+      await vi.waitFor(() =>
+        expect(app.ctx.agents.canDeliverMention?.(echo.pubkey)).toBe(true),
+      );
+      expect(app.ctx.agents.canDeliverMention?.(noRunner.pubkey)).toBe(false);
+    } finally {
+      await app.ctx.fiber.dispose();
+    }
+  });
+
+  it.each([false, true])(
+    "requires a durable native fallback only when a routing plugin matches (%s)",
+    async (matches) => {
+      const asked = mention();
+      const store = memoryStorage();
+      const app = await setup({
+        storage: {
+          ...store,
+          async set(key, value) {
+            if (key.startsWith(INTERRUPTED_PREFIX))
+              throw new Error("Disk full");
+            await store.set(key, value);
+          },
+        },
+        identities: [echo],
+        resumes: true,
+      });
+      if (matches)
+        await app.ctx
+          .extend({ pluginOwner: { id: "tasks", revision: "one" } })
+          .plugin((plugin) => {
+            plugin.agents.registerSessionRouter({
+              id: "tasks",
+              ready: async () => {},
+              matches: () => true,
+              route: async () => undefined,
+              prepare: async () => undefined,
+            });
+          })
+          .await();
+      const answered = vi.fn();
+      app.run.mockImplementationOnce(async ({ routeConversation }) => {
+        await routeConversation?.(placementFor(asked));
+        answered();
+      });
+
+      app.emit({ events: [asked], channelId: channel });
+      await vi.waitFor(() =>
+        expect(app.activity.reader.work()[0]?.state).toBe(
+          matches ? "error" : "done",
+        ),
+      );
+      expect(answered).toHaveBeenCalledTimes(matches ? 0 : 1);
+    },
+  );
+
+  it.each(["legacy", "native", "pending"] as const)(
+    "keeps the %s placement decision through Resume and Retry",
+    async (state) => {
+      const asked = mention();
+      const storage =
+        state === "legacy"
+          ? memoryStorage()
+          : await stopped(asked, state === "pending");
+      if (state === "legacy")
+        await writeInterrupted(storage, bot, { [asked.id]: channel });
+      const app = await setup({
+        storage,
+        identities: [echo],
+        resumes: true,
+        history: [asked],
+      });
+      const task = { root: asked.id, parent: "d".repeat(64) };
+      await app.ctx
+        .extend({ pluginOwner: { id: "tasks", revision: "one" } })
+        .plugin((plugin) => {
+          plugin.agents.registerSessionRouter({
+            id: "tasks",
+            ready: async () => {},
+            matches: () => true,
+            route: async () => task,
+            prepare: async () => undefined,
+          });
+        })
+        .await();
+      const placements: Array<typeof task | undefined> = [];
+      const route = async ({ routeConversation }: Delivery) => {
+        placements.push(await routeConversation?.(placementFor(asked)));
+      };
+      app.run.mockImplementationOnce(async (delivery) => {
+        await route(delivery);
+        throw new Error("Provider unavailable");
+      });
+      app.run.mockImplementationOnce(route);
+
+      await vi.waitFor(() =>
+        expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]),
+      );
+      app.service.resumeInterrupted();
+      await vi.waitFor(() =>
+        expect(app.activity.reader.work()[0]).toMatchObject({
+          state: "error",
+          retryable: true,
+        }),
+      );
+      const expected = state === "pending" ? task : undefined;
+      expect(placements).toEqual([expected]);
+      app.activity.reader.retry?.(app.activity.reader.work()[0] as LocalWork);
+      await vi.waitFor(() =>
+        expect(app.activity.reader.work()[0]?.state).toBe("done"),
+      );
+      expect(placements).toEqual([expected, expected]);
+      expect(readInterrupted(storage)).toEqual({});
+    },
+  );
 
   it("previews its saved turns with Resume's fresh read, changing nothing", async () => {
     const asked = mention();
@@ -10167,6 +12463,43 @@ describe("a turn closing or reloading the app stopped", () => {
     }
   });
 
+  it("is read again at once by a replacement session after a failed read", async () => {
+    const asked = mention();
+    const second = await setup({
+      storage: await stopped(asked),
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    const read = vi.mocked(second.session.readRemote);
+    const original = read.getMockImplementation() as NonNullable<
+      ReturnType<typeof read.getMockImplementation>
+    >;
+    let failed = false;
+    read.mockImplementation(async (filters, options) => {
+      if (!filters[0]?.ids || failed) return original(filters, options);
+      failed = true;
+      throw new Error("relay down");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      second.service.resumeInterrupted();
+      await vi.waitFor(() => expect(failed).toBe(true));
+      await settle();
+      expect(second.run).not.toHaveBeenCalled();
+      expect(readInterrupted(second.storage)).toEqual({
+        [bot]: { [asked.id]: channel },
+      });
+      second.connect(false);
+      second.connect(true);
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+      expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("is left to the copy of the app that holds the agent", async () => {
     const asked = mention();
     const other = await setup({
@@ -10241,7 +12574,7 @@ describe("a turn closing or reloading the app stopped", () => {
     finish();
     await settle();
     expect(readInterrupted(storage)).toEqual({
-      [sibling]: { [asked.id]: channel },
+      [sibling]: { [asked.id]: { channel, placement: "pending" } },
     });
   });
 
@@ -11022,6 +13355,232 @@ it("does not catch up after a restart on a message it already heard live", async
     vi.useRealTimers();
   }
 });
+
+it("saves interleaved replay once per tick and recovers without redelivering it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
+  const start = nowSeconds();
+  const storage = memoryStorage();
+  const save = vi.spyOn(storage, "set");
+  const first = await setup({ storage, identities: [echo] });
+  try {
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/chat": {
+          ...chat["watch/chat"],
+          authors: [author.pubkey],
+          channels: [channel, lobby],
+        },
+        "watch/channel": null,
+      },
+    });
+    const agent = first.service.find(bot);
+    assert.exists(agent);
+    const checkpoints = [channel, lobby].map((id) =>
+      streamKey(agent.key, "watch/chat", id),
+    );
+    await vi.waitFor(() =>
+      expect(
+        checkpoints.map((key) => readCheckpoints(storage)[key]?.through),
+      ).toEqual([start, start]),
+    );
+    vi.setSystemTime((start + 1) * 1000);
+    const other = keypair();
+    const sent = Array.from({ length: 120 }, (_, index) => {
+      const channelId = index % 2 ? lobby : channel;
+      const matches = index < 10 && channelId === channel;
+      return {
+        channelId,
+        replay: true as const,
+        events: [
+          eventDto(
+            message(
+              matches ? author : other,
+              channelId,
+              matches ? `matched ${index / 2}` : `other ${index}`,
+              start + 1,
+            ),
+          ),
+        ],
+      };
+    });
+    for (let index = 0; index < sent.length; index += 12) {
+      save.mockClear();
+      for (const batch of sent.slice(index, index + 12)) first.emit(batch);
+      await settle();
+      expect(
+        save.mock.calls.filter(([key]) => key.startsWith(CATCH_UP_PREFIX)),
+      ).toHaveLength(1);
+    }
+    expect(heard(first.run)).toEqual([
+      "matched 0",
+      "matched 1",
+      "matched 2",
+      "matched 3",
+      "matched 4",
+    ]);
+    expect(
+      checkpoints
+        .flatMap(
+          (key) =>
+            readCheckpoints(storage)[key]?.heard?.map(({ id }) => id) ?? [],
+        )
+        .sort(),
+    ).toEqual(sent.flatMap(({ events }) => events.map(({ id }) => id)).sort());
+    save.mockClear();
+    for (const batch of sent.slice(0, 12)) first.emit(batch);
+    await settle();
+    expect(heard(first.run)).toHaveLength(5);
+    expect(
+      save.mock.calls.filter(([key]) => key.startsWith(CATCH_UP_PREFIX)),
+    ).toHaveLength(0);
+
+    first.connect(false);
+    vi.setSystemTime((start + 2) * 1000);
+    const second = await setup({
+      storage,
+      identities: [echo],
+      history: [
+        ...sent.flatMap(({ events }) => events),
+        posted("unheard", start + 1),
+      ],
+    });
+    try {
+      await vi.waitFor(() => expect(heard(second.run)).toEqual(["unheard"]));
+    } finally {
+      await second.ctx.fiber.dispose();
+    }
+  } finally {
+    await first.ctx.fiber.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "replays only unsaved events after a native checkpoint failure (another writer: %s)",
+  async (anotherWriter) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
+    const start = nowSeconds();
+    const disk = new Map<string, string>();
+    const entered = runnerGate();
+    const release = runnerGate();
+    let writeFromPeer: (() => Promise<void>) | undefined;
+    let failNext = false;
+    const save = vi.fn(async (key: string, value: string | null) => {
+      if (key.startsWith(CATCH_UP_PREFIX) && failNext) {
+        failNext = false;
+        entered.resolve();
+        await release.promise;
+        throw new Error("Transient write failure");
+      }
+      if (value === null) disk.delete(key);
+      else disk.set(key, value);
+    });
+    const open = () =>
+      fileStore(new Map(disk), save, undefined, async (key) => {
+        const value = disk.get(key) ?? null;
+        // A peer can save after a native read took its snapshot and before a
+        // retry uses that snapshot.
+        if (key.startsWith(CATCH_UP_PREFIX)) await writeFromPeer?.();
+        return value;
+      });
+    const storage = open();
+    const first = await setup({
+      storage,
+      identities: [echo],
+    });
+    try {
+      await first.service.save(bot, {
+        attentionEnabled: true,
+        attention: { ...chat, "watch/channel": null },
+      });
+      const agent = first.service.find(bot);
+      assert.exists(agent);
+      const checkpoint = streamKey(agent.key, "watch/chat", channel);
+      const progress = () => readCheckpoints(open())[checkpoint];
+      await vi.waitFor(() => expect(progress()?.through).toBe(start));
+      vi.setSystemTime((start + 1) * 1000);
+      const saved = posted("saved", start + 1);
+      first.emit({ replay: true, channelId: channel, events: [saved] });
+      await vi.waitFor(() =>
+        expect(progress()?.heard?.map(({ id }) => id)).toEqual([saved.id]),
+      );
+      vi.setSystemTime((start + 3) * 1000);
+      const events = [
+        posted("first", start + 2),
+        posted("second", start + 3),
+      ] as const;
+      save.mockClear();
+      failNext = true;
+      first.emit({
+        replay: true,
+        channelId: channel,
+        events: [...events, events[0]],
+      });
+      await entered.promise;
+      const newer = posted("newer", start + 4);
+      const settled = anotherWriter ? [saved, ...events, newer] : [saved];
+      if (anotherWriter) {
+        const peer = open();
+        const previous = readCheckpoints(peer);
+        writeFromPeer = async () => {
+          writeFromPeer = undefined;
+          await writeCheckpoints(
+            peer,
+            {
+              ...previous,
+              [checkpoint]: {
+                through: start,
+                heard: settled.map(({ id, created_at }) => ({
+                  id,
+                  created_at,
+                })),
+              },
+            },
+            previous,
+          );
+        };
+      }
+      release.resolve();
+      await vi.waitFor(() =>
+        expect(heard(first.run)).toEqual(["saved", "first", "second"]),
+      );
+      // A failed native write rolls the local copy back before its rejection
+      // reaches the service. Drain its promise callbacks before counting.
+      await settle();
+      await writeFromPeer?.();
+      expect(
+        save.mock.calls.filter(([key]) => key.startsWith(CATCH_UP_PREFIX)),
+      ).toHaveLength(anotherWriter ? 2 : 1);
+      expect(progress()?.heard?.map(({ id }) => id)).toEqual(
+        settled.map(({ id }) => id),
+      );
+
+      first.connect(false);
+      vi.setSystemTime((start + 5) * 1000);
+      const second = await setup({
+        storage: open(),
+        identities: [echo],
+        history: [saved, ...events, newer, posted("unheard", start + 5)],
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(heard(second.run)).toEqual(
+            anotherWriter
+              ? ["unheard"]
+              : ["first", "second", "newer", "unheard"],
+          ),
+        );
+      } finally {
+        await second.ctx.fiber.dispose();
+      }
+    } finally {
+      release.resolve();
+      await first.ctx.fiber.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([
   { label: "every message matches", rate: 5, matching: 5, only: false },
@@ -13289,7 +15848,10 @@ function cloud() {
       async (_: { pubkey: string; auth: readonly string[] }) => {},
     ),
     profile: vi.fn(async (_: { name: string; picture?: string }) => {}),
-    remove: vi.fn(async (_: { pubkey: string }) => void steps.push("provider")),
+    remove: vi.fn(
+      async (_: { pubkey: string; signal?: AbortSignal }) =>
+        void steps.push("provider"),
+    ),
   };
   const type: AgentType = {
     id: "cloud",
@@ -13749,7 +16311,7 @@ it("says a hosted agent wasn't archived when its community advertises no archive
   archives.unavailable = true;
   remote.remove.mockRejectedValueOnce(new Error("provider down"));
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky wasn't deleted: its provider couldn't remove it, so it may still be running. This community advertises no archive authority, so it wasn't archived. Delete it again.",
+    "Couldn't delete Sky: provider down. It may still be running. Try deleting it again, or remove it from Buzz anyway.",
   );
   expect(archives.request).not.toHaveBeenCalled();
   expect(service.find(hostedKey)?.place).toBe("hosted");
@@ -13764,7 +16326,51 @@ it("stops a hosted agent's Delete when its profile names no owner, saying why", 
   await service.create({ type: "example/cloud", name: "Sky" });
   archives.request.mockRejectedValueOnce(new UnattestedProfile());
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky wasn't deleted: this community archives it only when its profile names you as its owner, and only its provider can publish that profile.",
+    "Couldn't delete Sky because this community can't verify that you own it. Ask a community admin to remove it.",
+  );
+  expect(remote.remove).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)?.place).toBe("hosted");
+});
+
+it("deletes an unfinished setup with no profile without archiving it, but not one whose profile names no owner", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow();
+  // A profile that names no owner still needs its archive.
+  archives.request.mockRejectedValueOnce(new UnattestedProfile(false));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Couldn't delete Sky because this community can't verify that you own it. Ask a community admin to remove it.",
+  );
+  expect(remote.remove).not.toHaveBeenCalled();
+  // With no profile at all there is nothing of it to archive.
+  // Once for Delete, once for Remove from Buzz anyway.
+  archives.request
+    .mockRejectedValueOnce(new UnattestedProfile(true))
+    .mockRejectedValueOnce(new UnattestedProfile(true));
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    new Error(
+      "Couldn't delete Sky: provider down. Try deleting it again, or remove it from Buzz anyway.",
+    ),
+  );
+  steps.length = 0;
+  await service.removeFromBuzz(hostedKey);
+  expect(steps).toEqual(["unshare", "leave"]);
+  expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("never skips the archive of a finished hosted agent with no profile", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  archives.request.mockRejectedValueOnce(new UnattestedProfile(true));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Couldn't delete Sky because this community can't verify that you own it. Ask a community admin to remove it.",
   );
   expect(remote.remove).not.toHaveBeenCalled();
   expect(service.find(hostedKey)?.place).toBe("hosted");
@@ -13778,7 +16384,7 @@ it("deletes a hosted agent from its provider, then from its community", async ()
   // An archive not confirmed stops it before its provider removes anything.
   archives.request.mockRejectedValueOnce(new Error("refused"));
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky wasn't deleted: Buzz couldn't archive it in this community. Delete it again.",
+    "Couldn't delete Sky from this community. Try again.",
   );
   expect(remote.remove).not.toHaveBeenCalled();
   expect(service.find(hostedKey)?.place).toBe("hosted");
@@ -13786,7 +16392,7 @@ it("deletes a hosted agent from its provider, then from its community", async ()
   steps.length = 0;
   remote.remove.mockRejectedValueOnce(new Error("provider down"));
   await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Sky is archived and hidden, but its provider couldn't remove it, so it may still be running. Delete it again.",
+    "Sky was hidden in this community, but couldn't be shut down: provider down. It may still be running. Try deleting it again, or remove it from Buzz anyway.",
   );
   expect(steps).toEqual(["archive"]);
   expect(archives.request).toHaveBeenLastCalledWith(
@@ -13814,6 +16420,7 @@ it("deletes a hosted agent from its provider, then from its community", async ()
     hostedKey,
     expect.any(AbortSignal),
     { issue: authorize },
+    false,
   );
   expect(archives.refresh).toHaveBeenCalled();
   expect(archives.request).not.toHaveBeenCalled();
@@ -13837,6 +16444,166 @@ it("deletes an unfinished hosted agent from its community too, as its profile ma
   await service.remove(hostedKey);
   expect(steps).toEqual(["archive", "provider", "unshare", "leave"]);
   expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("removes a hosted agent from Buzz anyway once its provider can't, with the provider's error shown", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // Only after a Delete archived it and its provider failed.
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+  remote.remove.mockRejectedValueOnce(
+    new Error("Agent not found in this Builderlab account."),
+  );
+  const failure =
+    "Sky was hidden in this community, but couldn't be shut down: Agent not found in this Builderlab account. It may still be running. Try deleting it again, or remove it from Buzz anyway.";
+  await expect(service.remove(hostedKey)).rejects.toThrow(failure);
+  expect(service.find(hostedKey)?.strandedError).toBe(failure);
+  // A step that fails keeps it listed, to try again.
+  records.unshare.mockRejectedValueOnce(new Error("still listed"));
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Sky wasn't removed from Buzz: still listed. Try again.",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBe(failure);
+  steps.length = 0;
+  remote.remove.mockClear();
+  await service.removeFromBuzz(hostedKey);
+  expect(remote.remove).not.toHaveBeenCalled();
+  expect(steps).toEqual(["unshare", "leave"]);
+  expect(records.removeAgent).toHaveBeenCalled();
+  expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("clears a hosted agent removed from Buzz anyway as Bestie, and says so when that fails", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  for (const failing of [false, true]) {
+    await service.create({ type: "example/cloud", name: "Sky" });
+    remote.remove.mockRejectedValueOnce(new Error("provider down"));
+    await expect(service.remove(hostedKey)).rejects.toThrow("provider down");
+    vi.mocked(forgetDefaultAgent).mockClear();
+    if (failing)
+      vi.mocked(clearDeletedDefaultAgent).mockRejectedValueOnce(
+        new Error("account offline"),
+      );
+    const removed = service.removeFromBuzz(hostedKey);
+    if (failing)
+      await expect(removed).rejects.toThrow(
+        "Sky was deleted, but Buzz couldn't clear it as your Bestie",
+      );
+    else await removed;
+    expect(forgetDefaultAgent).toHaveBeenCalledWith(hostedKey);
+    expect(service.find(hostedKey)).toBeUndefined();
+  }
+});
+
+it("offers no Remove from Buzz anyway when its community disconnects while its provider removes it", async () => {
+  const { service, plugin, connect } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.remove.mockImplementationOnce(
+    (call) =>
+      new Promise((_, reject) =>
+        call.signal?.addEventListener("abort", () =>
+          reject(new Error("aborted")),
+        ),
+      ),
+  );
+  const removing = service.remove(hostedKey);
+  await vi.waitFor(() => expect(remote.remove).toHaveBeenCalled());
+  connect(false);
+  await expect(removing).rejects.toThrow(
+    new Error(
+      "Sky was hidden in this community, but couldn't be shut down: aborted. It may still be running. Try deleting it again.",
+    ),
+  );
+  connect(true);
+  await settle();
+  // This fixture's relay keeps no records, so its provider lists it again.
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+});
+
+it("offers no Remove from Buzz anyway once a setup whose Delete failed is finished", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow();
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "remove it from Buzz anyway",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBeDefined();
+  // Live at its provider once activated, even when its record then fails.
+  records.publish.mockRejectedValueOnce(new Error("refused"));
+  await expect(service.finish(hostedKey)).rejects.toThrow("refused");
+  expect(remote.activate).toHaveBeenCalledTimes(2);
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+  await service.finish(hostedKey);
+  expect(service.find(hostedKey)?.unfinished).toBeFalsy();
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+});
+
+it("offers no Remove from Buzz anyway when a hosted agent's archive fails", async () => {
+  const { service, plugin, archives } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.remove.mockRejectedValueOnce(new Error("provider down"));
+  await expect(service.remove(hostedKey)).rejects.toThrow("provider down");
+  // A Delete that stops at the archive clears what the last one offered.
+  archives.refresh.mockRejectedValueOnce(new Error("offline"));
+  archives.request.mockRejectedValueOnce(new Error("refused"));
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Couldn't delete Sky from this community. Try again.",
+  );
+  expect(service.find(hostedKey)?.strandedError).toBeUndefined();
+  await expect(service.removeFromBuzz(hostedKey)).rejects.toThrow(
+    "Delete Sky first",
+  );
+});
+
+it("removes an unfinished setup whose provider isn't installed from Buzz, without saying it may be running", async () => {
+  const storage = memoryStorage();
+  {
+    const { service, plugin } = await setup({ storage });
+    const { type, remote } = cloud();
+    plugin.agents.register(type);
+    remote.activate.mockRejectedValueOnce(new Error("provider down"));
+    await expect(
+      service.create({ type: "example/cloud", name: "Sky" }),
+    ).rejects.toThrow();
+  }
+  const { service } = await setup({ storage });
+  expect(service.find(hostedKey)).toMatchObject({
+    place: "hosted",
+    unfinished: true,
+  });
+  await expect(service.remove(hostedKey)).rejects.toThrow(
+    "Sky was hidden in this community, but couldn't be deleted remotely: its plugin isn't installed in this app. Try deleting it again, or remove it from Buzz anyway.",
+  );
+  await service.removeFromBuzz(hostedKey);
+  expect(service.find(hostedKey)).toBeUndefined();
+  expect(storage.get("buzz.agents.unfinished.v1") ?? "").not.toContain(
+    hostedKey,
+  );
 });
 
 it("offers Stop for a finished hosted agent whose provider can stop its turns", async () => {
@@ -14220,6 +16987,72 @@ it("adds a plugin's tab to every agent's settings until the plugin goes", async 
   expect(service.addedTabs()).toEqual([]);
 });
 
+it("lists plugins' avatar sources in key order while each plugin is on", async () => {
+  const { service, ctx } = await setup();
+  const owner = (id: string) =>
+    ctx.extend({ pluginOwner: Object.freeze({ id, revision: "bundled" }) });
+  const source = {
+    id: "faces",
+    title: "Faces",
+    icon: null,
+    image: async () => "",
+    component: () => null,
+  };
+  const listener = vi.fn();
+  service.subscribe(listener);
+  const later = owner("buzz.zeta").plugin({
+    inject: ["agents"],
+    apply: (plugin: Context) => plugin.agents.registerAvatarSource(source),
+  });
+  const earlier = owner("buzz.alpha").plugin({
+    inject: ["agents"],
+    apply: (plugin: Context) => plugin.agents.registerAvatarSource(source),
+  });
+  await Promise.all([later, earlier]);
+  // Activation order never moves a tab.
+  expect(service.avatarSources().map(({ key }) => key)).toEqual([
+    "buzz.alpha/faces",
+    "buzz.zeta/faces",
+  ]);
+  expect(listener).toHaveBeenCalled();
+  const stable = service.avatarSources();
+  expect(service.avatarSources()).toBe(stable);
+  for (const bad of [
+    { ...source, id: "Not An Id" },
+    { ...source, id: "x".repeat(65) },
+    { ...source, title: " " },
+    { ...source, title: "x".repeat(65) },
+    { ...source, component: undefined as never },
+    { ...source, component: {} as never },
+    { ...source, image: undefined as never },
+    { ...source, image: "data:image/png;base64,AA" as never },
+    { ...source, id: ["faces"] as never },
+  ])
+    expect(() => owner("buzz.other").agents.registerAvatarSource(bad)).toThrow(
+      /Avatar sources need/,
+    );
+  await earlier.dispose();
+  expect(service.avatarSources().map(({ key }) => key)).toEqual([
+    "buzz.zeta/faces",
+  ]);
+  await later.dispose();
+  expect(service.avatarSources()).toEqual([]);
+  // Any ComponentType is admitted, as the public type says.
+  const wrapped: [string, AgentAvatarSource["component"]][] = [
+    ["memo", memo(() => null)],
+    ["forward", forwardRef(() => null)],
+    ["lazy", lazy(async () => ({ default: () => null }))],
+  ];
+  for (const [id, component] of wrapped)
+    expect(() =>
+      owner("buzz.wrapped").agents.registerAvatarSource({
+        ...source,
+        id,
+        component,
+      }),
+    ).not.toThrow();
+});
+
 it("renders a tab's views again when its `when` may answer differently", async () => {
   const { service, ctx } = await setup();
   const owner = ctx.extend({
@@ -14420,6 +17253,8 @@ it.each([
     });
     try {
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      // A Solo chat or DM answers a top-level mention at its top level.
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("thread");
       expect(f.activity.reader.work()[0]).toMatchObject({
         channelId: channel,
         ...(eligible
@@ -14526,6 +17361,302 @@ it("shows a request whose run failed before handing anything over as failed, wit
   }
 });
 
+it("keeps signed task requests retryable without starting an incompatible adapter", async () => {
+  const owner = keypair();
+  const f = await setup({
+    resumes: true,
+    identities: [{ ...echo, owner: owner.pubkey }],
+  });
+  const snapshot = f.communities.snapshot.bind(f.communities);
+  vi.spyOn(f.communities, "snapshot").mockImplementation(() => ({
+    ...snapshot(),
+    viewer: owner.pubkey,
+  }));
+  f.signIn(owner.pubkey);
+  f.confirm(channel, [owner.pubkey, bot]);
+  await vi.waitFor(() =>
+    expect(f.service.snapshot().running.map((agent) => agent.pubkey)).toContain(
+      bot,
+    ),
+  );
+  const root = message(owner, channel, "Discussion", nowSeconds());
+  const request = eventDto(
+    message(owner, channel, "Take this task", root.created_at + 1, [
+      ["e", root.id, "", "reply"],
+      ["p", bot],
+      ["buzz:invocation-intent", "1", bot],
+    ]),
+  );
+  try {
+    f.emit({ events: [request], channelId: channel });
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()[0]).toMatchObject({
+        messageId: request.id,
+        state: "error",
+        retryable: true,
+        error: expect.stringContaining("Invocation routing is unavailable"),
+      }),
+    );
+    expect(f.run).not.toHaveBeenCalled();
+    const failed = f.activity.reader.work()[0];
+    if (!failed) throw new Error("Missing task failure");
+    f.activity.reader.retry?.(failed);
+    expect(f.activity.reader.work()[0]).toMatchObject({
+      messageId: request.id,
+      state: "waiting",
+    });
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()[0]).toMatchObject({
+        messageId: request.id,
+        state: "error",
+        retryable: true,
+      }),
+    );
+    expect(f.run).not.toHaveBeenCalled();
+
+    const ordinary = eventDto(
+      message(owner, channel, "Ordinary mention", root.created_at + 2, [
+        ["e", root.id, "", "reply"],
+        ["p", bot],
+      ]),
+    );
+    f.emit({ events: [ordinary], channelId: channel });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
+      type: "mention",
+      event: { id: ordinary.id },
+    });
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("attributes accepted work to the exact invocation across sibling tasks, follow-ups and wakes", async () => {
+  const owner = keypair();
+  const f = await setup({
+    identities: [{ ...echo, owner: owner.pubkey }],
+    invocationRouting: true,
+    supportsGuardedWake: true,
+  });
+  const root = message(owner, channel, "Discussion", nowSeconds()).id;
+  const hold = runnerGate();
+  const firstHandle = runnerGate<AgentHandle>();
+  const ancestry = (parent: string) => [
+    ["e", root, "", "root"],
+    ["e", parent, "", "reply"],
+  ];
+  const request = (text: string, parent: string, startTask = false) =>
+    eventDto(
+      message(owner, channel, text, nowSeconds(), [
+        ...ancestry(parent),
+        ["p", bot],
+        ...(startTask ? [["buzz:invocation-intent", "1", bot]] : []),
+      ]),
+    );
+  const first = request("First task", root, true);
+  const sibling = request("Sibling task", root, true);
+  const followUp = request("Follow-up", first.id);
+  const taskReply = eventDto(
+    message(owner, channel, "Task message", nowSeconds(), ancestry(first.id)),
+  );
+  const nestedReply = eventDto(
+    message(
+      owner,
+      channel,
+      "Nested task message",
+      nowSeconds(),
+      ancestry(taskReply.id),
+    ),
+  );
+  const siblingReply = eventDto(
+    message(
+      owner,
+      channel,
+      "Sibling message",
+      nowSeconds(),
+      ancestry(sibling.id),
+    ),
+  );
+  f.native.query.mockImplementation(async (_agent, filters) =>
+    [taskReply, nestedReply, siblingReply, sibling].filter((event) =>
+      filters.some(
+        (filter) =>
+          "ids" in filter &&
+          Array.isArray(filter.ids) &&
+          filter.ids.includes(event.id),
+      ),
+    ),
+  );
+  const send = (event: RelayEvent) =>
+    f.emit({ channelId: channel, events: [event] });
+  const work = (event: RelayEvent) =>
+    f.activity.reader.work().find((row) => row.messageId === event.id);
+  const visible = (row: LocalWork | undefined) =>
+    row?.evidence?.messages.map(({ text }) => text);
+  try {
+    const snapshot = f.communities.snapshot.bind(f.communities);
+    vi.spyOn(f.communities, "snapshot").mockImplementation(() => ({
+      ...snapshot(),
+      viewer: owner.pubkey,
+    }));
+    f.signIn(owner.pubkey);
+    f.confirm(channel, [owner.pubkey, bot]);
+    await f.ctx
+      .extend({ pluginOwner: { id: "tasks", revision: "one" } })
+      .plugin((plugin) =>
+        plugin.agents.registerSessionRouter({
+          id: "tasks",
+          ready: async () => {},
+          matches: ({ source }) => source.channelId === channel,
+          invocationIntent: () => true,
+          route: async ({ invocationId, savedRoute }) =>
+            savedRoute ??
+            (invocationId === first.id || invocationId === sibling.id
+              ? { root, parent: invocationId }
+              : invocationId === followUp.id
+                ? { root, parent: first.id }
+                : undefined),
+          prepare: async () => undefined,
+        }),
+      )
+      .await();
+    f.run.mockImplementation(async (delivery) => {
+      const { trigger, agent, acknowledged, routeConversation } = delivery;
+      if (trigger.type !== "mention" && trigger.type !== "plugin") return;
+      const sourceRoot = trigger.type === "mention" ? root : trigger.root;
+      if (!sourceRoot) throw new Error("Expected a rooted wake");
+      const source = { channelId: channel, root: sourceRoot };
+      const route = await routeConversation?.({ source, conversation: source });
+      if (!delivery.current()) return;
+      delivery.accepted?.();
+      acknowledged?.();
+      if (trigger.type === "mention" && trigger.event.id === first.id) {
+        firstHandle.resolve(agent);
+        delivery.workingUntil(hold.promise);
+        const client = appClient(agent, {
+          read: vi.fn(),
+          memories: async () => ({ entries: [], partial: false }),
+        });
+        const context = { channel, root: first.id, sourceRoot: root };
+        await callTool(client, context, "reply_in_subthread", {
+          parent: nestedReply.id,
+          text: "Reply under a task descendant",
+          audience: "everyone",
+        });
+        await callTool(client, context, "reply_in_subthread", {
+          parent: siblingReply.id,
+          text: "Reply under a sibling task",
+          audience: "everyone",
+        });
+      }
+      await agent.publish({
+        kind: 9,
+        content: "Task reply",
+        tags: [["h", channel], ...ancestry(route?.parent ?? root)],
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.service.snapshot().running.map((agent) => agent.pubkey),
+      ).toContain(bot),
+    );
+    send(first);
+    await vi.waitFor(() =>
+      expect(work(first)).toMatchObject({
+        state: "working",
+        threadRootId: first.id,
+        sourceRootId: first.id,
+        evidence: { lifecycle: { phase: "wake" } },
+      }),
+    );
+    hold.resolve();
+    await vi.waitFor(() => expect(work(first)?.state).toBe("done"));
+    expect(visible(work(first))).toEqual([
+      "First task",
+      "Reply under a task descendant",
+      "Task reply",
+    ]);
+
+    send(sibling);
+    await vi.waitFor(() =>
+      expect(work(sibling)).toMatchObject({
+        state: "done",
+        sourceRootId: sibling.id,
+      }),
+    );
+    expect(visible(work(sibling))).toEqual(["Sibling task", "Task reply"]);
+
+    const beforeLate = work(first)?.evidence;
+    if (!beforeLate) throw new Error("Expected captured handoff evidence");
+    const lateClient = appClient(await firstHandle.promise, {
+      read: vi.fn(),
+      memories: async () => ({ entries: [], partial: false }),
+    });
+    await callTool(
+      lateClient,
+      { channel, root: first.id, sourceRoot: root },
+      "reply_in_subthread",
+      {
+        parent: nestedReply.id,
+        text: "Late background result",
+        audience: "everyone",
+      },
+    );
+    expect(work(first)).toMatchObject({
+      state: "done",
+      evidence: {
+        lifecycle: { id: beforeLate.lifecycle.id, phase: "handoff" },
+        messages: [
+          ...beforeLate.messages,
+          expect.objectContaining({
+            text: "Late background result",
+            delivery: "published",
+          }),
+        ],
+      },
+    });
+    expect(work(first)?.evidence?.lifecycle.revision).toBeGreaterThan(
+      beforeLate.lifecycle.revision,
+    );
+    expect(visible(work(sibling))).toEqual(["Sibling task", "Task reply"]);
+
+    send(followUp);
+    await vi.waitFor(() =>
+      expect(work(followUp)).toMatchObject({
+        state: "done",
+        sourceRootId: first.id,
+      }),
+    );
+    expect(visible(work(followUp))).toEqual([
+      "First task",
+      "Reply under a task descendant",
+      "Task reply",
+      "Late background result",
+      "Follow-up",
+      "Task reply",
+    ]);
+
+    await expect(
+      f.plugin.agents.wake(
+        bot,
+        { channel, root: first.id, text: "Guarded wake" },
+        { current: () => true },
+      ),
+    ).resolves.toEqual({ status: "delivered" });
+    const wake = () =>
+      f.activity.reader
+        .work()
+        .find((row) => row.requestText === "Guarded wake");
+    await vi.waitFor(() =>
+      expect(wake()).toMatchObject({ state: "done", sourceRootId: first.id }),
+    );
+    expect(visible(wake())?.slice(-2)).toEqual(["Guarded wake", "Task reply"]);
+  } finally {
+    hold.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});
+
 it("retries a failed request as the same mention, which stays seen and is saved as working only while it runs", async () => {
   const f = await setup({ resumes: true });
   await f.service.create({ type: "example/echo", name: "Echo" });
@@ -14537,13 +17668,15 @@ it("retries a failed request as the same mention, which stays seen and is saved 
   });
   let finish!: () => void;
   f.run.mockRejectedValueOnce(new Error("Provider unavailable"));
-  f.run.mockImplementationOnce(({ workingUntil }) =>
+  f.run.mockImplementationOnce(async ({ routeConversation, workingUntil }) => {
+    const source = { channelId: channel, root: asked.id };
+    await routeConversation?.({ source, conversation: source });
     workingUntil(
       new Promise<void>((resolve) => {
         finish = resolve;
       }),
-    ),
-  );
+    );
+  });
   f.emit({ events: [asked], channelId: channel });
   try {
     await vi.waitFor(() =>
@@ -15390,6 +18523,1140 @@ it("fails an agent's attention write that agent storage could not save, and keep
   expect(written.object).toMatchObject({ instructions: "Saved." });
 });
 
+/** An agent whose attention is on the relay: its record says so, and the
+ * community holds its attention channel, with the records `seed` puts there. */
+async function relayAttentionSetup(
+  options: {
+    synced?: boolean;
+    enabled?: boolean;
+    /** Continues the device record and progress saved there, its attention
+     * now on the relay. */
+    storage?: AgentStore;
+    history?: RelayEvent[];
+  } = {},
+) {
+  const relayKey = generateSecretKey();
+  const writerKey = generateSecretKey();
+  const home = "5e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b";
+  const heads = new Map<string, RelayEvent>();
+  const views = new Set<() => void>();
+  let synced = options.synced ?? true;
+  let resynced = false;
+  const tag = (event: Pick<RelayEvent, "tags">, name: string) =>
+    event.tags.find((t) => t[0] === name)?.[1];
+  const current = () =>
+    [...heads.values()].filter((event) => tag(event, "op") !== "delete");
+  /** NIP-AR's prev rule; throws a typed refusal on a stale revision. */
+  const accept = (event: RelayEvent) => {
+    const d = tag(event, "d") ?? "";
+    const head = heads.get(d);
+    const stale =
+      tag(event, "op") === "create" ? !!head : tag(event, "prev") !== head?.id;
+    if (stale) throw new Error("conflict: stale prev");
+    heads.set(d, event);
+    for (const listener of views) listener();
+  };
+  const signedBy = (key: Uint8Array) => (template: object) =>
+    finalizeEvent(
+      { created_at: Math.floor(Date.now() / 1000), ...template } as never,
+      key,
+    ) as RelayEvent;
+  const asAgent = signedBy(writerKey);
+  // Its owner's attention channel (NIP-AP), with the agent a member.
+  let members = [viewer, bot];
+  const followers = new Set<(events: readonly RelayEvent[]) => void>();
+  const ownerWrites: RelayEvent[] = [];
+  const storage = options.storage ?? (memoryStorage() as AgentStore);
+  const saved = await storage.get(`buzz.agent.v1:${bot}`);
+  await storage.set(
+    `buzz.agent.v1:${bot}`,
+    JSON.stringify({
+      ...(saved
+        ? JSON.parse(saved)
+        : { pubkey: bot, attention: {}, config: { reply: "ok" } }),
+      attentionStorage: "relay",
+      ...(options.enabled && { attentionEnabled: true }),
+    }),
+  );
+  const f = await setup({
+    storage,
+    ...(options.history && { history: options.history }),
+    identities: [
+      {
+        pubkey: bot,
+        relay: "wss://relay.example.test",
+        owner: viewer,
+        type: "example/echo",
+        name: "Echo",
+        deleted: false,
+      },
+    ],
+    extend: ({ session, native }) => {
+      Object.assign(session, {
+        relayAuthor: getPublicKey(relayKey),
+        snapshotRead: async ([filter]: readonly ReadFilter[]) => {
+          const head = heads.get(filter?.["#d"]?.[0] ?? "");
+          return head ? [head] : [];
+        },
+        configArtifactWriter: {
+          kinds: [45010],
+          sign: async (template: object) =>
+            signedBy(generateSecretKey())(template),
+          publish: async (event: RelayEvent) => {
+            ownerWrites.push(event);
+            try {
+              accept(event);
+            } catch (error) {
+              throw new PublishRejected("conflict", String(error));
+            }
+          },
+        },
+        artifactSync: true,
+        artifacts: {
+          follow(
+            _channels: readonly string[],
+            listener: (events: readonly RelayEvent[]) => void,
+          ) {
+            followers.add(listener);
+            return () => followers.delete(listener);
+          },
+          sync: () => {
+            const listeners = new Set<() => void>();
+            const notify = () => {
+              for (const listener of listeners) listener();
+            };
+            views.add(notify);
+            return {
+              snapshot: () =>
+                resynced
+                  ? {
+                      status: "stale",
+                      events: [],
+                      error: "resync: channel access changed",
+                    }
+                  : synced
+                    ? { status: "live", events: current() }
+                    : { status: "loading", events: [] },
+              subscribe(listener: () => void) {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+              },
+              dispose: () => views.delete(notify),
+            };
+          },
+        },
+      });
+      Object.assign(session.channels, {
+        findLabeled: vi.fn(async () => [
+          {
+            id: home,
+            name: "Attention",
+            channelType: "system",
+            visibility: "private",
+            creator: viewer,
+            labels: ["agent-attention", bot],
+            members,
+          },
+        ]),
+      });
+      native.publish.mockImplementation(async (_, template) => {
+        const event = asAgent(template);
+        if (template.kind === 45010)
+          try {
+            accept(event);
+          } catch (error) {
+            throw new Error(
+              `The community refused the agent event: ${(error as Error).message}`,
+            );
+          }
+        return event;
+      });
+    },
+  });
+  /** Puts a record there as another writer would, which the live sync shows. */
+  const seed = async (slug: string, value: AttentionValue | null) => {
+    const d = await attentionD(home, slug);
+    const head = heads.get(d);
+    accept(
+      asAgent(
+        revision({
+          channel: home,
+          d,
+          slug,
+          op: value === null ? "delete" : head ? "update" : "create",
+          prev: head?.id,
+          value: value ?? undefined,
+        }),
+      ),
+    );
+  };
+  return {
+    ...f,
+    home,
+    heads,
+    ownerWrites,
+    seed,
+    /** Changes the channel's roster, as its live metadata shows. */
+    members(next: string[]) {
+      members = next;
+      for (const follower of [...followers])
+        follower([{ kind: 39002, tags: [["d", home]] } as RelayEvent]);
+    },
+    finds: () =>
+      (f.session.channels.findLabeled as ReturnType<typeof vi.fn>).mock.calls
+        .length,
+    /** Lets the first sync reach EOSE. */
+    sync() {
+      synced = true;
+      for (const listener of views) listener();
+    },
+    /** The open sync closes with an access-change resync. */
+    resync() {
+      resynced = true;
+      for (const listener of [...views]) listener();
+      resynced = false;
+    },
+    /** The next sync loads again, as a new session's does until EOSE. */
+    unsync() {
+      synced = false;
+    },
+    /** Changes a record without the live sync telling anyone. */
+    async behind(slug: string, value: AttentionValue | null) {
+      const d = await attentionD(home, slug);
+      const head = heads.get(d);
+      heads.set(
+        d,
+        asAgent(
+          revision({
+            channel: home,
+            d,
+            slug,
+            op: value === null ? "delete" : head ? "update" : "create",
+            prev: head?.id,
+            value: value ?? undefined,
+          }),
+        ),
+      );
+    },
+    agentWrites: () =>
+      f.native.publish.mock.calls
+        .map(([, template]) => template)
+        .filter((template) => template.kind === 45010),
+  };
+}
+
+it("keeps a relay agent's source completion when the relay refuses its removal", async () => {
+  const root = "e".repeat(64);
+  const f = await relayAttentionSetup({ enabled: true });
+  f.native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+  await f.seed("interest/pr", { type: "interest", instructions: "Report" });
+  await f.seed("watch/pr", {
+    type: "source",
+    provider: "example/command",
+    enabled: true,
+    interest_id: "pr",
+    channel,
+    root,
+    config: { command: ["check"] },
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/pr"]).toBeDefined(),
+  );
+  // The agent may not write there now, as a guest or in an archived channel.
+  const publish = f.native.publish.getMockImplementation();
+  f.native.publish.mockImplementation(async (member, template) => {
+    if (template.kind === 45010)
+      throw new Error(
+        "The community refused the agent event: restricted: guest",
+      );
+    return publish?.(member, template) as never;
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let runs = 0;
+  f.plugin.agents.addAttentionSource({
+    id: "command",
+    run: async () => {
+      runs++;
+    },
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.sourceRuns?.["watch/pr"]).toBeDefined(),
+  );
+  await vi.waitFor(() =>
+    expect(warn).toHaveBeenCalledWith(
+      "Attention source completion was not saved",
+      expect.anything(),
+    ),
+  );
+  warn.mockRestore();
+  // Still on the relay, and completed here: the producer does not run again.
+  expect(f.service.find(bot)?.attention["watch/pr"]).toBeDefined();
+  await settle();
+  expect(runs).toBe(1);
+});
+
+it("runs nothing from a relay agent removed from its attention channel", async () => {
+  const f = await relayAttentionSetup({ enabled: true });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+  );
+  f.members([viewer]);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBe(
+      "This agent is not a member of its attention channel",
+    ),
+  );
+  // Nothing runs, and nothing waits for a set either.
+  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+  expect(f.service.find(bot)?.attentionPending).toBeUndefined();
+});
+
+it("waits for a new set after a relay resync, then runs again", async () => {
+  const f = await relayAttentionSetup({ enabled: true });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+  );
+  f.unsync();
+  f.resync();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionPending).toBe(true),
+  );
+  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+  f.sync();
+  // Find runs again after the first resync wait: half a second to a second.
+  await vi.waitFor(
+    () => expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+    { timeout: 3_000 },
+  );
+  expect(f.finds()).toBe(2);
+});
+
+it("runs no watch of a relay agent before its first complete set, then mirrors the relay", async () => {
+  const f = await relayAttentionSetup({ synced: false });
+  await vi.waitFor(() => expect(f.finds()).toBe(1));
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "From the relay.",
+  });
+  await settle();
+  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+  f.sync();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+  );
+  expect(f.service.find(bot)?.attention["interest/default"]?.value).toEqual({
+    type: "interest",
+    instructions: "From the relay.",
+  });
+  // A live change from another writer applies; a removal removes it.
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Edited.",
+  });
+  await vi.waitFor(() =>
+    expect(
+      f.service.find(bot)?.attention["interest/default"]?.value,
+    ).toMatchObject({ instructions: "Edited." }),
+  );
+  await f.seed("interest/default", null);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeUndefined(),
+  );
+});
+
+it("catches a relay agent's watch up from its saved checkpoint once its first set is read", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = nowSeconds();
+    const storage = memoryStorage() as AgentStore;
+    const first = await setup({ storage, identities: [echo] });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+    await settle();
+    const attention = first.service.find(bot)?.attention ?? {};
+    vi.setSystemTime((start + 20) * 1000);
+    first.recover();
+    await settle();
+    first.connect(false);
+    // Moved to its community while closed; the relay has the same set.
+    vi.setSystemTime((start + 60) * 1000);
+    const f = await relayAttentionSetup({
+      storage,
+      synced: false,
+      history: [...first.history, posted("while closed", start + 30)],
+    });
+    for (const [slug, object] of Object.entries(attention))
+      await f.seed(slug, object.value);
+    await vi.waitFor(() => expect(f.finds()).toBe(1));
+    await settle();
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+    // What it hears live meanwhile waits too.
+    f.emit({ events: [event("live", { created_at: start + 61 })] });
+    await settle();
+    expect(f.run).not.toHaveBeenCalled();
+    f.sync();
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(heard(f.run)).toEqual(["while closed", "hello live"]);
+    expect(f.service.find(bot)?.attentionPending).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives a relay agent an event heard while its set was read that only the new set's watch matches", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = nowSeconds();
+    const storage = memoryStorage() as AgentStore;
+    const first = await setup({ storage, identities: [echo] });
+    // Here, its watch hears only the owner.
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": { ...chat["watch/chat"], authors: [viewer] },
+      },
+    });
+    await settle();
+    const attention = first.service.find(bot)?.attention ?? {};
+    first.recover();
+    await settle();
+    first.connect(false);
+    vi.setSystemTime((start + 60) * 1000);
+    const f = await relayAttentionSetup({
+      storage,
+      synced: false,
+      history: [...first.history],
+    });
+    // Another device widened it to everyone.
+    for (const [slug, object] of Object.entries(attention))
+      await f.seed(slug, object.value);
+    await f.seed("watch/chat", chat["watch/chat"]);
+    await vi.waitFor(() => expect(f.finds()).toBe(1));
+    await settle();
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+    const widened = message(author, channel, "widened", start + 59);
+    f.history.push(eventDto(widened));
+    f.emit({ events: [widened], channelId: channel });
+    await settle();
+    expect(f.run).not.toHaveBeenCalled();
+    f.sync();
+    await vi.waitFor(() => expect(heard(f.run)).toEqual(["widened"]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives a relay agent a live event after its connect that only the new set's watch matches", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = nowSeconds();
+    const storage = memoryStorage() as AgentStore;
+    const first = await setup({ storage, identities: [echo] });
+    // Here, its watch hears only the owner.
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": { ...chat["watch/chat"], authors: [viewer] },
+      },
+    });
+    await settle();
+    const attention = first.service.find(bot)?.attention ?? {};
+    first.recover();
+    await settle();
+    first.connect(false);
+    vi.setSystemTime((start + 60) * 1000);
+    const f = await relayAttentionSetup({
+      storage,
+      synced: false,
+      history: [...first.history],
+    });
+    // Another device widened it to everyone.
+    for (const [slug, object] of Object.entries(attention))
+      await f.seed(slug, object.value);
+    await f.seed("watch/chat", chat["watch/chat"]);
+    await vi.waitFor(() => expect(f.finds()).toBe(1));
+    await settle();
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+    // After the connect: catch-up reads a live channel only up to it.
+    const widened = message(author, channel, "widened", start + 61);
+    f.history.push(eventDto(widened));
+    f.emit({ events: [widened], channelId: channel });
+    // What no watch could take does not wait with it, so does not push it
+    // out.
+    f.emit({
+      events: Array.from({ length: 300 }, (_, index) =>
+        signed(author, {
+          kind: 1,
+          content: `note ${index}`,
+          created_at: start + 62,
+          tags: [["h", channel]],
+        }),
+      ),
+      channelId: channel,
+    });
+    await settle();
+    expect(f.run).not.toHaveBeenCalled();
+    f.sync();
+    await vi.waitFor(() => expect(heard(f.run)).toEqual(["widened"]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("catches up a relay agent's lost mentions while its watches wait for its set", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  try {
+    const start = nowSeconds();
+    const f = await relayAttentionSetup({ synced: false });
+    await f.seed("watch/chat", chat["watch/chat"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+    // The live subscription lost it; the set is still not read.
+    f.history.push(
+      eventDto(
+        message(author, lobby, "lost mention", start + 20, [["p", bot]]),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    await vi.waitFor(() => expect(heard(f.run)).toEqual(["lost mention"]));
+    expect(turns(f.run)).toEqual(["mention"]);
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a failed watch read's backoff while a relay agent's set is read again", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const f = await relayAttentionSetup();
+    f.unrouted.add(lobby);
+    await f.seed("interest/default", {
+      type: "interest",
+      instructions: "Be brief.",
+    });
+    await f.seed("watch/chat", { ...chat["watch/chat"], channels: [lobby] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The set is read before time moves, so the watch's poll is due.
+    await vi.waitFor(() => {
+      const agent = f.service.find(bot);
+      expect(agent?.attentionPending).toBeUndefined();
+      expect(agent?.attention["watch/chat"]).toBeDefined();
+    });
+    const read = vi.mocked(f.session.readRemote);
+    const original = read.getMockImplementation() as NonNullable<
+      ReturnType<typeof read.getMockImplementation>
+    >;
+    const failures: number[] = [];
+    read.mockImplementation(async (filters, options) => {
+      if (
+        filters[0]?.["#h"]?.includes(lobby) &&
+        filters[0]?.kinds?.includes(9)
+      ) {
+        failures.push(Date.now());
+        throw new Error("down");
+      }
+      return original(filters, options);
+    });
+    await vi.advanceTimersByTimeAsync(35_000);
+    await vi.waitFor(() => expect(failures).toHaveLength(1));
+    const failure = f.service.snapshot().watchReadFailures?.[0];
+    expect(failure).toMatchObject({ consecutiveFailures: 1 });
+    // A new session reads the set again before its watches run.
+    f.unsync();
+    f.connect(false);
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.find(bot)?.attentionPending).toBe(true);
+    f.sync();
+    // Reading the set also waits on real work, such as hashing.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attentionPending).toBeUndefined(),
+    );
+    expect(f.service.snapshot().watchReadFailures).toEqual([failure]);
+    const deadline = failure?.retryAt as number;
+    await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+    expect(failures).toHaveLength(1);
+    // The retry runs on the service's next tick (TIMER_TICK_MS, 5 s).
+    await vi.advanceTimersByTimeAsync(5_001);
+    await vi.waitFor(() => expect(failures).toHaveLength(2));
+    expect(f.service.snapshot().watchReadFailures).toMatchObject([
+      { consecutiveFailures: 2 },
+    ]);
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("saves a relay agent's attention tool write on the relay first, as the agent, with prev", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  const { attention } = await handleOf(f.run, f.emit);
+  const shown = await attention.show("interest/default");
+  const head = f.heads.get(
+    await attentionD(f.home, "interest/default"),
+  ) as RelayEvent;
+  const written = await attention.write(
+    "interest/default",
+    { type: "interest", instructions: "Be briefer." },
+    { expected: shown.expected_state },
+  );
+  expect(written.object).toMatchObject({ instructions: "Be briefer." });
+  const [sent] = f.agentWrites();
+  expect(sent?.tags).toEqual(
+    expect.arrayContaining([
+      ["op", "update"],
+      ["prev", head.id],
+      ["h", f.home],
+    ]),
+  );
+  expect(
+    f.service.find(bot)?.attention["interest/default"]?.value,
+  ).toMatchObject({ instructions: "Be briefer." });
+  // A write that would publish nothing publishes nothing.
+  const again = await attention.show("interest/default");
+  await attention.write(
+    "interest/default",
+    { type: "interest", instructions: "Be briefer." },
+    { expected: again.expected_state },
+  );
+  expect(f.agentWrites()).toHaveLength(1);
+});
+
+it("fails a relay agent's write with conflict when the relay changed, from the fresh read or prev", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  const { attention } = await handleOf(f.run, f.emit);
+  const shown = await attention.show("interest/default");
+  // Another writer changed it, unseen live: the writer's own read finds it.
+  await f.behind("interest/default", {
+    type: "interest",
+    instructions: "Theirs.",
+  });
+  await expect(
+    attention.write(
+      "interest/default",
+      { type: "interest", instructions: "Mine." },
+      { expected: shown.expected_state },
+    ),
+  ).rejects.toThrow(/^conflict:/);
+  expect(f.agentWrites()).toHaveLength(0);
+  expect(
+    f.service.find(bot)?.attention["interest/default"]?.value,
+  ).toMatchObject({ instructions: "Theirs." });
+  // A change between the read and the revision: the relay refuses prev.
+  const fresh = await attention.show("interest/default");
+  f.native.publish.mockImplementationOnce(async () => {
+    throw new Error(
+      "The community refused the agent event: conflict: stale prev",
+    );
+  });
+  await expect(
+    attention.write(
+      "interest/default",
+      { type: "interest", instructions: "Mine." },
+      { expected: fresh.expected_state },
+    ),
+  ).rejects.toThrow(/^conflict:/);
+  expect(
+    f.service.find(bot)?.attention["interest/default"]?.value,
+  ).toMatchObject({ instructions: "Theirs." });
+});
+
+it("checks a relay agent's write against its fresh read, not the mirror", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  const { attention } = await handleOf(f.run, f.emit);
+  // Another device added an Interest the live sync has not shown yet.
+  await f.behind("interest/later", {
+    type: "interest",
+    instructions: "Later.",
+  });
+  expect(f.service.find(bot)?.attention["interest/later"]).toBeUndefined();
+  await attention.write(
+    "watch/later",
+    { ...chat["watch/chat"], interest_id: "later" },
+    { expected: "object-v1:absent" },
+  );
+  expect(f.agentWrites()).toHaveLength(1);
+  expect(f.service.find(bot)?.attention["watch/later"]).toBeDefined();
+});
+
+it("checks a relay agent's no-op write against a fresh read", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  const { attention } = await handleOf(f.run, f.emit);
+  const shown = await attention.show("interest/default");
+  await f.behind("interest/default", {
+    type: "interest",
+    instructions: "Theirs.",
+  });
+  // The old mirror would show no change and pass the old token.
+  await expect(
+    attention.write(
+      "interest/default",
+      { type: "interest", instructions: "Be brief." },
+      { expected: shown.expected_state },
+    ),
+  ).rejects.toThrow(/^conflict:/);
+  expect(f.agentWrites()).toHaveLength(0);
+});
+
+it("signs an owner's Attention edit of a relay agent as the owner, one revision per object", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  await f.service.save(bot, {
+    attention: {
+      "interest/other": { type: "interest", instructions: "Also." },
+    },
+  });
+  expect(
+    f.ownerWrites.map((event) => event.tags.find((t) => t[0] === "op")?.[1]),
+  ).toEqual(["create"]);
+  expect(f.agentWrites()).toHaveLength(0);
+  expect(f.service.find(bot)?.attention["interest/other"]).toBeDefined();
+  const timer = {
+    type: "timer" as const,
+    interest_id: "other",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 3600,
+    armed_at: Math.floor(Date.now() / 1000),
+    max_occurrences: 3,
+    expires_at: null,
+  };
+  await f.service.save(bot, { attention: { "watch/t": timer } });
+  // Removing an Interest with its watch: the watch goes first.
+  await f.service.save(bot, {
+    attention: { "interest/other": null, "watch/t": null },
+  });
+  const sent = f.ownerWrites.map((event) => [
+    event.tags.find((t) => t[0] === "op")?.[1],
+    event.tags.find((t) => t[0] === "title")?.[1],
+  ]);
+  expect(sent.slice(2)).toEqual([
+    ["delete", undefined],
+    ["delete", undefined],
+  ]);
+  const deleted = await Promise.all(
+    ["watch/t", "interest/other"].map((slug) => attentionD(f.home, slug)),
+  );
+  expect(
+    f.ownerWrites
+      .slice(2)
+      .map((event) => event.tags.find((t) => t[0] === "d")?.[1]),
+  ).toEqual(deleted);
+  expect(f.service.find(bot)?.attention["interest/other"]).toBeUndefined();
+  expect(f.service.find(bot)?.attention["watch/t"]).toBeUndefined();
+  // A live set made before those writes does not bring them back.
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Edited.",
+  });
+  await vi.waitFor(() =>
+    expect(
+      f.service.find(bot)?.attention["interest/default"]?.value,
+    ).toMatchObject({ instructions: "Edited." }),
+  );
+  expect(f.service.find(bot)?.attention["interest/other"]).toBeUndefined();
+});
+
+it("removes a relay agent's spent timer as the agent, with prev, after its last task", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const f = await relayAttentionSetup({ enabled: true });
+  await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+  await f.seed("watch/once", {
+    type: "timer",
+    interest_id: "default",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 1,
+    expires_at: null,
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/once"]).toBeDefined(),
+  );
+  const seeded = f.heads.get(await attentionD(f.home, "watch/once"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/once"]).toBeUndefined(),
+  );
+  const removal = f.agentWrites().at(-1);
+  expect(removal?.tags).toEqual(
+    expect.arrayContaining([
+      ["op", "delete"],
+      ["prev", seeded?.id as string],
+    ]),
+  );
+});
+
+it("removes a spent timer this device created after its last task, before the live view shows it", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  try {
+    const f = await relayAttentionSetup({ enabled: true });
+    await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+    );
+    // The owner's create lands before the live view shows it.
+    const writer = (
+      f.session as unknown as {
+        configArtifactWriter: { publish(event: RelayEvent): Promise<void> };
+      }
+    ).configArtifactWriter;
+    writer.publish = async (event: RelayEvent) => {
+      f.ownerWrites.push(event);
+      f.heads.set(event.tags.find((t) => t[0] === "d")?.[1] ?? "", event);
+    };
+    await f.service.save(bot, {
+      attention: {
+        "watch/once": {
+          type: "timer",
+          interest_id: "default",
+          prompt: "tick",
+          enabled: true,
+          interval_secs: 30,
+          armed_at: 1_000_000,
+          max_occurrences: 1,
+          expires_at: null,
+        },
+      },
+    });
+    const created = f.heads.get(await attentionD(f.home, "watch/once"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+    // Its task ran from the head this device wrote, so it removes that one.
+    await vi.waitFor(() =>
+      expect(f.agentWrites().at(-1)?.tags).toEqual(
+        expect.arrayContaining([
+          ["op", "delete"],
+          ["prev", created?.id as string],
+        ]),
+      ),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a relay agent's timer that its owner saved again during its last task", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const f = await relayAttentionSetup({ enabled: true });
+  const timer = {
+    type: "timer",
+    interest_id: "default",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 1,
+    expires_at: null,
+  } as const;
+  await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+  await f.seed("watch/once", timer);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/once"]).toBeDefined(),
+  );
+  const d = await attentionD(f.home, "watch/once");
+  // The same value as a new revision, the owner's new registration, which
+  // the live view has not shown (as across a reconnect) when the task runs.
+  await f.behind("watch/once", timer);
+  const added = f.heads.get(d);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(1_000);
+  // Barrier: the removal's fresh Find ran, and its change has settled.
+  await vi.waitFor(() => expect(f.finds()).toBe(2));
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.find(bot)?.attentionEnabled).toBe(true);
+    expect(
+      (f.service as unknown as { changing: Map<string, number> }).changing.has(
+        bot,
+      ),
+    ).toBe(false);
+  });
+  // The finished task removes nothing it did not run from.
+  expect(f.heads.get(d)?.id).toBe(added?.id);
+  expect(
+    f
+      .agentWrites()
+      .some((template) =>
+        template.tags?.some(
+          ([key, value]) => key === "op" && value === "delete",
+        ),
+      ),
+  ).toBe(false);
+  expect(f.service.find(bot)?.attention["watch/once"]).toBeDefined();
+});
+
+it("keeps an unreadable Interest while a skipped watch still names it", async () => {
+  const f = await relayAttentionSetup();
+  const interest = `interest/${(chat["watch/chat"] as { interest_id: string }).interest_id}`;
+  // Unreadable, so its watch is skipped too and runs nothing.
+  await f.seed(interest, { type: "interest" } as unknown as AttentionValue);
+  await f.seed("watch/chat", chat["watch/chat"] as AttentionValue);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.skipped["watch/chat"]).toBeDefined(),
+  );
+  // Removing the Interest alone would let the watch run without it.
+  await expect(
+    f.service.save(bot, { attention: { [interest]: null } }),
+  ).rejects.toThrow("Remove or move the watches and timers");
+  expect(f.service.find(bot)?.skipped[interest]).toBeDefined();
+});
+
+it("refuses an owner write over a record it skipped", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/broken", {
+    type: "interest",
+  } as unknown as AttentionValue);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.skipped["interest/broken"]).toBeDefined(),
+  );
+  const d = await attentionD(f.home, "interest/broken");
+  const unread = f.heads.get(d);
+  // It can't check what it would replace: only a removal may.
+  await expect(
+    f.service.save(bot, {
+      attention: {
+        "interest/broken": { type: "interest", instructions: "Mine." },
+      },
+    }),
+  ).rejects.toThrow(/cannot read/);
+  expect(f.heads.get(d)?.id).toBe(unread?.id);
+  expect(f.ownerWrites).toHaveLength(0);
+});
+
+it("refuses Remove unreadable once another writer repaired the record", async () => {
+  const f = await relayAttentionSetup();
+  // An unreadable record: an Interest with no instructions.
+  await f.seed("interest/broken", {
+    type: "interest",
+  } as unknown as AttentionValue);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.skipped["interest/broken"]).toBeDefined(),
+  );
+  // Another member repairs it before this device's live view shows that.
+  await f.behind("interest/broken", {
+    type: "interest",
+    instructions: "Fixed.",
+  });
+  const d = await attentionD(f.home, "interest/broken");
+  const repaired = f.heads.get(d);
+  // The owner confirmed removing the unreadable record it was shown.
+  await expect(
+    f.service.save(bot, { attention: { "interest/broken": null } }),
+  ).rejects.toThrow();
+  expect(f.heads.get(d)?.id).toBe(repaired?.id);
+});
+
+it("refuses Remove unreadable when the record was repaired while the removal waited", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/broken", {
+    type: "interest",
+  } as unknown as AttentionValue);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.skipped["interest/broken"]).toBeDefined(),
+  );
+  // An earlier owner write holds this agent's changes while the relay answers.
+  const writer = (
+    f.session as unknown as {
+      configArtifactWriter: { publish(event: RelayEvent): Promise<void> };
+    }
+  ).configArtifactWriter;
+  const publish = writer.publish;
+  let release = () => {};
+  writer.publish = async (event: RelayEvent) => {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await publish(event);
+  };
+  const saving = f.service.save(bot, {
+    attention: { "interest/other": { type: "interest", instructions: "Hi." } },
+  });
+  await settle();
+  // The owner confirms removing the unreadable record it was shown; then
+  // another member repairs it, and the live view shows that, while the
+  // removal waits its turn.
+  const removing = f.service.save(bot, {
+    attention: { "interest/broken": null },
+  });
+  removing.catch(() => {});
+  await f.seed("interest/broken", {
+    type: "interest",
+    instructions: "Fixed.",
+  });
+  const d = await attentionD(f.home, "interest/broken");
+  const repaired = f.heads.get(d);
+  writer.publish = publish;
+  release();
+  await saving;
+  await expect(removing).rejects.toThrow("changed in its community");
+  expect(f.heads.get(d)?.id).toBe(repaired?.id);
+});
+
+it("saves an owner write after an unreadable record it did not touch was deleted elsewhere", async () => {
+  const f = await relayAttentionSetup();
+  await f.seed("interest/broken", {
+    type: "interest",
+  } as unknown as AttentionValue);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.skipped["interest/broken"]).toBeDefined(),
+  );
+  // Another member deletes it before this device's live view shows that.
+  await f.behind("interest/broken", null);
+  await f.service.save(bot, {
+    attention: { "interest/other": { type: "interest", instructions: "Hi." } },
+  });
+  const d = await attentionD(f.home, "interest/other");
+  expect(f.heads.get(d)).toBeDefined();
+  expect(f.service.find(bot)?.skipped["interest/broken"]).toBeUndefined();
+});
+
+it("runs nothing from a relay set dropped while it waited to be applied", async () => {
+  const f = await relayAttentionSetup({ enabled: true });
+  await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+  );
+  // An owner write holds this agent's changes while the relay answers.
+  const writer = (
+    f.session as unknown as {
+      configArtifactWriter: { publish(event: RelayEvent): Promise<void> };
+    }
+  ).configArtifactWriter;
+  const publish = writer.publish;
+  let release = () => {};
+  writer.publish = async (event: RelayEvent) => {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await publish(event);
+  };
+  const saving = f.service.save(bot, {
+    attention: { "watch/chat": chat["watch/chat"] },
+  });
+  await settle();
+  // A new set waits behind it, then access may have changed.
+  await f.seed("interest/other", { type: "interest", instructions: "Hey." });
+  f.resync();
+  await settle();
+  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+  release();
+  await saving;
+  await settle();
+  // The set it dropped stays dropped until Find and a new set verify one.
+  expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+  expect(f.service.find(bot)?.attention["interest/other"]).toBeUndefined();
+});
+
+it("drops a watch this device created once the relay deleted it, with the channel idle", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  try {
+    const f = await relayAttentionSetup({ enabled: true });
+    await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attentionEnabled).toBe(true),
+    );
+    // The owner's create lands before the live view shows it.
+    const writer = (
+      f.session as unknown as {
+        configArtifactWriter: { publish(event: RelayEvent): Promise<void> };
+      }
+    ).configArtifactWriter;
+    writer.publish = async (event: RelayEvent) => {
+      f.ownerWrites.push(event);
+      f.heads.set(event.tags.find((t) => t[0] === "d")?.[1] ?? "", event);
+    };
+    await f.service.save(bot, {
+      attention: { "watch/chat": chat["watch/chat"] },
+    });
+    // Another writer deletes it before this device's live view shows it.
+    const d = await attentionD(f.home, "watch/chat");
+    const created = f.heads.get(d) as RelayEvent;
+    f.heads.set(
+      d,
+      finalizeEvent(
+        {
+          created_at: nowSeconds(),
+          ...revision({
+            channel: f.home,
+            d,
+            slug: "watch/chat",
+            op: "delete",
+            prev: created.id,
+          }),
+        } as never,
+        generateSecretKey(),
+      ) as RelayEvent,
+    );
+    // NIP-AR sync rule 3: in scope neither before nor after, so the relay
+    // sends this device nothing for it.
+    await vi.advanceTimersByTimeAsync(0);
+    // Past the minute this device's write is kept for, with no other change.
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(f.service.find(bot)?.attention["watch/chat"]).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows why a relay agent's attention is not current", async () => {
+  const f = await relayAttentionSetup({ synced: false });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBe(
+      "Reading this agent's attention from its community",
+    ),
+  );
+  f.sync();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBeUndefined(),
+  );
+});
+
 it("stops watches and timers while attention is off, keeps every object, and resumes them", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const { service, run, emit, watching, ctx } = await setup();
@@ -15794,7 +20061,10 @@ it("gives a run its owner's channel templates with the owner's agents each adds"
   ]);
 });
 
-it("binds run-only Solo placement to the owner, community and just-created confirmed chat", async () => {
+/** A new private conversation that names the owner. */
+const withOwner = { members: [viewer], open: false };
+
+it("binds run-only placement to the owner, community and just-created confirmed chat", async () => {
   const f = await setup();
   const preferences = {
     refresh: vi.fn(async () => {}),
@@ -15835,18 +20105,18 @@ it("binds run-only Solo placement to the owner, community and just-created confi
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const handle = await handleOf(f.run, f.emit);
-  const workspace = handle.soloWorkspaces;
+  const workspace = handle.workspaces;
   if (!workspace) throw new Error("Missing run workspace capability");
   try {
-    expect(f.plugin.agents.handle(bot)?.soloWorkspaces).toBeUndefined();
+    expect(f.plugin.agents.handle(bot)?.workspaces).toBeUndefined();
     expect(await workspace.list()).toEqual([{ id: "work", name: "Work" }]);
-    await expect(workspace.prepare("work", [], "new-chat")).rejects.toThrow(
-      "Include your owner",
-    );
     await expect(
-      workspace.prepare("unknown", [viewer], "new-chat"),
-    ).rejects.toThrow("No such Solo workspace");
-    const file = await workspace.prepare("work", [viewer], "new-chat");
+      workspace.prepare("work", { members: [], open: false }, "new-chat"),
+    ).rejects.toThrow("Your owner can't see");
+    await expect(
+      workspace.prepare("unknown", withOwner, "new-chat"),
+    ).rejects.toThrow("No such workspace");
+    const file = await workspace.prepare("work", withOwner, "new-chat");
     await expect(file("old-chat")).rejects.toThrow("No new chat from this run");
     await handle.publish({
       kind: 9007,
@@ -15876,7 +20146,7 @@ it("binds run-only Solo placement to the owner, community and just-created confi
       { signal: expect.any(AbortSignal) },
     );
     await expect(file("new-chat")).rejects.toThrow("already attempted");
-    const stale = await workspace.prepare("work", [viewer], "new-chat");
+    const stale = await workspace.prepare("work", withOwner, "new-chat");
     f.connect(false);
     await expect(stale("new-chat")).rejects.toThrow();
     await expect(workspace.list()).rejects.toThrow();
@@ -15886,17 +20156,298 @@ it("binds run-only Solo placement to the owner, community and just-created confi
   }
 });
 
+it("lets a local agent find filing while keeping workspace assignments off the wire", async () => {
+  const f = await setup();
+  const authority = "f".repeat(64);
+  const workspace = { id: "work", name: "Work" };
+  const filed = [
+    channel,
+    "public",
+    "private",
+    "dm",
+    "other-dm",
+    "regional",
+    "left",
+    "archived",
+    "unlisted",
+    "forged",
+  ];
+  const metadata = (id: string, type: string, ...flags: string[][]) =>
+    event(`meta-${id}`, {
+      kind: 39000,
+      pubkey: authority,
+      tags: [["d", id], ["name", id], ["t", type], ...flags],
+    });
+  const discovery = [
+    metadata(channel, "stream", ["private"], ["t", "buzz.solo"]),
+    {
+      ...metadata("public", "stream", ["public"]),
+      content: JSON.stringify({ name: "Public display name" }),
+    },
+    metadata("private", "stream", ["private"]),
+    metadata("dm", "dm", ["private"]),
+    metadata("other-dm", "dm", ["private"]),
+    metadata(
+      "regional",
+      "stream",
+      ["private"],
+      ["t", "buzz.solo"],
+      ["t", "buzz.region:example:work"],
+    ),
+    metadata("left", "stream", ["private"]),
+    metadata("archived", "forum", ["public"], ["archived"]),
+    metadata("unlisted", "stream", ["public"], ["unlisted"]),
+    { ...metadata("forged", "stream", ["public"]), pubkey: other },
+  ];
+  const members = new Set([channel, "dm", "regional", "left"]);
+  f.native.query.mockImplementation(async (_agent, filters) =>
+    filters.flatMap((raw) => {
+      const filter = raw as ReadFilter;
+      const rows = filter.kinds?.includes(39000) ? discovery : [];
+      const rosters = filter.kinds?.includes(39002)
+        ? [...members].map((id) =>
+            event(`roster-${id}`, {
+              kind: 39002,
+              pubkey: authority,
+              tags: [
+                ["d", id],
+                ["p", bot],
+                ...(id === "left" ? [] : [["p", viewer]]),
+              ],
+            }),
+          )
+        : [];
+      return [...rows, ...rosters].filter(
+        (row) =>
+          filter["#d"] === undefined ||
+          filter["#d"].includes(row.tags[0]?.[1] ?? ""),
+      );
+    }),
+  );
+  Object.assign(f.session, {
+    relayAuthor: authority,
+    snapshotRead: async () => {
+      throw new Error("Conversation lookup must read as the agent");
+    },
+    sidebarPreferences: {
+      refresh: async () => {},
+      writable: true,
+      snapshot: () => ({
+        status: "ready",
+        data: {
+          sections: [workspace],
+          assignments: Object.fromEntries(
+            filed.map((id) => [id, workspace.id]),
+          ),
+        },
+      }),
+    },
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  const client = appClient(handle, {
+    read: async () => new Uint8Array(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  const call = async (
+    tool: "conversation_workspace" | "workspace_conversations",
+    args: Record<string, unknown>,
+  ) => {
+    const response = await callTool(client, { channel }, tool, args);
+    if (typeof response !== "string")
+      throw new Error("Expected a JSON response");
+    return JSON.parse(response);
+  };
+  const inventory = async (include_archived = false) =>
+    call("workspace_conversations", {
+      workspace: workspace.id,
+      include_archived,
+    });
+  try {
+    expect(await call("conversation_workspace", {})).toEqual(workspace);
+    expect(
+      await call("conversation_workspace", { channel: "unlisted" }),
+    ).toEqual(workspace);
+    expect(
+      await call("conversation_workspace", { channel: "other-dm" }),
+    ).toBeNull();
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toBeNull();
+
+    for (const hidden of ["regional", "left"])
+      expect(
+        await call("conversation_workspace", { channel: hidden }),
+      ).toBeNull();
+
+    f.native.query.mockClear();
+    expect(await inventory()).toEqual({
+      workspace,
+      complete: true,
+      conversations: [
+        {
+          id: channel,
+          name: channel,
+          type: "solo",
+          archived: false,
+          url: `buzz://channel/${channel}`,
+        },
+        {
+          id: "public",
+          name: "Public display name",
+          type: "stream",
+          archived: false,
+          url: "buzz://channel/public",
+        },
+        {
+          id: "dm",
+          name: "dm",
+          type: "dm",
+          archived: false,
+          url: "buzz://channel/dm",
+        },
+      ],
+    });
+    for (const [agent, filters] of f.native.query.mock.calls) {
+      expect(agent.pubkey).toBe(bot);
+      expect(JSON.stringify(filters)).not.toContain('"#d"');
+      expect(JSON.stringify(filters)).not.toContain(workspace.id);
+    }
+    expect((await inventory(true)).conversations).toContainEqual(
+      expect.objectContaining({ id: "archived", archived: true }),
+    );
+
+    members.add("private");
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toEqual(workspace);
+    expect((await inventory()).conversations).toContainEqual(
+      expect.objectContaining({ id: "private" }),
+    );
+    members.delete("private");
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toBeNull();
+    expect((await inventory()).conversations).not.toContainEqual(
+      expect.objectContaining({ id: "private" }),
+    );
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+/** A session with workspace `work` and relay state for conversation `chat`. */
+function workspaceSession(
+  f: Awaited<ReturnType<typeof setup>>,
+  members: readonly string[] = [bot, viewer],
+) {
+  const authority = "f".repeat(64);
+  const assign = vi.fn(async () => {});
+  const kit = { status: "ready", entries: [] as unknown[] };
+  Object.assign(f.session.agentChoices, {
+    snapshot: () => ({ identities: [] }),
+  });
+  Object.assign(f.session, {
+    channelKit: {
+      available: true,
+      refresh: async () => {},
+      snapshot: () => kit,
+    },
+    relayAuthor: authority,
+    snapshotRead: vi.fn(async (filters: readonly ReadFilter[]) => {
+      const d = ["d", filters[0]?.["#d"]?.[0] ?? ""];
+      return [
+        event("meta", {
+          kind: 39000,
+          pubkey: authority,
+          tags: [d, ["t", "stream"], ["private"], ["P", bot]],
+        }),
+        event("roster", {
+          kind: 39002,
+          pubkey: authority,
+          tags: [d, ...members.map((key) => ["p", key])],
+        }),
+      ];
+    }),
+    sidebarPreferences: {
+      refresh: async () => {},
+      writable: true,
+      snapshot: () => ({
+        status: "ready",
+        data: { sections: [{ id: "work", name: "Work" }], assignments: {} },
+      }),
+      assign,
+    },
+  });
+  return { assign, kit };
+}
+
+it("keeps a workspace's local folders out of a Solo chat with anyone else", async () => {
+  const f = await setup();
+  const { kit } = workspaceSession(f);
+  const marked = workspaceCanvas({ folders: ["/repo"], canvas: "Rules" });
+  kit.entries = [
+    {
+      eventId: "head",
+      record: {
+        value: {
+          type: "template",
+          id: await projectTemplateId("work"),
+          canvas: marked,
+          agents: [],
+          teamIds: [],
+        },
+      },
+    },
+  ];
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    const canvas = async (members: string[]) =>
+      (await handle.workspaces?.defaults("work", { solo: true, members }))
+        ?.canvas;
+    expect(await canvas([viewer, bot])).toBe(marked);
+    expect(await canvas([viewer, other])).toBe("Rules");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it.each([
+  ["a channel its owner is in", [bot, viewer], "filed"],
+  ["a private channel its owner isn't in", [bot], "Your owner can't see"],
+])(
+  "moves only conversations its owner can see: %s",
+  async (_, members, outcome) => {
+    const f = await setup();
+    const { assign } = workspaceSession(f, members);
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    const handle = await handleOf(f.run, f.emit);
+    try {
+      const moving = handle.workspaces?.move("chat", "work");
+      if (outcome === "filed") {
+        await expect(moving).resolves.toEqual({ status: "filed" });
+        expect(assign).toHaveBeenCalledOnce();
+      } else {
+        await expect(moving).rejects.toThrow(outcome);
+        expect(assign).not.toHaveBeenCalled();
+      }
+    } finally {
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
 it.each([
   "cached preferences",
   "read-only preferences",
   "owner missing",
   "caller missing",
   "wrong creator",
-  "not Solo",
   "region",
   "wrong authority",
   "wrong coordinate",
-])("refuses Solo placement for unconfirmed authority: %s", async (failure) => {
+])("refuses placement for unconfirmed authority: %s", async (failure) => {
   const f = await setup();
   const authority = "f".repeat(64);
   const assign = vi.fn(async () => {});
@@ -15927,8 +20478,6 @@ it.each([
     metadata.tags = metadata.tags.map((tag) =>
       tag[0] === "P" ? ["P", other] : tag,
     );
-  if (failure === "not Solo")
-    metadata.tags = metadata.tags.filter(([, value]) => value !== "buzz.solo");
   if (failure === "region")
     metadata.tags.push(["t", "buzz.region:example:work"]);
   if (failure === "wrong authority") roster.pubkey = other;
@@ -15955,19 +20504,19 @@ it.each([
       failure === "cached preferences" ||
       failure === "read-only preferences"
     ) {
-      await expect(handle.soloWorkspaces?.list()).rejects.toThrow(
-        "Solo workspaces are unavailable",
+      await expect(handle.workspaces?.list()).rejects.toThrow(
+        "Workspaces are unavailable",
       );
       await expect(
-        handle.soloWorkspaces?.prepare("work", [viewer], "new-chat"),
-      ).rejects.toThrow("Solo workspaces are unavailable");
+        handle.workspaces?.prepare("work", withOwner, "new-chat"),
+      ).rejects.toThrow("Workspaces are unavailable");
       expect(f.session.snapshotRead).not.toHaveBeenCalled();
       expect(assign).not.toHaveBeenCalled();
       return;
     }
-    const file = await handle.soloWorkspaces?.prepare(
+    const file = await handle.workspaces?.prepare(
       "work",
-      [viewer],
+      withOwner,
       "new-chat",
     );
     await handle.publish({
@@ -16011,7 +20560,7 @@ it("fences workspace discovery when its community binding changes during the rea
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const handle = await handleOf(f.run, f.emit);
-  const pending = handle.soloWorkspaces?.list();
+  const pending = handle.workspaces?.list();
   const refused = expect(pending).rejects.toThrow();
   try {
     await started.promise;
@@ -16073,7 +20622,7 @@ it("keeps overlapping prepared creates independently fileable through the run", 
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const handle = await handleOf(f.run, f.emit);
-  const ws = handle.soloWorkspaces;
+  const ws = handle.workspaces;
   if (!ws) throw new Error("Missing run capability");
   const create = (id: string) =>
     handle.publish({
@@ -16086,10 +20635,10 @@ it("keeps overlapping prepared creates independently fileable through the run", 
       ],
     });
   try {
-    const first = await ws.prepare("work", [viewer], "first");
+    const first = await ws.prepare("work", withOwner, "first");
     await create("first");
     // First tool is still confirming metadata when the second publishes.
-    const second = await ws.prepare("work", [viewer], "second");
+    const second = await ws.prepare("work", withOwner, "second");
     await create("second");
     const pending = first("first");
     await Promise.race([
@@ -16166,9 +20715,9 @@ it.each(["authority", "assignment"])(
     await f.service.create({ type: "example/echo", name: "Echo" });
     const handle = await handleOf(f.run, f.emit);
     try {
-      const file = await handle.soloWorkspaces?.prepare(
+      const file = await handle.workspaces?.prepare(
         "work",
-        [viewer],
+        withOwner,
         "chat",
         signal.signal,
       );
@@ -16263,9 +20812,9 @@ it.each(["filed", "deleted", "retired"])(
     await f.service.create({ type: "example/echo", name: "Echo" });
     const handle = await handleOf(f.run, f.emit);
     try {
-      const file = await handle.soloWorkspaces?.prepare(
+      const file = await handle.workspaces?.prepare(
         "work",
-        [viewer],
+        withOwner,
         "new-chat",
         call.signal,
       );
@@ -16411,6 +20960,72 @@ describe("Attention plugin sources", () => {
           type: "attention",
           text: expect.stringContaining("watch-classifier"),
         });
+    },
+  );
+  it.each(["switches", "refuses the switch"])(
+    "delivers a completed source's accepted wake when retype %s",
+    async (outcome) => {
+      const jev = fakeJev();
+      const decision = runnerGate<DecisionResult>();
+      jev.decide.mockReturnValueOnce(decision.promise);
+      const { service, run, plugin, native, watching } = await sourceFixture({
+        jev,
+      });
+      const replacement = vi.fn(async () => {});
+      plugin.agents.register({
+        id: "replacement",
+        title: "Replacement",
+        defaults: () => ({ config: {} }),
+        run: replacement,
+      });
+      const produce = vi.fn(
+        async ({ emit }: Parameters<AttentionSource["run"]>[0]) => {
+          emit("final command output");
+        },
+      );
+      plugin.agents.addAttentionSource({ id: "command", run: produce });
+      try {
+        await service.create({ type: "example/echo", name: "Echo" });
+        await service.save(bot, {
+          attentionEnabled: true,
+          attention: {
+            ...watches,
+            "watch/pr": {
+              ...watches["watch/pr"],
+              classifier: {
+                questions: { relevant: { question: "Relevant?" } },
+              },
+            },
+          },
+        });
+        await vi.waitFor(() =>
+          expect(service.find(bot)?.sourceRuns?.["watch/pr"]).toBeDefined(),
+        );
+        if (outcome === "switches") {
+          await service.retype(bot, "example/replacement");
+        } else {
+          native.setType.mockRejectedValueOnce(new Error("Switch refused"));
+          await expect(
+            service.retype(bot, "example/replacement"),
+          ).rejects.toThrow("Switch refused");
+        }
+        decision.resolve(answered(0.9));
+        const receiving = outcome === "switches" ? replacement : run;
+        await vi.waitFor(() =>
+          expect(receiving).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              trigger: expect.objectContaining({
+                type: "attention",
+                text: expect.stringContaining("final command output"),
+              }),
+            }),
+          ),
+        );
+        expect(produce).toHaveBeenCalledOnce();
+      } finally {
+        decision.resolve(answered(0.9));
+        await watching?.dispose();
+      }
     },
   );
   it("reserves a classified source's queue slot until delivery", async () => {
@@ -16920,6 +21535,7 @@ it.each(
       throw new Error("Expected conversation delivery");
     expect(trigger.text).toContain("Be brief.");
     expect(trigger.text).toContain("spent: true");
+    expect(trigger.text.match(/<attention>/g) ?? []).toHaveLength(1);
     expect(trigger.text).not.toContain("no default destination");
     expect(activity.reader.work()[0]).toMatchObject({
       agent: bot,
@@ -19734,6 +24350,8 @@ describe("full external agent access", () => {
     return {
       ...f,
       write,
+      send,
+      server,
       message,
       names,
       call: (name: string, args: object) =>
@@ -19745,16 +24363,16 @@ describe("full external agent access", () => {
     };
   }
 
-  it("withholds local-run Solo workspace filing from external connections", async () => {
+  it("withholds local-run workspace filing from external connections", async () => {
     const f = await fixture();
     try {
       const names = await f.names();
       expect(names).toContain("settings_set");
       const publish = vi.spyOn(f.native, "publish");
-      const discover = await f.call("solo_workspace_list", {});
+      const discover = await f.call("workspace_list", {});
       expect(discover.result.isError).toBe(true);
       expect(discover.result.content[0]?.text).toBe(
-        "Solo workspaces are unavailable on this host",
+        "Workspaces are unavailable on this host",
       );
       const create = await f.call("channel_create", {
         name: "Triage",
@@ -19765,7 +24383,7 @@ describe("full external agent access", () => {
       });
       expect(create.result.isError).toBe(true);
       expect(create.result.content[0]?.text).toBe(
-        "Solo workspaces are unavailable on this host",
+        "Workspaces are unavailable on this host",
       );
       expect(publish).not.toHaveBeenCalled();
     } finally {
@@ -19813,6 +24431,126 @@ describe("full external agent access", () => {
         "result.isError",
         true,
       );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("ends a plugin tool's wait when the agent cancels that call or the connection closes", async () => {
+    const f = await fixture();
+    try {
+      const started = runnerGate();
+      let waiting = 0;
+      const tasks = f.ctx.extend({
+        pluginOwner: Object.freeze({ id: "buzz.tasks", revision: "one" }),
+      });
+      await tasks.plugin({
+        inject: ["agents"],
+        apply: (plugin: Context) =>
+          plugin.agents.addTool({
+            name: "tasks_wait",
+            description: "Wait for its call to end.",
+            inputSchema: { type: "object" },
+            call: (client) =>
+              new Promise((_, reject) => {
+                const { signal } = client;
+                if (!signal) reject(new Error("no signal"));
+                else
+                  signal.addEventListener("abort", () => reject(signal.reason));
+                if (++waiting === 2) started.resolve();
+              }),
+          }),
+      });
+      const wait = (id: number) =>
+        f.send({
+          id,
+          method: "tools/call",
+          params: { name: "tasks_wait", arguments: {} },
+        });
+      const cancel = (requestId: number) =>
+        f.send({ method: "notifications/cancelled", params: { requestId } });
+      const first = wait(101);
+      const second = wait(102);
+      await started.promise;
+      await cancel(999);
+      await cancel(101);
+      expect(await first).toMatchObject({
+        id: 101,
+        result: {
+          isError: true,
+          content: [{ text: "The agent cancelled this request" }],
+        },
+      });
+      await f.server.close();
+      await expect(second).rejects.toThrow("This agent connection has closed");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("lets a plugin's tool wait for its owner's answer to a notice, which the agent's cancel withdraws", async () => {
+    const f = await fixture();
+    try {
+      const notices = new NoticesService(f.ctx);
+      const files = f.ctx.extend({
+        pluginOwner: Object.freeze({ id: "example.files", revision: "one" }),
+      });
+      await files.plugin({
+        inject: ["agents"],
+        apply: (plugin: Context) =>
+          plugin.agents.addTool({
+            name: "files_delete",
+            description: "Delete a file, once the owner allows it.",
+            inputSchema: { type: "object" },
+            async call(client) {
+              const answer = await plugin.reflect.get("notices")?.show(
+                {
+                  title: "Let Echo delete a.txt?",
+                  actions: [{ id: "once", label: "Allow once" }],
+                },
+                { signal: client.signal },
+              );
+              return `answered ${answer}`;
+            },
+          }),
+      });
+      const shown = () =>
+        new Promise<ShownNotice>((resolve) => {
+          const stop = notices.subscribe(() => {
+            const [notice] = notices.snapshot();
+            if (notice) {
+              stop();
+              resolve(notice);
+            }
+          });
+        });
+      const asked = shown();
+      const call = f.call("files_delete", {});
+      const notice = await asked;
+      expect(notices.snapshot()).toHaveLength(1);
+      expect(notice).toMatchObject({
+        title: "Let Echo delete a.txt?",
+        plugin: "example.files",
+      });
+      notice.pick("once");
+      expect((await call).result).toMatchObject({
+        content: [{ text: "answered once" }],
+      });
+      expect(notices.snapshot()).toEqual([]);
+      const reasked = shown();
+      const cancelled = f.send({
+        id: 901,
+        method: "tools/call",
+        params: { name: "files_delete", arguments: {} },
+      });
+      await reasked;
+      expect(notices.snapshot()).toHaveLength(1);
+      await f.send({
+        method: "notifications/cancelled",
+        params: { requestId: 901 },
+      });
+      expect(notices.snapshot()).toEqual([]);
+      await cancelled;
     } finally {
       await f.cleanup();
     }
@@ -20420,6 +25158,103 @@ it.each(["command"])(
       }),
     );
     await watching?.dispose();
+  },
+);
+
+it.each(["starting", "running", "refused", "refused after notification"])(
+  "reconciles a command watch after a %s harness switch",
+  async (state) => {
+    const { service, plugin, ctx, native, watching } = await setup();
+    const kill = vi.fn(async () => {});
+    let exit!: (code: number | null) => void;
+    const exited = new Promise<number | null>((resolve) => {
+      exit = resolve;
+    });
+    const starting = runnerGate();
+    if (state !== "starting") starting.resolve();
+    const spawn = vi.fn(heldCommand).mockImplementationOnce(async () => {
+      await starting.promise;
+      return { ...(await heldCommand()), exited, kill };
+    });
+    ctx.provide("host", {
+      spawn,
+      serveMcp: async () => ({
+        url: "http://127.0.0.1/mcp",
+        headers: [],
+        closed: new Promise<void>(() => {}),
+        close: async () => {},
+      }),
+    });
+    plugin.agents.register({
+      id: "replacement",
+      title: "Replacement",
+      defaults: () => ({ config: {} }),
+      run: async () => {},
+    });
+    const core = plugin.extend({
+      pluginOwner: { id: "buzz.agents", revision: "bundled" },
+    });
+    registerAttention({ agents: core.agents });
+    try {
+      await service.create({ type: "example/echo", name: "Echo" });
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/saved": {
+            type: "source",
+            provider: "attention/command",
+            interest_id: "default",
+            enabled: true,
+            config: { command: ["check"] },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const watch = service.find(bot)?.attention["watch/saved"];
+
+      if (state === "refused" || state === "refused after notification") {
+        const entered = runnerGate();
+        const change = runnerGate();
+        native.setType.mockImplementationOnce(async () => {
+          entered.resolve();
+          await change.promise;
+        });
+        const result = expect(
+          service.retype(bot, "example/replacement"),
+        ).rejects.toThrow("Switch refused");
+        await entered.promise;
+        try {
+          if (state === "refused after notification")
+            await service.saveTeam({
+              name: "Crew",
+              instructions: "",
+              members: [bot],
+            });
+        } finally {
+          change.reject(new Error("Switch refused"));
+          await result;
+        }
+        await settle();
+        expect(service.find(bot)?.type).toBe("example/echo");
+        expect(kill).not.toHaveBeenCalled();
+        expect(spawn).toHaveBeenCalledTimes(1);
+        return;
+      }
+
+      await service.retype(bot, "example/replacement");
+
+      starting.resolve();
+      expect(service.find(bot)?.attention["watch/saved"]).toBe(watch);
+      await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      exit(null);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
+    } finally {
+      starting.resolve();
+      exit(null);
+      await watching?.dispose();
+    }
   },
 );
 
@@ -21871,6 +26706,39 @@ it("fails a protected delivery before calling a runtime that has no protection i
   expect(f.run).not.toHaveBeenCalled();
 });
 
+it("fails a protected delivery with the type's reason when it has no protection integration", async () => {
+  const identities: AgentIdentity[] = [];
+  const reason = "This type can't enforce protection policies yet.";
+  const f = await setup({ identities, protectionUnavailable: reason });
+  await f.service.create({ type: "example/echo", name: "Worker" });
+  const identity = identities[0];
+  if (!identity) throw new Error("Expected native identity");
+  identities[0] = {
+    ...identity,
+    protection: { provider: "example", policy: {} },
+    protectionRevision: 1,
+  };
+  await f.service.refresh();
+  f.emit({
+    events: [
+      event("protected-reason", {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() =>
+    expect(f.activity.reader.work()[0]).toMatchObject({
+      state: "error",
+      error: expect.stringContaining(reason),
+    }),
+  );
+  expect(f.run).not.toHaveBeenCalled();
+});
+
 it("refuses fresh work when native custody rejects a stale protection revision", async () => {
   const f = await setup({ identities: [echo] });
   // Startup's own claim settles before custody starts rejecting, and is not
@@ -22776,8 +27644,13 @@ describe("agent gateway gate", () => {
     });
   });
 
-  /** Live routes for `bot`, probing through a request the test answers. */
-  function liveRoutes() {
+  /** Live routes for `bot`, probing through a request the test answers.
+   * `prepare` runs before the membership is fed, such as to give the routes
+   * a plugin's selection; `origin` is the membership's community. */
+  function liveRoutes(
+    prepare?: (routes: GatewayRoutes) => void,
+    origin = "wss://relay.example.test",
+  ) {
     const id = "22222222-2222-4222-8222-222222222222";
     const routes = new GatewayRoutes(() => ({
       version: 2,
@@ -22801,10 +27674,11 @@ describe("agent gateway gate", () => {
           ),
         ),
     );
+    prepare?.(routes);
     routes.bindRequest(request);
     routes.setMembership({
       key: bot as never,
-      origin: "wss://relay.example.test",
+      origin,
       owner: viewer,
       pubkey: bot,
       community: { id, session: {} },
@@ -22833,6 +27707,228 @@ describe("agent gateway gate", () => {
 
   const PENDING =
     "Buzz is still checking this agent's gateway access. Try again in a moment.";
+
+  /** `liveRoutes` with this launch's plugin selection pending until the
+   * test settles it, the runner reading the selection from these routes. */
+  function selectedRoutes(origin?: string) {
+    const selection = deferred<readonly string[] | undefined>();
+    const live = liveRoutes(
+      (routes) => routes.selectHarnesses(selection.promise),
+      origin,
+    );
+    const { routes } = live;
+    const spies = [
+      vi
+        .spyOn(gatewayRoutes, "selecting", "get")
+        .mockImplementation(() => routes.selecting),
+      vi
+        .spyOn(gatewayRoutes, "selectionForTurn")
+        .mockImplementation((wait) => routes.selectionForTurn(wait)),
+      vi
+        .spyOn(gatewayRoutes, "excludes")
+        .mockImplementation((harness) => routes.excludes(harness)),
+      vi
+        .spyOn(gatewayRoutes, "routeFor")
+        .mockImplementation((key) => routes.routeFor(key)),
+    ];
+    return {
+      ...live,
+      select: selection.resolve,
+      restore: () => {
+        for (const spy of spies) spy.mockRestore();
+      },
+    };
+  }
+  /** Lets pending promise callbacks run. */
+  const flushed = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("waits for the plugin's list first, then runs a harness it leaves out at once, while its access check stalls", async () => {
+    const live = selectedRoutes();
+    try {
+      // No check goes out before the list is known.
+      expect(live.request).not.toHaveBeenCalled();
+      const f = await mentioned(true);
+      await flushed();
+      expect(f.run).not.toHaveBeenCalled();
+      live.select(["pi"]);
+      // The list leaves `relay` out: the turn runs without waiting for the
+      // check, which is still unanswered.
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(live.request).toHaveBeenCalledTimes(1);
+      expect(ready).not.toHaveBeenCalled();
+      const delivery = f.run.mock.calls[0]?.[0];
+      expect(delivery).not.toHaveProperty("gateway");
+      expect(delivery).not.toHaveProperty("gatewayFallback");
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+    } finally {
+      live.restore();
+    }
+  });
+
+  it("neither waits for nor rechecks an access check after a 403 for a harness the plugin's list leaves out", async () => {
+    const live = selectedRoutes();
+    try {
+      live.select(["pi"]);
+      await vi.waitFor(() => expect(live.request).toHaveBeenCalledTimes(1));
+      live.answer(403);
+      await vi.waitFor(() =>
+        expect(live.routes.routeFor(bot as never)).toMatchObject({
+          reason: "auth",
+        }),
+      );
+      const f = await mentioned(true);
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      await flushed();
+      expect(live.request).toHaveBeenCalledTimes(1);
+      expect(ready).not.toHaveBeenCalled();
+      const delivery = f.run.mock.calls[0]?.[0];
+      expect(delivery).not.toHaveProperty("gateway");
+      expect(delivery).not.toHaveProperty("gatewayFallback");
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("error");
+    } finally {
+      live.restore();
+    }
+  });
+
+  it("routes a harness the plugin's list names once the list and then its access check settle, within the turn's wait", async () => {
+    const live = selectedRoutes();
+    try {
+      const f = await mentioned(true);
+      await flushed();
+      live.select(["relay"]);
+      await vi.waitFor(() => expect(live.request).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+      expect(f.run).not.toHaveBeenCalled();
+      live.answer(200, "{}");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(f.run.mock.calls[0]?.[0]?.gateway?.route).toMatchObject({
+        kind: "eligible",
+        harnesses: ["relay"],
+      });
+    } finally {
+      live.restore();
+    }
+  });
+
+  it("fails a turn whose plugin list is still unknown when the wait ends, without sending an access check", async () => {
+    const cap = capReached();
+    const live = selectedRoutes();
+    try {
+      const f = await mentioned(true);
+      await vi.waitFor(() =>
+        expect(f.activity.reader.work()[0]).toMatchObject({
+          state: "error",
+          error: PENDING,
+        }),
+      );
+      expect(f.run).not.toHaveBeenCalled();
+      expect(live.request).not.toHaveBeenCalled();
+    } finally {
+      live.restore();
+      cap.mockRestore();
+    }
+  });
+
+  it("doesn't hold an unlisted community's turn for the plugin's list", async () => {
+    const live = selectedRoutes("wss://unlisted.example.test");
+    try {
+      expect(live.routes.routeFor(bot as never).kind).toBe("external");
+      const f = await mentioned(true);
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(gatewayRoutes.selectionForTurn).not.toHaveBeenCalled();
+      expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+    } finally {
+      live.restore();
+    }
+  });
+
+  const SELECTION_PENDING =
+    "Ran without gateway attribution: Buzz was still deciding which agents use the gateway.";
+  /** Mentions the attribution-only agent again, as `id`. */
+  const mentionAgain = (f: Awaited<ReturnType<typeof mentioned>>, id: string) =>
+    f.emit({
+      events: [
+        event(id, {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+
+  it("runs an attribution-only turn at once while the plugin's list is unknown, noting that, and quietly once the list enables none", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const live = selectedRoutes();
+    try {
+      const f = await mentioned("attribution");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(timeout).not.toHaveBeenCalledWith(TURN_READINESS_WAIT_MS);
+      expect(ready).not.toHaveBeenCalled();
+      const first = f.run.mock.calls[0]?.[0];
+      expect(first).not.toHaveProperty("gateway");
+      // Says only that the list was unknown: no access check went out.
+      expect(first?.gatewayFallback).toEqual({
+        reason: "readiness_pending",
+        notice: SELECTION_PENDING,
+      });
+      expect(f.activity.reader.work()[0]).toMatchObject({
+        notice: SELECTION_PENDING,
+      });
+      expect(live.request).not.toHaveBeenCalled();
+      // The list, late, enables none: nothing went to the gateway, and the
+      // next turn is quiet.
+      live.select([]);
+      await vi.waitFor(() =>
+        expect(live.routes.routeFor(bot as never).kind).toBe("external"),
+      );
+      expect(live.request).not.toHaveBeenCalled();
+      mentionAgain(f, "attr-after-empty");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+      expect(f.run.mock.calls[1]?.[0]).not.toHaveProperty("gatewayFallback");
+      expect(
+        f.activity.reader
+          .work()
+          .filter((work) => "notice" in work)
+          .map((work) => work.messageId),
+      ).toEqual([mention.id]);
+    } finally {
+      live.restore();
+      timeout.mockRestore();
+    }
+  });
+
+  it("runs an attribution-only turn quietly once the plugin's list leaves its harness out, whatever the access check", async () => {
+    const live = selectedRoutes();
+    try {
+      live.select(["pi"]);
+      await vi.waitFor(() => expect(live.request).toHaveBeenCalledTimes(1));
+      // The check is still unanswered: the route is pending.
+      const f = await mentioned("attribution");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(ready).not.toHaveBeenCalled();
+      expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+    } finally {
+      live.restore();
+    }
+  });
+
+  it("runs an unlisted community's attribution-only turn quietly while the plugin's list is unknown", async () => {
+    const live = selectedRoutes("wss://unlisted.example.test");
+    try {
+      expect(live.routes.selecting).toBe(true);
+      const f = await mentioned("attribution");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+      expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
+      expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+    } finally {
+      live.restore();
+    }
+  });
 
   it("fails a turn whose access check outlasts the wait, before any type code runs, so a late 403 finds nothing dispatched", async () => {
     const cap = capReached();
@@ -23245,6 +28341,31 @@ describe("agent gateway gate", () => {
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
+  });
+
+  it("runs a harness the plugin's list leaves out unchanged, even when the access check refused", async () => {
+    const excludes = vi.spyOn(gatewayRoutes, "excludes").mockReturnValue(true);
+    try {
+      for (const capable of [true, "attribution"] as const)
+        for (const route of [
+          { ...blockedRoute, reason: "auth" as const },
+          { ...blockedRoute, reason: "readiness_pending" as const },
+          blockedRoute,
+          eligible,
+        ]) {
+          ready.mockResolvedValue(route);
+          const f = await mentioned(capable);
+          await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+          expect(excludes).toHaveBeenCalledWith("relay");
+          const delivery = f.run.mock.calls[0]?.[0];
+          expect(delivery).not.toHaveProperty("gateway");
+          expect(delivery).not.toHaveProperty("gatewayFallback");
+          expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+          gatewayRoutes.removeMembership(bot as never);
+        }
+    } finally {
+      excludes.mockRestore();
+    }
   });
 
   it("hands an eligible route and the turn's frozen context to a type that routes through the gateway", async () => {

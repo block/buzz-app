@@ -1,3 +1,4 @@
+import { viewerMember } from "../../features/relay/membership";
 import {
   type ReactNode,
   useCallback,
@@ -29,6 +30,7 @@ import {
   rowProfileIds,
 } from "./InboxRow";
 import { withMentionedIds } from "../../features/messages/PreviewText";
+import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import {
   useChannelList,
   useProfileGeneration,
@@ -51,10 +53,13 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import {
+  ArrowClockwiseIcon,
   BellIcon,
   CheckIcon,
+  CircleNotchIcon,
   EnvelopeIcon,
   EnvelopeOpenIcon,
+  WarningCircleIcon,
 } from "../../shared/design-system/icons";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
@@ -277,6 +282,7 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
       scope={props.session.scope}
       label="Activity"
       icon={<BellIcon size="1rem" />}
+      navigation={props.navigation}
       // Opening reveals a conversation; reading is earned as it is seen.
       visits={false}
     >
@@ -300,6 +306,7 @@ function InboxList({
 }) {
   const previewId = useId();
   const list = useChannelList(session.channels);
+  const muted = useActivityMutes(session);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,
     session.unread.inbox,
@@ -362,7 +369,7 @@ function InboxList({
     setFilter(route);
   }, [navigation]);
   const subscribeFilters = useCallback(
-    (listener: () => void) => subscribeView(viewScope, listener),
+    (listener: () => void) => subscribeView(viewScope, listener, filtersKey),
     [viewScope],
   );
   const filtersRevision = useSyncExternalStore(subscribeFilters, () =>
@@ -481,7 +488,11 @@ function InboxList({
   }, [session, list.status, list.asOf, refreshAfterRoster]);
   const items = inbox.items;
   const activityItems = items
-    .map((item) => (activity === "mentions" ? item.mention : item))
+    .map((item) =>
+      activity === "mentions"
+        ? item.mention
+        : activityConversation(item, muted),
+    )
     .filter(
       (item): item is InboxItem =>
         !!item &&
@@ -565,9 +576,17 @@ function InboxList({
   // Enrich bounded activity candidates before applying Sender: unknown authors
   // must be able to appear after their profiles arrive, even in an empty view.
   // Keep main's bounded optional profile demand, independent of presentation.
+  const activityReactions = reactionFeed.items.filter(
+    (item) =>
+      !muted.has(item.channelId) ||
+      list.channels.some(
+        (channel) =>
+          channel.id === item.channelId && channel.channelType === "dm",
+      ),
+  );
   const candidateIds = [
     ...activityItems.slice(0, 50).map((item) => item.authorId),
-    ...reactionFeed.items
+    ...activityReactions
       .slice(0, 50)
       .flatMap((item) => item.events.map((event) => event.pubkey)),
   ];
@@ -619,7 +638,7 @@ function InboxList({
   const reactionItems =
     !unreadOnly && (activity === "all" || activity === "reactions")
       ? reactionRows(
-          reactionFeed.items,
+          activityReactions,
           (authorId) =>
             senderFilter === "everyone" ||
             senderKind(authorId) ===
@@ -890,8 +909,8 @@ function InboxList({
         (!current.readOnly || current.viewerRole === "guest") &&
         !current.archived &&
         current.channelType === channel.channelType &&
-        !!current.members?.includes(scope.viewer) &&
-        [...current.members].sort().join(":") === membership &&
+        viewerMember(current, scope.viewer) &&
+        current.members?.slice().sort().join(":") === membership &&
         session.unread.generation() === generation &&
         session.unread
           .inbox()
@@ -972,9 +991,12 @@ function InboxList({
   useLayoutEffect(() => {
     if (!retryFocus.current) return;
     retryFocus.current = false;
-    if (failure || pending || document.activeElement !== document.body) return;
+    // Refresh leaves while its read runs: move focus in the commit that
+    // removes it, before the page falls back to its tab.
+    if (failure || document.activeElement !== document.body) return;
     focusToolbar();
-  }, [failure, pending, focusToolbar]);
+  });
+  const stale = inbox.freshness === "stale";
   const filtered =
     activity !== "all" || senderFilter !== "everyone" || unreadOnly;
   // Nothing unread anywhere: say so, rather than suggest a filter hid it.
@@ -1000,13 +1022,73 @@ function InboxList({
         }
         status={
           <div className={styles.refreshSlot}>
-            {loading && (
+            {failure ? (
+              <span
+                key="failure"
+                className={styles.refreshIndicator}
+                role="alert"
+              >
+                {/* Without hover there is no tooltip: the reason shows. */}
+                <span
+                  className={`sr-only ${styles.failureText} text-caption text-subtle`}
+                >
+                  {failure}
+                </span>
+                <IconButton
+                  ref={retryButton}
+                  size="xs"
+                  variant="destructive"
+                  aria-label="Retry activity"
+                  title={failure}
+                  loading={pending}
+                  icon={<WarningCircleIcon aria-hidden="true" />}
+                  onClick={retry}
+                />
+              </span>
+            ) : loading ? (
               <span
                 className={`${styles.refreshStatus} text-caption text-subtle`}
                 role="status"
               >
                 Checking recent activity…
               </span>
+            ) : (
+              (stale || inbox.status === "idle" || feed.status === "idle") && (
+                <span
+                  key="refresh"
+                  className={styles.refreshIndicator}
+                  {...(stale && { role: "status" })}
+                >
+                  {stale && (
+                    <span className="sr-only">
+                      Reconnecting. Activity refreshes when the connection is
+                      back.
+                    </span>
+                  )}
+                  <IconButton
+                    ref={retryButton}
+                    size="xs"
+                    aria-label="Refresh"
+                    title={
+                      stale
+                        ? "Reconnecting. Activity refreshes when the connection is back."
+                        : "Check recent activity"
+                    }
+                    loading={pending}
+                    icon={
+                      stale ? (
+                        <CircleNotchIcon
+                          aria-hidden="true"
+                          className="motion-safe:animate-spin"
+                        />
+                      ) : (
+                        <ArrowClockwiseIcon aria-hidden="true" />
+                      )
+                    }
+                    onClick={() => refresh()}
+                  />
+                </span>
+              )
             )}
           </div>
         }
@@ -1015,14 +1097,6 @@ function InboxList({
   );
   return (
     <div data-buzz-ui="" className={styles.page}>
-      {failure && (
-        <div className={styles.notice} role="alert">
-          <p className="text-body">{failure}</p>
-          <Button ref={retryButton} size="sm" loading={pending} onClick={retry}>
-            Retry activity
-          </Button>
-        </div>
-      )}
       <div ref={workspace} className={styles.workspace}>
         <div className={styles.listPane}>
           {toolbar}
@@ -1043,38 +1117,6 @@ function InboxList({
               });
             }}
           >
-            {inbox.freshness === "stale" && !failure && (
-              <div className={styles.notice} role="status">
-                <span className="text-body text-subtle">
-                  Showing retained activity.
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={pending}
-                  onClick={() => refresh()}
-                >
-                  Refresh
-                </Button>
-              </div>
-            )}
-            {(inbox.status === "idle" || feed.status === "idle") &&
-              !loading &&
-              !failure && (
-                <div className={styles.notice} role="status">
-                  <span className="text-body text-subtle">
-                    Check recent activity.
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    loading={pending}
-                    onClick={() => refresh()}
-                  >
-                    Refresh
-                  </Button>
-                </div>
-              )}
             {!rows.length &&
               (inbox.status === "ready" || feed.status === "ready") &&
               !loading &&
@@ -1263,6 +1305,8 @@ function InboxList({
                                     channel,
                                     unread &&
                                       activity !== "mentions" &&
+                                      (item.target.kind === "channel" ||
+                                        !muted.has(item.channelId)) &&
                                       selectedId !== item.id,
                                   )
                             )

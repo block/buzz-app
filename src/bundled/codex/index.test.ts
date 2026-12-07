@@ -11,6 +11,16 @@ import { apply as applyClaude } from "../claude-code/index";
 import { apply as applyGoose } from "../goose/index";
 import { apply as applyPi } from "../pi/index";
 
+vi.mock("./launcher", () => ({
+  // Buzz's file commands are the launcher's own tests'; these start its
+  // processes by name.
+  codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
+    host.spawn && {
+      spawn: host.spawn.bind(host),
+      dispose: async () => {},
+    },
+}));
+
 const desktop = vi.hoisted(() => ({ tauri: true }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => desktop.tauri }));
 
@@ -83,7 +93,7 @@ it.each([
   }
 });
 
-it("registers only where the desktop app can run codex and base64", () => {
+it("registers in the desktop app on every OS", () => {
   const check = vi.spyOn(CodexProvider.prototype, "check").mockResolvedValue();
   const type = applied();
   expect(check).not.toHaveBeenCalled();
@@ -92,6 +102,7 @@ it("registers only where the desktop app can run codex and base64", () => {
     title: "Codex",
     Create: expect.any(Function),
     icon: CodexLogoIcon,
+    gateway: { harness: "codex", mode: "attribution" },
   });
   expect(type?.provider).toBeDefined();
   expect(type?.tabs?.map(({ title, role }) => [title, role])).toEqual([
@@ -101,7 +112,7 @@ it("registers only where the desktop app can run codex and base64", () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   expect(applied()).toBeDefined();
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
-  expect(applied()).toBeUndefined();
+  expect(applied()).toBeDefined();
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   desktop.tauri = false;
   expect(applied()).toBeUndefined();
@@ -110,6 +121,10 @@ it("registers only where the desktop app can run codex and base64", () => {
 it("adopts an agent's instructions and compatible workspace without its model", () => {
   const type = applied();
   const saved = type?.defaults().config;
+  expect(type?.skillFolders).toEqual([
+    "$CODEX_HOME/skills",
+    "~/.agents/skills",
+  ]);
   expect(
     type?.adopt?.({ instructions: "Triage.", model: "gpt" } as never, saved),
   ).toEqual({ ...(saved as object), instructions: "Triage." });

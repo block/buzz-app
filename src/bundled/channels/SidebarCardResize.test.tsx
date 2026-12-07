@@ -436,6 +436,20 @@ it("never hands a focused unread row's focus to See all when it takes the row ba
   expect(grip).toHaveFocus();
 });
 
+it("leaves focus alone when the row's action changes after focus left it for nowhere", async () => {
+  const { rerender } = render(<Card rows={5} onSeeMore={() => {}} />);
+  layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  const seeAll = screen.getByRole("button", { name: /^See all in Work/ });
+  seeAll.focus();
+  // A click on plain text blurs the row without focusing anything.
+  await act(async () => seeAll.blur());
+  rerender(<Card rows={5} marks={{ 3: "mention" }} onSeeMore={() => {}} />);
+  await act(async () => {});
+  expect(grip).not.toHaveFocus();
+});
+
 it("leaves focus the user moved when an unread row goes", async () => {
   const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();

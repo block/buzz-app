@@ -245,8 +245,16 @@ export function SidebarCardResize({
       rowFocused.current = true;
     },
     onBlur: (event: FocusEvent) => {
-      // Removal blurs without a next target; a move elsewhere has one.
+      // A move elsewhere has a next target. Without one, focus either went
+      // nowhere (a click on plain text) or the row was removed; only a row
+      // still in place clears, after the removal's own commit has run.
       if (event.relatedTarget) rowFocused.current = false;
+      else {
+        const row = event.currentTarget;
+        queueMicrotask(() => {
+          if (row.isConnected) rowFocused.current = false;
+        });
+      }
     },
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the row's action changes.

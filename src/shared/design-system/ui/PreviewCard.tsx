@@ -1,6 +1,7 @@
 import { PreviewCard as BasePreviewCard } from "@base-ui/react/preview-card";
 import {
   useCallback,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactElement,
@@ -84,12 +85,18 @@ export function PreviewCard({
 }: PreviewCardProps) {
   const triggerRef = useRef<HTMLAnchorElement>(null);
   const [boundary, setBoundary] = useState<HTMLElement>();
+  const syncBoundary = useCallback(() => {
+    const next =
+      triggerRef.current?.closest<HTMLElement>("[data-overlay-boundary]") ??
+      undefined;
+    setBoundary((current) => (current === next ? current : next));
+  }, []);
   const rememberTrigger = useCallback((element: HTMLAnchorElement | null) => {
     triggerRef.current = element;
-    setBoundary(
-      element?.closest<HTMLElement>("[data-overlay-boundary]") ?? undefined,
-    );
   }, []);
+  useLayoutEffect(() => {
+    if (open) syncBoundary();
+  }, [open, syncBoundary]);
   const actions = useRef<BasePreviewCard.Root.Actions>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   // Where the trigger was when opening began, or at the last scroll since.
@@ -232,6 +239,7 @@ export function PreviewCard({
         }
         onOpenChange?.(next, details);
         if (details.isCanceled) return;
+        if (next) syncBoundary();
         triggerPlace.current = next
           ? (triggerRef.current?.getBoundingClientRect() ?? null)
           : null;

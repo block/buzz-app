@@ -7,6 +7,7 @@ import {
   claudeServers,
   type McpList,
   mcpFailureNote,
+  mcpValues,
   reportMcpFailures,
   untilMcpSettled,
 } from "../../features/agents/mcp-servers";
@@ -979,15 +980,15 @@ export class ClaudeProcess {
       status: String(s?.status),
       error: typeof s?.error === "string" ? s.error : String(s?.status),
     }));
-    this.mcpFailed = reportMcpFailures(
-      this.mcp.agent,
-      this.mcp.list,
-      Object.fromEntries(
-        servers
-          .filter((s) => s.status === "failed" || s.status === "needs-auth")
-          .map((s) => [s.name, s.error]),
-      ),
+    const failed = Object.fromEntries(
+      servers
+        .filter((s) => s.status === "failed" || s.status === "needs-auth")
+        .map((s) => [s.name, s.error]),
     );
+    const { agent, list } = this.mcp;
+    // Only a failure's reason is read against the agent's values.
+    const values = Object.keys(failed).length ? await mcpValues(agent) : {};
+    this.mcpFailed = reportMcpFailures(agent, list, failed, values);
     return servers;
   }
   /** What a new turn says of the agent's MCP servers that failed to start.

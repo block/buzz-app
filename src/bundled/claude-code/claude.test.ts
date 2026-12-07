@@ -8,6 +8,15 @@ import {
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
 import type { AgentHandle } from "../../features/agents/service";
 import { ClaudeProcess, stepLabel } from "./claude";
+vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../features/agents/mcp-servers")
+  >()),
+  // The value of `docs`'s Authorization, in slot 00…a1.
+  mcpValues: async () => ({
+    BUZZMCP_00000000000000A1_417574686F72697A6174696F6E: "Bearer s3cret",
+  }),
+}));
 import {
   backgroundTasks,
   type FakeClaude,
@@ -1142,11 +1151,16 @@ it("tells a new turn which of the agent's servers failed to start, waiting while
   fake.mcpServers = [{ name: "docs", status: "pending", config }];
   setTimeout(() => {
     fake.mcpServers = [
-      { name: "docs", status: "failed", error: "ECONNREFUSED", config },
+      {
+        name: "docs",
+        status: "failed",
+        error: "401 Bearer s3cret: ECONNREFUSED",
+        config,
+      },
       { name: "github", status: "failed", error: "the user's own" },
     ];
   }, 200);
-  const failed = { docs: "ECONNREFUSED" };
+  const failed = { docs: "401 [redacted]: ECONNREFUSED" };
   expect(await claude.mcpNote()).toBe(mcpFailureNote(failed));
   expect(mcpFailures(agent.pubkey)).toEqual(failed);
 });

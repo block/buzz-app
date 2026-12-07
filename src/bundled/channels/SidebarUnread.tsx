@@ -288,6 +288,18 @@ export function SidebarUnread({
       resize.observe(action);
       schedulePosition();
     }
+    const indicatorTarget = (target: Node) =>
+      (target instanceof Element ? target : target.parentElement)?.closest(
+        "[data-channel-indicators]",
+      ) !== null;
+    const layoutMutation = (record: MutationRecord) =>
+      !indicatorTarget(record.target) &&
+      (record.type === "childList" ||
+        (record.type === "attributes" &&
+          record.attributeName !== "class" &&
+          record.attributeName !== "data-channel-needs-you" &&
+          record.attributeName !== "data-channel-type" &&
+          record.attributeName !== "data-channel-id"));
     const mutations = new MutationObserver((records) => {
       if (
         records.some(
@@ -295,7 +307,11 @@ export function SidebarUnread({
         )
       )
         schedulePosition();
-      if (records.some(({ target }) => rows.contains(target))) {
+      if (
+        records.some(
+          (record) => rows.contains(record.target) && layoutMutation(record),
+        )
+      ) {
         anchor?.refresh(
           records.some(
             ({ attributeName, target }) =>

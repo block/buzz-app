@@ -84,7 +84,7 @@ export function ComposerAttachments({
   return (
     <>
       <AnimatePresence
-        initial={false}
+        initial={!restored}
         onExitComplete={() => {
           setMounted(false);
           onExitComplete?.();

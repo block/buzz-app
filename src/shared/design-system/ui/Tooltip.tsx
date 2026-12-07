@@ -124,12 +124,14 @@ export function Tooltip({
       .join(" ") || undefined;
   // A native top-layer surface, such as a preview card, paints above any
   // z-index. A hint inside one joins the top layer after it. Only query DOM
-  // ancestors while the tooltip is open so closed buttons pay zero DOM walks.
-  const trigger = open ? triggerRef.current : null;
+  // ancestors while the portal is mounted so closed buttons pay zero DOM walks
+  // and exiting hints keep popover="manual" and collisionBoundary through fade.
+  const trigger = portalMounted ? triggerRef.current : null;
   const [, syncInitialOpen] = useState(0);
   useLayoutEffect(() => {
-    if (open && !trigger && triggerRef.current) syncInitialOpen((n) => n + 1);
-  }, [open, trigger]);
+    if (portalMounted && !trigger && triggerRef.current)
+      syncInitialOpen((n) => n + 1);
+  }, [portalMounted, trigger]);
   const topLayer = !!trigger?.closest(":popover-open");
   return (
     <BaseTooltip.Root

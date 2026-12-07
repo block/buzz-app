@@ -99,6 +99,7 @@ export function ComposerFormattingTools({
       : options;
   const [toggled, setOpen] = useState(false);
   const open = formatting && (persistent || toggled);
+  const [initiallyOpen] = useState(open);
   const [everOpened, setEverOpened] = useState(open);
   if (open && !everOpened) setEverOpened(true);
   const reduceMotion = useReducedMotion();
@@ -148,7 +149,7 @@ export function ComposerFormattingTools({
           {trailing}
         </div>
       ) : (
-        <AnimatePresence mode="popLayout" initial={false}>
+        <AnimatePresence mode="popLayout" initial={!initiallyOpen}>
           {open ? (
             <ToolGroup
               key="formatting"

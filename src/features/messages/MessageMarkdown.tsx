@@ -1249,7 +1249,11 @@ function parsedMarkdownBody(
       > = [parserPlugin as never];
       if (hasAutolink)
         remarkPlugins.push([remarkBareLinkEnd, bodyText] as never);
-      if (bodyText.includes("\n") || bodyText.includes("\r"))
+      if (
+        bodyText.includes("\n") ||
+        bodyText.includes("\r") ||
+        bodyText.includes("&")
+      )
         remarkPlugins.push(remarkBreaks);
       if (bodyText.includes(spoilerTag))
         remarkPlugins.push([remarkSpoilers, spoilerTag] as never);

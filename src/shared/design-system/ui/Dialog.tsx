@@ -6,7 +6,13 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { XIcon } from "../icons";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
@@ -113,6 +119,10 @@ function MountedDialog({
   initialFocus,
   finalFocus,
 }: DialogProps) {
+  const [entered, setEntered] = useState(false);
+  useLayoutEffect(() => {
+    setEntered(true);
+  }, []);
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
@@ -246,8 +256,11 @@ function MountedDialog({
   );
   return (
     <BaseDialog.Root
-      open={open}
-      onOpenChangeComplete={onOpenChangeComplete}
+      open={open && entered}
+      onOpenChangeComplete={(next) => {
+        if (!entered) return;
+        onOpenChangeComplete?.(next);
+      }}
       disablePointerDismissal={!dismissOnOutsideClick}
       onOpenChange={(next, details) => {
         if (

@@ -257,7 +257,7 @@ export function measureTree(
   return { nodes, tableCells, imageCount };
 }
 
-const GFM_TASK_LIST = /\[[ xX]\]/;
+const GFM_TASK_LIST = /\[[\sxX]\]/;
 const GFM_AUTOLINK = /(?:https?:\/\/|www\.)/i;
 
 /** Whether `content` contains any syntax that GFM extensions (tables,

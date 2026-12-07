@@ -14,7 +14,7 @@ import type {
 } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 
-export function ComposerAccessories({
+export const ComposerAccessories = memo(function ComposerAccessories({
   registry,
   placement,
   ...props
@@ -27,6 +27,7 @@ export function ComposerAccessories({
     registry.snapshot,
     registry.snapshot,
   );
+  if (entries.length === 0) return props.renderMessageSummary?.() ?? null;
   const order = (entry: ComposerAccessory) =>
     Number.isFinite(entry.order) ? (entry.order ?? 0) : 0;
   const ordered = entries
@@ -67,7 +68,7 @@ export function ComposerAccessories({
       ))}
     </>
   );
-}
+});
 const OwnedAccessory = memo(function OwnedAccessory({
   entry,
   registry,

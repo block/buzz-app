@@ -99,6 +99,8 @@ export function ComposerFormattingTools({
       : options;
   const [toggled, setOpen] = useState(false);
   const open = formatting && (persistent || toggled);
+  const [everOpened, setEverOpened] = useState(open);
+  if (open && !everOpened) setEverOpened(true);
   const reduceMotion = useReducedMotion();
   const [keyboardToggle, setKeyboardToggle] = useState(false);
   const instant = reduceMotion || keyboardToggle;
@@ -139,119 +141,128 @@ export function ComposerFormattingTools({
       data-formatting-open={open || undefined}
       data-single-row={singleRow || undefined}
     >
-      <AnimatePresence mode="popLayout" initial={false}>
-        {open ? (
-          <ToolGroup
-            key="formatting"
-            className={styles.expanded}
-            initial={false}
-            animate={{}}
-            exit={{ opacity: 0 }}
-            transition={transition}
-          >
-            {!persistent && (
+      {!everOpened ? (
+        <div className={styles.ingress}>
+          {children}
+          {formatting && <div className={styles.fixed}>{formatToggle}</div>}
+          {trailing}
+        </div>
+      ) : (
+        <AnimatePresence mode="popLayout" initial={false}>
+          {open ? (
+            <ToolGroup
+              key="formatting"
+              className={styles.expanded}
+              initial={false}
+              animate={{}}
+              exit={{ opacity: 0 }}
+              transition={transition}
+            >
+              {!persistent && (
+                <motion.div
+                  className={styles.close}
+                  initial={instant ? false : faded}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={faded}
+                  transition={transition}
+                >
+                  <IconButton
+                    hint="familiar"
+                    ref={openToggle}
+                    size="sm"
+                    variant="subtle"
+                    aria-label="Close formatting"
+                    title="Close formatting"
+                    disabled={disabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => change(false, event.detail === 0)}
+                    icon={<XIcon size={16} />}
+                  />
+                  <div className={styles.divider} aria-hidden="true" />
+                </motion.div>
+              )}
               <motion.div
-                className={styles.close}
+                className={styles.scroll}
                 initial={instant ? false : faded}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={faded}
                 transition={transition}
               >
-                <IconButton
-                  hint="familiar"
-                  ref={openToggle}
-                  size="sm"
-                  variant="subtle"
-                  aria-label="Close formatting"
-                  title="Close formatting"
-                  disabled={disabled}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => change(false, event.detail === 0)}
-                  icon={<XIcon size={16} />}
-                />
-                <div className={styles.divider} aria-hidden="true" />
+                <fieldset
+                  className={styles.options}
+                  aria-label="Formatting options"
+                >
+                  {supportedOptions.map(([label, Icon]) => {
+                    const format = composerFormats.find(
+                      (item) => item.label === label,
+                    );
+                    const isLink = label === "Link";
+                    const binding =
+                      format?.binding ?? (isLink ? linkBindings[0] : undefined);
+                    const active =
+                      format && activeFormats.includes(format.mark);
+                    const apple = isApplePlatform(navigator.platform);
+                    return (
+                      <IconButton
+                        hint={binding ? "familiar" : "helpful"}
+                        key={label}
+                        size="sm"
+                        aria-label={label}
+                        title={
+                          binding
+                            ? `${label} (${formatBinding(binding, apple).text})`
+                            : `${label} (preview only)`
+                        }
+                        aria-disabled={binding ? undefined : true}
+                        aria-pressed={active}
+                        aria-keyshortcuts={
+                          binding
+                            ? `${apple ? "Meta" : "Control"}+${"alt" in binding && binding.alt ? "Alt+" : ""}${binding.shift ? "Shift+" : ""}${binding.key}`
+                            : undefined
+                        }
+                        variant={active ? "subtle" : "ghost"}
+                        onClick={
+                          format
+                            ? () => toggleFormat(format.mark)
+                            : isLink
+                              ? editLink
+                              : undefined
+                        }
+                        disabled={disabled}
+                        onMouseDown={(event) => event.preventDefault()}
+                        icon={<Icon size={16} />}
+                      />
+                    );
+                  })}
+                </fieldset>
               </motion.div>
-            )}
-            <motion.div
-              className={styles.scroll}
-              initial={instant ? false : faded}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={faded}
+            </ToolGroup>
+          ) : (
+            <ToolGroup
+              key="ingress"
+              className={styles.ingress}
+              initial={instant ? false : { opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: instant ? 0 : -12 }}
               transition={transition}
             >
-              <fieldset
-                className={styles.options}
-                aria-label="Formatting options"
-              >
-                {supportedOptions.map(([label, Icon]) => {
-                  const format = composerFormats.find(
-                    (item) => item.label === label,
-                  );
-                  const isLink = label === "Link";
-                  const binding =
-                    format?.binding ?? (isLink ? linkBindings[0] : undefined);
-                  const active = format && activeFormats.includes(format.mark);
-                  const apple = isApplePlatform(navigator.platform);
-                  return (
-                    <IconButton
-                      hint={binding ? "familiar" : "helpful"}
-                      key={label}
-                      size="sm"
-                      aria-label={label}
-                      title={
-                        binding
-                          ? `${label} (${formatBinding(binding, apple).text})`
-                          : `${label} (preview only)`
-                      }
-                      aria-disabled={binding ? undefined : true}
-                      aria-pressed={active}
-                      aria-keyshortcuts={
-                        binding
-                          ? `${apple ? "Meta" : "Control"}+${"alt" in binding && binding.alt ? "Alt+" : ""}${binding.shift ? "Shift+" : ""}${binding.key}`
-                          : undefined
-                      }
-                      variant={active ? "subtle" : "ghost"}
-                      onClick={
-                        format
-                          ? () => toggleFormat(format.mark)
-                          : isLink
-                            ? editLink
-                            : undefined
-                      }
-                      disabled={disabled}
-                      onMouseDown={(event) => event.preventDefault()}
-                      icon={<Icon size={16} />}
-                    />
-                  );
-                })}
-              </fieldset>
-            </motion.div>
-          </ToolGroup>
-        ) : (
-          <ToolGroup
-            key="ingress"
-            className={styles.ingress}
-            initial={instant ? false : { opacity: 0, x: -12 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: instant ? 0 : -12 }}
-            transition={transition}
-          >
-            {children}
-            {formatting && (
-              <motion.div
-                className={styles.fixed}
-                initial={instant ? false : { x: -8, opacity: 0 }}
-                animate={{ x: 0, opacity: 1 }}
-                exit={{ x: instant ? 0 : -8, opacity: 0 }}
-                transition={transition}
-              >
-                {formatToggle}
-              </motion.div>
-            )}
-            {trailing}
-          </ToolGroup>
-        )}
-      </AnimatePresence>
+              {children}
+              {formatting && (
+                <motion.div
+                  className={styles.fixed}
+                  initial={instant ? false : { x: -8, opacity: 0 }}
+                  animate={{ x: 0, opacity: 1 }}
+                  exit={{ x: instant ? 0 : -8, opacity: 0 }}
+                  transition={transition}
+                >
+                  {formatToggle}
+                </motion.div>
+              )}
+              {trailing}
+            </ToolGroup>
+          )}
+        </AnimatePresence>
+      )}
     </div>
   );
 }

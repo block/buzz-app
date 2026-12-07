@@ -1440,6 +1440,29 @@ export type AgentType<Config = unknown> = {
   /** How many days back, today included, `usage` can still read: the
    * harness deletes older sessions. Absent, it keeps them all. */
   usageDays?: number;
+  /** Runs the owner's list of MCP servers for each agent, by these
+   * transports; `inherited` names the servers its own config has, which
+   * the owner can turn on but not edit. Without it, the type has none. */
+  mcpServers?: Readonly<{
+    transports: readonly McpTransport[];
+    /** The harness's name, as its config changes are described. */
+    label: string;
+    /** How the harness picks up changes to its own config, when no restart
+     * is needed for them. */
+    note?: string;
+    /** `changed` when one of the agent's running processes started with
+     * other servers of the harness's own than its config has now; `taken`,
+     * more names its config holds that the agent's servers can't use. */
+    inherited?(agent: Agent): Promise<
+      Readonly<{
+        servers: readonly McpInherited[];
+        changed?: boolean;
+        taken?: readonly string[];
+      }>
+    >;
+    /** Names the harness keeps for its own built-in tools. */
+    reserved?: readonly string[];
+  }>;
   /** The settings that sync across devices and how they merge into this
    * device's config. Without it, the type's settings never sync. */
   syncedSettings?: Readonly<{
@@ -2265,6 +2288,11 @@ export type Agents = {
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
   save(agent: AgentKey, change: AgentChange): Promise<void>;
+  /** Saves `list` as the agent's MCP servers with its settings, which sync
+   * it. */
+  setMcp?(agent: AgentKey, list: McpList): Promise<void>;
+  /** The list the agent starts with now, from its live config. */
+  currentMcp?(agent: AgentKey): McpStatus | undefined;
   /** The History of each of the agent's synced config sides; undefined while
    * none syncs here. */
   configHistory(agent: AgentKey): ConfigHistory | undefined;
@@ -2650,6 +2678,14 @@ export function teamPrompt(
 export { fromOwner, mentionAuthority } from "./owner-attestation";
 import type { MentionRefusal } from "./owner-attestation";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  clearMcpFailures,
+  type McpInherited,
+  type McpList,
+  type McpStatus,
+  type McpTransport,
+  mcpStatus,
+} from "./mcp-servers";
 
 /** What Agents needs of the communities: the viewer, the selected one, and
  * a connection to any joined one without selecting it. */
@@ -4812,6 +4848,7 @@ export class AgentsService extends Service implements Agents {
         );
     await runnersOf(this).restart(agent.key, agent.name, async () => {
       for (const member of members) await type.retire?.(member.key);
+      clearMcpFailures(pubkey);
     });
   }
   async switchToAutomatic(agent: Agent, options: NoteChange = {}) {
@@ -6860,7 +6897,9 @@ export class AgentsService extends Service implements Agents {
     return {
       read: config.read,
       sides,
-      ...(schema && { settings: { agentType: agent.type, schema } }),
+      ...(schema && {
+        settings: { agentType: agent.type, schema, owner: agent.owner },
+      }),
       settingsProblem: this.otherType(agent)
         ? "These settings belong to another harness. Use a client with that harness to change or restore them."
         : undefined,
@@ -6898,15 +6937,55 @@ export class AgentsService extends Service implements Agents {
   ) {
     if (!change.config || typeof change.config !== "object")
       return this.saveAs(key, change, onRevision);
-    const { pluginNotes: _, ...config } = change.config as {
+    // Its MCP servers change only through `setMcp` too: a save keeps the
+    // list the owner published, and drops one they didn't, never signing it.
+    const {
+      pluginNotes: _,
+      mcpServers: __,
+      mcpPaused: ___,
+      ...config
+    } = change.config as {
       pluginNotes?: unknown;
+      mcpServers?: unknown;
+      mcpPaused?: unknown;
     };
-    const notes = notesOf(this.liveAgent(key)?.config);
+    const live = this.liveAgent(key)?.config as
+      | { mcpServers?: unknown; mcpPaused?: unknown }
+      | undefined;
+    const notes = notesOf(live);
     return this.saveAs(
       key,
-      { ...change, config: notes ? { ...config, pluginNotes: notes } : config },
+      {
+        ...change,
+        config: {
+          ...config,
+          ...(notes && { pluginNotes: notes }),
+          mcpServers: live?.mcpPaused ? undefined : live?.mcpServers,
+        },
+      },
       onRevision,
     );
+  }
+  async setMcp(key: AgentKey, list: McpList) {
+    const agent = this.liveAgent(key);
+    if (!agent) throw new Error("This agent isn't here");
+    // A type without synced settings, like Pi, keeps its list on this device.
+    const synced = this.types().find(
+      (type) => type.key === agent.type,
+    )?.syncedSettings;
+    // Bound to its config channel too, or the save stays on this device.
+    if (
+      synced &&
+      (!this.communityConfigs.get(this.configHome(agent)) ||
+        !isSynced(this.configStore, this.configBinding(agent).settings))
+    )
+      throw new Error("MCP servers can be set once this agent's config syncs");
+    const { mcpPaused: _, ...config } = agent.config as { mcpPaused?: unknown };
+    await this.saveAs(key, { config: { ...config, mcpServers: list } });
+  }
+  currentMcp(key: AgentKey) {
+    const agent = this.liveAgent(key);
+    return agent ? mcpStatus(agent.config) : undefined;
   }
   private liveAgent(key: AgentKey) {
     const { agents, running } = this.snapshot();
@@ -6999,7 +7078,13 @@ export class AgentsService extends Service implements Agents {
         subject &&
         isSynced(this.configStore, binding[side]) &&
         applies(side) &&
-        changes(side, agent, config, this.configStore.state(subject).head)
+        changes(
+          side,
+          agent,
+          config,
+          this.configStore.state(subject).head,
+          identity.owner,
+        )
       );
     });
     if (!edited.length) return;
@@ -9878,6 +9963,7 @@ export class AgentsService extends Service implements Agents {
       store: this.configStore,
       local: local as object,
       agentType: agent.type,
+      owner: agent.owner,
       ...(settings && merge
         ? {
             settings: {

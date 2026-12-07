@@ -5519,7 +5519,14 @@ export class AgentsService extends Service implements Agents {
   readInterrupted = async (agent: Agent, signal: AbortSignal) => {
     const session = this.bindingOf(agent)?.session;
     if (!session) throw new Error(`${agent.name}'s community isn't connected`);
-    const ids = Object.keys(this.runners.interruptedTurns(agent.key));
+    const turns = this.runners.interruptedTurns(agent.key);
+    const ids = Object.keys(turns);
+    // The session drops events of a channel known only from this device's
+    // saved roster, as at startup, so confirm the turns' channels first: only
+    // into a discovered list, which a lookup may extend but never stand in for.
+    await listed(session.channels, signal);
+    const channels = [...new Set(Object.values(turns))].filter(Boolean);
+    if (channels.length) await session.channels.resolve?.(channels, { signal });
     const events = await session.readRemote([{ ids, limit: ids.length }], {
       signal,
       fresh: true,
@@ -10680,6 +10687,26 @@ async function handOnMainAgent(session: RelaySession, pubkey: string) {
   await session.agentChoices.refresh(true, { fresh: true });
   forgetDefaultAgent(pubkey);
   await clearDeletedDefaultAgent(session, session.scope, pubkey);
+}
+/** Settles once the session's channel list is discovered; rejects when its
+ * discovery fails or `signal` aborts. */
+function listed(channels: RelaySession["channels"], signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    let off = () => {};
+    const check = () => {
+      const { status } = channels.list();
+      if (!signal.aborted && (status === "idle" || status === "loading"))
+        return;
+      off();
+      signal.removeEventListener("abort", check);
+      if (signal.aborted) reject(signal.reason);
+      else if (status === "ready") resolve();
+      else reject(new Error("Channels are not discovered yet."));
+    };
+    signal.addEventListener("abort", check, { once: true });
+    off = channels.subscribeList(check);
+    check();
+  });
 }
 /** The membership's community, as its owner knows it. */
 /** The origin of the agent's home community, as native saved it on the row:

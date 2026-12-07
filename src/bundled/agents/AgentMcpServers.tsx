@@ -65,6 +65,8 @@ type Draft = {
   transport: McpTransport;
   target: string;
   args: string;
+  /** The saved args `args` shows, read back as they are while unedited. */
+  savedArgs?: readonly string[];
   keys: string;
   values: Record<string, string>;
 };
@@ -112,18 +114,43 @@ export function AgentMcpServers({
   const restart = useRef<HTMLButtonElement>(null);
   const notify = useToastNotification();
   useAgentSaveState(!!draft, pending || restarting);
+  // Each read's results count only while it is the latest of its kind.
+  const reads = useRef(0);
+  const names = useRef(0);
+  const readSaved = useCallback(() => {
+    const at = ++names.current;
+    void mcpValueNames(agent.pubkey).then(
+      (found) => at === names.current && setSaved(found),
+      () => undefined,
+    );
+  }, [agent]);
   const read = useCallback(() => {
-    void capability.inherited?.(agent).then(
+    const at = ++reads.current;
+    readSaved();
+    if (!capability.inherited) {
+      setInherited([]);
+      setConfigNames([]);
+      setChanged(false);
+      return;
+    }
+    void capability.inherited(agent).then(
       (found) => {
+        if (at !== reads.current) return;
         setInherited(found.servers);
         setConfigNames(found.taken ?? []);
         setChanged(!!found.changed);
       },
       () => undefined,
     );
-    void mcpValueNames(agent.pubkey).then(setSaved, () => undefined);
-  }, [agent, capability]);
-  useEffect(read, [read]);
+  }, [agent, capability, readSaved]);
+  useEffect(() => {
+    read();
+    // Unmounted, or reading for another agent, no older read lands.
+    return () => {
+      reads.current++;
+      names.current++;
+    };
+  }, [read]);
   const locked = pending || restarting;
   /** Saves `next`, staging `values` first; nothing publishes if they, or
    * reading what they copy, fail. */
@@ -146,7 +173,7 @@ export function AgentMcpServers({
         () => agents.currentMcp?.(agent.key),
       );
       setDraft(undefined);
-      void mcpValueNames(agent.pubkey).then(setSaved, () => undefined);
+      readSaved();
       notify(done, "success");
     } catch (reason) {
       setError(message(reason));
@@ -181,7 +208,12 @@ export function AgentMcpServers({
       slot,
       transport: "stdio",
       command: words[0] ?? "",
-      args: [...words.slice(1), ...lines(d.args)],
+      args: [
+        ...words.slice(1),
+        ...(d.savedArgs && d.args === d.savedArgs.join("\n")
+          ? d.savedArgs
+          : lines(d.args)),
+      ],
       env: lines(d.keys),
     };
   };
@@ -267,6 +299,7 @@ export function AgentMcpServers({
           transport: s.transport,
           target: s.transport === "stdio" ? quoteWord(s.command) : s.url,
           args: s.transport === "stdio" ? s.args.join("\n") : "",
+          ...(s.transport === "stdio" ? { savedArgs: s.args } : {}),
           keys: keysOf(s).join("\n"),
           values: {},
         }
@@ -303,6 +336,7 @@ export function AgentMcpServers({
         <Select
           label="Transport"
           value={d.transport}
+          disabled={locked}
           groups={[
             {
               label: "Transport",
@@ -351,7 +385,7 @@ export function AgentMcpServers({
         disabled={locked}
         onChange={(e) => setDraft({ ...d, keys: e.target.value })}
       />
-      {lines(d.keys).map((key) => {
+      {[...new Set(lines(d.keys))].map((key) => {
         const has = !!old && saved.includes(envName(old.slot, key));
         return (
           <Input

@@ -342,3 +342,135 @@ it("saves an MCP server from the host's Settings rows without submitting the har
   await waitFor(() => expect(setMcp).toHaveBeenCalledOnce());
   expect(save).not.toHaveBeenCalled();
 });
+
+const stdio = {
+  name: "srv",
+  enabled: true,
+  slot: "00000000000000a1",
+  transport: "stdio",
+  command: "srv",
+  args: ["--prefix", "", "two\nlines"],
+  env: ["A"],
+};
+
+it("keeps a stdio server's args as saved when only its env names change", async () => {
+  const user = userEvent.setup();
+  const setMcp = vi.fn(async () => {});
+  render(
+    <AgentMcpServers
+      agents={{ setMcp, currentMcp: () => undefined }}
+      agent={
+        {
+          ...agent,
+          config: { mcpServers: { servers: [stdio], enabledInherited: [] } },
+        } as unknown as Agent
+      }
+      capability={{ transports: ["stdio"], label: "Claude Code" }}
+      restartAgent={async () => {}}
+    />,
+  );
+  await user.click(await screen.findByRole("button", { name: "srv actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await user.type(
+    screen.getByLabelText("Environment variable names, one per line"),
+    "\nB",
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(setMcp).toHaveBeenCalledWith(agent.key, {
+      servers: [expect.objectContaining({ args: stdio.args, env: ["A", "B"] })],
+      enabledInherited: [],
+    }),
+  );
+});
+
+it("shows one value field for a name listed twice, and locks Transport while saving", async () => {
+  const user = userEvent.setup();
+  let finish!: () => void;
+  const setMcp = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(
+    <AgentMcpServers
+      agents={{ setMcp, currentMcp: () => undefined }}
+      agent={agent}
+      capability={{ transports: ["stdio", "http"], label: "Claude Code" }}
+      restartAgent={async () => {}}
+    />,
+  );
+  await user.click(await screen.findByRole("button", { name: "Add server" }));
+  await user.type(screen.getByLabelText("Server name"), "jambot");
+  const keys = screen.getByLabelText(
+    "Environment variable names, one per line",
+  );
+  await user.type(keys, "DUP\nDUP");
+  expect(screen.getAllByLabelText("Value of DUP")).toHaveLength(1);
+  expect(screen.getByText("A name is listed twice")).toBeInTheDocument();
+  await user.clear(keys);
+  await user.type(screen.getByLabelText("Command"), "jambot");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(setMcp).toHaveBeenCalled());
+  expect(screen.getByRole("combobox", { name: "Transport" })).toBeDisabled();
+  await act(async () => finish());
+});
+
+it("keeps the latest read of the harness config, not a slower older one", async () => {
+  let stale!: (found: { servers: typeof servers; changed: boolean }) => void;
+  const inherited = vi
+    .fn<NonNullable<Capability["inherited"]>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stale = resolve;
+        }),
+    )
+    .mockResolvedValue({
+      servers: [{ name: "fresh", source: "From your Claude Code config" }],
+    });
+  const props = {
+    agents: { setMcp: vi.fn() },
+    capability: {
+      transports: ["stdio"] as const,
+      label: "Claude Code",
+      inherited,
+    },
+    restartAgent: async () => {},
+  };
+  const { rerender } = render(<AgentMcpServers {...props} agent={agent} />);
+  rerender(<AgentMcpServers {...props} agent={{ ...agent } as Agent} />);
+  await screen.findByText("fresh");
+  await act(async () => stale({ servers, changed: true }));
+  expect(screen.getByText("fresh")).toBeInTheDocument();
+  expect(screen.queryByText("github")).toBeNull();
+  expect(screen.queryByText(OFFER)).toBeNull();
+});
+
+it("drops the harness's servers when its capability no longer reads them", async () => {
+  const props = {
+    agents: { setMcp: vi.fn() },
+    agent,
+    restartAgent: async () => {},
+  };
+  const { rerender } = render(
+    <AgentMcpServers
+      {...props}
+      capability={{
+        transports: ["stdio"],
+        label: "Claude Code",
+        inherited: async () => ({ servers, changed: true }),
+      }}
+    />,
+  );
+  await screen.findByText(OFFER);
+  rerender(
+    <AgentMcpServers
+      {...props}
+      capability={{ transports: ["stdio"], label: "Claude Code" }}
+    />,
+  );
+  await waitFor(() => expect(screen.queryByText("github")).toBeNull());
+  expect(screen.queryByText(OFFER)).toBeNull();
+});

@@ -1,11 +1,19 @@
+import {
+  parseArtifactSummaries,
+  type ArtifactSummary,
+  type ArtifactSummaryFilter,
+} from "../relay/artifact-summaries";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import type {
   ProtectionBinding,
   ProtectionDefaults,
 } from "../agent-protection/service";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { eventsDto, type RelayEvent } from "../relay/events";
+import type { SessionScope } from "../agent-harness/session-scope";
+import { createEventVerifier, type RelayEvent } from "../relay/events";
 import { effectiveEditDto, effectiveEditFilter } from "../relay/effective-edit";
+import { verifyNativeSignatures } from "../relay/native";
+import { parseEvents } from "../relay/transport";
 import { importedEmojiPicture } from "./import-picture";
 
 /** A plugin agent's identity in one community as native custody reports it;
@@ -78,6 +86,7 @@ export type Carry = Readonly<{
   instructions?: string;
   /** Its working directory, absolute or `~/…`. */
   workspace?: string;
+  sessionScope?: SessionScope;
 }>;
 export type PortableAgents = Readonly<{
   agents: readonly PortableAgent[];
@@ -195,6 +204,10 @@ export type AgentsNative = {
   ): Promise<RelayEvent>;
   /** Reads the membership's community as the agent: one to eight filters. */
   query(member: Membership, filters: readonly object[]): Promise<RelayEvent[]>;
+  artifactSummaries?(
+    member: Membership,
+    filter: ArtifactSummaryFilter,
+  ): Promise<readonly ArtifactSummary[]>;
   effectiveEdit(
     member: Membership,
     id: string,
@@ -237,6 +250,8 @@ export type AgentsNative = {
   /** Keeps this Mac from idle sleep, or lets it sleep again. */
   keepAwake(hold: boolean): Promise<void>;
 };
+
+const verifyAgentRead = createEventVerifier(verifyNativeSignatures);
 
 export const nativeAgents = (): AgentsNative | undefined =>
   isTauri()
@@ -321,8 +336,18 @@ export const nativeAgents = (): AgentsNative | undefined =>
             },
           }),
         query: async ({ pubkey, relay }, filters) =>
-          eventsDto(
+          parseEvents(
             await invoke("app_agent_query", { pubkey, relay, filters }),
+            verifyAgentRead,
+          ),
+        artifactSummaries: async ({ pubkey, relay }, filter) =>
+          parseArtifactSummaries(
+            await invoke("app_agent_query", {
+              pubkey,
+              relay,
+              filters: [filter],
+            }),
+            filter,
           ),
         effectiveEdit: async ({ pubkey, relay }, id, channel) =>
           effectiveEditDto(
@@ -341,7 +366,9 @@ export const nativeAgents = (): AgentsNative | undefined =>
             query,
             limit,
           });
-          return found == null ? undefined : eventsDto(found);
+          return found == null
+            ? undefined
+            : parseEvents(found, verifyAgentRead);
         },
         upload: ({ pubkey, relay }, data, mime) =>
           invoke("app_agent_upload", { pubkey, relay, data, mime }),

@@ -17,8 +17,6 @@ import mermaidManifest from "./mermaid/manifest.json";
 import * as mermaid from "./mermaid";
 import chartsManifest from "./charts/manifest.json";
 import * as charts from "./charts";
-import fileViewerManifest from "./file-viewer/manifest.json";
-import * as fileViewer from "./file-viewer";
 import namingManifest from "./identity-naming/manifest.json";
 import * as naming from "./identity-naming";
 import feedbackManifest from "./feedback/manifest.json";
@@ -42,6 +40,8 @@ import gooseManifest from "./goose/manifest.json";
 import * as goose from "./goose";
 import piManifest from "./pi/manifest.json";
 import * as pi from "./pi";
+import acpManifest from "./acp/manifest.json";
+import * as acp from "./acp";
 import channelsManifest from "./channels/manifest.json";
 import githubManifest from "./github/manifest.json";
 import * as channels from "./channels";
@@ -53,6 +53,8 @@ import * as usage from "./usage";
 import inboxManifest from "./inbox/manifest.json";
 import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
+import communityMarketplaceManifest from "./community-marketplace/manifest.json";
+import * as communityMarketplace from "./community-marketplace";
 import * as focus from "./focus";
 import remindersManifest from "./reminders/manifest.json";
 import * as reminders from "./reminders";
@@ -74,9 +76,15 @@ import typesafeManifest from "./typesafe/manifest.json";
 import * as typesafe from "./typesafe";
 import pluginDevelopmentManifest from "./plugin-development/manifest.json";
 import * as pluginDevelopment from "./plugin-development";
+import performanceDiagnosticsManifest from "./performance-diagnostics/manifest.json";
+import * as performanceDiagnostics from "./performance-diagnostics";
 
-import relayNotesManifest from "./relay-notes/manifest.json";
-import * as relayNotes from "./relay-notes";
+import bittiesManifest from "./bitties/manifest.json";
+import * as bitties from "./bitties";
+import docsManifest from "./docs/manifest.json";
+import * as docs from "./docs";
+import smartRoutingManifest from "./smart-routing/manifest.json";
+import * as smartRouting from "./smart-routing";
 
 const codexHarness: BundledPlugin = {
   manifest: { ...codexManifest, apiVersion: 1 },
@@ -97,8 +105,16 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
-    manifest: { ...relayNotesManifest, apiVersion: 1 },
-    module: relayNotes,
+    manifest: { ...smartRoutingManifest, apiVersion: 1 },
+    module: smartRouting,
+    // Off until it has had more testing. On, it routes only while decisions
+    // can be answered.
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...bittiesManifest, apiVersion: 1 },
+    module: bitties,
+    // Opt-in: turning it on adds a Bitties tab to the avatar picker.
     enabledByDefault: false,
   },
   {
@@ -148,11 +164,6 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
-    manifest: { ...fileViewerManifest, apiVersion: 1 },
-    module: fileViewer,
-    enabledByDefault: false,
-  },
-  {
     manifest: { ...namingManifest, apiVersion: 1 },
     module: naming,
     enabledByDefault: true,
@@ -183,6 +194,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: true,
   },
   {
+    manifest: { ...docsManifest, apiVersion: 1 },
+    module: docs,
+    enabledByDefault: false,
+  },
+  {
     manifest: { ...githubManifest, apiVersion: 1 },
     module: github,
     enabledByDefault: true,
@@ -210,6 +226,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...focusManifest, apiVersion: 1 },
     module: focus,
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
+    module: communityMarketplace,
     enabledByDefault: false,
   },
   {
@@ -248,6 +269,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
+    manifest: { ...acpManifest, apiVersion: 1 },
+    module: acp,
+    // Off by default: its agents run a command the owner types in, so turning
+    // it on is a deliberate choice.
+    enabledByDefault: false,
+  },
+  {
     manifest: { ...workflowsManifest, apiVersion: 1 },
     module: workflows,
     enabledByDefault: false,
@@ -271,6 +299,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     manifest: { ...pluginDevelopmentManifest, apiVersion: 1 },
     module: pluginDevelopment,
     enabledByDefault: true,
+  },
+  {
+    manifest: { ...performanceDiagnosticsManifest, apiVersion: 1 },
+    module: performanceDiagnostics,
+    enabledByDefault: false,
   },
   // An organization's own build may bundle plugins here (org.ts).
   ...orgPlugins,

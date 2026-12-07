@@ -1,7 +1,10 @@
+import { hostComposerProvenance } from "../../src/features/messages/mention-draft";
+import { MessageComposer } from "../../src/features/messages/MessageComposer";
 import "../../src/shared/styles/globals.css";
 import { useKeyboardFocusVisibility } from "../../src/shared/design-system/useKeyboardFocusVisibility";
+import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { AgentSettings } from "../../src/app/AgentSettings";
-import { StrictMode, useState, useLayoutEffect } from "react";
+import { StrictMode, useEffect, useState, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { finalizeEvent } from "nostr-tools";
 import { Context } from "@deepseek-ai/cordis";
@@ -14,6 +17,7 @@ import { SettingsCardsService } from "../../src/features/settings/service";
 import { provideNavigation } from "../../src/features/navigation/service";
 import { ConversationService } from "../../src/features/conversation/service";
 import { bundledPlugins } from "../../src/bundled";
+import { mentionQuery } from "../../src/bundled/mentions/mention-query";
 import { conversationFeatures } from "../../src/app/conversation-features";
 import { bindNames } from "../../src/features/identity-names/service";
 import { createAgentDirectory } from "../../src/features/identity-names/testing";
@@ -37,12 +41,26 @@ const viewer = keypair(),
   relay = keypair(),
   first = keypair(),
   second = keypair(),
-  outsider = keypair();
+  outsider = keypair(),
+  outsiderTwo = keypair(),
+  ownAgent = keypair();
 let members = [viewer.pubkey, first.pubkey, second.pubkey];
 let time = 1700000000;
 const publications: RelayEvent[] = [];
 // Channel history the viewer wrote elsewhere, read like the relay's own.
 const history: RelayEvent[] = [];
+const invocation = (() => {
+  if (!new URLSearchParams(location.search).has("invocation")) return;
+  const root = message(first, "c", "Physical thread", ++time);
+  const anchor = message(first, "c", "Invocation", ++time, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const sibling = message(first, "c", "Sibling invocation", ++time, [
+    ["e", root.id, "", "reply"],
+  ]);
+  history.push(root, anchor, sibling);
+  return { rootId: root.id, anchorId: anchor.id, siblingId: sibling.id };
+})();
 let replaceRecipients = (
   _people: readonly { pubkey: string; name: string }[],
 ): boolean => false;
@@ -64,6 +82,12 @@ const admission = new URLSearchParams(location.search).has(
 );
 // With nonmember-admission: make "General" a DM, which can never add members.
 const dm = new URLSearchParams(location.search).has("dm");
+// With dm: the relay adds agents to the DM in place, and "Scout" is an agent
+// who isn't in it.
+const dmAgents = dm && new URLSearchParams(location.search).has("dm-agents");
+// With nonmember-admission: "General" is private, the viewer can add members,
+// and the relay applies each addition. The viewer owns the agent "Scout".
+const adding = admission && new URLSearchParams(location.search).has("add");
 const naming = new URLSearchParams(location.search).has("identity-names");
 let colliding = false;
 const secondProfile = () =>
@@ -78,6 +102,7 @@ const secondProfile = () =>
   );
 const delayed = new URLSearchParams(location.search).has("delayed-profiles");
 const testControls = new URLSearchParams(location.search).has("test-controls");
+const supplement = new URLSearchParams(location.search).get("supplement");
 const channels = new URLSearchParams(location.search).has("channels");
 const stream = new URLSearchParams(location.search).has("stream");
 // Opt-in roster scale for local typing diagnostics; ordinary journeys keep two channels.
@@ -122,6 +147,31 @@ const owner = createRelaySession(
   {
     viewer: viewer.pubkey,
     relayAuthor: relay.pubkey,
+    ...(dmAgents
+      ? {
+          directMessageAgents: true as const,
+          async openDirectMessage(pubkeys: readonly string[]) {
+            publications.push(
+              finalizeEvent(
+                {
+                  kind: 41011,
+                  content: "",
+                  created_at: time,
+                  tags: [
+                    ["h", "c"],
+                    ["history", "agents"],
+                    ...pubkeys.map((key) => ["p", key]),
+                  ],
+                },
+                viewer.secret,
+              ),
+            );
+            members = [...members, ...pubkeys];
+            time++;
+            return "c";
+          },
+        }
+      : {}),
     media: (url) =>
       url.startsWith("https://avatars.test/") ? new URL(url).pathname : url,
     ...(new URLSearchParams(location.search).has("attachments")
@@ -146,7 +196,9 @@ const owner = createRelaySession(
             ]
           : libraryIncludesFirst
             ? [{ pubkey: first.pubkey, name: "Honey" }]
-            : [],
+            : adding
+              ? [{ pubkey: ownAgent.pubkey, name: "Scout" }]
+              : [],
       };
     },
     subscribe(callbacks) {
@@ -203,6 +255,7 @@ const owner = createRelaySession(
                   ["d", "c"],
                   ["name", "General"],
                   ["t", dm ? "dm" : "stream"],
+                  ...(adding ? [["private"]] : []),
                 ],
               })
             : metadata(
@@ -227,6 +280,15 @@ const owner = createRelaySession(
           }),
           secondProfile(),
           ...(admission ? [profile(outsider, { name: "Outside Person" })] : []),
+          ...(dmAgents
+            ? [profile(ownAgent, { name: "Scout", is_agent: true })]
+            : []),
+          ...(adding
+            ? [
+                profile(outsiderTwo, { name: "Outside Two" }),
+                profile(ownAgent, { name: "Scout", is_agent: true }),
+              ]
+            : []),
           ...extraChannels,
           ...openChannels,
           ...publications,
@@ -262,7 +324,7 @@ const owner = createRelaySession(
       }
     },
     writer: {
-      kinds: [9],
+      kinds: adding ? [9, 9000] : [9],
       async sign(event) {
         return finalizeEvent(
           { ...event, tags: event.tags.map((tag) => [...tag]) },
@@ -271,6 +333,12 @@ const owner = createRelaySession(
       },
       async publish(event) {
         publications.push(event);
+        // The relay applies an addition to the roster it serves next.
+        const added = event.tags.find(([name]) => name === "p")?.[1];
+        if (event.kind === 9000 && added && !members.includes(added)) {
+          members = [...members, added];
+          time++;
+        }
       },
     },
   },
@@ -330,6 +398,53 @@ const plugins = createPluginManager(context, {
       ({ manifest }) =>
         channels && ["buzz.channels", "buzz.links"].includes(manifest.id),
     ),
+    ...(supplement !== null
+      ? [
+          {
+            manifest: {
+              id: "test.crew",
+              name: "Crew supplement",
+              apiVersion: 1,
+            },
+            module: {
+              inject: ["conversation"],
+              apply(ctx) {
+                ctx.conversation.registerCompletionSupplement({
+                  id: "crew",
+                  title: "Crews",
+                  order: supplement === "hold" ? -20 : 10,
+                  match: ({ text, start }) => mentionQuery(text, start),
+                  component: ({ publish }) => {
+                    useEffect(() => {
+                      if (supplement === "silent") return;
+                      return (
+                        publish({
+                          items: [
+                            {
+                              id: "crew",
+                              label: "Honey crew",
+                              edit: {
+                                mentions: [
+                                  { pubkey: first.pubkey, name: "Honey" },
+                                  { pubkey: second.pubkey, name: "Honey" },
+                                ],
+                              },
+                            },
+                          ],
+                          ...(supplement === "hold"
+                            ? { holdAutoSelect: true }
+                            : {}),
+                        }) || undefined
+                      );
+                    }, [publish]);
+                    return null;
+                  },
+                });
+              },
+            },
+          },
+        ]
+      : []),
     {
       manifest: {
         id: "test.disabled-command",
@@ -414,9 +529,21 @@ Object.assign(window, {
     },
     qualifier: (key: string) => names?.lookup(key)?.qualifier,
     outsider: outsider.pubkey,
+    outsiderTwo: outsiderTwo.pubkey,
+    ownAgent: ownAgent.pubkey,
     first: first.pubkey,
     second: second.pubkey,
+    invocation,
     publications,
+    ownerMention: (rootId: string | null) =>
+      owner.session.ownerMentions?.latest({ channelId: "c", rootId }),
+    confirmedOwnerSends: (rootId: string | null, eventIds: readonly string[]) =>
+      owner.session.ownerMentions?.confirmedOwnerSends(
+        { channelId: "c", rootId },
+        eventIds,
+      ),
+    programmaticOwnerSend: (rootId: string, text: string) =>
+      owner.session.messages.reply("c", rootId, text),
     replaceRecipients: (people: readonly { pubkey: string; name: string }[]) =>
       replaceRecipients(people),
     disabledCalls,
@@ -470,6 +597,7 @@ Object.assign(window, {
 function Fixture() {
   useKeyboardFocusVisibility();
   const [thread, setThread] = useState(false);
+  const [replyParent, setReplyParent] = useState(invocation?.anchorId);
   const [disabled, setDisabled] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
   return (
@@ -486,6 +614,14 @@ function Fixture() {
             }
       }
     >
+      {invocation && (
+        <button
+          type="button"
+          onClick={() => setReplyParent(publications[0]?.id)}
+        >
+          Reply to first invocation message
+        </button>
+      )}
       {testControls && (
         <>
           <button type="button" onClick={() => setThread(!thread)}>
@@ -525,7 +661,9 @@ function Fixture() {
         </>
       )}
       <div style={{ width: "100%", maxWidth: 720 }}>
-        <conversation.ui.Composer
+        <MessageComposer
+          evidenceOwner={hostComposerProvenance}
+          extensions={conversation}
           disabled={disabled}
           session={namedSession}
           scope={
@@ -536,7 +674,15 @@ function Fixture() {
           channelId="c"
           channelName="General"
           {...(focusRequest ? { focusRequest } : {})}
-          {...(thread ? { threadRootId: "a".repeat(64) } : {})}
+          {...(invocation
+            ? {
+                threadRootId: invocation.anchorId,
+                sourceRootId: invocation.rootId,
+                replyParentId: replyParent,
+              }
+            : thread
+              ? { threadRootId: "a".repeat(64) }
+              : {})}
         />
       </div>
       {showSettings && <AgentSettings />}
@@ -547,6 +693,12 @@ const root = document.getElementById("root");
 if (!root) throw new Error("Missing fixture root");
 createRoot(root).render(
   <StrictMode>
-    <Fixture />
+    {adding ? (
+      <ToastProvider>
+        <Fixture />
+      </ToastProvider>
+    ) : (
+      <Fixture />
+    )}
   </StrictMode>,
 );

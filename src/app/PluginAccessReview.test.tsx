@@ -12,7 +12,10 @@ import { afterEach, expect, it } from "vitest";
 import { AgentsContext } from "../features/agents/react";
 import type { Agents } from "../features/agents/service";
 import type { PluginManifest } from "../plugins/api";
-import { PluginAccessReview } from "./PluginAccessReview";
+import {
+  PluginAccessReview,
+  pluginAccessIncreases,
+} from "./PluginAccessReview";
 
 afterEach(cleanup);
 
@@ -33,6 +36,30 @@ it("discloses native file access in the shared installed/import review", async (
       ),
     ).toBeVisible(),
   );
+});
+
+it("discloses file writes and the private folders they manage", async () => {
+  const writes: PluginManifest = {
+    ...manifest(true),
+    host: { files: true, fileWrites: true, privateFolders: ["codex-home"] },
+  };
+  render(<PluginAccessReview manifest={writes} />);
+  fireEvent.click(screen.getByRole("button", { name: /Change your files/ }));
+  await waitFor(() =>
+    expect(screen.getByText(/never writes through a link/)).toBeVisible(),
+  );
+  expect(screen.getByText("codex-home")).toBeVisible();
+  expect(pluginAccessIncreases(writes, manifest(true))).toBe(true);
+  expect(
+    pluginAccessIncreases(
+      {
+        ...writes,
+        host: { ...writes.host, privateFolders: ["codex-home", "x"] },
+      },
+      writes,
+    ),
+  ).toBe(true);
+  expect(pluginAccessIncreases(writes, writes)).toBe(false);
 });
 
 it.each([
@@ -101,6 +128,67 @@ it.each([
     ).toBeVisible();
   },
 );
+
+const replaces = (...agentPromptSections: string[]): PluginManifest => ({
+  id: "example.worktrees",
+  name: "Worktrees",
+  apiVersion: 1,
+  host: { agentPromptSections },
+});
+it("discloses each base instruction section a plugin can replace, by its title", async () => {
+  render(
+    <PluginAccessReview manifest={replaces("working-location", "progress")} />,
+  );
+  expect(
+    screen.getByRole("button", {
+      name: /Replace the Progress instructions for agents/,
+    }),
+  ).toHaveTextContent(
+    "Can replace this part of the base instructions in chats it manages.",
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /Replace the Working location instructions for agents/,
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        /agents get the plugin’s text for Working location in place of the text Buzz gives them/,
+      ),
+    ).toBeVisible(),
+  );
+  // An older Codex chat cannot be told what changed, so the owner is told
+  // before the plugin starts it over.
+  expect(
+    screen.getByText(/Codex chat that an earlier Buzz version started/),
+  ).toHaveTextContent("starts over once, without its earlier context");
+  // Only a section the owner can set has an owner's choice to keep.
+  const own = /Your own choice for this part in Settings/;
+  expect(screen.queryByText(own)).not.toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /Replace the Progress instructions for agents/,
+    }),
+  );
+  await waitFor(() => expect(screen.getByText(own)).toBeVisible());
+});
+
+it("needs a review for an update that adds a section, not for one that drops one", () => {
+  const one = replaces("working-location");
+  const two = replaces("working-location", "progress");
+  expect(pluginAccessIncreases(two, one)).toBe(true);
+  expect(pluginAccessIncreases(one, two)).toBe(false);
+  expect(pluginAccessIncreases(two, two)).toBe(false);
+  render(<PluginAccessReview manifest={two} previousManifest={one} />);
+  expect(
+    within(
+      screen.getByRole("region", { name: "Added declarations" }),
+    ).getByRole("button", {
+      name: /Replace the Progress instructions for agents/,
+    }),
+  ).toBeVisible();
+});
 
 it("shows a registered harness title while keeping its exact key in details", async () => {
   const types = [{ key: "third/custom", title: "Custom Agent" }];
@@ -264,6 +352,73 @@ it.each([
       within(
         screen.getByRole("region", { name: `${change} declarations` }),
       ).getByRole("button", { name: /Contact any public website for images/ }),
+    ).toBeVisible();
+  },
+);
+
+const copy = (
+  managed?: NonNullable<
+    NonNullable<
+      NonNullable<PluginManifest["host"]>["processes"]
+    >[number]["managed"]
+  >,
+  origins = ["https://downloads.example"],
+): PluginManifest => ({
+  ...manifest(false),
+  host: {
+    networkOrigins: origins,
+    processes: [{ id: "tool", program: "tool", ...(managed && { managed }) }],
+  },
+});
+it("shows a managed copy's folder, entry and download origins", async () => {
+  render(
+    <PluginAccessReview
+      manifest={copy({
+        dir: "tool",
+        entry: "bin/tool",
+        envPresence: ["KEY"],
+        envFolders: ["TOOL_HOME"],
+      })}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Start tool/ }));
+  await waitFor(() =>
+    expect(screen.getByText("tool/<version>/bin/tool")).toBeVisible(),
+  );
+  expect(
+    screen.getAllByText("https://downloads.example")[0],
+  ).toBeInTheDocument();
+  expect(screen.getByText("KEY")).toBeVisible();
+  expect(screen.getByText("TOOL_HOME")).toBeVisible();
+});
+it.each([
+  ["adding", undefined, { dir: "tool" }, undefined],
+  ["changing", { dir: "tool" }, { dir: "tool", entry: "other" }, undefined],
+  [
+    "adding a folder variable to",
+    { dir: "tool" },
+    { dir: "tool", envFolders: ["TOOL_HOME"] },
+    undefined,
+  ],
+  [
+    "widening the origins of",
+    { dir: "tool" },
+    { dir: "tool" },
+    ["https://other.example"],
+  ],
+] as const)(
+  "counts %s a managed copy as changed access",
+  (_, before, after, origins) => {
+    render(
+      <PluginAccessReview
+        manifest={copy(after, origins && [...origins])}
+        previousManifest={copy(before)}
+      />,
+    );
+    expect(
+      within(
+        screen.getByRole("region", { name: "Changed declarations" }),
+      ).getByRole("button", { name: /Start tool/ }),
     ).toBeVisible();
   },
 );

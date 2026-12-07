@@ -6,6 +6,14 @@ import {
 } from "../../../../src/shared/design-system/ui/SettingsGroup";
 import { ValueChip } from "../../../../src/shared/design-system/ui/ValueChip";
 import { EmptyState } from "../../../../src/shared/design-system/ui/EmptyState";
+import {
+  SchematicCard,
+  SchematicGrip,
+  SchematicPointer,
+  SchematicRow,
+  SchematicScene,
+} from "../../../../src/shared/design-system/ui/Schematic";
+import { Tour } from "../../../../src/shared/design-system/ui/Tour";
 import { ExamplePreview } from "./ExamplePreview";
 import { Calendar } from "../../../../src/shared/design-system/ui/Calendar";
 import { FieldButton } from "../../../../src/shared/design-system/ui/FieldButton";
@@ -68,20 +76,15 @@ import {
   SparklesIcon,
 } from "../../../../src/shared/design-system/icons/index";
 import type { ReactNode } from "react";
-import { useId, useState } from "react";
-import {
-  ThemePicker,
-  type ThemeMode,
-} from "../../../../src/shared/design-system/ui/ThemePicker";
+import { useId, useRef, useState } from "react";
 import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/KeyboardShortcut";
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
-
-function ThemePickerSpecimen() {
-  const [value, setValue] = useState<ThemeMode>("system");
-  return <ThemePicker value={value} onValueChange={setValue} />;
-}
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
+import {
+  Slider,
+  type SliderOption,
+} from "../../../../src/shared/design-system/ui/Slider";
 import { PreferenceRow } from "../../../../src/shared/design-system/ui/PreferenceRow";
 import { Select } from "../../../../src/shared/design-system/ui/Select";
 import { SwitchPreferenceRow } from "../../../../src/shared/design-system/ui/SwitchPreferenceRow";
@@ -407,6 +410,14 @@ function AvatarSpecimen() {
       size="large"
     />
 
+
+    <Avatar
+      src={avatarUrl}
+      alt="Morgan Martin"
+      fallback="Morgan"
+      size="xlarge"
+    />
+
 </div>`}
       >
         <div className="component-specimen-row">
@@ -427,6 +438,14 @@ function AvatarSpecimen() {
               alt="Morgan Martin"
               fallback="Morgan"
               size="large"
+            />
+          </Specimen>
+          <Specimen prop='size="xlarge"'>
+            <Avatar
+              src={avatarUrl}
+              alt="Morgan Martin"
+              fallback="Morgan"
+              size="xlarge"
             />
           </Specimen>
         </div>
@@ -1929,6 +1948,77 @@ function InlineChipSpecimen() {
 const LONG_MODEL =
   "claude-sonnet-5-5-extended-context-thinking-preview-2026-10";
 
+type SliderSize = "small" | "medium" | "large";
+
+const SLIDER_SIZES: readonly SliderOption<SliderSize>[] = [
+  { value: "small", label: "Small" },
+  { value: "medium", label: "Medium" },
+  { value: "large", label: "Large" },
+];
+
+function SliderSpecimen() {
+  const [size, setSize] = useState<SliderSize>("medium");
+  return (
+    <SpecimenFrame
+      code={`<div className="divide-y divide-line">
+  <PreferenceRow
+    title="Profile picture size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value={size}
+        options={[
+          { value: "small", label: "Small" },
+          { value: "medium", label: "Medium" },
+          { value: "large", label: "Large" },
+        ]}
+        onValueChange={setSize}
+      />
+    )}
+  />
+  <PreferenceRow
+    title="Unavailable size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value="small"
+        options={SIZES}
+        disabled
+        onValueChange={() => {}}
+      />
+    )}
+  />
+</div>`}
+    >
+      <div className="divide-y divide-line">
+        <PreferenceRow
+          title="Profile picture size"
+          trailing={(labelProps) => (
+            <Slider<SliderSize>
+              {...labelProps}
+              value={size}
+              options={SLIDER_SIZES}
+              onValueChange={setSize}
+            />
+          )}
+        />
+        <PreferenceRow
+          title="Unavailable size"
+          trailing={(labelProps) => (
+            <Slider
+              {...labelProps}
+              value="small"
+              options={SLIDER_SIZES}
+              disabled
+              onValueChange={() => {}}
+            />
+          )}
+        />
+      </div>
+    </SpecimenFrame>
+  );
+}
+
 function SwitchSpecimen() {
   const [checked, setChecked] = useState(false);
   const [busyChecked, setBusyChecked] = useState(true);
@@ -2348,6 +2438,106 @@ function LoadingRegionSpecimen() {
   );
 }
 
+function ResizeScene() {
+  return (
+    <SchematicScene>
+      <SchematicCard
+        visibleRows={2}
+        motion="grow"
+        grip={
+          <SchematicGrip tone="accent">
+            <SchematicPointer motion="drag" />
+          </SchematicGrip>
+        }
+      >
+        <SchematicRow lead="channel" />
+        <SchematicRow lead="person" />
+        <SchematicRow lead="chat" />
+        <SchematicRow lead="channel" />
+      </SchematicCard>
+    </SchematicScene>
+  );
+}
+
+function SchematicSpecimen() {
+  return (
+    <SpecimenFrame
+      code={`<SchematicScene>
+  <SchematicCard
+    visibleRows={2}
+    motion="grow"
+    grip={
+      <SchematicGrip tone="accent">
+        <SchematicPointer motion="drag" />
+      </SchematicGrip>
+    }
+  >
+    <SchematicRow lead="channel" />
+    <SchematicRow lead="person" />
+    <SchematicRow lead="chat" />
+    <SchematicRow lead="channel" />
+  </SchematicCard>
+</SchematicScene>`}
+    >
+      <div className="w-full max-w-sm">
+        <ResizeScene />
+      </div>
+    </SpecimenFrame>
+  );
+}
+
+function TourSpecimen() {
+  const anchor = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <SpecimenFrame
+      code={`<Tour
+  open={open}
+  label="What’s new in the sidebar"
+  anchor={sidebar}
+  onDismiss={() => remember()}
+  pages={[{ id: "resize", title: "Resize a workspace", description: "…", visual: <SchematicScene>…</SchematicScene> }]}
+/>`}
+    >
+      <div ref={anchor}>
+        <Button onClick={() => setOpen(true)}>Show tour</Button>
+      </div>
+      <Tour
+        open={open}
+        label="What’s new"
+        anchor={anchor}
+        side="bottom"
+        align="start"
+        onDismiss={() => setOpen(false)}
+        pages={[
+          {
+            id: "resize",
+            title: "Resize a workspace",
+            description:
+              "Drag the handle under a workspace to show more or fewer rows.",
+            visual: <ResizeScene />,
+          },
+          {
+            id: "anything",
+            title: "Workspaces hold anything",
+            description:
+              "Put chats, channels and DMs together in any workspace.",
+            visual: (
+              <SchematicScene>
+                <SchematicCard>
+                  <SchematicRow lead="channel" />
+                  <SchematicRow lead="person" enter={1} />
+                  <SchematicRow lead="chat" enter={2} />
+                </SchematicCard>
+              </SchematicScene>
+            ),
+          },
+        ]}
+      />
+    </SpecimenFrame>
+  );
+}
+
 export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   "loading-region": LoadingRegionSpecimen,
   "alert-dialog": AlertDialogSpecimen,
@@ -2402,6 +2592,8 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
     </SpecimenFrame>
   ),
   calendar: CalendarSpecimen,
+  tour: TourSpecimen,
+  schematic: SchematicSpecimen,
   "field-button": FieldButtonSpecimen,
   input: InputExamples,
   textarea: TextareaExamples,
@@ -2444,6 +2636,7 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   select: SelectExamples,
   combobox: ComboboxExamples,
   switch: SwitchSpecimen,
+  slider: SliderSpecimen,
   "settings-group": () => (
     <div className="grid gap-8">
       <div>
@@ -2496,7 +2689,6 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       </ValueChip>
     </p>
   ),
-  "theme-picker": ThemePickerSpecimen,
   badge: () => (
     <div className="flex items-center gap-2">
       <Badge size="xs">Read only</Badge>
@@ -2529,8 +2721,9 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
     </div>
   ),
   "preference-row": SwitchSpecimen,
-  accordion: () => (
+  accordion: () => [
     <SpecimenFrame
+      key="standard"
       code={`<Accordion
   animate
   items={[
@@ -2677,8 +2870,190 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
           },
         ]}
       />
-    </SpecimenFrame>
-  ),
+    </SpecimenFrame>,
+    <SpecimenGroup
+      key="popout"
+      label="Popout accordion in a long list"
+      code={`<Accordion
+  variant="popout"
+  items={[
+    {
+      value: "Access",
+      title: "Access",
+      content: (
+        <p className="m-0 px-4.5 text-body-sm">
+          Use the step-free entrance on Grove Street. From the lobby, take
+          the lift to the second floor and follow the signs to Studio B.
+        </p>
+      ),
+    },
+  ]}
+/>`}
+    >
+      <section
+        aria-label="Popout accordion in a long list"
+        className="mx-auto w-full max-w-lg"
+      >
+        <Accordion
+          variant="popout"
+          items={(
+            [
+              ["Location", "The workshop takes place in the studio."],
+              ["Arrival", "Check in with the welcome desk from 9 a.m."],
+              ["Agenda", "Bring a draft to discuss in the first session."],
+              [
+                "Materials",
+                "Download workshop-materials-and-accessibility-preparation-guide-for-first-time-attendees.pdf before you arrive.",
+              ],
+              [
+                "Access",
+                "Use the step-free entrance on Grove Street. From the lobby, take the lift to the second floor and follow the signs to Studio B.",
+              ],
+              ["Breaks", "Breaks begin at 11 a.m. and 2 p.m."],
+              ["Lunch", "The café has vegetarian and gluten-free options."],
+              ["Wi-Fi", "Collect the guest network details at check-in."],
+              ["Recording", "The recap includes slides and shared notes."],
+              [
+                "Questions",
+                "Leave questions in the workbook during each session.",
+              ],
+              ["Feedback", "The closing session includes time for feedback."],
+              ["Follow-up", "The recap will be sent the next day."],
+            ] as const
+          ).map(([title, text]) => ({
+            value: title,
+            title,
+            content: <p className="m-0 px-4.5 text-body-sm">{text}</p>,
+          }))}
+        />
+      </section>
+    </SpecimenGroup>,
+    <SpecimenGroup
+      key="expanded-settings"
+      label="Popout accordion in Settings"
+      code={`<SettingsGroup>
+  <Accordion
+    variant="popout"
+    items={[
+      {
+        value: "Publishing",
+        title: "Publishing",
+        content: (
+          <div className="grid grid-cols-1 gap-3">
+            <div className="rounded-row border border-standard p-2">
+              <section
+                aria-label="Publishing instructions"
+                className="max-h-48 overflow-y-auto px-2"
+                tabIndex={0}
+              >
+                <p>Publishing instructions go here.</p>
+              </section>
+            </div>
+            <div className="[&>button]:max-w-full">
+              <Button size="sm" variant="outline">
+                <span className="whitespace-normal">Restore default</span>
+              </Button>
+            </div>
+          </div>
+        ),
+      },
+    ]}
+  />
+</SettingsGroup>`}
+    >
+      <section
+        aria-label="Popout accordion in Settings"
+        className="mx-auto w-full max-w-lg"
+      >
+        <SettingsGroup>
+          <Accordion
+            variant="popout"
+            items={[
+              {
+                value: "Response style",
+                title: "Response style",
+                content: (
+                  <p className="m-0 px-4.5 text-body-sm">
+                    Use plain language and lead with the result.
+                  </p>
+                ),
+              },
+              {
+                value: "Publishing",
+                title: "Publishing",
+                triggerDescription: "Default instructions",
+                content: (
+                  <div className="grid grid-cols-1 gap-3">
+                    <div className="rounded-row border border-standard p-2">
+                      <section
+                        aria-label="Publishing instructions"
+                        // biome-ignore lint/a11y/noNoninteractiveTabindex: This caller supplies a keyboard-scrollable region.
+                        tabIndex={0}
+                        className="grid max-h-48 gap-4 overflow-y-auto px-2 text-body-sm"
+                      >
+                        <p className="m-0">
+                          Before sharing a document, identify the audience and
+                          check who has access. Use the destination the
+                          requester named and confirm the people who need to act
+                          on it.
+                        </p>
+                        <p className="m-0">
+                          Open the final copy and check that it contains the
+                          agreed changes. Make sure links work for the intended
+                          audience and captions explain the attached images.
+                        </p>
+                        <p className="m-0">
+                          Give the recipient enough context to understand the
+                          decision. Put the requested action near the top and
+                          keep details about implementation in the document.
+                        </p>
+                        <p className="m-0">
+                          For a change that needs approval, use the existing
+                          review flow. Keep related feedback with the document
+                          so reviewers can see the questions and their answers.
+                        </p>
+                        <p className="m-0">
+                          Check that the final version uses the agreed title and
+                          that other versions still have a clear purpose.
+                          Preserve links that teammates already use.
+                        </p>
+                        <p className="m-0">
+                          After publishing, open the shared link and verify that
+                          it shows the expected version. Report the outcome
+                          where the request was made.
+                        </p>
+                      </section>
+                    </div>
+                    <div className="[&>button]:max-w-full">
+                      <Button size="sm" variant="outline">
+                        <span className="whitespace-normal">
+                          Restore default
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                ),
+              },
+            ]}
+          />
+          <Accordion
+            variant="settings"
+            items={[
+              {
+                value: "Working notes",
+                title: "Working notes",
+                content: (
+                  <p className="m-0 text-body-sm">
+                    Keep decisions next to the work they affect.
+                  </p>
+                ),
+              },
+            ]}
+          />
+        </SettingsGroup>
+      </section>
+    </SpecimenGroup>,
+  ],
   "empty-state": () => (
     <div className="grid gap-8">
       <SpecimenFrame

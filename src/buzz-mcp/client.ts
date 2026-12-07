@@ -1,12 +1,21 @@
+import type { ArtifactSummaryReader } from "../features/relay/artifact-summaries";
 import type { ProtectionAction } from "../features/agent-protection/service";
 // What the Buzz tools need from whoever holds the agent's key: the app's native
 // custody in Buzz Desktop, or a key in the environment of a standalone server.
 // The tools never see the key itself.
 import type { GitAuth } from "../features/agents/native";
 import type {
+  WorkspaceInventory,
+  WorkspaceSummary,
+} from "../features/agents/workspace-lookup";
+import type {
   AgentAttention,
-  SoloPlacement,
+  WorkspaceAudience,
+  WorkspaceChat,
+  WorkspaceDefaults,
+  WorkspacePlacement,
   AgentReadout,
+  AgentUpdateInput,
   TeamReadout,
   TeamUpdateInput,
 } from "../features/agents/service";
@@ -98,11 +107,13 @@ export type Memory = Readonly<{
 }>;
 
 export interface BuzzClient {
-  /** The host's cancellation signal for this call. Keep this signal across
-   * waits; a later turn cannot restore a canceled call. Hosts without request
-   * cancellation omit it. */
+  /** Cancellation for this call, or its owning turn or connection when the
+   * host only supplies a lifetime signal. Keep it across waits. */
   readonly signal?: AbortSignal;
   protect?(action: ProtectionAction): Promise<void>;
+  /** Waits while the agent's community reloads in place; a call built from a
+   * client builder is built again after it. */
+  settle?(): Promise<void>;
   /** The runtime reviews each tool call itself before Buzz dispatches it. */
   readonly nativeToolGate?: true;
   readonly pubkey: string;
@@ -121,14 +132,7 @@ export interface BuzzClient {
     }>,
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
   updateAgent?(
-    input: Readonly<{
-      agent: string;
-      name?: string;
-      type?: string;
-      instructions?: string;
-      /** Uploads the picture once the request is valid: its URL. */
-      picture?: () => Promise<string>;
-    }>,
+    input: AgentUpdateInput,
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
   readAgents?(agent?: string): Promise<AgentReadout | readonly AgentReadout[]>;
   readTeams?(team?: string): Promise<TeamReadout | readonly TeamReadout[]>;
@@ -152,13 +156,36 @@ export interface BuzzClient {
    * cannot tell yet. Unless it says yes, a conversation with no thread is the
    * whole channel. */
   threadsApart?(channel: string): boolean | undefined;
+  /** An exact, saved task anchor for this agent. */
+  isTaskThread?(channel: string, root: string): boolean;
   /** The agent's owner, as its host records it. */
   readonly owner?: string | undefined;
   /** Trusted connection authorities, never inferred from query results. */
   readonly relayAuthor?: string | undefined;
-  readonly signingAuthority?: string | undefined;
-  /** Reads the community as the agent. Every filter names its kinds. */
-  query(filters: readonly Filter[]): Promise<readonly BuzzEvent[]>;
+  /** Without `relayAuthor`: learns the relay's key when a people search first
+   * needs it for verified names, so no other tool waits for it. `undefined`
+   * when the relay has no key; rejects when the key cannot be learned. */
+  readonly relayAuthorLookup?: () => Promise<string | undefined>;
+  /** The relay's NIP-11 self key as the app host knows it: `null` when the
+   * relay advertises none; absent when the host can't tell. */
+  readonly signingAuthority?: string | null;
+  /** Whether the relay advertises `buzz-search-from` (supporting `search_from`
+   * on search queries): `false` when known not supported, `true` when
+   * supported, `undefined` when unknown. */
+  readonly searchFrom?: boolean | undefined;
+  /** Without `searchFrom`: learns whether the relay advertises
+   * `buzz-search-from` from NIP-11 when a people-only search first needs it. */
+  readonly searchFromLookup?: (signal?: AbortSignal) => Promise<boolean>;
+  /** The posting session's context size: the tokens of its last model call;
+   * undefined when unknown. Each message it posts carries it. */
+  contextTokens?(): number | undefined;
+  artifactSummaries?: ArtifactSummaryReader;
+  /** Reads the community as the agent. Every filter names its kinds. A host
+   * may stop the read when `signal` aborts. */
+  query(
+    filters: readonly Filter[],
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<readonly BuzzEvent[]>;
   /** Latest live attachment state, read as this agent from a primary snapshot. */
   effectiveEdit?(id: string, channel: string): Promise<BuzzEvent>;
   /** Finds profiles whose `name` or `display_name` matches `query`, best
@@ -170,6 +197,15 @@ export interface BuzzClient {
   ): Promise<readonly BuzzEvent[] | undefined>;
   /** Signs `event` as the agent and posts it. */
   publish(event: Template, options?: PublishOptions): Promise<BuzzEvent>;
+  /** Adds a synchronous, repeatable veto before handing the event to the
+   * signer. Only literal true proceeds; a throw or any other result refuses.
+   * Callers requiring this check must refuse when this method is absent,
+   * never fall back to publish. It cannot withdraw an event after handoff. */
+  publishChecked?(
+    event: Template,
+    isCurrent: () => boolean,
+    options?: PublishOptions,
+  ): Promise<BuzzEvent>;
   /** Uploads a file; `mime` is a hint, and the community decides the type. */
   upload(data: Uint8Array, mime: string): Promise<Upload>;
   /** Uploads an image for an avatar, without its metadata, as the owner's
@@ -184,19 +220,31 @@ export interface BuzzClient {
   gitAuth?(owner: string, repo: string): Promise<GitAuth>;
   /** A local file's bytes, for tools that take a `path`. */
   read(path: string): Promise<Uint8Array>;
-  /** The agent's memory entries, decrypted; only entry `slug` when given. */
-  memories(slug?: string): Promise<Memories>;
+  /** The agent's memory entries, decrypted; only entry `slug` when given.
+   * `strong` reads from the writer, for a check before or after a write. */
+  memories(slug?: string, strong?: boolean): Promise<Memories>;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;
-  /** Local run-only discovery and one-use placement of a newly published Solo. */
-  soloWorkspaces?: Readonly<{
+  /** The owner's sidebar workspaces in a local run. */
+  workspaces?: Readonly<{
     list(): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+    ): Promise<WorkspaceInventory>;
+    locate(channel: string): Promise<WorkspaceSummary | null>;
+    defaults(
+      workspace: string,
+      chat: WorkspaceChat,
+    ): Promise<WorkspaceDefaults>;
     prepare(
       workspace: string,
-      members: readonly string[],
+      audience: WorkspaceAudience,
       channelId: string,
-    ): Promise<(id: string) => Promise<SoloPlacement>>;
+    ): Promise<(id: string) => Promise<WorkspacePlacement>>;
+    /** Files conversation `id` in `workspace`, or unfiles it without one. */
+    move(id: string, workspace?: string): Promise<WorkspacePlacement>;
   }>;
   /** The owner's channel templates, where the host has them. */
   templates?(): Promise<readonly ChannelTemplate[]>;
@@ -224,6 +272,8 @@ export type Context = Readonly<{
   session?: import("../features/agents/session-admission").AgentSessionAssociation;
   channel?: string;
   root?: string;
+  /** The physical thread when root is an invocation subthread. */
+  sourceRoot?: string;
   topLevel?: boolean;
   wholeChannel?: boolean;
 }>;

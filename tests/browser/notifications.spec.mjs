@@ -76,13 +76,18 @@ async function ready(page, app) {
 function liveMessage(
   app,
   content,
-  { age = 0, replyTo, mentioned = true } = {},
+  {
+    age = 0,
+    createdAt = Math.floor(Date.now() / 1000) - age,
+    replyTo,
+    mentioned = true,
+  } = {},
 ) {
   const event = finalizeEvent(
     {
       kind: 9,
       content,
-      created_at: Math.floor(Date.now() / 1000) - age,
+      created_at: createdAt,
       tags: [
         ["h", "beta"],
         ...(mentioned ? [["p", app.viewer]] : []),
@@ -209,10 +214,8 @@ test("explicit Allow releases the first fresh alert; master off preserves catego
   await ready(page, app);
   await page.evaluate(() => {
     window.Notification.permission = "default";
+    window.dispatchEvent(new Event("focus"));
   });
-  await page
-    .getByRole("button", { name: "Check permission", exact: true })
-    .click();
   const row = liveMessage(app, "Permission wait");
   await observed(page, row.id);
   expect(await systemCount(page)).toBe(0);
@@ -237,7 +240,7 @@ test("explicit Allow releases the first fresh alert; master off preserves catego
 });
 
 // Layout and real focus retention need an engine; Vitest covers check ordering.
-test("keyboard permission check keeps focus and geometry while busy", async ({
+test("keyboard permission check keeps focus and geometry while busy, then hands it to Desktop alerts", async ({
   page,
   app,
 }) => {
@@ -245,14 +248,15 @@ test("keyboard permission check keeps focus and geometry while busy", async ({
   await ready(page, app);
   const status = page.locator("#setting-delivery").getByRole("status");
   await expect(status).toHaveCount(0);
+  await page.evaluate(() => {
+    window.Notification.permission = "denied";
+    window.dispatchEvent(new Event("focus"));
+  });
   const button = page.getByRole("button", {
     name: "Check permission",
     exact: true,
   });
   const before = await button.boundingBox();
-  await page.evaluate(() => {
-    window.Notification.permission = "denied";
-  });
   await button.focus();
   await pauseClock(page, 1_000);
   await page.keyboard.press("Enter");
@@ -269,6 +273,15 @@ test("keyboard permission check keeps focus and geometry while busy", async ({
   await expect(status).toHaveText(
     "Notifications are off. Turn them on in your browser or system settings.",
   );
+  await page.evaluate(() => {
+    window.Notification.permission = "granted";
+  });
+  await page.keyboard.press("Enter");
+  await page.clock.runFor(500);
+  await expect(status).toHaveCount(0);
+  await expect(
+    page.getByRole("switch", { name: "Desktop alerts", exact: true }),
+  ).toBeFocused();
 });
 
 test("a fully visible incoming row stays quiet without publishing read intent", async ({
@@ -322,7 +335,11 @@ test("a fully visible incoming row stays quiet without publishing read intent", 
   // Controlled policy/dwell ordering, not evidence about native frame scheduling.
   // Exact-row navigation and reflow journeys below retain native rAF.
   await pauseClock(page, 30_000);
-  const row = liveMessage(app, "Visible mention");
+  // The earlier row can finish its dwell as the clock advances. Publish
+  // after its read frontier so this live mention starts unread.
+  const row = liveMessage(app, "Visible mention", {
+    createdAt: following.created_at + 1,
+  });
   await expect
     .poll(() =>
       page.evaluate(
@@ -387,7 +404,9 @@ test("a fully visible incoming row stays quiet without publishing read intent", 
   );
   await settle(page);
   await history.focus();
-  liveMessage(app, "Allowed visible mention");
+  liveMessage(app, "Allowed visible mention", {
+    createdAt: row.created_at + 1,
+  });
   await expect.poll(() => systemCount(page)).toBe(1);
 });
 
@@ -588,9 +607,7 @@ test("asynchronous browser display failure reaches Settings once without redeliv
       };
     }),
   ).toEqual({ closed: true, click: null, error: null, close: null });
-  await page
-    .getByRole("button", { name: "Check permission", exact: true })
-    .click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.clock.runFor(100);
   expect(await systemCount(page)).toBe(1);
 });

@@ -8,10 +8,9 @@ import type {
   UsageObservation,
 } from "../../features/agents/service";
 import { limited, withRevision } from "../../features/agents/session-usage";
-import type { Host } from "../../features/host/service";
-import { READ_LIMIT, readFile } from "../../buzz-mcp/app-client";
-import type { Spawn } from "./claude";
+import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import { readProject } from "./history";
+import type { ClaudeNative } from "./native";
 import { type SessionsPlace, workspaceProject } from "./transcript";
 
 type Json = Record<string, unknown>;
@@ -70,6 +69,7 @@ export function buzzStart(entries: readonly Json[]) {
   const root = field("Session scope") === "thread" && field("Thread root");
   return {
     agent: field("Agent"),
+    ...(field("Session scope") === "community" ? { community: true } : {}),
     ...(channel
       ? { channelId: channel.match(/\(#([^)]+)\)$/)?.[1] ?? channel }
       : {}),
@@ -207,21 +207,18 @@ function digest(file: string): Digest {
  * decoded: it counts as unreadable, so a page and a line the app could read
  * are the most held at once. Like the app's read, it is not stopped: other
  * reads may be waiting on it. */
-async function digestPages(spawn: Spawn, path: string) {
+async function digestPages(native: ClaudeNative, path: string) {
   const digesting = digester();
   // A page ends partway through a line, which the next page finishes.
   let rest = new Uint8Array();
   // Within a line too large to read, dropped up to its end.
   let skipping = false;
   for (let page = 0; ; page++) {
-    let chunk = await readFile(
-      spawn,
-      "~/.claude/projects",
+    let chunk = await native.readPage(
       path,
-      undefined,
-      undefined,
-      "read-page",
-      [String(page * PAGE_MIB), String(PAGE_MIB)],
+      "~/.claude/projects",
+      page * (PAGE_MIB << 20),
+      (page + 1) * (PAGE_MIB << 20),
     );
     const last = chunk.length < PAGE_MIB << 20;
     if (skipping) {
@@ -294,7 +291,9 @@ function combine(
     id,
     ...(start?.channelId ? { channelId: start.channelId } : {}),
     ...(start?.root ? { root: start.root } : {}),
-    ...(main.title ? { title: main.title } : {}),
+    // A community session's generated title may describe any channel it
+    // served, not only the one it started in.
+    ...(main.title && !start?.community ? { title: main.title } : {}),
     startedAt: Math.min(...times.map((time) => time.first)),
     lastAt: Math.max(...times.map((time) => time.last)),
     gaps,
@@ -331,8 +330,7 @@ export function sessionUsage(
 }
 
 export type UsageHost = Readonly<{
-  spawn: Spawn;
-  readFile: NonNullable<Host["readFile"]>;
+  native: ClaudeNative;
 }>;
 
 const reader = limited(READERS);
@@ -356,10 +354,10 @@ export async function readUsage(
   signal: AbortSignal,
   standalone: readonly string[] = [],
 ): Promise<SessionUsage[]> {
-  const { spawn } = host;
-  const project = await workspaceProject(spawn, workspace, signal);
+  const { native } = host;
+  const project = await workspaceProject(native, workspace, signal);
   if (!project) return [];
-  const current = await readProject(spawn, project);
+  const current = await readProject(native, project);
   signal.throwIfAborted();
   // A session it could not search may be the agent's: fail, not undercount.
   if (current.incomplete) throw current.incomplete;
@@ -377,13 +375,13 @@ export async function readUsage(
       try {
         return digest(
           new TextDecoder().decode(
-            await host.readFile(`~/.claude/projects/${project}/${path}`),
+            await native.readFile(`~/.claude/projects/${project}/${path}`),
           ),
         );
       } catch (error) {
         if (!/larger than 50 MB/.test(message(error))) return gone(error);
       }
-      return digestPages(spawn, `./${project}/${path}`).catch(gone);
+      return digestPages(native, `./${project}/${path}`).catch(gone);
     });
     current.digests.set(path, pending);
     // A failed read is tried again next time.

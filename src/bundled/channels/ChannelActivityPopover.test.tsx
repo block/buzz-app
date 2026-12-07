@@ -9,12 +9,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import {
-  ChannelActivityPopover,
-  ChannelActivityPopoverHost,
-} from "./ChannelActivityPopover";
+import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChannelSidebarRows } from "../../features/channel-navigation/ChannelSidebarRows";
 import type { RelaySession } from "../../features/relay/session";
@@ -132,51 +128,31 @@ test("mouse presses do not pin the hover preview open, and only hover marks it a
     inboxFeed: settledFeed,
   } as unknown as RelaySession;
   render(
-    <>
-      <input aria-label="Composer" />
-      <ChannelActivityPopover
-        session={session}
-        channelId="studio"
-        channelName="Studio"
-        trigger={<Button>Activity</Button>}
-        onOpenThread={vi.fn()}
-        onOpenMention={vi.fn()}
-      />
-    </>,
+    <ChannelActivityPopover
+      session={session}
+      channelId="studio"
+      channelName="Studio"
+      trigger={<Button>Activity</Button>}
+      onOpenThread={vi.fn()}
+      onOpenMention={vi.fn()}
+    />,
   );
-  const composer = screen.getByRole("textbox", { name: "Composer" });
   const trigger = screen.getByRole("button", { name: "Activity" });
-  composer.focus();
-  expect(trigger).toHaveAttribute("aria-expanded", "false");
   await user.hover(trigger);
   const preview = await screen.findByRole("dialog", {
     name: "Activity in Studio",
   });
-  expect(composer).toHaveFocus();
-  expect(trigger).toHaveAttribute("aria-expanded", "true");
-  expect(trigger).toHaveAttribute("data-popup-open");
-  expect(trigger).toHaveAttribute("data-popup-preview");
-  await user.unhover(trigger);
-  await waitFor(() => expect(preview).not.toBeInTheDocument());
-  expect(composer).toHaveFocus();
-  expect(trigger).toHaveAttribute("aria-expanded", "false");
-  expect(trigger).not.toHaveAttribute("data-popup-open");
-  await user.hover(trigger);
-  const reopened = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
   expect(trigger).toHaveAttribute("data-popup-preview");
   await user.click(trigger);
-  expect(reopened).toBeVisible();
+  expect(preview).toBeVisible();
   expect(trigger).toHaveAttribute("data-popup-preview");
-  await user.hover(reopened);
-  expect(reopened).toBeVisible();
-  await user.unhover(reopened);
-  await waitFor(() => expect(reopened).not.toBeInTheDocument());
+  await user.hover(preview);
+  expect(preview).toBeVisible();
+  await user.unhover(preview);
+  await waitFor(() => expect(preview).not.toBeInTheDocument());
   trigger.focus();
   await user.keyboard("{Enter}");
   await screen.findByRole("dialog", { name: "Activity in Studio" });
-  expect(trigger).toHaveAttribute("data-popup-open");
   expect(trigger).not.toHaveAttribute("data-popup-preview");
 });
 
@@ -857,220 +833,4 @@ test("a press while there is no activity does not block the hover preview once a
   expect(
     await screen.findByRole("dialog", { name: "Activity in Studio" }),
   ).toBeVisible();
-});
-
-test("shared popover host preserves StrictMode payloads, sibling row interactions, keyboard exit, and row-exit cleanup", async () => {
-  const user = userEvent.setup();
-  const studioSnapshot: ThreadActivitySnapshot = {
-    channelId: "studio",
-    items: [
-      {
-        channelId: "studio",
-        rootId: "thread-studio",
-        latestMessageId: "message-studio",
-        authorId: "alex",
-        createdAt: 1,
-        preview: "Please review the designs",
-        unreadCount: 1,
-      },
-    ],
-    coverage: "observed",
-    freshness: "observed",
-  };
-  const designSnapshot: ThreadActivitySnapshot = {
-    channelId: "design",
-    items: [
-      {
-        channelId: "design",
-        rootId: "thread-design",
-        latestMessageId: "message-design",
-        authorId: "alex",
-        createdAt: 2,
-        preview: "Updated spacing tokens",
-        unreadCount: 1,
-      },
-    ],
-    coverage: "observed",
-    freshness: "observed",
-  };
-  const quietSnapshot: ThreadActivitySnapshot = {
-    channelId: "quiet",
-    items: [],
-    coverage: "observed",
-    freshness: "observed",
-  };
-  const session = {
-    unread: {
-      activity: (channelId: string) =>
-        channelId === "studio"
-          ? studioSnapshot
-          : channelId === "design"
-            ? designSnapshot
-            : quietSnapshot,
-      inbox: () => ({
-        status: "ready" as const,
-        items: [],
-        freshness: "unknown" as const,
-      }),
-      subscribeInbox: () => () => {},
-      subscribeActivity: () => () => {},
-    },
-    profiles: {
-      snapshot: () => new Map(),
-      subscribe: () => () => {},
-      ensure: async () => {},
-    },
-    agentChoices: { snapshot: () => ({ identities: [] }) },
-    inboxFeed: settledFeed,
-  } as unknown as RelaySession;
-  const view = (present: boolean) => (
-    <StrictMode>
-      <ChannelActivityPopoverHost>
-        <ChannelSidebarRows open>
-          {present
-            ? [
-                <ChannelActivityPopover
-                  key="studio"
-                  session={session}
-                  channelId="studio"
-                  channelName="Studio"
-                  trigger={<Button>Studio</Button>}
-                  onOpenThread={vi.fn()}
-                  onOpenMention={vi.fn()}
-                />,
-                <ChannelActivityPopover
-                  key="design"
-                  session={session}
-                  channelId="design"
-                  channelName="Design"
-                  trigger={<Button>Design</Button>}
-                  onOpenThread={vi.fn()}
-                  onOpenMention={vi.fn()}
-                />,
-                <ChannelActivityPopover
-                  key="quiet"
-                  session={session}
-                  channelId="quiet"
-                  channelName="Quiet"
-                  trigger={<Button>Quiet</Button>}
-                  onOpenThread={vi.fn()}
-                  onOpenMention={vi.fn()}
-                />,
-              ]
-            : []}
-        </ChannelSidebarRows>
-        <Button>Next control</Button>
-      </ChannelActivityPopoverHost>
-    </StrictMode>
-  );
-  const mounted = render(view(true));
-  const studio = screen.getByRole("button", { name: "Studio" });
-  const design = screen.getByRole("button", { name: "Design" });
-  const quiet = screen.getByRole("button", { name: "Quiet" });
-  const nextControl = screen.getByRole("button", { name: "Next control" });
-
-  // Under StrictMode, Enter opens with aria-controls and sibling hover cannot hijack it.
-  studio.focus();
-  await user.keyboard("{Enter}");
-  const dialog = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  expect(studio).toHaveAttribute("aria-controls", dialog.id);
-  await user.hover(design);
-  expect(
-    screen.getByRole("dialog", { name: "Activity in Studio" }),
-  ).toBeVisible();
-  expect(
-    screen.queryByRole("dialog", { name: "Activity in Design" }),
-  ).not.toBeInTheDocument();
-  await user.unhover(design);
-
-  // Clicking a sibling row with activity dismisses the keyboard-opened dialog without stealing focus back.
-  await user.click(design);
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Activity in Studio" }),
-    ).not.toBeInTheDocument(),
-  );
-  expect(design).toHaveFocus();
-
-  // Clicking a sibling row without activity also dismisses the keyboard-opened dialog.
-  studio.focus();
-  await user.keyboard("{Enter}");
-  await screen.findByRole("dialog", { name: "Activity in Studio" });
-  await user.click(quiet);
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Activity in Studio" }),
-    ).not.toBeInTheDocument(),
-  );
-  expect(quiet).toHaveFocus();
-
-  // Tab past Mark as read closes the dialog and focuses the next control.
-  design.focus();
-  await user.keyboard("{Enter}");
-  await screen.findByRole("dialog", { name: "Activity in Design" });
-  await user.tab();
-  await user.tab();
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Activity in Design" }),
-    ).not.toBeInTheDocument(),
-  );
-  expect(quiet).toHaveFocus();
-
-  // Hover opens a preview without stealing focus; leaving through a quiet row
-  // closes the preview without moving focus.
-  nextControl.focus();
-  await user.hover(studio);
-  const quietPreview = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  expect(nextControl).toHaveFocus();
-  await user.hover(quiet);
-  await user.unhover(quiet);
-  await waitFor(() => expect(quietPreview).not.toBeInTheDocument());
-  expect(nextControl).toHaveFocus();
-
-  // Hover opens a preview without stealing focus; pressing Enter promotes it and focuses inside.
-  await user.hover(studio);
-  const preview = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  expect(nextControl).toHaveFocus();
-  expect(studio).toHaveAttribute("data-popup-preview");
-  studio.focus();
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(studio).not.toHaveAttribute("data-popup-preview"));
-  await waitFor(() =>
-    expect(preview.contains(document.activeElement)).toBe(true),
-  );
-
-  // Row exit while hovered over the preview closes cleanly and does not break later hover-out.
-  await user.keyboard("{Escape}");
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Activity in Studio" }),
-    ).not.toBeInTheDocument(),
-  );
-  await user.unhover(studio);
-  await user.hover(studio);
-  const hovered = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  await user.hover(hovered);
-  mounted.rerender(view(false));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Activity in Studio" }),
-    ).not.toBeInTheDocument(),
-  );
-  mounted.rerender(view(true));
-  const studioReentered = screen.getByRole("button", { name: "Studio" });
-  await user.hover(studioReentered);
-  const reopened = await screen.findByRole("dialog", {
-    name: "Activity in Studio",
-  });
-  await user.unhover(studioReentered);
-  await waitFor(() => expect(reopened).not.toBeInTheDocument());
 });

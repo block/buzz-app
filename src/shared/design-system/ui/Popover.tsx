@@ -12,10 +12,6 @@ import {
   valueFn,
 } from "../plugin-props";
 
-export type PopoverHandle<Payload = unknown> = BasePopover.Handle<Payload>;
-/** Connects one PopoverRoot to detached PopoverTriggers, such as a list's rows. */
-export const createPopoverHandle = BasePopover.createHandle;
-
 export const PopoverRoot = BasePopover.Root;
 
 type PopoverTriggerProps<Payload> = Omit<

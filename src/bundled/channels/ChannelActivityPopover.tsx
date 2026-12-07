@@ -344,30 +344,43 @@ export function ChannelActivityPopoverHost({
         actionsRef={actions}
         onOpenChange={(next, details) => {
           const triggerId = details.trigger?.id ?? activeTriggerIdRef.current;
-          const payload =
-            (triggerId ? payloads.current.get(triggerId) : undefined) ??
-            activePayload;
-          if (next && (!payload?.hasActivity || !payload.present)) {
+          const isOtherTrigger =
+            !!triggerId && triggerId !== activeTriggerIdRef.current;
+          const payload = triggerId
+            ? (payloads.current.get(triggerId) ??
+              (isOtherTrigger ? undefined : activePayload))
+            : activePayload;
+          // Hovering a sibling row or a queued hover dismissal must never
+          // take over or close an explicit keyboard/touch opening.
+          if (details.reason === "trigger-hover" && pressedOpen.current) {
             details.cancel();
             return;
           }
-          if (details.reason === "trigger-press") {
-            const mousePress =
-              triggerPointerType.current === "mouse" &&
-              details.event instanceof MouseEvent &&
-              details.event.detail > 0;
+          const mousePress =
+            details.reason === "trigger-press" &&
+            triggerPointerType.current === "mouse" &&
+            details.event instanceof MouseEvent &&
+            details.event.detail > 0;
+          if (details.reason === "trigger-press")
             triggerPointerType.current = null;
-            if (mousePress) {
-              details.cancel();
-              return;
-            }
-          }
-          // A queued hover dismissal must not close a newer keyboard/touch opening.
           if (
-            !next &&
-            details.reason === "trigger-hover" &&
-            pressedOpen.current
+            next &&
+            (!payload?.hasActivity || !payload.present || mousePress)
           ) {
+            details.cancel();
+            // Clicking another row in the shared host is an outside click for
+            // the currently open popover, so dismiss it without stealing focus.
+            if (
+              openRef.current &&
+              isOtherTrigger &&
+              details.reason === "trigger-press"
+            ) {
+              handoff.current = true;
+              actions.current?.close();
+            }
+            return;
+          }
+          if (!next && mousePress) {
             details.cancel();
             return;
           }
@@ -414,6 +427,7 @@ export function ChannelActivityPopoverHost({
             >
               {open && current && (
                 <ActivityPopupBody
+                  key={activeTriggerId ?? current.channelId}
                   payload={current}
                   handoff={handoff}
                   close={() => {
@@ -515,14 +529,20 @@ function DetachedChannelActivityTrigger({
     (trigger.props as { id?: string | undefined }).id ??
     `base-ui-${generatedId}`;
   const payload = useChannelActivityPayload(rest);
-  host.setPayload(triggerId, payload);
-  useEffect(
-    () => () => {
+  const latestPayload = useRef(payload);
+  latestPayload.current = payload;
+  // Register and clean up in useLayoutEffect so StrictMode's simulated
+  // cleanup-and-remount restores the payload without requiring a re-render.
+  useLayoutEffect(() => {
+    host.setPayload(triggerId, latestPayload.current);
+    return () => {
       host.closeIfActive(triggerId);
       host.deletePayload(triggerId);
-    },
-    [host, triggerId],
-  );
+    };
+  }, [host, triggerId]);
+  useLayoutEffect(() => {
+    host.setPayload(triggerId, payload);
+  }, [host, triggerId, payload]);
   // Row exit or clearing all activity closes through Base UI so its hover and
   // press state resets cleanly and re-entry cannot resurrect the old popup.
   useLayoutEffect(() => {

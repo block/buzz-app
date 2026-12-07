@@ -1,6 +1,10 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { breathing, localActivity } from "../../features/agents/local-activity";
-import { useMemo, useSyncExternalStore } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
+import {
+  AgentsContext,
+  useActiveSessionAgents,
+} from "../../features/agents/react";
 import type { Profile } from "../../features/relay/contracts";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import type { RelaySession } from "../../features/relay/session";
@@ -55,22 +59,23 @@ export function useWorkingAgents(
       ),
     ].join(","),
   );
+  // A harness session keeps working after its request's turn settles, such as
+  // on background subagents and shells and the turns they start.
+  const sessions = useActiveSessionAgents(useContext(AgentsContext), channelId);
   const observed = [
     ...new Set([
       ...(agentKeys ? agentKeys.split(",") : noAgents),
+      ...sessions,
       ...[...localStates]
         .filter(([, state]) => state === "waiting" || state === "working")
         .map(([key]) => key),
     ]),
   ];
   const typers = typingKeys ? typingKeys.split(",") : noAgents;
+  const needsLibrary = typers.length || localStates.size || sessions.length;
   const library = useSyncExternalStore(
-    typers.length || localStates.size
-      ? session.agentChoices.subscribe
-      : noSubscribe,
-    typers.length || localStates.size
-      ? session.agentChoices.snapshot
-      : () => undefined,
+    needsLibrary ? session.agentChoices.subscribe : noSubscribe,
+    needsLibrary ? session.agentChoices.snapshot : () => undefined,
   );
   const typingAgents = typers.filter(
     (key) =>
@@ -97,6 +102,9 @@ export function useWorkingAgents(
       names.set(agent.pubkey, { ...names.get(agent.pubkey), name: agent.name });
   const waiting =
     agents.length > 0 &&
-    agents.every((agent) => localStates.get(agent) === "waiting");
+    agents.every(
+      (agent) =>
+        !sessions.includes(agent) && localStates.get(agent) === "waiting",
+    );
   return { agents, agentProfiles: names, waiting };
 }

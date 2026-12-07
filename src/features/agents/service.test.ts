@@ -1462,6 +1462,30 @@ it("saves MCP servers without config sync for a type with no synced settings", a
   ).toEqual(list);
 });
 
+it("refuses MCP servers for a synced type until its settings are bound", async () => {
+  const f = await setup();
+  f.plugin.agents.register({
+    id: "synced",
+    title: "Synced",
+    defaults: () => ({ config: { reply: "" } }),
+    syncedSettings: { schema: {}, withSynced: (config) => config },
+    run: vi.fn(),
+  } satisfies AgentType<Config>);
+  await f.service.create({ type: "example/synced", name: "Echo" });
+  // The community's config channels are here, but the settings aren't bound.
+  const save = vi.fn(async () => ({}));
+  internals(f.service).communityConfigs.set("https://relay.example.test", {
+    save,
+    binding: () => ({}),
+  } as never);
+  await expect(
+    f.service.setMcp(bot, { servers: [], enabledInherited: ["tools"] }),
+  ).rejects.toThrow("MCP servers can be set once this agent's config syncs");
+  expect(save).not.toHaveBeenCalled();
+  expect(f.service.find(bot)?.config).not.toHaveProperty("mcpServers");
+  await f.ctx.fiber.dispose();
+});
+
 it.each(["edit", "delete"])(
   "rejects a stale watch toggle after a concurrent %s",
   async (operation) => {

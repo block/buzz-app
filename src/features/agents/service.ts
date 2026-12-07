@@ -6896,7 +6896,12 @@ export class AgentsService extends Service implements Agents {
     const synced = this.types().find(
       (type) => type.key === agent.type,
     )?.syncedSettings;
-    if (synced && !this.communityConfigs.get(this.configHome(agent)))
+    // Bound to its config channel too, or the save stays on this device.
+    if (
+      synced &&
+      (!this.communityConfigs.get(this.configHome(agent)) ||
+        !isSynced(this.configStore, this.configBinding(agent).settings))
+    )
       throw new Error("MCP servers can be set once this agent's config syncs");
     const { mcpPaused: _, ...config } = agent.config as { mcpPaused?: unknown };
     await this.saveAs(key, { config: { ...config, mcpServers: list } });

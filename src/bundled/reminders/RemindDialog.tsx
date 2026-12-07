@@ -9,7 +9,9 @@ import { Select } from "../../shared/design-system/ui/Select";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import {
+  CUSTOM_DEFAULT_TIME,
   TIME_PRESETS,
+  customDefaultDate,
   formatDue,
   parseCustomDateTime,
   shiftedFrom,
@@ -30,8 +32,8 @@ export function RemindDialog({
   const fields = useRef<HTMLDivElement>(null);
   const [when, setWhen] = useState(TIME_PRESETS[0]?.label ?? "custom");
   const [note, setNote] = useState("");
-  const [date, setDate] = useState(todayDateString);
-  const [time, setTime] = useState("09:00");
+  const [date, setDate] = useState(customDefaultDate);
+  const [time, setTime] = useState(CUSTOM_DEFAULT_TIME);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const custom = parseCustomDateTime(date, time);

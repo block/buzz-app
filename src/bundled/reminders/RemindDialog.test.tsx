@@ -20,6 +20,7 @@ import { todayDateString } from "./model";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it("redacts spoilers before handing the preview to reminder storage", async () => {
@@ -246,6 +247,8 @@ it("lets a preset and note be chosen before saving, and keeps the draft after fa
 });
 
 it("reveals labelled custom fields and saves a future time with the note", async () => {
+  // After 9am, so a default of today at 9am would open already past.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-06-20T15:00") });
   const user = userEvent.setup();
   const create = vi.fn(async () => {});
   dialog(create);
@@ -265,6 +268,11 @@ it("reveals labelled custom fields and saves a future time with the note", async
     ).toHaveFocus(),
   );
   await user.keyboard("{Enter}");
+  // Custom opens at the next 9am, valid and quiet.
+  expect(screen.getByLabelText("Reminder date")).toHaveValue("2030-06-21");
+  expect(screen.getByLabelText("Reminder time")).toHaveValue("09:00");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Set reminder" })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: "" },
   });

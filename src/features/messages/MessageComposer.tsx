@@ -3809,27 +3809,27 @@ function Composer({
         const outsiders = captured.recipients.filter(
           (person) => !here?.members?.includes(person.pubkey),
         );
-        const selectable = new Set(
-          session.agentChoices
-            .snapshot()
-            .selectable.map(({ pubkey }) => pubkey),
-        );
-        const elsewhere = new Set(
-          (agents?.joinable() ?? []).map(({ pubkey }) => pubkey),
-        );
+        const keys = (list: readonly { pubkey: string }[] | undefined) =>
+          new Set((list ?? []).map(({ pubkey }) => pubkey));
         const joining =
           !here?.members || !outsiders.length
             ? []
             : soloConversation || ownSoloConversation
               ? outsiders
-                  .filter((person) => selectable.has(person.pubkey))
+                  .filter((person) =>
+                    keys(session.agentChoices.snapshot().selectable).has(
+                      person.pubkey,
+                    ),
+                  )
                   .map((person) => person.pubkey)
               : [
                   // Bring it here adds them to the channel only where you can.
                   ...(here.channelType === "dm" || !canAddMembers(session, here)
                     ? []
                     : outsiders
-                        .filter((person) => elsewhere.has(person.pubkey))
+                        .filter((person) =>
+                          keys(agents?.joinable()).has(person.pubkey),
+                        )
                         .map((person) => person.pubkey)),
                   ...(allowsOutsideMentions(here)
                     ? outside.joining(outsiders)

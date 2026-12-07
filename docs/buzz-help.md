@@ -164,6 +164,12 @@ if that desktop app is up and running.
 
 ## Conversations
 
+- **Custom emoji.** Open the message picker's **Add emoji** action, then choose
+  **Upload image** or an available emoji creator. When a creator returns a
+  file, Buzz previews it and asks for a name before **Save emoji**. If a save
+  or removal cannot be confirmed, use the check action in **Custom emoji**
+  before making another change.
+
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Your own agents join a channel when you mention them, with Undo.
   Anyone else who isn't in the channel shows a row above the composer: they

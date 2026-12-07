@@ -387,6 +387,12 @@ export type Agent<Config = unknown> = Readonly<{
   /** Its Delete, or its Remove from this community, did not finish: it is
    * stopped here until that runs again. */
   deleting?: true;
+  /** Its Delete, or its Remove from this community, is running right now. */
+  removing?: true;
+  /** The action currently running or offered for retry. */
+  removalAction?: "delete" | "leave";
+  /** Why its last Delete or Remove did not finish in this session. */
+  removeError?: string;
   protection?: ProtectionBinding;
   protectionRevision?: number;
   /** Saved execution selection for this membership on this device. */
@@ -2917,6 +2923,8 @@ export class AgentsService extends Service implements Agents {
   private unarchiving: Set<AgentKey>;
   /** Each Delete running, by pubkey, so pressing it again joins it. */
   private deleting = new Map<string, Promise<void>>();
+  private deleteErrors = new Map<string, string>();
+  private leaveErrors = new Map<AgentKey, string>();
   /** Why each hosted agent's provider couldn't remove it after its Delete
    * archived it, by session scope, then pubkey. */
   private stranded = new Map<string, Map<string, string>>();
@@ -2937,8 +2945,8 @@ export class AgentsService extends Service implements Agents {
     | undefined;
   /** Whether this launch has said that a check didn't answer. */
   private harnessUnsureLogged = false;
-  /** Each Remove from a community running, by key, as `deleting`. */
-  private leaving = new Map<AgentKey, Promise<void>>();
+  /** Each community Remove excludes other removals of the same agent. */
+  private leaving = new Map<string, { key: AgentKey; work: Promise<void> }>();
   private unfinished: readonly Unfinished[];
   /** The viewer's agent records in each community, by origin, as last read
    * from its live session and written since. */
@@ -7848,21 +7856,61 @@ export class AgentsService extends Service implements Agents {
     return this.retypePlan(identity, kinds.get(identity.type), kind).preview;
   }
 
+  private isRemoving(pubkey: string) {
+    return this.deleting.has(pubkey) || this.leaving.has(pubkey);
+  }
+  private removalActionOf(key: AgentKey, pubkey: string) {
+    if (this.deleting.has(pubkey)) return "delete";
+    const leaving = this.leaving.get(pubkey);
+    if (leaving) return leaving.key === key ? "leave" : undefined;
+    if (this.deleteErrors.has(pubkey)) return "delete";
+    if (this.leaveErrors.has(key)) return "leave";
+    return undefined;
+  }
+  private removeErrorOf(key: AgentKey, pubkey: string) {
+    if (this.isRemoving(pubkey)) return undefined;
+    return this.deleteErrors.get(pubkey) ?? this.leaveErrors.get(key);
+  }
+
   async remove(key: AgentKey): Promise<void> {
     const pubkey = pubkeyOf(key);
-    if (!this.identities.some((identity) => identity.pubkey === pubkey))
-      return this.removeHosted(pubkey);
+    const local = this.identities.some(
+      (identity) => identity.pubkey === pubkey,
+    );
+    if (
+      !local &&
+      this.state.agents.some(
+        (agent) => agent.pubkey === pubkey && agent.place === "elsewhere",
+      )
+    )
+      throw new Error("Delete it on the device that runs it");
     const running = this.deleting.get(pubkey);
     if (running) return running;
-    const work = this.removeLocal(pubkey).finally(() =>
-      this.deleting.delete(pubkey),
-    );
+    if (this.leaving.has(pubkey))
+      throw new Error("Wait for the agent's current removal to finish.");
+    this.deleteErrors.delete(pubkey);
+    for (const row of this.liveRows(pubkey)) this.leaveErrors.delete(row.key);
+    const work = (local ? this.removeLocal(pubkey) : this.removeHosted(pubkey))
+      .catch((error: unknown) => {
+        this.deleteErrors.set(
+          pubkey,
+          error instanceof Error ? error.message : String(error),
+        );
+        throw error;
+      })
+      .finally(() => {
+        this.deleting.delete(pubkey);
+        this.update();
+        this.notify();
+      });
     this.deleting.set(pubkey, work);
+    this.update();
+    this.notify();
     return work;
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step. */
+   * or in another copy of the app. The agent can sign its own channel departures. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -7907,6 +7955,7 @@ export class AgentsService extends Service implements Agents {
     const here = rows.filter((member) => originOf(member.relay) === shown);
     const left: Member[] = [];
     let offline = false;
+    let reason: string | undefined;
     for (const member of [
       ...rows.filter((row) => !here.includes(row)),
       ...here,
@@ -7915,17 +7964,22 @@ export class AgentsService extends Service implements Agents {
       const departed = await this.depart(member, true);
       if (departed === "done") continue;
       left.push(member);
-      offline ||= departed === "offline";
+      if (departed === "offline") offline = true;
+      else reason ??= departed.reason;
     }
     if (left.length && rows.length === 1)
       throw new Error(
-        offline ? unfinished("Its community isn't connected.") : unfinished(),
+        unfinished(offline ? "Its community isn't connected." : reason),
       );
     if (left.length) {
       // Shows it gone from the communities it did leave.
       await refresh();
       throw new Error(
-        unfinished(`It is still in ${left.map(hostOf).join(", ")}.`),
+        unfinished(
+          [`It is still in ${left.map(hostOf).join(", ")}.`, reason]
+            .filter(Boolean)
+            .join(" "),
+        ),
       );
     }
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
@@ -7981,6 +8035,22 @@ export class AgentsService extends Service implements Agents {
           binding.controller.signal,
           AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
         ]);
+        // The agent removes itself from channels first (which works even on
+        // channels the owner isn't in or DMs before its profile is attested),
+        // falling back to owner-signed removal for any channel that refuses.
+        const selfRemove = (channelId: string, abort: AbortSignal) => {
+          abort.throwIfAborted();
+          return native
+            .publish(member, {
+              kind: 9001,
+              content: "",
+              tags: [
+                ["h", channelId],
+                ["p", pubkey],
+              ],
+            })
+            .then(() => {});
+        };
         // Only an owner proves ownership with a proof issued now; its key,
         // still here, force-republishes its own profile naming that owner.
         await leaveCommunity(
@@ -7993,6 +8063,7 @@ export class AgentsService extends Service implements Agents {
                 attest: () => native.publishProfile(member, true),
               }
             : undefined,
+          selfRemove,
         );
         await unshare(binding.session, binding.viewer, pubkey, signal);
         await deleteAgentRecord(
@@ -8014,7 +8085,10 @@ export class AgentsService extends Service implements Agents {
           `Agent ${member.name} did not leave ${member.relay}`,
           error,
         );
-        return "failed";
+        return {
+          status: "failed" as const,
+          reason: departureDetail(error),
+        };
       }
       await native.remove(member);
       this.setArchiveUnchecked(member.key, false);
@@ -8059,7 +8133,11 @@ export class AgentsService extends Service implements Agents {
       await native.releaseRemoval(member);
     }
     await this.refresh();
-    if (!this.liveRows(member.pubkey).length) forgetDefaultAgent(member.pubkey);
+    this.leaveErrors.delete(key);
+    if (!this.liveRows(member.pubkey).length) {
+      this.deleteErrors.delete(member.pubkey);
+      forgetDefaultAgent(member.pubkey);
+    }
     // So the community's agent choices no longer offer it.
     await this.bindingOf(member)?.session.agentChoices.refresh(true, {
       fresh: true,
@@ -8148,10 +8226,30 @@ export class AgentsService extends Service implements Agents {
     }
   }
   leave(key: AgentKey): Promise<void> {
-    const running = this.leaving.get(key);
-    if (running) return running;
-    const work = this.leaveHere(key).finally(() => this.leaving.delete(key));
-    this.leaving.set(key, work);
+    const pubkey = pubkeyOf(key);
+    const running = this.leaving.get(pubkey);
+    if (running?.key === key) return running.work;
+    if (running || this.deleting.has(pubkey))
+      return Promise.reject(
+        new Error("Wait for the agent's current removal to finish."),
+      );
+    this.leaveErrors.delete(key);
+    const work = this.leaveHere(key)
+      .catch((error: unknown) => {
+        this.leaveErrors.set(
+          key,
+          error instanceof Error ? error.message : String(error),
+        );
+        throw error;
+      })
+      .finally(() => {
+        this.leaving.delete(pubkey);
+        this.update();
+        this.notify();
+      });
+    this.leaving.set(pubkey, { key, work });
+    this.update();
+    this.notify();
     return work;
   }
   /** Takes it out of one community, as Delete does, and keeps its key and
@@ -8177,7 +8275,7 @@ export class AgentsService extends Service implements Agents {
     const departed = await this.depart(member);
     if (departed !== "done")
       throw new Error(
-        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : ""} Try again.`,
+        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : departed.reason ? ` ${departed.reason}` : ""} Try again.`,
       );
     // Its home record keeps the agent's settings, but not what it paid
     // attention to there.
@@ -9010,6 +9108,9 @@ export class AgentsService extends Service implements Agents {
       | "protectionRevision"
     >,
   ): Agent {
+    const removing = this.isRemoving(fields.pubkey);
+    const removalAction = this.removalActionOf(fields.pubkey, fields.pubkey);
+    const removeError = this.removeErrorOf(fields.pubkey, fields.pubkey);
     const origin = originOf(fields.relay);
     const scope = origin && this.bound.get(origin)?.binding?.scope;
     const strandedError =
@@ -9028,6 +9129,9 @@ export class AgentsService extends Service implements Agents {
       prior.unfinished === fields.unfinished &&
       prior.protectionRevision === fields.protectionRevision &&
       prior.protection === fields.protection &&
+      prior.removing === (removing ? true : undefined) &&
+      prior.removalAction === removalAction &&
+      prior.removeError === removeError &&
       prior.strandedError === strandedError
     )
       return prior;
@@ -9041,6 +9145,9 @@ export class AgentsService extends Service implements Agents {
       timers: EMPTY,
       attentionEnabled: false,
       config: undefined,
+      ...(removing && { removing: true }),
+      ...(removalAction && { removalAction }),
+      ...(removeError && { removeError }),
     });
     this.shown.set(fields.pubkey, agent);
     return agent;
@@ -9296,6 +9403,8 @@ export class AgentsService extends Service implements Agents {
   private view(identity: Member, record: AgentRecord): Agent {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
+    const removeError = this.removeErrorOf(identity.key, identity.pubkey);
+    const removalAction = this.removalActionOf(identity.key, identity.pubkey);
     return Object.freeze({
       key: identity.key,
       pubkey: identity.pubkey,
@@ -9319,6 +9428,11 @@ export class AgentsService extends Service implements Agents {
       ...(editor?.problem && { configProblem: editor.problem }),
       ...(this.archiveUnchecked(identity.key) && { archiveUnchecked: true }),
       ...(identity.deleting && { deleting: true }),
+      ...(this.isRemoving(identity.pubkey) && {
+        removing: true,
+      }),
+      ...(removalAction && { removalAction }),
+      ...(removeError ? { removeError } : {}),
     });
   }
   /** What the agent starts with: its row, with each synced side's confirmed
@@ -9981,7 +10095,13 @@ export class AgentsService extends Service implements Agents {
           sameConfig(prior, editor?.config ?? record.config, editor?.base) &&
           prior.configProblem === editor?.problem &&
           prior.archiveUnchecked === this.archiveUnchecked(identity.key) &&
-          prior.deleting === identity.deleting
+          prior.deleting === identity.deleting &&
+          prior.removing ===
+            (this.isRemoving(identity.pubkey) ? true : undefined) &&
+          prior.removalAction ===
+            this.removalActionOf(identity.key, identity.pubkey) &&
+          prior.removeError ===
+            this.removeErrorOf(identity.key, identity.pubkey)
           ? prior
           : this.view(identity, record),
       );
@@ -10283,8 +10403,9 @@ async function leaveCommunity(
   pubkey: string,
   signal: AbortSignal,
   owner?: OwnerConsent,
+  selfRemove?: (channelId: string, signal: AbortSignal) => Promise<void>,
 ) {
-  await removeAgentFromChannels(session, pubkey, signal);
+  await removeAgentFromChannels(session, pubkey, signal, selfRemove);
   await archiveAgent(session, pubkey, signal, owner);
 }
 /** After a finished Delete, rereads the shared agent choices, superseding any
@@ -10322,6 +10443,16 @@ function teamOutcome(result: TeamResult, name: (pubkey: string) => string) {
 const MOVING = "This team is moving to its community; try again shortly";
 /** A move found a different copy of the team already in its community. */
 class TeamConflict extends Error {}
+function departureDetail(error: unknown) {
+  const detail = message(error);
+  if (/cannot remove the last owner/i.test(detail))
+    return "It is the only owner of a channel. Transfer ownership first.";
+  if (/actor not authorized/i.test(detail))
+    return "This community didn’t allow it to leave a channel.";
+  if (/timeout|timed out|unconfirmed/i.test(detail))
+    return "This community didn’t confirm the change in time.";
+  return undefined;
+}
 function hostOf({ relay }: Pick<AgentIdentity, "relay">) {
   return originOf(relay) ? new URL(relay).host : relay;
 }

@@ -32,9 +32,10 @@ export const sameAgent = (many = false) =>
     ? `${sharedAgentSettings} A change to them applies in every community. Their pictures and what they pay attention to are their own in each. Memory is kept per community, so anything they saved here before comes back, and so do their conversations here.`
     : `${sharedAgentSettings} A change to them applies in every community. Its picture and what it pays attention to are its own in each. Memory is kept per community, so anything it saved here before comes back, and so do its conversations here.`;
 
-/** Delete, after a confirmation that says what it does. One that cannot
- * finish keeps the dialog open with what is left; the agent stays listed.
- * A community Delete cannot reach can then be given up on. */
+/** Delete, after a confirmation that says what it does. Confirming closes the
+ * dialog immediately so the UI stays responsive while cleanup runs; if it
+ * fails, the error surfaces inline and in the dialog, where any unreachable
+ * community can be given up on. */
 export function AgentDelete({
   agents,
   agent,
@@ -48,14 +49,23 @@ export function AgentDelete({
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const [localRemoving, setLocalRemoving] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
   // Removing it from Buzz without its provider.
   const [dropping, setDropping] = useState(false);
-  const busy = removing || dropping;
+  const busy = forgetting || dropping;
   const [error, setError] = useState("");
-  const alert = error || agent.strandedError;
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
+  const removing = Boolean(agent.removing) || localRemoving;
+  const deleting =
+    localRemoving || (agent.removing && agent.removalAction === "delete");
+  const visibleError = removing
+    ? ""
+    : error ||
+      (agent.removalAction === "delete" && agent.removeError) ||
+      agent.strandedError ||
+      "";
   const memberships =
     agent.place === "here" ? agents.memberships(agent.pubkey) : [];
   const several = memberships.length > 1;
@@ -63,18 +73,21 @@ export function AgentDelete({
   const unreachable = memberships.filter(
     (membership) => membership.deleting && !membership.connected,
   );
-  const remove = async () => {
-    setRemoving(true);
+  const remove = () => {
     setError("");
     setForgot(false);
-    try {
-      await agents.remove(agent.key);
-      setConfirming(false);
-      onRemoved();
-    } catch (reason) {
-      setError(message(reason));
-      setRemoving(false);
-    }
+    setConfirming(false);
+    setLocalRemoving(true);
+    void Promise.resolve(agents.remove(agent.key)).then(
+      () => {
+        setLocalRemoving(false);
+        onRemoved();
+      },
+      (reason) => {
+        setLocalRemoving(false);
+        setError(message(reason));
+      },
+    );
   };
   const removeFromBuzz = async () => {
     setDropping(true);
@@ -89,20 +102,21 @@ export function AgentDelete({
     }
   };
   const forget = async (key: string) => {
-    setRemoving(true);
+    setForgetting(true);
     setError("");
     try {
       await agents.forget(key);
       if (agents.memberships(agent.pubkey).length) {
         setForgot(true);
-        setRemoving(false);
+        setForgetting(false);
       } else {
         setConfirming(false);
+        setForgetting(false);
         onRemoved();
       }
     } catch (reason) {
       setError(message(reason));
-      setRemoving(false);
+      setForgetting(false);
     }
   };
   return (
@@ -110,13 +124,23 @@ export function AgentDelete({
       {trigger ? (
         trigger(() => setConfirming(true))
       ) : (
-        <Button
-          size="compact"
-          variant="ghost"
-          onClick={() => setConfirming(true)}
-        >
-          <TrashIcon size={14} aria-hidden="true" /> Delete agent
-        </Button>
+        <div className="flex flex-col items-start gap-2">
+          <Button
+            size="compact"
+            variant="ghost"
+            loading={Boolean(deleting)}
+            disabled={busy || removing}
+            onClick={() => setConfirming(true)}
+          >
+            <TrashIcon size={14} aria-hidden="true" />{" "}
+            {deleting ? "Deleting…" : "Delete agent"}
+          </Button>
+          {visibleError ? (
+            <p role="alert" className="m-0 text-body-sm text-danger">
+              {visibleError}
+            </p>
+          ) : null}
+        </div>
       )}
       <Dialog
         size="compact"
@@ -149,16 +173,15 @@ export function AgentDelete({
             </Button>
             <Button
               variant="destructive"
-              loading={removing}
-              disabled={dropping}
-              onClick={() => void remove()}
+              disabled={busy || removing}
+              onClick={remove}
             >
               Delete
             </Button>
           </>
         }
       >
-        {several || alert || unreachable.length || forgot ? (
+        {several || visibleError || unreachable.length || forgot ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -181,7 +204,7 @@ export function AgentDelete({
                         size="compact"
                         variant="outline"
                         aria-label={`Forget it in ${hostOf(membership.origin)}`}
-                        disabled={busy}
+                        disabled={busy || removing}
                         onClick={() => void forget(membership.key)}
                       >
                         Forget
@@ -191,9 +214,9 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
-            {alert ? (
+            {visibleError ? (
               <p role="alert" className="m-0 text-body-sm text-danger">
-                {alert}
+                {visibleError}
               </p>
             ) : null}
             {agent.strandedError && (
@@ -207,7 +230,7 @@ export function AgentDelete({
                     size="compact"
                     variant="destructive"
                     loading={dropping}
-                    disabled={removing}
+                    disabled={busy || removing}
                     onClick={() => void removeFromBuzz()}
                   >
                     Remove from Buzz anyway
@@ -235,7 +258,7 @@ export function AgentDelete({
                   size="compact"
                   // Its last key goes with it.
                   variant="destructive"
-                  disabled={busy}
+                  disabled={busy || removing}
                   onClick={() => void forget(unreachable[0]?.key ?? "")}
                 >
                   Forget it
@@ -265,20 +288,27 @@ export function AgentRemoveHere({
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const [localRemoving, setLocalRemoving] = useState(false);
   const [error, setError] = useState("");
+  const removing = Boolean(agent.removing) || localRemoving;
+  const visibleError = removing
+    ? ""
+    : error || (agent.removalAction === "leave" && agent.removeError) || "";
   const place = agent.relay.replace(/^wss:\/\//, "");
-  const leave = async () => {
-    setRemoving(true);
+  const leave = () => {
     setError("");
-    try {
-      await agents.leave(agent.key);
-      setConfirming(false);
-      onRemoved();
-    } catch (reason) {
-      setError(message(reason));
-      setRemoving(false);
-    }
+    setConfirming(false);
+    setLocalRemoving(true);
+    void Promise.resolve(agents.leave(agent.key)).then(
+      () => {
+        setLocalRemoving(false);
+        onRemoved();
+      },
+      (reason) => {
+        setLocalRemoving(false);
+        setError(message(reason));
+      },
+    );
   };
   return (
     <>
@@ -290,29 +320,20 @@ export function AgentRemoveHere({
         onOpenChange={setConfirming}
         title={`Remove ${agent.name} from ${place}?`}
         description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
-        preventClose={removing}
         actions={
           <>
-            <Button
-              ref={cancel}
-              onClick={() => setConfirming(false)}
-              disabled={removing}
-            >
+            <Button ref={cancel} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
-            <Button
-              variant="destructive"
-              loading={removing}
-              onClick={() => void leave()}
-            >
+            <Button variant="destructive" disabled={removing} onClick={leave}>
               Remove
             </Button>
           </>
         }
       >
-        {error ? (
+        {visibleError ? (
           <p role="alert" className="m-0 text-body-sm text-danger">
-            {error}
+            {visibleError}
           </p>
         ) : null}
       </Dialog>

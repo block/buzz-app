@@ -253,7 +253,7 @@ vi.mock("./agent-share", () => ({ unshare: records.unshare }));
 
 const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
-const UNFINISHED = unfinishedDelete();
+const UNFINISHED = /Couldn.t finish deleting Echo/;
 
 type Config = { reply: string };
 /** Turns on a plugin that shows Attention, as the Attention plugin does. */
@@ -7437,9 +7437,7 @@ describe("an agent in several communities", () => {
       await settle();
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       departed?.();
-      await expect(removing).rejects.toThrow(
-        unfinishedDelete("It is still in relay.example.test."),
-      );
+      await expect(removing).rejects.toThrow("relay.example.test");
       warn.mockRestore();
       expect(c.get(home)?.remove).not.toHaveBeenCalled();
       expect(f.service.memberships(bot)).toEqual([
@@ -7570,6 +7568,89 @@ describe("an agent in several communities", () => {
     await service.remove(bot);
     expect(service.memberships(bot)).toEqual([]);
     expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
+  });
+
+  it("keeps Delete as the retry action when it fails before stopping an agent in several communities", async () => {
+    const { service, native } = await joined();
+    native.beginDelete.mockRejectedValueOnce(new Error("Disk is full"));
+    await expect(service.remove(away)).rejects.toThrow(/disk is full/i);
+    expect(service.find(bot)).toMatchObject({
+      key: away,
+      removalAction: "delete",
+      removeError: expect.any(String),
+    });
+    expect(service.memberships(bot).some(({ deleting }) => deleting)).toBe(
+      false,
+    );
+  });
+
+  it("keeps a failed home-community Remove on that membership", async () => {
+    const { service, select, second } = await joined();
+    select("https://relay.example.test");
+    leaveChannels.mockRejectedValueOnce(new Error("offline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(service.leave(bot)).rejects.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(service.find(bot)).toMatchObject({
+      key: bot,
+      removalAction: "leave",
+      removeError: expect.any(String),
+    });
+    select(second.origin);
+    await vi.waitFor(() => expect(service.find(bot)?.key).toBe(away));
+    expect(service.find(bot)?.removeError).toBeUndefined();
+    expect(service.find(bot)?.removalAction).toBeUndefined();
+  });
+
+  it("keeps a community Remove and an all-community Delete from overlapping", async () => {
+    const { service, select } = await joined();
+    const leaveReceipt = deferred<void>();
+    leaveChannels.mockImplementationOnce(() => leaveReceipt.promise);
+    const leaving = service.leave(away);
+    let duplicate: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() =>
+        expect(
+          service.memberships(bot).find(({ key }) => key === away),
+        ).toMatchObject({ deleting: true }),
+      );
+      select("https://relay.example.test");
+      await vi.waitFor(() =>
+        expect(service.find(bot)).toMatchObject({ key: bot, removing: true }),
+      );
+      duplicate = service.leave(away);
+      await expect(service.leave(bot)).rejects.toThrow(/wait for/i);
+      await expect(service.remove(bot)).rejects.toThrow(/wait for/i);
+      expect(
+        service.memberships(bot).find(({ key }) => key === bot)?.deleting,
+      ).toBeUndefined();
+    } finally {
+      leaveReceipt.resolve();
+      await Promise.all([leaving, duplicate]);
+    }
+
+    select("https://other.example.test");
+    const rejoined = await service.join(bot);
+    const deleteReceipt = deferred<void>();
+    leaveChannels.mockImplementationOnce(() => deleteReceipt.promise);
+    const deleting = service.remove(bot);
+    try {
+      await vi.waitFor(() =>
+        expect(service.memberships(bot).every(({ deleting }) => deleting)).toBe(
+          true,
+        ),
+      );
+      await expect(service.leave(rejoined.agent.key)).rejects.toThrow(
+        /wait for/i,
+      );
+    } finally {
+      deleteReceipt.resolve();
+      await deleting;
+    }
+    expect(service.memberships(bot)).toEqual([]);
   });
 
   it("lets one copy of the app at a time take it out of a community", async () => {
@@ -10005,6 +10086,7 @@ it("stops it first, and deletes its key only after it left its channels and was 
     expect.objectContaining({ archives }),
     bot,
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   expect(archives.request).toHaveBeenCalledWith(
     "archive",
@@ -10014,6 +10096,50 @@ it("stops it first, and deletes its key only after it left its channels and was 
     expect.any(Function),
   );
   expect(await native.list()).toEqual([]);
+});
+
+it("marks an agent removing immediately, surfaces the real failure reason, and clears it on retry", async () => {
+  const { service, native } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  let release: () => void = () => {};
+  let rejectRemoval: (error: Error) => void = () => {};
+  let capturedSelfRemove:
+    | ((channelId: string, signal: AbortSignal) => Promise<void>)
+    | undefined;
+  leaveChannels.mockImplementationOnce(
+    (_session, _pubkey, _signal, selfRemove) => {
+      capturedSelfRemove = selfRemove;
+      return new Promise<void>((resolve, reject) => {
+        release = resolve;
+        rejectRemoval = reject;
+      });
+    },
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const pending = service.remove(bot);
+  // Immediately marked removing before the first relay round-trip settles.
+  expect(service.find(bot)?.removing).toBe(true);
+  await vi.waitFor(() => expect(capturedSelfRemove).toBeDefined());
+  await capturedSelfRemove?.("ch-1", new AbortController().signal);
+  expect(native.publish).toHaveBeenCalledWith(member(bot), {
+    kind: 9001,
+    content: "",
+    tags: [
+      ["h", "ch-1"],
+      ["p", bot],
+    ],
+  });
+  rejectRemoval(new Error("Actor not authorized"));
+  await expect(pending).rejects.toThrow(/didn’t allow it to leave a channel/);
+  warn.mockRestore();
+  expect(service.find(bot)).toMatchObject({
+    deleting: true,
+    removeError: expect.stringMatching(/didn’t allow it to leave a channel/),
+  });
+  expect(service.find(bot)?.removing).toBeUndefined();
+  release();
+  await service.remove(bot);
+  expect(service.find(bot)).toBeUndefined();
 });
 
 it("joins a Delete already running instead of starting another", async () => {

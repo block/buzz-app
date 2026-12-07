@@ -574,7 +574,8 @@ function ReviewShell({
           className={styles.mediaReviewUnavailable}
           role={error ? "alert" : "status"}
         >
-          {error ?? (loading ? "Loading media…" : "Media unavailable")}
+          {error ??
+            (loading && !mediaFailed ? "Loading media…" : "Media unavailable")}
           {retry && unavailable && (
             <Button size="sm" type="button" onClick={retryThread}>
               Retry

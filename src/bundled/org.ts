@@ -1,8 +1,10 @@
 // Plugins an organization bundles into its own build of Buzz; none in
 // open-source builds. Packagers may replace this file and org.json at build
-// time. org.json lists each plugin's manifest and whether it starts on; the
-// desktop app's native side reads it too, so both agree on what is bundled
-// and which network origins each may reach. This file gives each one's code,
+// time. org.json lists each plugin's manifest, whether it starts on, and
+// optionally `replaces`: installed plugin ids it supersedes (its own id, or an
+// old id it renames), whose on/off choice it inherits. The desktop app's
+// native side reads it too, so both agree on what is bundled and which network
+// origins each may reach. This file gives each one's code,
 // keyed by manifest id, so a whole plugin fits in these two files and needs
 // no README.
 import type { PluginManifest, PluginModule } from "../plugins/api";

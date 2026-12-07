@@ -15,6 +15,7 @@ import {
   cloneElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -187,6 +188,7 @@ type TriggerProps = {
   onPointerLeave?: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
   onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
+  "data-popup-open"?: string | undefined;
   "data-popup-preview"?: string | undefined;
   "aria-expanded"?: boolean | undefined;
   "aria-haspopup"?: "dialog" | undefined;
@@ -196,6 +198,36 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   if (typeof ref === "function") ref(value);
   else if (ref && "current" in ref)
     (ref as { current: T | null }).current = value;
+}
+
+/** Whether `(px, py)` lies inside the popup or the safe corridor triangle from
+ * the trigger exit point `(ox, oy)` to the popup's nearest vertical edge. */
+function inHoverCorridor(
+  px: number,
+  py: number,
+  ox: number,
+  oy: number,
+  rect: DOMRect,
+) {
+  if (
+    px >= rect.left &&
+    px <= rect.right &&
+    py >= rect.top &&
+    py <= rect.bottom
+  )
+    return true;
+  const edgeX =
+    ox <= rect.left ? rect.left : ox >= rect.right ? rect.right : ox;
+  const topY = rect.top - 4;
+  const bottomY = rect.bottom + 4;
+  const cross = (ax: number, ay: number, bx: number, by: number) =>
+    (px - bx) * (ay - by) - (ax - bx) * (py - by);
+  const d1 = cross(ox, oy, edgeX, topY);
+  const d2 = cross(edgeX, topY, edgeX, bottomY);
+  const d3 = cross(edgeX, bottomY, ox, oy);
+  const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+  const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(hasNeg && hasPos);
 }
 
 export function ChannelActivityPopover({
@@ -253,6 +285,7 @@ export function ChannelActivityPopover({
     setPreview(false);
   }
   const triggerEl = useRef<HTMLElement | null>(null);
+  const popupEl = useRef<HTMLDivElement | null>(null);
   const triggerPointerType = useRef<string | null>(null);
   const pressedOpen = useRef(false);
   const handoff = useRef(false);
@@ -262,6 +295,7 @@ export function ChannelActivityPopover({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const stopCorridor = useRef<(() => void) | undefined>(undefined);
   const hoveringPopup = useRef(false);
 
   const clearTimers = useCallback(() => {
@@ -273,6 +307,8 @@ export function ChannelActivityPopover({
       clearTimeout(closeTimer.current);
       closeTimer.current = undefined;
     }
+    stopCorridor.current?.();
+    stopCorridor.current = undefined;
   }, []);
 
   useEffect(() => clearTimers, [clearTimers]);
@@ -330,6 +366,52 @@ export function ChannelActivityPopover({
     }, hoverOpenTiming.preview.closeDelay);
   }, []);
 
+  const trackCorridorOrClose = useCallback(
+    (originX: number, originY: number) => {
+      stopCorridor.current?.();
+      stopCorridor.current = undefined;
+      const popup = popupEl.current;
+      const rect = popup?.getBoundingClientRect();
+      if (!popup || !rect || rect.width === 0 || rect.height === 0) {
+        scheduleHoverClose();
+        return;
+      }
+      const doc = popup.ownerDocument;
+      const idle = setTimeout(() => {
+        stop();
+        scheduleHoverClose();
+      }, 350);
+      const onMove = (move: PointerEvent) => {
+        if (hoveringPopup.current || pressedOpen.current) {
+          stop();
+          return;
+        }
+        const liveRect = popupEl.current?.getBoundingClientRect();
+        if (
+          !liveRect ||
+          !inHoverCorridor(
+            move.clientX,
+            move.clientY,
+            originX,
+            originY,
+            liveRect,
+          )
+        ) {
+          stop();
+          scheduleHoverClose();
+        }
+      };
+      const stop = () => {
+        clearTimeout(idle);
+        doc.removeEventListener("pointermove", onMove, true);
+        if (stopCorridor.current === stop) stopCorridor.current = undefined;
+      };
+      stopCorridor.current = stop;
+      doc.addEventListener("pointermove", onMove, true);
+    },
+    [scheduleHoverClose],
+  );
+
   const triggerProps = trigger.props as TriggerProps;
   const origRef = triggerProps.ref;
   const attachTrigger = useCallback(
@@ -340,11 +422,16 @@ export function ChannelActivityPopover({
     [origRef],
   );
 
+  const shown = open && present && hasActivity;
+  const [popupPresent, setPopupPresent] = useState(false);
+  if (shown && !popupPresent) setPopupPresent(true);
+
   const clonedTrigger = cloneElement(trigger as ReactElement<TriggerProps>, {
     ref: attachTrigger,
-    "data-popup-preview": open && present && preview ? "" : undefined,
-    "aria-expanded": open && present ? true : undefined,
-    "aria-haspopup": hasActivity ? "dialog" : undefined,
+    "data-popup-open": shown ? "" : undefined,
+    "data-popup-preview": shown && preview ? "" : undefined,
+    "aria-expanded": shown,
+    "aria-haspopup": "dialog",
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
       triggerPointerType.current = event.pointerType;
       triggerProps.onPointerDown?.(event);
@@ -352,6 +439,8 @@ export function ChannelActivityPopover({
     onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
       triggerProps.onPointerEnter?.(event);
       if (event.pointerType === "touch") return;
+      stopCorridor.current?.();
+      stopCorridor.current = undefined;
       if (closeTimer.current !== undefined) {
         clearTimeout(closeTimer.current);
         closeTimer.current = undefined;
@@ -369,7 +458,7 @@ export function ChannelActivityPopover({
         clearTimeout(openTimer.current);
         openTimer.current = undefined;
       }
-      if (open && preview) scheduleHoverClose();
+      if (open && preview) trackCorridorOrClose(event.clientX, event.clientY);
     },
     onClick: (event: ReactMouseEvent<HTMLElement>) => {
       triggerProps.onClick?.(event);
@@ -384,16 +473,17 @@ export function ChannelActivityPopover({
     },
   });
 
-  const shown = open && present && hasActivity;
   return (
     <>
       {clonedTrigger}
-      {shown && (
+      {popupPresent && (
         <OpenChannelActivityPopup
+          open={shown}
           session={session}
           channelId={channelId}
           channelName={channelName}
           anchor={triggerEl}
+          popupRef={popupEl}
           activeAgents={activeAgents}
           agentProfiles={agentProfiles}
           items={items}
@@ -402,8 +492,11 @@ export function ChannelActivityPopover({
           handoff={handoff}
           preview={preview}
           onClose={closeNow}
+          onExited={() => setPopupPresent(false)}
           onPopupEnter={() => {
             hoveringPopup.current = true;
+            stopCorridor.current?.();
+            stopCorridor.current = undefined;
             if (closeTimer.current !== undefined) {
               clearTimeout(closeTimer.current);
               closeTimer.current = undefined;
@@ -424,17 +517,21 @@ export function ChannelActivityPopover({
 }
 
 function OpenChannelActivityPopup({
+  open,
   session,
   channelId,
   channelName,
   anchor,
+  popupRef,
   activeAgents,
   agentProfiles,
   items,
   mentions,
   stale,
   handoff,
+  preview,
   onClose,
+  onExited,
   onPopupEnter,
   onPopupLeave,
   onOpenWorkingAgent,
@@ -442,10 +539,12 @@ function OpenChannelActivityPopup({
   onOpenThread,
   onOpenMention,
 }: {
+  open: boolean;
   session: RelaySession;
   channelId: string;
   channelName: string;
   anchor: { current: HTMLElement | null };
+  popupRef: { current: HTMLDivElement | null };
   activeAgents: readonly string[];
   agentProfiles?: ReadonlyMap<string, Profile> | undefined;
   items: readonly ThreadActivityItem[];
@@ -454,6 +553,7 @@ function OpenChannelActivityPopup({
   handoff: { current: boolean };
   preview: boolean;
   onClose(): void;
+  onExited(): void;
   onPopupEnter(): void;
   onPopupLeave(): void;
   onOpenWorkingAgent?:
@@ -473,6 +573,12 @@ function OpenChannelActivityPopup({
   onOpenThread(item: ThreadActivityItem): void;
   onOpenMention(item: MentionActivityItem): void;
 }) {
+  // Start closed on the mount render and open in layout before first paint so
+  // Base UI runs its [data-starting-style] entry transition.
+  const [entered, setEntered] = useState(false);
+  useLayoutEffect(() => {
+    setEntered(true);
+  }, []);
   const agentIds = activeAgents.join(",");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -518,8 +624,11 @@ function OpenChannelActivityPopup({
   return (
     <PopoverRoot
       modal={false}
-      open
+      open={open && entered}
       actionsRef={actions}
+      onOpenChangeComplete={(next) => {
+        if (!next) onExited();
+      }}
       onOpenChange={(next, openDetails) => {
         if (!next) {
           if (
@@ -535,6 +644,7 @@ function OpenChannelActivityPopup({
       }}
     >
       <PopoverPopup
+        ref={popupRef}
         anchor={anchor}
         data-channel-activity=""
         side="right"
@@ -543,114 +653,124 @@ function OpenChannelActivityPopup({
         size="wide"
         padding="list"
         aria-label={`Activity in ${channelName}`}
-        finalFocus={() =>
-          !handoff.current && anchor.current ? anchor.current : false
+        initialFocus={preview ? false : undefined}
+        finalFocus={
+          preview
+            ? false
+            : () =>
+                !handoff.current && anchor.current ? anchor.current : false
         }
         onPointerEnter={onPopupEnter}
         onPointerLeave={onPopupLeave}
       >
-        <div className={activityStyles.activityList}>
-          {stale && <p className={styles.activityStale}>May be out of date</p>}
-          {activeAgents.length > 0 && (
-            <section aria-label="Agents working now">
-              <h2 className={activityStyles.activitySectionLabel}>
-                Working now
-              </h2>
-              {activeAgents.map((agent, index) => {
-                const profile = agentProfiles?.get(agent);
-                const name = profile?.name ?? keyLabels.get(agent) ?? "Agent";
-                const { messageId, startedAt, label } = details[index] ?? {};
-                return (
-                  <AgentActivityRow
-                    key={agent}
-                    name={name}
-                    picture={avatarMedia(profile?.picture, session.media)}
-                    status={label ?? "Working"}
-                    meta={
-                      startedAt === undefined
-                        ? "—"
-                        : workingDuration(startedAt, now)
-                    }
-                    openLabel={`Open ${messageId ? "thread" : "conversation"} for ${name} in ${channelName}`}
+        {open && entered && (
+          <div className={activityStyles.activityList}>
+            {stale && (
+              <p className={styles.activityStale}>May be out of date</p>
+            )}
+            {activeAgents.length > 0 && (
+              <section aria-label="Agents working now">
+                <h2 className={activityStyles.activitySectionLabel}>
+                  Working now
+                </h2>
+                {activeAgents.map((agent, index) => {
+                  const profile = agentProfiles?.get(agent);
+                  const name = profile?.name ?? keyLabels.get(agent) ?? "Agent";
+                  const { messageId, startedAt, label } = details[index] ?? {};
+                  return (
+                    <AgentActivityRow
+                      key={agent}
+                      name={name}
+                      picture={avatarMedia(profile?.picture, session.media)}
+                      status={label ?? "Working"}
+                      meta={
+                        startedAt === undefined
+                          ? "—"
+                          : workingDuration(startedAt, now)
+                      }
+                      openLabel={`Open ${messageId ? "thread" : "conversation"} for ${name} in ${channelName}`}
+                      onOpen={() => {
+                        close();
+                        onOpenWorkingAgent?.(channelId, agent, messageId);
+                      }}
+                      onOpenActivity={
+                        onOpenAgentActivity
+                          ? () => {
+                              close();
+                              onOpenAgentActivity(channelId, agent, messageId);
+                            }
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </section>
+            )}
+            {mentions.length > 0 && (
+              <section aria-label="Mentions">
+                <h2 className={activityStyles.activitySectionLabel}>
+                  Mentions
+                </h2>
+                {mentions.map((mention) => (
+                  <ActivityRow
+                    key={mention.messageId}
+                    item={mention}
+                    noun="mention"
+                    previewId={mention.messageId}
+                    session={session}
+                    agents={activeAgents}
                     onOpen={() => {
+                      handoff.current = true;
                       close();
-                      onOpenWorkingAgent?.(channelId, agent, messageId);
+                      onOpenMention(mention);
                     }}
-                    onOpenActivity={
-                      onOpenAgentActivity
-                        ? () => {
-                            close();
-                            onOpenAgentActivity(channelId, agent, messageId);
-                          }
-                        : undefined
+                    read={() =>
+                      session.unread.markThrough(
+                        {
+                          kind: "message",
+                          channelId: mention.channelId,
+                          messageId: mention.messageId,
+                        },
+                        mention.messageId,
+                      )
                     }
                   />
-                );
-              })}
-            </section>
-          )}
-          {mentions.length > 0 && (
-            <section aria-label="Mentions">
-              <h2 className={activityStyles.activitySectionLabel}>Mentions</h2>
-              {mentions.map((mention) => (
-                <ActivityRow
-                  key={mention.messageId}
-                  item={mention}
-                  noun="mention"
-                  previewId={mention.messageId}
-                  session={session}
-                  agents={activeAgents}
-                  onOpen={() => {
-                    handoff.current = true;
-                    close();
-                    onOpenMention(mention);
-                  }}
-                  read={() =>
-                    session.unread.markThrough(
-                      {
-                        kind: "message",
-                        channelId: mention.channelId,
-                        messageId: mention.messageId,
-                      },
-                      mention.messageId,
-                    )
-                  }
-                />
-              ))}
-            </section>
-          )}
-          {items.length > 0 && (
-            <section aria-label="Unread threads">
-              <h2 className={activityStyles.activitySectionLabel}>
-                Unread threads
-              </h2>
-              {items.map((item) => (
-                <ActivityRow
-                  key={item.rootId}
-                  item={item}
-                  noun="thread"
-                  session={session}
-                  agents={activeAgents}
-                  onOpen={() => {
-                    handoff.current = true;
-                    close();
-                    onOpenThread(item);
-                  }}
-                  read={() =>
-                    session.unread.markThrough(
-                      {
-                        kind: "thread",
-                        channelId: item.channelId,
-                        rootId: item.rootId,
-                      },
-                      item.latestMessageId,
-                    )
-                  }
-                />
-              ))}
-            </section>
-          )}
-        </div>
+                ))}
+              </section>
+            )}
+            {items.length > 0 && (
+              <section aria-label="Unread threads">
+                <h2 className={activityStyles.activitySectionLabel}>
+                  Unread threads
+                </h2>
+                {items.map((item) => (
+                  <ActivityRow
+                    key={item.rootId}
+                    item={item}
+                    noun="thread"
+                    session={session}
+                    agents={activeAgents}
+                    onOpen={() => {
+                      handoff.current = true;
+                      close();
+                      onOpenThread(item);
+                    }}
+                    read={() =>
+                      session.unread.markThrough(
+                        {
+                          kind: "thread",
+                          channelId: item.channelId,
+                          rootId: item.rootId,
+                        },
+                        item.latestMessageId,
+                      )
+                    }
+                  />
+                ))}
+              </section>
+            )}
+          </div>
+        )}
       </PopoverPopup>
     </PopoverRoot>
   );

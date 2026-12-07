@@ -20,7 +20,13 @@ export function SidebarListPage({
     if (!list) return;
     list.dataset.sidebarPageOpen = "";
     return () => {
-      if (!list.querySelector("[data-sidebar-page]"))
+      // React 19 runs layout effect cleanups before removing the component's
+      // host child, so ignore this unmounting page when checking for others.
+      if (
+        [...list.querySelectorAll("[data-sidebar-page]")].every(
+          (element) => element === page,
+        )
+      )
         delete list.dataset.sidebarPageOpen;
     };
   }, []);

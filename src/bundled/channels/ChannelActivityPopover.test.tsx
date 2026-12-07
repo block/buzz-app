@@ -128,31 +128,51 @@ test("mouse presses do not pin the hover preview open, and only hover marks it a
     inboxFeed: settledFeed,
   } as unknown as RelaySession;
   render(
-    <ChannelActivityPopover
-      session={session}
-      channelId="studio"
-      channelName="Studio"
-      trigger={<Button>Activity</Button>}
-      onOpenThread={vi.fn()}
-      onOpenMention={vi.fn()}
-    />,
+    <>
+      <input aria-label="Composer" />
+      <ChannelActivityPopover
+        session={session}
+        channelId="studio"
+        channelName="Studio"
+        trigger={<Button>Activity</Button>}
+        onOpenThread={vi.fn()}
+        onOpenMention={vi.fn()}
+      />
+    </>,
   );
+  const composer = screen.getByRole("textbox", { name: "Composer" });
   const trigger = screen.getByRole("button", { name: "Activity" });
+  composer.focus();
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
   await user.hover(trigger);
   const preview = await screen.findByRole("dialog", {
     name: "Activity in Studio",
   });
+  expect(composer).toHaveFocus();
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(trigger).toHaveAttribute("data-popup-open");
+  expect(trigger).toHaveAttribute("data-popup-preview");
+  await user.unhover(trigger);
+  await waitFor(() => expect(preview).not.toBeInTheDocument());
+  expect(composer).toHaveFocus();
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(trigger).not.toHaveAttribute("data-popup-open");
+  await user.hover(trigger);
+  const reopened = await screen.findByRole("dialog", {
+    name: "Activity in Studio",
+  });
   expect(trigger).toHaveAttribute("data-popup-preview");
   await user.click(trigger);
-  expect(preview).toBeVisible();
+  expect(reopened).toBeVisible();
   expect(trigger).toHaveAttribute("data-popup-preview");
-  await user.hover(preview);
-  expect(preview).toBeVisible();
-  await user.unhover(preview);
-  await waitFor(() => expect(preview).not.toBeInTheDocument());
+  await user.hover(reopened);
+  expect(reopened).toBeVisible();
+  await user.unhover(reopened);
+  await waitFor(() => expect(reopened).not.toBeInTheDocument());
   trigger.focus();
   await user.keyboard("{Enter}");
   await screen.findByRole("dialog", { name: "Activity in Studio" });
+  expect(trigger).toHaveAttribute("data-popup-open");
   expect(trigger).not.toHaveAttribute("data-popup-preview");
 });
 

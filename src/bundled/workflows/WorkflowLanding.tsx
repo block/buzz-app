@@ -182,6 +182,8 @@ function useLandingDefinitions(
     let stall: DiscoveryStall | undefined;
     /** Armed only for a relay admission pause, for its retry-after. */
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pauses = 0;
+    let offline = false;
     let purgeGeneration = 0;
     let state = { snapshots, stall, purgeGeneration };
     let channelIds: readonly string[] = [];
@@ -281,19 +283,28 @@ function useLandingDefinitions(
       }
       for (const id of owned.ids) queued.set(id, false);
       resume();
+      const paused = snapshot.cause === "paused";
+      // A relay that keeps pausing gets three quiet waits, then a manual retry.
+      const wait = paused ? ++pauses <= 3 : !!snapshot.cause;
       stall = {
-        wait: !!snapshot.cause,
+        wait,
         reason:
           snapshot.cause === "interrupted"
             ? "Reconnecting. Workflows refresh when the connection is back."
-            : snapshot.cause === "paused"
-              ? "Relay requests paused. Workflows refresh when the pause ends."
-              : (snapshot.error ?? "Couldn't read workflow data. Try again."),
+            : !paused
+              ? (snapshot.error ?? "Couldn't read workflow data. Try again.")
+              : wait
+                ? "Relay requests paused. Workflows refresh when the pause ends."
+                : "Relay requests are still paused. Try again later.",
       };
-      if (snapshot.cause === "paused")
+      if (paused && wait)
         timer = setTimeout(
-          store.retry,
-          Math.max(snapshot.retryAfterMs ?? 0, 1000),
+          () => {
+            timer = undefined;
+            // A pause that ends while disconnected waits for the reconnect.
+            if (!offline) store.retry();
+          },
+          Math.max(snapshot.retryAfterMs ?? 0, 1000) + Math.random() * 1000,
         );
       record(owned, snapshot);
       emit();
@@ -311,6 +322,8 @@ function useLandingDefinitions(
           emit();
         } else if (owned === active) {
           pause(owned, snapshot);
+        } else if (snapshot.cause === "interrupted") {
+          offline = true;
         }
       });
       return owned;
@@ -344,6 +357,7 @@ function useLandingDefinitions(
             release(retained);
             retained = owned;
             active = undefined;
+            pauses = 0;
             emit();
             readNext();
           });
@@ -394,11 +408,11 @@ function useLandingDefinitions(
         );
         for (const id of ids)
           if (!snapshots[id] || snapshots[id].status === "unavailable") {
+            queued.set(id, true);
             snapshots = {
               ...snapshots,
               [id]: { status: "loading", data: EMPTY_DEFINITIONS },
             };
-            queued.set(id, true);
           }
         emit();
         readNext();
@@ -409,6 +423,7 @@ function useLandingDefinitions(
         emit();
       },
       reconnect() {
+        offline = false;
         // An admission pause keeps its own retry-after.
         if (stall && !timer) store.retry();
       },

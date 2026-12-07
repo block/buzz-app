@@ -344,11 +344,14 @@ export function createWorkflows({
             const kind = readErrorKind(error);
             const retryAfterMs =
               error instanceof ReadError ? error.retryAfterMs : undefined;
+            const access = kind === "denied" || !accessible();
+            // A later view must ask the relay, not reuse what was readable.
+            if (access) invalidateDefinitionCache();
             snapshot = Object.freeze({
               status: "error",
               data: empty,
               error: "Couldn't read workflow data. Try again.",
-              ...(kind === "denied" || !accessible()
+              ...(access
                 ? { cause: "access" as const }
                 : kind === "cancelled"
                   ? { cause: "interrupted" as const }

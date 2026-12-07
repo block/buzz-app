@@ -631,6 +631,7 @@ it("waits out a relay admission pause before retrying, even across a reconnect",
   try {
     await waitFor(() => expect(fixture.reads).toHaveLength(1));
     vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     await act(async () => fixture.reads[0]?.reject(new ApiPaused(5000)));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
@@ -651,26 +652,80 @@ it("waits out a relay admission pause before retrying, even across a reconnect",
     // Leaving the view disarms a second pause.
     await act(async () => fixture.reads[1]?.reject(new ApiPaused(5000)));
     fixture.close();
-    vi.advanceTimersByTime(5000);
-    expect(fixture.reads).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     fixture.close();
   }
 });
 
-it("reads on past a batch the relay denies without reporting a failure", async () => {
+it("keeps a pause quiet while disconnected, then stops waiting after repeated pauses", async () => {
+  const fixture = mount([channel(1)]);
+  const pause = (read: number) =>
+    act(async () => fixture.reads[read]?.reject(new ApiPaused(5000)));
+  try {
+    await waitFor(() => expect(fixture.reads).toHaveLength(1));
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    await pause(0);
+    await act(async () => {
+      fixture.owner.interrupt();
+      vi.advanceTimersByTime(5000);
+    });
+    expect(fixture.reads).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => fixture.owner.reconnect());
+    expect(fixture.reads).toHaveLength(2);
+    for (const read of [1, 2]) {
+      await pause(read);
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(fixture.reads).toHaveLength(read + 2);
+    }
+    await pause(3);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Relay requests are still paused.",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    expect(
+      screen.getByRole("button", { name: "Retry workflow discovery" }),
+    ).toBeInTheDocument();
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    fixture.close();
+  }
+});
+
+it("reads on past a batch the relay denies, then asks the relay again after a membership change", async () => {
   const channels = Array.from({ length: 129 }, (_, i) => channel(i + 1));
   const fixture = mount(channels);
   try {
-    await waitFor(() => expect(fixture.reads).toHaveLength(1));
+    await fixture.finish(0, [event(channel(1).id)]);
+    await fixture.finish(1);
+    fixture.refresh();
+    await waitFor(() => expect(fixture.reads).toHaveLength(3));
     await act(async () =>
-      fixture.reads[0]?.reject(
+      fixture.reads[2]?.reject(
         new ReadError("denied", "Relay read failed (403)", 403),
       ),
     );
-    await fixture.finish(1, [event(channel(129).id)]);
-    expect(fixture.reads[1]?.ids).toEqual([channel(129).id]);
+    await fixture.finish(3, [event(channel(129).id)]);
+    expect(fixture.reads[3]?.ids).toEqual([channel(129).id]);
+    // The denied batch's loaded card is gone until the relay answers again.
+    expect(
+      screen.getAllByRole("button", { name: /^Open Message helper:/ }),
+    ).toHaveLength(1);
+    fixture.change([...channels, channel(130)]);
+    await waitFor(() => expect(fixture.reads).toHaveLength(5));
+    expect(fixture.reads[4]?.ids).toEqual(
+      channels.slice(0, 128).map((c) => c.id),
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^Open Message helper:/ }),
+    ).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Retry workflow discovery" }),

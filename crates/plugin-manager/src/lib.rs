@@ -657,8 +657,8 @@ fn gateway_grant(mut manifest: Manifest, gateway: Option<&gateway::Native>) -> M
 struct OrgPlugin {
     manifest: Manifest,
     enabled_by_default: bool,
-    /// Installed plugin ids this bundled copy supersedes: its own id when it was
-    /// installable under it, or the old id of a plugin it renames. Each one is
+    /// Old installed plugin ids this bundled copy supersedes, such as a plugin it
+    /// renames. Its own id is always superseded, listed here or not. Each one is
     /// reserved, and an install of one hands its on/off choice to this plugin.
     #[serde(default)]
     replaces: Vec<String>,
@@ -1505,7 +1505,7 @@ impl Manager {
         // on disk and only hidden here. Its on/off choice seeds the bundled
         // plugin's setting once; later changes to that setting win.
         for plugin in org_plugins() {
-            for old_id in &plugin.replaces {
+            for old_id in std::iter::once(&plugin.manifest.id).chain(&plugin.replaces) {
                 if let Some(old) = r.installed.remove(old_id) {
                     if let std::collections::btree_map::Entry::Vacant(setting) =
                         r.bundled_overrides.entry(plugin.manifest.id.clone())
@@ -4255,6 +4255,58 @@ mod tests {
                     assert_eq!(saved["bundledOverrides"][ORG_ID], was_enabled);
                     assert_eq!(saved["bundledOverrides"]["buzz.usage"], true);
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn org_plugins_replace_a_same_id_install_without_listing_it() {
+        let cards = serde_json::json!([{
+            "manifest": { "id": ORG_ID, "name": "Cards", "apiVersion": 1 },
+            "enabledByDefault": true,
+        }]);
+        super::with_org_plugins(cards, || {
+            for was_enabled in [true, false] {
+                let temp = tempfile::tempdir().unwrap();
+                let profile = temp.path().join("profiles").join("upgrade");
+                fs::create_dir_all(&profile).unwrap();
+                let installed = serde_json::json!({
+                    "manifest": { "id": ORG_ID, "name": "Cards", "apiVersion": 1 },
+                    "current": "0".repeat(64),
+                    "previous": null,
+                    "enabled": was_enabled,
+                });
+                let registry = serde_json::json!({
+                    "version": 2,
+                    "bundledEnabled": true,
+                    "installed": { ORG_ID: installed },
+                });
+                fs::write(profile.join("registry.json"), registry.to_string()).unwrap();
+                let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+                let listed = manager
+                    .catalog()
+                    .unwrap()
+                    .plugins
+                    .into_iter()
+                    .filter(|plugin| plugin.manifest.id == ORG_ID)
+                    .map(|plugin| (plugin.source, plugin.enabled))
+                    .collect::<Vec<_>>();
+                assert_eq!(listed, [("bundled", was_enabled)], "{was_enabled}");
+                let saved: serde_json::Value = serde_json::from_slice(
+                    &fs::read(manager.storage_root().join("registry.json")).unwrap(),
+                )
+                .unwrap();
+                let kept = &saved["installed"][ORG_ID];
+                assert_eq!(
+                    [&kept["manifest"], &kept["current"], &kept["enabled"]],
+                    [
+                        &installed["manifest"],
+                        &installed["current"],
+                        &installed["enabled"]
+                    ],
+                    "the install stays on disk for builds without the org plugin"
+                );
+                assert_eq!(saved["bundledOverrides"][ORG_ID], was_enabled);
             }
         });
     }

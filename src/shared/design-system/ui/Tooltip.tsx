@@ -1,6 +1,7 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import {
   cloneElement,
+  useCallback,
   useId,
   useEffect,
   useLayoutEffect,
@@ -68,6 +69,9 @@ export function Tooltip({
 }) {
   const id = useId();
   const triggerRef = useRef<HTMLElement | null>(null);
+  const attachTrigger = useCallback((element: HTMLElement | null) => {
+    triggerRef.current = element;
+  }, []);
   const [localOpen, setLocalOpen] = useState(false);
   const pressed = useRef(false);
   const cleanupKeydown = useRef<(() => void) | undefined>(undefined);
@@ -146,9 +150,7 @@ export function Tooltip({
       trackCursorAxis={follow === "pointer" ? "both" : "none"}
     >
       <BaseTooltip.Trigger
-        ref={(element: HTMLElement | null) => {
-          triggerRef.current = element;
-        }}
+        ref={attachTrigger}
         onPointerDown={handlePointerDown}
         delay={
           hint === "dock"

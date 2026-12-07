@@ -14,7 +14,7 @@ import type {
 } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 
-export const ComposerAccessories = memo(function ComposerAccessories({
+export function ComposerAccessories({
   registry,
   placement,
   ...props
@@ -68,7 +68,7 @@ export const ComposerAccessories = memo(function ComposerAccessories({
       ))}
     </>
   );
-});
+}
 const OwnedAccessory = memo(function OwnedAccessory({
   entry,
   registry,

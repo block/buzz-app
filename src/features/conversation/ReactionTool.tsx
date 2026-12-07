@@ -180,7 +180,7 @@ export function ReactionDelivery({
 }) {
   const outbox = session.outbox;
   const selectOperation = () => {
-    if (!outbox) return undefined;
+    if (!outbox?.snapshot) return undefined;
     for (const item of outbox.snapshot()) {
       if (
         (item.delivery === "failed" || item.delivery === "unknown") &&

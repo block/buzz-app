@@ -61,7 +61,7 @@ function useReactionAction({ row, session, disabled }: Props) {
       item.delivery === "failed" ||
       item.delivery === "unknown") &&
     session.messages.reactionTarget(item.event) === row.id;
-  const isBusy = () => session.outbox?.snapshot().some(blocksToggle) ?? false;
+  const isBusy = () => session.outbox?.snapshot?.().some(blocksToggle) ?? false;
   const busy = useSyncExternalStore(
     session.outbox?.subscribe ?? noSubscribe,
     isBusy,

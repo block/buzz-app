@@ -50,6 +50,10 @@ import { ConversationTab as ConversationReader } from "./ConversationTab";
 import { panelOpening } from "../../features/panels/service";
 import { coveringDock, useCoveredByDock } from "./useCoveredByDock";
 import { Panel } from "../../shared/design-system/ui/Panel";
+import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { ConfirmedChannel } from "../../features/conversation/ConfirmedChannel";
+import { threadTabPane } from "../../features/messages/thread-preferences";
+import { placeOpening } from "./placement";
 import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import { WorkspaceRow } from "./WorkspaceRow";
@@ -94,6 +98,7 @@ export function PageTabs({
   host,
   extensions,
   visits,
+  placeThreads,
   workspace,
 }: PageTabsProps &
   HostProps & {
@@ -219,6 +224,13 @@ export function PageTabs({
     (target: PageTabTarget, options?: PageTabOptions) => boolean
   >(() => false);
   const closing = useRef<(target: PageTabTarget) => boolean>(() => false);
+  // The thread read inline over the page, as Channels reads one over its
+  // conversation. Open tabs and this thread stay where they are when the
+  // setting changes; only new openings follow it.
+  const [inline, setInline] = useState<
+    | { channelId: string; rootId: string; messageId?: string | undefined }
+    | undefined
+  >();
   // A page's own close leaves focus to the page, so the workspaces adopt the
   // selection it leaves without focusing it; an open in the same update, as
   // when Archive advances, focuses its tab as usual.
@@ -264,6 +276,18 @@ export function PageTabs({
       // An open thread keeps its tab in whichever pane it was moved to, and
       // under its verified root.
       const existing = threadId ? tabOf({ channelId, threadId }) : undefined;
+      // A page that asks places its threads as Channels does.
+      if (
+        threadId &&
+        placeThreads &&
+        placeOpening(
+          { kind: "thread" },
+          { hasTab: !!existing, canHold: true },
+        ) === "inline"
+      ) {
+        setInline({ channelId, rootId: threadId, messageId });
+        return true;
+      }
       // Each open at a message asks the reader to show it again; any other
       // open focuses the composer.
       if (threadId)
@@ -273,6 +297,7 @@ export function PageTabs({
           (existing?.kind === "thread" && existing.rootId) || threadId,
           messageId ? "reveal" : "focus",
           messageId ? undefined : unreadSince,
+          placeThreads ? threadTabPane() : undefined,
         );
       else {
         const tab = `conversation:${channelId}`;
@@ -631,6 +656,98 @@ export function PageTabs({
           <p role="status" className="sr-only">
             {secondary.announcement}
           </p>
+          {inline && (
+            <Dialog
+              open
+              onOpenChange={(next) => {
+                if (!next) setInline(undefined);
+              }}
+              title="Thread"
+              size="wide"
+              height="stable-tall"
+              bodyLayout="flex"
+              headerActions={
+                <IconButton
+                  aria-label="Move to side panel"
+                  title="Move to side panel"
+                  variant="glass"
+                  shape="round"
+                  size="compact"
+                  icon={<SidebarRightIcon size={16} aria-hidden="true" />}
+                  onClick={() => {
+                    setInline(undefined);
+                    secondary.openConversationThread(
+                      inline.channelId,
+                      inline.messageId ?? inline.rootId,
+                      inline.rootId,
+                      "focus",
+                      undefined,
+                      "side",
+                    );
+                  }}
+                />
+              }
+            >
+              <ConfirmedChannel
+                session={session}
+                view="thread"
+                channelId={inline.channelId}
+                channel={channels.find(
+                  (channel) => channel.id === inline.channelId,
+                )}
+              >
+                {(channel) => (
+                  <ConversationReader
+                    key={`${channel.id}:${inline.messageId ?? inline.rootId}`}
+                    tab={{
+                      id: `thread:${channel.id}:${inline.rootId}`,
+                      kind: "thread",
+                      channelId: channel.id,
+                      messageId: inline.messageId ?? inline.rootId,
+                      rootId: inline.rootId,
+                      ...(inline.messageId && { revealRequest: 1 }),
+                    }}
+                    active
+                    visit={visits !== false}
+                    channel={channel}
+                    session={session}
+                    scope={scope}
+                    extensions={extensions}
+                    // What it opens takes its place, as leaving an inline
+                    // thread in Channels closes it.
+                    openLink={(url, origin) => {
+                      const opened = secondary.openConversationLink(
+                        channel.id,
+                        url,
+                        origin,
+                      );
+                      if (opened) setInline(undefined);
+                      return opened;
+                    }}
+                    canOpenLink={secondary.canOpenLink}
+                    openThread={(messageId, rootId, intent) => {
+                      setInline(undefined);
+                      secondary.openConversationThread(
+                        channel.id,
+                        messageId,
+                        rootId,
+                        intent,
+                      );
+                    }}
+                    // A reply named as the thread reads its verified root.
+                    onResolvedRoot={(rootId) =>
+                      setInline((open) =>
+                        open && open.rootId !== rootId
+                          ? { ...open, rootId }
+                          : open,
+                      )
+                    }
+                    close={() => setInline(undefined)}
+                  />
+                )}
+              </ConfirmedChannel>
+            </Dialog>
+          )}
           <PanelDock
             open={showingPanel}
             keepMounted={

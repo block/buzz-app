@@ -773,6 +773,8 @@ export function useConversationTabs({
     rootId: string,
     intent?: "reply" | "reveal" | "focus",
     unreadSince?: number,
+    /** The pane a new tab opens in, when the opener chose one. */
+    pane?: TabPane,
   ) => {
     if (!currentVisit()) return;
     // Flat sessions keep their side-only host; channels support both panes.
@@ -781,7 +783,7 @@ export function useConversationTabs({
       messageId,
       rootId,
       intent,
-      threadPane ?? (mainPane ? undefined : "side"),
+      pane ?? threadPane ?? (mainPane ? undefined : "side"),
       unreadSince,
     );
     if (

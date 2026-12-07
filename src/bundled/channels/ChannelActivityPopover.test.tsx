@@ -1019,8 +1019,20 @@ test("shared popover host preserves StrictMode payloads, sibling row interaction
   );
   expect(quiet).toHaveFocus();
 
-  // Hover opens a preview without stealing focus; pressing Enter promotes it and focuses inside.
+  // Hover opens a preview without stealing focus; leaving through a quiet row
+  // closes the preview without moving focus.
   nextControl.focus();
+  await user.hover(studio);
+  const quietPreview = await screen.findByRole("dialog", {
+    name: "Activity in Studio",
+  });
+  expect(nextControl).toHaveFocus();
+  await user.hover(quiet);
+  await user.unhover(quiet);
+  await waitFor(() => expect(quietPreview).not.toBeInTheDocument());
+  expect(nextControl).toHaveFocus();
+
+  // Hover opens a preview without stealing focus; pressing Enter promotes it and focuses inside.
   await user.hover(studio);
   const preview = await screen.findByRole("dialog", {
     name: "Activity in Studio",

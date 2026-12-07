@@ -226,6 +226,7 @@ type ActivityHost = {
   isPreview(triggerId: string): boolean;
   subscribePreview(triggerId: string, listener: () => void): () => void;
   closeIfActive(triggerId: string): void;
+  closePreview(): void;
 };
 
 const ChannelActivityHostContext = createContext<ActivityHost | null>(null);
@@ -325,6 +326,15 @@ export function ChannelActivityPopoverHost({
         if (actions.current) actions.current.close();
         else {
           pressedOpen.current = false;
+          setPreviewId(null);
+          setOpen(false);
+        }
+      },
+      closePreview() {
+        if (!openRef.current || pressedOpen.current) return;
+        handoff.current = true;
+        if (actions.current) actions.current.close();
+        else {
           setPreviewId(null);
           setOpen(false);
         }
@@ -569,6 +579,15 @@ function DetachedChannelActivityTrigger({
       render={trigger}
       data-popup-preview={preview ? "" : undefined}
       openOnHover={payload.hasActivity && payload.present && "preview"}
+      onPointerEnter={(event) => {
+        // Quiet triggers stay registered on the shared handle so Base UI skips
+        // hover-leave dismissal when moving onto them; close any hover preview.
+        if (
+          event.pointerType !== "touch" &&
+          (!payload.hasActivity || !payload.present)
+        )
+          host.closePreview();
+      }}
       onPointerDown={(event) => {
         host.recordPointerType(event.pointerType);
       }}

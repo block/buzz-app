@@ -482,7 +482,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM; returns its channel. Your owner is always in it, so they see what you say there. A new DM with anyone the relay archived is refused; an existing one still opens.",
+    "Open a DM; returns its channel. When your owner is known, they are added to it, so they see what you say there, and only an existing DM that already includes them is reused. A new DM with anyone the relay archived is refused; such an existing one still opens.",
     { to: strs },
     ["to"],
   ),
@@ -1540,11 +1540,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const { client } = tools;
     const named = list(args.to).map(pubkey);
     if (!named.length) throw new Error("to is required.");
-    // An agent's DMs always include its owner, so its human sees them.
-    const owner = client.owner && pubkey(client.owner);
-    const to = [
-      ...new Set(owner && owner !== client.pubkey ? [...named, owner] : named),
-    ];
+    const to = tools.withOwner(named);
     const first = await tools.findDm(to);
     let found = first.dm;
     let warning = "";
@@ -2379,6 +2375,17 @@ class Tools {
     return metadata;
   }
 
+  /** `people` and your owner, when the host knows it: the people of every
+   * DM the dm tool opens, so the owner sees what the agent says there. */
+  withOwner(people: readonly string[]) {
+    const owner = this.client.owner && pubkey(this.client.owner);
+    return [
+      ...new Set(
+        owner && owner !== this.client.pubkey ? [...people, owner] : people,
+      ),
+    ];
+  }
+
   /** Your DM with exactly `people`, if it exists; never creates one.
    * `complete` is false when your DMs were too many to read them all. */
   async findDm(people: readonly string[]) {
@@ -2409,10 +2416,13 @@ class Tools {
     if (link?.format === "legacy") return this.placeOf(link.channelId);
     if (v.startsWith("@")) {
       const person = await this.author(v.slice(1));
+      // The DM the dm tool opens with them, else an older one without your
+      // owner.
       const dm =
         person === this.client.pubkey
           ? undefined
-          : (await this.findDm([person])).dm;
+          : ((await this.findDm(this.withOwner([person]))).dm ??
+            (await this.findDm([person])).dm);
       if (!dm) throw new Error(`You have no DM with ${v.slice(1)}.`);
       return this.placeOf(tag(dm, "d") as string);
     }

@@ -5172,9 +5172,20 @@ it("always includes the agent's owner in a DM it opens", async () => {
       return base.publish(template);
     }),
   };
+  // @Bob names the older DM until the one with the owner exists, then that.
+  const searched = async () => {
+    const query = vi.mocked(client.query);
+    query.mockClear();
+    await search(client, { in: "@Bob" });
+    return query.mock.calls
+      .flatMap(([filters]) => filters)
+      .find((filter) => filter["#h"])?.["#h"];
+  };
+  expect(await searched()).toEqual(["dm-bob"]);
   expect(await callTool(client, {}, "dm", { to: [bob] })).toMatch(
     /^dm-bob-alice/,
   );
+  expect(await searched()).toEqual(["dm-bob-alice"]);
   expect(published[0]?.kind).toBe(41010);
   expect(published[0]?.tags.filter((t) => t[0] === "p")).toEqual([
     ["p", bob],

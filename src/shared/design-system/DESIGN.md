@@ -46,7 +46,9 @@ and token in both themes.
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
 `overlay` actions can cover the trailing edge of the label on pointer
-devices. Keep the disclosure caret before the title so it stays clickable.
+devices. Keep a disclosure caret right after its title, and reveal a
+collapsible card's actions in line so the title makes room for them and the
+caret stays visible.
 Use `in-flow` to keep actions clear of the title and any accessory. Heading
 hover or keyboard focus reveals actions in place of passive metadata while
 the accessory stays mounted. Keep the Actions menu beside the title on touch.

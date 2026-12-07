@@ -708,8 +708,6 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
             .expect("bundled mermaid manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/charts/manifest.json"))
             .expect("bundled charts manifest"),
-        // v1.0.1 shipped this as the reverted buzz.link-previews; it returns as
-        // buzz.web-previews, keeping only an explicit Off from that release.
         serde_json::from_str(include_str!(
             "../../../src/bundled/link-previews/manifest.json"
         ))
@@ -973,17 +971,13 @@ impl Default for Registry {
 // Freeze known defaults so later releases cannot silently change a feature's state.
 fn pin_bundled_defaults(registry: &mut Registry, existing_profile: bool) -> bool {
     let mut changed = false;
-    // v1.0.1 pinned buzz.link-previews on by default, so a saved Off was chosen.
-    let link_previews_off = registry.bundled_overrides.get("buzz.link-previews") == Some(&false);
     for manifest in bundled_manifests() {
         registry
             .bundled_overrides
             .entry(manifest.id.clone())
             .or_insert_with(|| {
                 changed = true;
-                if (existing_profile && manifest.id == "buzz.bestie")
-                    || (link_previews_off && manifest.id == "buzz.web-previews")
-                {
+                if existing_profile && manifest.id == "buzz.bestie" {
                     false
                 } else {
                     enabled_by_default(&manifest.id)

@@ -127,27 +127,6 @@ it.each(
   },
 );
 
-it.each([true, false, undefined])(
-  "starts link previews on unless v1.0.1 saved them off (%s)",
-  async (saved) => {
-    const flags = saved === undefined ? {} : { "buzz.link-previews": saved };
-    const values = new Map([
-      ["buzzodz.plugins.v1", JSON.stringify({ version: 3, enabled: flags })],
-    ]);
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => values.set(key, value),
-    });
-    const defaults = () => [...catalog(), bundledPlugin("buzz.web-previews")];
-    expect(await createPluginStorage(defaults).getCatalog()).toMatchObject({
-      status: "ready",
-      catalog: {
-        plugins: [{}, {}, { enabled: saved ?? true }],
-      },
-    });
-  },
-);
-
 const optionalCatalog = (): PluginInfo[] => [
   ...catalog(),
   ...["buzz.reminders", "buzz.workflows"].map((id) => bundledPlugin(id, false)),

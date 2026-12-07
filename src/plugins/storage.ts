@@ -57,9 +57,6 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
           }
         } else throw new Error("Invalid browser plugin settings");
       }
-      // v1.0.1 shipped previews on as buzz.link-previews, so its Off was chosen.
-      if (flags["buzz.link-previews"] === false)
-        flags["buzz.web-previews"] ??= false;
       for (const plugin of catalog.plugins) {
         const id = plugin.manifest.id;
         flags[id] ??=

@@ -1635,46 +1635,6 @@ fn failed_default_snapshot_does_not_block_untouched_upgrades() {
 }
 
 #[test]
-fn link_previews_start_on_unless_v1_0_1_saved_them_off() {
-    for saved in [Some(true), Some(false), None] {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("profiles/test");
-        fs::create_dir_all(&root).unwrap();
-        let mut overrides = serde_json::json!({ "buzz.channels": true });
-        if let Some(saved) = saved {
-            overrides["buzz.link-previews"] = saved.into();
-        }
-        fs::write(
-            root.join("registry.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "version": 2, "bundledEnabled": true,
-                "bundledOverrides": overrides,
-                "installed": {}
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let enabled = |manager: &Manager| {
-            manager
-                .catalog()
-                .unwrap()
-                .plugins
-                .iter()
-                .find(|plugin| plugin.manifest.id == "buzz.web-previews")
-                .unwrap()
-                .enabled
-        };
-        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
-        let expected = saved.unwrap_or(true);
-        assert_eq!(enabled(&manager), expected, "{saved:?}");
-        let action = if expected { "disable" } else { "enable" };
-        manager.change(action, "buzz.web-previews").unwrap();
-        let reopened = Manager::open(Some(home.path().into()), "test", false).unwrap();
-        assert_eq!(enabled(&reopened), !expected, "{saved:?}");
-    }
-}
-
-#[test]
 fn legacy_plugin_settings_preserve_choices_while_missing_flags_keep_old_defaults() {
     for saved in [None, Some(true), Some(false)] {
         let home = tempfile::tempdir().unwrap();

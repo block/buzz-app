@@ -51,6 +51,8 @@ function LiveBubble({
       pubkey: "agent",
       presence: true,
       messageId,
+      requestId: messageId,
+      liveBubble: true,
     },
     true,
   );
@@ -391,7 +393,7 @@ it.each([
             scope: "test",
             agent: reply.authorId,
             channelId: "alpha",
-            messageId: "request",
+            messageId: presented ?? "request",
             threadRootId: "request",
             state: "working" as const,
             startedAt: 1,

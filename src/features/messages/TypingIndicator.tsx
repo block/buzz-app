@@ -138,7 +138,12 @@ export function useLiveConversationAgents(
     threadRootId,
     latestMessageId,
   );
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const watchChannel = !threadRootId && !includeThreads;
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -213,7 +218,12 @@ export function useConversationAgents(
     threadRootId,
     latestMessageId,
   );
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const entries = useSyncExternalStore(
     session.typing.subscribe,
     session.typing.snapshot,

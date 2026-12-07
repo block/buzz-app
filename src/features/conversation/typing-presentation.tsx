@@ -306,10 +306,15 @@ const keySet = (key: string): ReadonlySet<string> =>
   new Set(key ? key.split(":") : []);
 
 /** Requests whose live work a mounted row presents in this channel, as
- * `agent\nrequestId` keys: the conversation's cue skips only covered work. */
+ * `agent\nrequestId` keys: the conversation's cue skips only covered work.
+ * A live bubble in this conversation covers its request only while its message
+ * is latest. Recorded history and bubbles in other threads keep their own
+ * presentation rules; this timeline does not name those threads' latest rows. */
 export function usePresentedRequests(
   session: object | undefined,
   channelId: string,
+  threadRootId?: string,
+  latestMessageId?: string,
 ) {
   const store = useContext(ActivityPresentation);
   const getKey = () =>
@@ -320,6 +325,11 @@ export function usePresentedRequests(
             (entry) =>
               !!entry.presence &&
               !!entry.requestId &&
+              (!entry.liveBubble ||
+                entry.threadRootId !== threadRootId ||
+                !latestMessageId ||
+                !entry.messageId ||
+                entry.messageId === latestMessageId) &&
               entry.session === session &&
               entry.channelId === channelId,
           )

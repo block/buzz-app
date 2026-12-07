@@ -1205,6 +1205,7 @@ it.each([undefined, root])(
           session={f.session}
           channelId="channel"
           threadRootId={threadRootId}
+          latestMessageId="step"
           inFlow
         />
       </ActivityIndicatorPresentation>

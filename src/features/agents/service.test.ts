@@ -12366,6 +12366,45 @@ describe("a turn closing or reloading the app stopped", () => {
     second.listing("ready");
     await read;
     expect(events?.map((event) => event.id)).toEqual([asked.id]);
+    // Previewing must not make the channel the viewer's for agent routing.
+    expect(second.session.channels.resolve).toHaveBeenCalledWith(
+      ["saved"],
+      expect.objectContaining({ viewerLookup: false }),
+    );
+  });
+
+  it("stops previewing when its session is replaced before discovery, and reads again in the next", async () => {
+    const asked = mention();
+    const second = await setup({
+      storage: await stopped(asked),
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    const [agent] = second.service.snapshot().interrupted;
+    if (!agent) throw new Error("Echo is not interrupted");
+    second.listing("loading");
+    const read = second.service.readInterrupted(
+      agent,
+      new AbortController().signal,
+    );
+    second.reconnecting();
+    await expect(read).rejects.toThrow();
+    second.listing("ready");
+    second.connect(true);
+    await settle();
+    // A channel it cannot confirm hides only its own rows.
+    const resolve = second.session.channels.resolve;
+    if (!resolve) throw new Error("No channel resolve");
+    vi.mocked(resolve).mockRejectedValueOnce(
+      new Error("Channel metadata capacity unavailable"),
+    );
+    const events = await second.service.readInterrupted(
+      agent,
+      new AbortController().signal,
+    );
+    expect(events.map((event) => event.id)).toEqual([asked.id]);
   });
 
   it("is forgotten when the owner does not resume it", async () => {

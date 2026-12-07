@@ -5516,17 +5516,27 @@ export class AgentsService extends Service implements Agents {
         };
       },
     );
-  readInterrupted = async (agent: Agent, signal: AbortSignal) => {
-    const session = this.bindingOf(agent)?.session;
-    if (!session) throw new Error(`${agent.name}'s community isn't connected`);
+  readInterrupted = async (agent: Agent, given: AbortSignal) => {
+    const binding = this.bindingOf(agent);
+    if (!binding) throw new Error(`${agent.name}'s community isn't connected`);
+    const { session } = binding;
+    // A replaced session never settles its list, so stop with it.
+    const signal = AbortSignal.any([given, binding.controller.signal]);
     const turns = this.runners.interruptedTurns(agent.key);
     const ids = Object.keys(turns);
     // The session drops events of a channel known only from this device's
     // saved roster, as at startup, so confirm the turns' channels first: only
     // into a discovered list, which a lookup may extend but never stand in for.
+    // Not a viewer lookup: a preview must not change what reaches agents.
     await listed(session.channels, signal);
     const channels = [...new Set(Object.values(turns))].filter(Boolean);
-    if (channels.length) await session.channels.resolve?.(channels, { signal });
+    if (channels.length)
+      await session.channels
+        .resolve?.(channels, { signal, viewerLookup: false })
+        .catch((error: unknown) => {
+          // A channel it could not confirm only hides its own rows.
+          if (signal.aborted) throw error;
+        });
     const events = await session.readRemote([{ ids, limit: ids.length }], {
       signal,
       fresh: true,

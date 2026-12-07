@@ -328,9 +328,8 @@ if that desktop app is up and running.
   Protected agents and security reviews run no MCP servers but Buzz's own.
 - The servers in a harness's own config, such as `~/.codex/config.toml`,
   Claude Code's `~/.claude.json` (its own servers and those it keeps for a
-  folder), its enabled plugins'
-  servers and a project's `.mcp.json`, or goose's extensions, are listed with
-  a switch. They're off for an agent until you switch them on. Claude Code
+  folder) and the servers of the plugins your own settings enable, or goose's
+  extensions, are listed with a switch. A project's `.mcp.json` isn't listed. They're off for an agent until you switch them on. Claude Code
   starts only the ones you switched on, copied from its config into a file
   only you can read. If Buzz can't read Claude Code's plugin files, it lists
   no plugin servers, and none start. An organization's managed Claude Code

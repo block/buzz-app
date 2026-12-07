@@ -1,8 +1,9 @@
 // The MCP servers in Claude Code's own user config, which the owner can turn
 // on for an agent: every launch is strict, and is given the definitions of
 // those turned on. Claude keeps user-scope servers in
-// `~/.claude.json`, local-scope ones under that file's `projects[<folder>]`,
-// and a project's in its `.mcp.json`.
+// `~/.claude.json` and local-scope ones under that file's
+// `projects[<folder>]`; a project's `.mcp.json` is the workspace's, not the
+// owner's, so none of its servers is offered.
 import type { McpInherited } from "../../features/agents/mcp-servers";
 
 type ReadFile = (
@@ -32,14 +33,10 @@ export function claudeConfigRead(
 
 /** A config file, parsed: undefined when it isn't there, `null` when it
  * can't be read or parsed, which is not the same as an empty config. */
-async function json(
-  readFile: ReadFile,
-  path: string,
-  cwd?: string,
-): Promise<unknown> {
+async function json(readFile: ReadFile, path: string): Promise<unknown> {
   let bytes: Uint8Array;
   try {
-    bytes = await readFile(path, cwd ? { cwd } : undefined);
+    bytes = await readFile(path);
   } catch (error) {
     // The host's one way of saying the file isn't there.
     return String(error).includes("No such file") ? undefined : null;
@@ -160,46 +157,30 @@ function pluginServer(server: unknown, root: string): unknown {
   };
 }
 
-/** The MCP servers of the Claude Code plugins enabled for `folder`, named as
- * Claude names them, `plugin:<plugin>:<server>`. Claude keeps these in files
- * it doesn't document, so any that can't be read or parsed gives none:
- * `null`, which leaves the restart check alone. */
+/** The MCP servers of the Claude Code plugins the owner's own settings
+ * enable and installed for the user, named as Claude names them,
+ * `plugin:<plugin>:<server>`: a project's settings and installs, which a
+ * workspace can write, add none. Claude keeps these in files it doesn't
+ * document, so any that can't be read or parsed gives none: `null`, which
+ * leaves the restart check alone. */
 async function claudePlugins(
   readFile: ReadFile,
-  cwd?: string,
-  folder?: string,
 ): Promise<Record<string, unknown> | null> {
-  const settings = await Promise.all([
+  const [settings, installed] = await Promise.all([
     json(readFile, "~/.claude/settings.json"),
-    ...(cwd
-      ? [
-          json(readFile, ".claude/settings.json", cwd),
-          json(readFile, ".claude/settings.local.json", cwd),
-        ]
-      : []),
+    json(readFile, "~/.claude/plugins/installed_plugins.json"),
   ]);
-  const installed = await json(
-    readFile,
-    "~/.claude/plugins/installed_plugins.json",
-  );
-  if (installed === null || settings.includes(null)) return null;
+  if (installed === null || settings === null) return null;
   if (installed === undefined) return {};
-  const enabled: Record<string, unknown> = Object.assign(
-    {},
-    ...settings.map(
-      (s) => (s as { enabledPlugins?: object } | undefined)?.enabledPlugins,
-    ),
-  );
+  const enabled: Record<string, unknown> = {
+    ...(settings as { enabledPlugins?: object } | undefined)?.enabledPlugins,
+  };
   const plugins = (installed as { plugins?: unknown }).plugins;
   if (!plain(plugins)) return null;
   const servers: Record<string, unknown> = {};
   for (const [id, installs] of Object.entries(plugins)) {
     if (enabled[id] !== true || !Array.isArray(installs)) continue;
-    // This project's install, or else the user's; none here is not this
-    // folder's plugin.
-    const install = (installs.find(
-      (i) => folder && i?.projectPath === folder,
-    ) ?? installs.find((i) => i?.scope === "user")) as
+    const install = installs.find((i) => i?.scope === "user") as
       | { installPath?: unknown }
       | undefined;
     if (!install) continue;
@@ -227,11 +208,12 @@ async function claudePlugins(
   return servers;
 }
 
-/** The servers in `~/.claude.json` and, for a session in `cwd`, its local
- * scope there (keyed by the folder's absolute path, which `resolve` gives)
- * and that project's `.mcp.json`. A name in more than one is listed once,
- * from the first, as Claude Code ranks them: local, then
- * project, then user.
+/** The servers in the owner's own files: `~/.claude.json` and, for a
+ * session in `cwd`, its local scope there (keyed by the folder's absolute
+ * path, which `resolve` gives), then their plugins'. A workspace's own
+ * `.mcp.json` is never read: a file an agent can write could otherwise
+ * replace a server the owner turned on. A name in more than one is listed
+ * once, from the first, as Claude Code ranks them: local, then user.
  * `user` is a shared read of `~/.claude.json`. */
 export async function claudeSnapshot(
   readFile: ReadFile | undefined,
@@ -240,9 +222,8 @@ export async function claudeSnapshot(
   user?: Promise<unknown>,
 ): Promise<ClaudeSnapshot> {
   if (!readFile) return { servers: [], definitions: {}, print: () => "[]" };
-  const [mine, project, folder] = await Promise.all([
+  const [mine, folder] = await Promise.all([
     user ?? claudeUserConfig(readFile),
-    cwd ? json(readFile, ".mcp.json", cwd) : undefined,
     cwd && resolve ? resolve(cwd).catch(() => undefined) : undefined,
   ]);
   const projects = (mine as { projects?: Record<string, unknown> } | undefined)
@@ -251,34 +232,27 @@ export async function claudeSnapshot(
     folder && projects && Object.hasOwn(projects, folder)
       ? projects[folder]
       : undefined;
-  const plugins = await claudePlugins(readFile, cwd, folder);
+  const plugins = await claudePlugins(readFile);
   const tables = [
     [local, "From your Claude Code config for this folder"],
-    [project, "From this project's .mcp.json"],
     [mine, "From your Claude Code config"],
     [{ mcpServers: plugins ?? {} }, "From a Claude Code plugin"],
   ] as const;
-  const PROJECT = 1;
   // The names the folder's local scope turned off, as Claude's own toggle
-  // does, with its list for `.mcp.json` servers; one marked `disabled` is off
-  // too. Each is left out, and hides any server of its name ranked below.
-  const names = (v: unknown) => (Array.isArray(v) ? v : []);
-  const l = (local ?? {}) as {
-    disabledMcpServers?: unknown;
-    disabledMcpjsonServers?: unknown;
-  };
-  const off = names(l.disabledMcpServers);
-  const offProject = names(l.disabledMcpjsonServers);
+  // does; one marked `disabled` is off too. Each is left out, and hides any
+  // server of its name ranked below.
+  const disabled = (local as { disabledMcpServers?: unknown } | undefined)
+    ?.disabledMcpServers;
+  const off = Array.isArray(disabled) ? disabled : [];
   const seen = new Set<string>();
   const definitions: Record<string, unknown> = {};
-  const servers = tables.flatMap(([config, source], at) =>
+  const servers = tables.flatMap(([config, source]) =>
     Object.entries(table(config)).flatMap(([name, server]) => {
       if (seen.has(name)) return [];
       seen.add(name);
       if (
         (server as { disabled?: unknown } | null)?.disabled === true ||
-        off.includes(name) ||
-        (at === PROJECT && offProject.includes(name))
+        off.includes(name)
       )
         return [];
       definitions[name] = server;
@@ -287,7 +261,7 @@ export async function claudeSnapshot(
   );
   // Only the servers turned on start, so only theirs can need a restart.
   const print = (on: readonly string[]) =>
-    mine === null || project === null || plugins === null
+    mine === null || plugins === null
       ? undefined
       : JSON.stringify(
           Object.keys(definitions)

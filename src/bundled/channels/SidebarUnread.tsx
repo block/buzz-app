@@ -84,13 +84,13 @@ function unreadEdges(list: HTMLElement): Edges {
     const closed = row
       .closest("[data-sidebar-section]")
       ?.querySelector("details:not([open])");
-    // A row past a resized card's edge can't be scrolled to; the card's badge
+    // A row past a resized card's edge can't be scrolled to; the card's unread row
     // stands in for it, so the cue leads there.
     const clipped = !closed && row.closest("[data-card-clipped]") !== null;
     const badge = clipped
       ? row
           .closest("[data-card-body]")
-          ?.querySelector<HTMLButtonElement>("[data-card-waiting] button")
+          ?.querySelector<HTMLButtonElement>("button[data-card-waiting]")
       : undefined;
     if (clipped && !badge) continue;
     const anchor = closed?.querySelector("summary") ?? badge ?? row;

@@ -315,7 +315,7 @@ it("counts unread that waits on you past the edge, and opens to the lowest", () 
   const badge = screen.getByRole("button", {
     name: "Show 2 unread conversations below in Work",
   });
-  expect(badge).toHaveTextContent("2 unread");
+  expect(badge).toHaveTextContent("2 more unread");
   fireEvent.click(badge);
   // The mention is the last row, so the card opens full.
   expect(list.style.maxHeight).toBe("");

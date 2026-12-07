@@ -252,11 +252,9 @@ it("leads to a card's badge for rows past its edge, and skips cards without one"
         <div data-card-row="" data-card-clipped="">
           {row("clipped", 380)}
         </div>
-        <span data-card-waiting="">
-          <button type="button" data-top={360}>
-            badge
-          </button>
-        </span>
+        <button type="button" data-card-waiting="" data-top={360}>
+          badge
+        </button>
       </div>
       <div data-card-body="">
         <div data-card-row="" data-card-clipped="">

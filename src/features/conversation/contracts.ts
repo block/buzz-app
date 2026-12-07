@@ -8,7 +8,6 @@ import type { PageNavigation } from "../navigation/service";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
 import type { Panels } from "../panels/service";
-import type { PageNavigation } from "../navigation/service";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host

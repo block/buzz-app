@@ -15,6 +15,7 @@ import type { RelaySession } from "../../features/relay/session";
 import { keypair, signed } from "../../features/relay/testing";
 import userEvent from "@testing-library/user-event";
 import { RemindDialog } from "./RemindDialog";
+import { todayDateString } from "./model";
 
 afterEach(() => {
   cleanup();
@@ -268,7 +269,24 @@ it("reveals labelled custom fields and saves a future time with the note", async
     target: { value: "" },
   });
   expect(screen.getByRole("button", { name: "Set reminder" })).toBeDisabled();
-  expect(screen.getByRole("status")).toHaveTextContent("in the future");
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose a date.");
+  expect(screen.getByLabelText("Reminder date")).toHaveAttribute(
+    "data-invalid",
+  );
+  // Earlier today points at the time, the field to change.
+  fireEvent.change(screen.getByLabelText("Reminder date"), {
+    target: { value: todayDateString() },
+  });
+  fireEvent.change(screen.getByLabelText("Reminder time"), {
+    target: { value: "00:00" },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("That time has passed");
+  expect(screen.getByLabelText("Reminder time")).toHaveAttribute(
+    "data-invalid",
+  );
+  expect(screen.getByLabelText("Reminder date")).not.toHaveAttribute(
+    "data-invalid",
+  );
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: "2099-06-20" },
   });

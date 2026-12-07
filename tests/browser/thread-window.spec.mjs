@@ -3,7 +3,7 @@ import { createServer } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
-import { scrollDownTo, settle, walkRows } from "./timeline.mjs";
+import { scrollDownTo, settle, walkRows, wheel } from "./timeline.mjs";
 
 // Opens the fixture's thread again at the height that leaves its newest
 // replies overflowing their reader by `overflow` px, in a window that holds it.
@@ -749,8 +749,8 @@ test("a reader who scrolls during Jump to start keeps their place when it lands"
       )
       .toBeGreaterThan(1);
     await history.hover();
-    await page.mouse.wheel(0, 400);
-    await settled(page);
+    // Linux WebKit animates the wheel: measure once its scroll has ended.
+    await wheel(page, 400, history);
     // The row's end, as its byline folds into an older reply's group above.
     const before = await history.evaluate((el) => {
       const top = el.getBoundingClientRect().top;

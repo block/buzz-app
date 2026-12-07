@@ -21,7 +21,11 @@ import {
 } from "../diffs/LazyDiffViewer";
 import { parsePatch } from "../diffs/parse";
 import type { GitHubCli, GitHubDiff } from "./gh";
-import { readPullFileViews, setPullFileViewed } from "./file-review";
+import {
+  PushedError,
+  readPullFileViews,
+  setPullFileViewed,
+} from "./file-review";
 import { readable } from "./object";
 import styles from "./GitHub.module.css";
 
@@ -89,6 +93,11 @@ function describeFile(content: string, index: number) {
   return {
     content,
     files,
+    change: /^new file mode /m.test(content)
+      ? "New"
+      : /^deleted file mode /m.test(content)
+        ? "Deleted"
+        : undefined,
     path,
     name:
       from && path ? `${from} → ${path}` : path || `File change ${index + 1}`,
@@ -101,37 +110,23 @@ type Review = { gh: GitHubCli; id: string };
 
 function PullFile({
   file,
-  initialViewed,
-  saveViewed,
+  viewed,
+  error,
+  refresh,
+  changeViewed,
   visible,
 }: {
   file: ReturnType<typeof describeFile>;
-  initialViewed: boolean | undefined;
-  saveViewed: ((path: string, viewed: boolean) => Promise<void>) | undefined;
+  viewed: boolean | undefined;
+  error: Error | undefined;
+  refresh: (() => unknown) | undefined;
+  changeViewed: ((viewed: boolean) => void) | undefined;
   visible: boolean;
 }) {
   const bodyId = useId();
   const [expanded, setExpanded] = useState<boolean>();
-  const [saved, setSaved] = useState<boolean>();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
-  const viewed = saved ?? initialViewed;
   const open = expanded ?? !viewed;
   const toggleLabel = `${open ? "Collapse" : "Expand"} ${file.name}`;
-  async function changeViewed(next: boolean) {
-    if (saving || !saveViewed || !file.path) return;
-    setSaving(true);
-    setError(undefined);
-    try {
-      await saveViewed(file.path, next);
-      setSaved(next);
-      setExpanded(!next);
-    } catch (failure) {
-      setError(readable(failure).message);
-    } finally {
-      setSaving(false);
-    }
-  }
   return (
     <figure className={styles.fileChange} aria-label={file.name}>
       <figcaption className={styles.fileChangeHeader}>
@@ -149,6 +144,9 @@ function PullFile({
         <span className={styles.fileChangeName} title={file.name}>
           {file.name}
         </span>
+        {file.change && (
+          <span className={styles.fileChangeType}>{file.change}</span>
+        )}
         {(file.additions > 0 || file.deletions > 0) && (
           <span className={styles.fileChangeCounts}>
             {file.additions > 0 && (
@@ -159,21 +157,30 @@ function PullFile({
             )}
           </span>
         )}
-        {viewed !== undefined && (
-          <Checkbox
-            size="sm"
-            label="Viewed"
-            aria-label={`Viewed: ${file.name}`}
-            aria-disabled={saving}
-            checked={viewed}
-            onCheckedChange={(next) => void changeViewed(next)}
-          />
+        {viewed !== undefined && changeViewed && (
+          <span className={styles.fileChangeViewed}>
+            <Checkbox
+              size="sm"
+              label="Viewed"
+              aria-label={`Viewed: ${file.name}`}
+              checked={viewed}
+              onCheckedChange={(next) => {
+                setExpanded(!next);
+                changeViewed(next);
+              }}
+            />
+          </span>
         )}
       </figcaption>
       {error && (
-        <p role="alert" className={styles.fileViewNotice}>
-          {error}
-        </p>
+        <div role="alert" className={styles.fileViewNotice}>
+          <span>{error.message}</span>
+          {error instanceof PushedError && refresh && (
+            <Button size="sm" onClick={() => refresh()}>
+              Retry
+            </Button>
+          )}
+        </div>
       )}
       <div id={bodyId} hidden={!open}>
         {open && (
@@ -233,12 +240,15 @@ export function PullFiles({
   pull,
   diff,
   review,
+  refresh,
   visible = true,
 }: {
   url: string;
   pull: Parameters<GitHubDiff>[0];
   diff: GitHubDiff;
   review?: Review | undefined;
+  /** Reads the pull request again, for a head that moved on. */
+  refresh?: (() => unknown) | undefined;
   visible?: boolean | undefined;
 }) {
   const { repository, base, head, merged } = pull;
@@ -264,36 +274,72 @@ export function PullFiles({
   );
   const gh = review?.gh;
   const id = review?.id;
-  const [viewed, setViewed] = useState<
-    { files: Map<string, boolean>; signal: AbortSignal } | Error
-  >();
+  const hasFiles = !!parts?.length;
+  const [viewed, setViewed] = useState<Map<string, boolean> | Error>();
   const [attempt, setAttempt] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry starts a fresh read.
   useEffect(() => {
-    if (!gh || !id) return;
+    if (!gh || !id || !hasFiles) return;
     const controller = new AbortController();
     void readPullFileViews(gh, id, head, controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted)
-          setViewed({ files: data, signal: controller.signal });
+        if (!controller.signal.aborted) setViewed(data);
       },
       (failure) => {
         if (!controller.signal.aborted) setViewed(readable(failure));
       },
     );
     return () => controller.abort();
-  }, [gh, id, head, attempt]);
-  const reviewState = viewed instanceof Error ? undefined : viewed;
-  const saveViewed =
-    gh && id && reviewState
-      ? (path: string, next: boolean) =>
-          setPullFileViewed(gh, id, head, path, next, reviewState.signal)
-      : undefined;
+  }, [gh, id, head, hasFiles, attempt]);
+  // The reader's own choices, by path, ahead of what GitHub last reported.
+  // A path can appear twice in one diff, as when a file becomes a symlink.
+  const [chosen, setChosen] = useState(new Map<string, boolean>());
+  const [failed, setFailed] = useState(new Map<string, Error>());
+  const saves = useRef(
+    new Map<string, { latest: number; done: Promise<unknown> }>(),
+  );
+  // A save outlives the panel, so moving or closing it cannot drop the
+  // mutation halfway; only the state updates stop.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const known = viewed instanceof Map ? viewed : undefined;
+  function changeViewed(path: string, next: boolean) {
+    if (!gh || !id) return;
+    const update = <T,>(map: Map<string, T>, value: T | undefined) => {
+      const copy = new Map(map);
+      if (value === undefined) copy.delete(path);
+      else copy.set(path, value);
+      return copy;
+    };
+    setChosen((current) => update(current, next));
+    setFailed((current) => update(current, undefined));
+    // Saves of one file run in click order, so the last click wins on GitHub.
+    const previous = saves.current.get(path);
+    const save = {
+      latest: (previous?.latest ?? 0) + 1,
+      done: (previous?.done ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(() => setPullFileViewed(gh, id, head, path, next)),
+    };
+    saves.current.set(path, save);
+    save.done.catch((failure) => {
+      if (!alive.current || saves.current.get(path) !== save) return;
+      setChosen((current) => update(current, !next));
+      setFailed((current) => update(current, readable(failure)));
+    });
+  }
+  const pending =
+    result === undefined || (!!gh && !!id && hasFiles && viewed === undefined);
   const list = useRef<HTMLDivElement>(null);
   useHoldPlace(list, parts);
   return (
     <LoadingRegion
-      pending={result === undefined}
+      pending={pending}
       label="Loading changes from GitHub…"
       feedback={
         result instanceof Error ? (
@@ -323,7 +369,8 @@ export function PullFiles({
                   size="sm"
                   onClick={() => {
                     setViewed(undefined);
-                    setAttempt((current) => current + 1);
+                    if (viewed instanceof PushedError && refresh) refresh();
+                    else setAttempt((current) => current + 1);
                   }}
                 >
                   Retry
@@ -336,10 +383,18 @@ export function PullFiles({
                   // biome-ignore lint/suspicious/noArrayIndexKey: A file's patch can repeat; its place in this diff cannot.
                   key={index}
                   file={file}
-                  initialViewed={
-                    file.path ? reviewState?.files.get(file.path) : undefined
+                  viewed={
+                    file.path
+                      ? (chosen.get(file.path) ?? known?.get(file.path))
+                      : undefined
                   }
-                  saveViewed={saveViewed}
+                  error={file.path ? failed.get(file.path) : undefined}
+                  refresh={refresh}
+                  changeViewed={
+                    file.path && known
+                      ? (next) => changeViewed(file.path as string, next)
+                      : undefined
+                  }
                   visible={visible}
                 />
               ))}

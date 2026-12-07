@@ -664,6 +664,7 @@ function ObjectPanel({
             pull={files}
             diff={files.diff}
             review={gh && { gh, id: files.id }}
+            refresh={load}
             visible={showChanges}
           />
         </div>

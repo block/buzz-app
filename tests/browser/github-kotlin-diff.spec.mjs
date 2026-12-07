@@ -10,12 +10,10 @@ test.beforeAll(async () => {
   ]);
 });
 
-test.use({ video: "on" });
-
 test.describe("GitHub file review in an inline sheet", () => {
-  test("file headers scroll under the sheet actions and Viewed stays checked in the side panel", async ({
+  test("file headers stay pinned below the sheet title and Viewed stays checked in the side panel", async ({
     page,
-  }, testInfo) => {
+  }) => {
     await page.setViewportSize({ width: 500, height: 690 });
     await page.goto(
       `${fixtures.origin}/tests/fixtures/github-pull-changes.html?inline&ghMs=0`,
@@ -29,9 +27,6 @@ test.describe("GitHub file review in an inline sheet", () => {
     await expect(viewed).toBeVisible();
     const file = sheet.getByRole("region", { name: path, exact: true });
     await expect(file.locator("diffs-container pre")).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath("github-file-expanded.png"),
-    });
     const start = await title.boundingBox();
     await collapse.evaluate((button) => {
       const scroller = button.closest("[data-panel-content-heading]");
@@ -40,13 +35,15 @@ test.describe("GitHub file review in an inline sheet", () => {
         scroller.getBoundingClientRect().top;
       scroller.scrollTop += top + button.getBoundingClientRect().height;
     });
-    await expect(collapse).not.toBeInViewport();
     await expect(file).toBeInViewport();
     expect((await title.boundingBox()).y).toBeCloseTo(start.y, 0);
     await expect(title).toBeInViewport();
-    await page.screenshot({
-      path: testInfo.outputPath("github-file-scrolled.png"),
-    });
+    await expect(collapse).toBeInViewport();
+    await expect(viewed).toBeInViewport();
+    const header = sheet.locator("header").first();
+    expect((await collapse.boundingBox()).y).toBeGreaterThanOrEqual(
+      (await header.boundingBox()).y + (await header.boundingBox()).height - 1,
+    );
 
     await collapse.focus();
     await collapse.press("Enter");
@@ -64,9 +61,6 @@ test.describe("GitHub file review in an inline sheet", () => {
     await viewed.press("Space");
     await expect(viewed).toBeChecked();
     await expect(file).toHaveCount(0);
-    await page.screenshot({
-      path: testInfo.outputPath("github-file-viewed.png"),
-    });
     await sheet.getByRole("button", { name: "Move to side panel" }).click();
     const side = page.getByRole("complementary", { name: "GitHub" });
     await expect(
@@ -81,7 +75,7 @@ test.afterAll(() => fixtures?.close());
 
 test("GitHub PR files route Kotlin syntax into the shared diff renderer", async ({
   page,
-}, testInfo) => {
+}) => {
   const errors = watchPageErrors(page);
   await page.goto(`${fixtures.origin}/tests/fixtures/github-kotlin-diff.html`);
   const changes = page.getByRole("complementary", { name: "GitHub changes" });
@@ -106,18 +100,12 @@ test("GitHub PR files route Kotlin syntax into the shared diff renderer", async 
     name: "src/FeedPresenter.kt",
     exact: true,
   });
-  await file.screenshot({
-    path: testInfo.outputPath("github-kotlin-rich-light.png"),
-  });
   await page.evaluate(() => {
     document.documentElement.dataset.colorMode = "dark";
   });
   await expect(
     file.locator("diffs-container pre span[style]").first(),
   ).toBeVisible();
-  await file.screenshot({
-    path: testInfo.outputPath("github-kotlin-rich-dark.png"),
-  });
 });
 
 test("wide raw diffs scroll inside their own pre without widening the PR panel", async ({

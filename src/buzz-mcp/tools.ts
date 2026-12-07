@@ -482,7 +482,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM with people, never agents; returns its channel. Your owner is always in it, so they see what you say there. A new DM with anyone the relay archived is refused; an existing one still opens.",
+    "Open a DM with people, never agents; returns its channel. Your owner is added, so they see what you say there. A new DM with anyone the relay archived is refused.",
     { to: strs },
     ["to"],
   ),

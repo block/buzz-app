@@ -271,7 +271,7 @@ it("keeps the name of a harness server that's turned off in its config, without 
   );
   await user.click(await screen.findByRole("button", { name: "Add server" }));
   expect(screen.queryByRole("switch", { name: "Use off-tools" })).toBeNull();
-  await user.type(screen.getByLabelText("Server name"), "off-tools");
+  await user.type(screen.getByLabelText("Server name"), "OFF-Tools");
   await user.type(screen.getByLabelText("Command"), "agent-tool");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(

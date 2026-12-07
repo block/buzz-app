@@ -2181,6 +2181,34 @@ describe("resuming a saved session", () => {
       expect(removed(harness)).toEqual([]);
     });
 
+    it("leaves out an agent server named like the tool server or an inherited one, whatever its case", async () => {
+      const harness = goose();
+      const acp = await start(
+        harness,
+        {},
+        {
+          ...GOOSE_MCP,
+          inheritedServers: async () => [{ name: "Native" }],
+        },
+      );
+      await acp.open({
+        cwd: "/work",
+        systemPrompt: "",
+        mcp: {
+          servers: [
+            { name: TOOL_SERVER.toUpperCase(), command: "mine" },
+            { name: "NATIVE", command: "mine" },
+            { name: "mine", command: "mine" },
+          ],
+          enabledInherited: [],
+        },
+      });
+      const [opened] = harness.sent("session/new");
+      expect(opened?.params?.mcpServers).toEqual([
+        expect.objectContaining({ name: "mine" }),
+      ]);
+    });
+
     it("tells the agent and its owner which servers failed to start", async () => {
       const prompts: string[] = [];
       const harness = fakeHarness({

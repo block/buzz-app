@@ -3194,6 +3194,13 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   );
 }
 
+/* The first child of the history, so it sticks to the reader's top edge,
+   below a sheet's header when the thread reads in one. */
+:is(.feed, .threadHistory) .jumpToLatest.jumpToStart {
+  align-items: flex-start;
+  top: calc(var(--thread-reader-top, 0px) + var(--space-2));
+}
+
 .jumpToLatestSurface {
   @apply glass-secondary;
   display: flex;
@@ -3208,7 +3215,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
     filter var(--duration-fast) var(--easing-state),
     visibility 0s var(--duration-fast);
 }
-.jumpToLatestSurface [data-jump-to-latest] {
+.jumpToLatestSurface :is([data-jump-to-latest], [data-jump-to-start]) {
   padding-inline: var(--space-2);
 }
 .jumpToLatestSurface > button > [class~="buzz-button-label"] {

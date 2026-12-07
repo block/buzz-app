@@ -97,7 +97,7 @@ import {
 import type { PageNavigation } from "../navigation/service";
 import { messageViewKey } from "./view-key";
 import { useKnownAgentPubkeys } from "../agents/use-known";
-import { JumpToLatestButton } from "./JumpToLatestButton";
+import { JumpToLatestButton, JumpToStartButton } from "./JumpToLatestButton";
 import { correctScrollTop } from "./scroll-correction";
 import { contentSelector } from "./useFloatingActionBar";
 import { markThreadRoot } from "./missing-thread-roots";
@@ -1102,6 +1102,18 @@ function ThreadMessages({
     complete: countsArrivals(snapshot),
   });
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  // Whether older replies or rows above the view are left to reach.
+  const [awayFromStart, setAwayFromStart] = useState(false);
+  // A jump to the start reads every older page in one read and holds the
+  // reader at the original until it lands. A reader who scrolls first keeps
+  // their own place through the rest of that read instead.
+  const jumpingToStart = useRef(false);
+  // "pending" until the jump's read is seen loading: a read queued behind a
+  // background refresh starts only when that refresh ends.
+  const startReading = useRef<false | "pending" | "loading">(false);
+  // A jump whose read failed: Try again resumes the jump, not one page.
+  const startFailed = useRef(false);
+  const [startPending, setStartPending] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
   useEffect(
     () => () => {
@@ -2148,6 +2160,26 @@ function ThreadMessages({
       setInitialPositioned(true);
       readingPositioned(element);
     }
+    if (startReading.current === "pending" && snapshot.status === "loading")
+      startReading.current = "loading";
+    else if (
+      startReading.current &&
+      snapshot.status !== "loading" &&
+      // A pending read also ends when the refresh it queued behind failed,
+      // which drops it, or when no older page is left to read.
+      (startReading.current === "loading" ||
+        snapshot.status !== "ready" ||
+        !snapshot.canLoadMore)
+    ) {
+      startReading.current = false;
+      startFailed.current = snapshot.status === "error" || !!snapshot.error;
+      if (jumpingToStart.current) {
+        jumpingToStart.current = false;
+        setStartPending(false);
+        correctScrollTop(element, -element.scrollTop);
+      }
+    } else if (snapshot.status === "ready") startFailed.current = false;
+    setAwayFromStart(element.scrollTop > 80 || snapshot.canLoadMore);
     if (jumpingToLatest.current) {
       setShowJumpToLatest(false);
     } else {
@@ -2305,6 +2337,11 @@ function ThreadMessages({
     const element = scroller.current;
     if (!element) return;
     intent.current++;
+    if (startReading.current) {
+      jumpingToStart.current = false;
+      setStartPending(false);
+      olderAnchor.current = undefined;
+    }
     targetAnchor.current = undefined;
     positioned.current = true;
     follow.current = true;
@@ -2324,9 +2361,46 @@ function ThreadMessages({
       captureResizePosition();
     }, 1000);
   };
+  const jumpToStart = () => {
+    const element = scroller.current;
+    if (!element || !snapshot.root) return;
+    intent.current++;
+    startFailed.current = false;
+    jumpingToLatest.current = false;
+    if (jumpTimer.current !== undefined) {
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = undefined;
+    }
+    targetAnchor.current = undefined;
+    olderAnchor.current = undefined;
+    remounted.current = undefined;
+    lineTop.current = undefined;
+    atLine.current = false;
+    follow.current = false;
+    positioned.current = true;
+    // The read below is the only older page this asks for.
+    olderDemand.current = false;
+    setInitialPositioned(true);
+    element.focus({ preventScroll: true });
+    element.scrollTop = 0;
+    captureResizePosition();
+    if (!snapshot.canLoadMore) return;
+    jumpingToStart.current = true;
+    startReading.current = "pending";
+    setStartPending(true);
+    // Read until the relay's signed bounds say no older page remains, or the
+    // page limit: replies can share the original's second, and a subthread's
+    // cursor walks its whole thread.
+    void view.loadMore(() => Number.NEGATIVE_INFINITY);
+  };
   const keepReadingPosition = () => {
     intent.current++;
     jumpingToLatest.current = false;
+    if (jumpingToStart.current) {
+      jumpingToStart.current = false;
+      setStartPending(false);
+      if (scroller.current) captureOlderAnchor(scroller.current);
+    }
     remounted.current = undefined;
     if (jumpTimer.current !== undefined) {
       clearTimeout(jumpTimer.current);
@@ -2834,7 +2908,8 @@ function ThreadMessages({
   const retryThread = () => {
     if (document.activeElement === retryButton.current)
       retryFocused.current = true;
-    if (showOlderPageStatus) {
+    if (showOlderPageStatus && startFailed.current) jumpToStart();
+    else if (showOlderPageStatus) {
       if (scroller.current) captureOlderAnchor(scroller.current);
       void view.loadMore();
     } else void view.refresh();
@@ -2934,7 +3009,10 @@ function ThreadMessages({
               lineTop.current = undefined;
             }
             setShowJumpToLatest(!bottom);
+            setAwayFromStart(element.scrollTop > 80 || snapshot.canLoadMore);
             if (bottom) setNewMessageCount(0);
+            if (startReading.current && !jumpingToStart.current)
+              captureOlderAnchor(element, follow.current);
             loadOlder();
           }}
           onWheel={(event) => {
@@ -2972,6 +3050,13 @@ function ThreadMessages({
           }}
           tabIndex={0}
         >
+          <JumpToStartButton
+            visible={
+              !positioning && !!snapshot.root && (awayFromStart || startPending)
+            }
+            loading={startPending}
+            onClick={jumpToStart}
+          />
           <JumpToLatestButton
             visible={showJumpToLatest}
             newMessageCount={newMessageCount}

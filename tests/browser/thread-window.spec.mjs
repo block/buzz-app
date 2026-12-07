@@ -687,3 +687,176 @@ for (const reading of [false, true, "exact"])
       await server.close();
     }
   });
+
+test("Jump to start reads every older page in one read and shows the original", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    const replies = history.locator("ol [data-message-id]");
+    await expect(replies).toHaveCount(10);
+    // Offered where a thread opens, at its newest reply.
+    const jump = history.getByRole("button", { name: "Jump to start" });
+    await jump.click();
+    await expect(replies).toHaveCount(304);
+    await expect(
+      history.getByText("First root", { exact: true }),
+    ).toBeInViewport();
+    await settled(page);
+    expect(await history.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(jump).toHaveCount(0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a reader who scrolls during Jump to start keeps their place when it lands", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    const replies = history.locator("ol [data-message-id]");
+    await expect(replies).toHaveCount(10);
+    await page.evaluate(() => window.messagesFixture.holdOlderPage());
+    await history.getByRole("button", { name: "Jump to start" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.messagesFixture.report.filters.length),
+      )
+      .toBeGreaterThan(1);
+    await history.hover();
+    await page.mouse.wheel(0, 400);
+    await settled(page);
+    // The row's end, as its byline folds into an older reply's group above.
+    const before = await history.evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll("ol [data-message-id]")].find(
+        (row) => row.getBoundingClientRect().bottom > top + 1,
+      );
+      return {
+        id: row.dataset.messageId,
+        offset: row.getBoundingClientRect().bottom - top,
+      };
+    });
+    await page.evaluate(() => window.messagesFixture.releaseOlderPage());
+    await expect(replies).toHaveCount(304);
+    await settled(page);
+    const offset = await history.evaluate((el, id) => {
+      const row = el.querySelector(`[data-message-id="${id}"]`);
+      return (
+        row.getBoundingClientRect().bottom - el.getBoundingClientRect().top
+      );
+    }, before.id);
+    expect(Math.abs(offset - before.offset)).toBeLessThan(2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("keyboard Jump to latest wins over a Jump to start still reading", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.clock.install();
+    await page.clock.resume();
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    const replies = history.locator("ol [data-message-id]");
+    await expect(replies).toHaveCount(10);
+    await page.evaluate(() => window.messagesFixture.holdOlderPage());
+    await history.getByRole("button", { name: "Jump to start" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.messagesFixture.report.filters.length),
+      )
+      .toBeGreaterThan(1);
+    await history
+      .getByRole("button", { name: "Jump to latest" })
+      .press("Enter");
+    const newest = history.getByText("First root reply 302", { exact: true });
+    await expect(newest).toBeInViewport();
+    // Past the smooth jump's one-second settle, so the read lands after it.
+    await page.clock.fastForward(1100);
+    await page.evaluate(() => window.messagesFixture.releaseOlderPage());
+    await expect(replies).toHaveCount(304);
+    await settled(page);
+    await expect(newest).toBeInViewport();
+  } finally {
+    await server.close();
+  }
+});
+
+test("a failed reconnect repair settles a Jump to start queued behind it", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    await expect(history.locator("ol [data-message-id]")).toHaveCount(10);
+    await page.evaluate(() => window.messagesFixture.holdReconnectRepair());
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.messagesFixture.reconnectRepairPending()),
+      )
+      .toBe(true);
+    const jump = history.getByRole("button", { name: "Jump to start" });
+    await jump.click();
+    await expect(jump).toBeDisabled();
+    await page.evaluate(() => window.messagesFixture.releaseReconnectRepair());
+    await expect(history.getByRole("alert")).toHaveText(
+      "This thread didn’t load.",
+    );
+    await expect(jump).toBeEnabled();
+  } finally {
+    await page
+      .evaluate(() => window.messagesFixture.releaseReconnectRepair())
+      .catch(() => {});
+    await server.close();
+  }
+});

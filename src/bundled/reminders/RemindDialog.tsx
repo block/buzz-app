@@ -116,7 +116,10 @@ export function RemindDialog({
         {when === "custom" && (
           <>
             <div className={styles.custom}>
-              <Field label="Reminder date" invalid={problem?.field === "date"}>
+              <Field
+                label="Reminder date"
+                error={problem?.field === "date" && problem.message}
+              >
                 <Input
                   type="date"
                   min={todayDateString()}
@@ -125,7 +128,10 @@ export function RemindDialog({
                   onChange={(event) => setDate(event.target.value)}
                 />
               </Field>
-              <Field label="Reminder time" invalid={problem?.field === "time"}>
+              <Field
+                label="Reminder time"
+                error={problem?.field === "time" && problem.message}
+              >
                 <Input
                   type="time"
                   value={time}
@@ -134,11 +140,6 @@ export function RemindDialog({
                 />
               </Field>
             </div>
-            {problem && (
-              <p role="alert" className="buzz-field-error">
-                {problem.message}
-              </p>
-            )}
             {custom !== null && shiftedFrom(time, custom) && (
               <p role="status" className="text-body-sm text-subtle">
                 That time is skipped by daylight saving. The reminder will be

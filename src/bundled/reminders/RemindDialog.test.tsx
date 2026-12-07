@@ -273,6 +273,9 @@ it("reveals labelled custom fields and saves a future time with the note", async
   expect(screen.getByLabelText("Reminder date")).toHaveAttribute(
     "data-invalid",
   );
+  expect(screen.getByLabelText("Reminder date")).toHaveAccessibleDescription(
+    "Choose a date.",
+  );
   // Earlier today points at the time, the field to change.
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: todayDateString() },
@@ -283,6 +286,9 @@ it("reveals labelled custom fields and saves a future time with the note", async
   expect(screen.getByRole("alert")).toHaveTextContent("That time has passed");
   expect(screen.getByLabelText("Reminder time")).toHaveAttribute(
     "data-invalid",
+  );
+  expect(screen.getByLabelText("Reminder time")).toHaveAccessibleDescription(
+    "That time has passed. Choose a later time.",
   );
   expect(screen.getByLabelText("Reminder date")).not.toHaveAttribute(
     "data-invalid",

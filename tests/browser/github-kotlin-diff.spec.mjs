@@ -73,7 +73,7 @@ test.describe("GitHub file review in an inline sheet", () => {
     const nextCollapse = side.getByRole("button", { name: `Collapse ${next}` });
     const sideTop = (await side.boundingBox()).y;
     await nextCollapse.evaluate((button) => {
-      const scroller = button.closest("aside");
+      const scroller = button.closest("aside > [class*='root']");
       scroller.scrollTop +=
         button.getBoundingClientRect().top -
         scroller.getBoundingClientRect().top +

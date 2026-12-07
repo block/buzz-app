@@ -28,13 +28,6 @@
   align-items: center;
   gap: var(--space-2);
 }
-/* A side panel scrolls itself; a nested scroller would keep file headers
-   from pinning to it. */
-.root:not([data-panel-content-heading]) {
-  overflow-y: visible;
-  /* Keeps its full height, bottom padding included, in the flex scroller. */
-  flex-shrink: 0;
-}
 .root[data-panel-content-heading] {
   isolation: isolate;
   padding-inline: var(--space-4);

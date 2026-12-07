@@ -192,14 +192,17 @@ function Fixture() {
         </div>
       </main>
     );
-  // About the side panel's width beside a channel, scrolling as it does.
+  // About the side panel's width beside a channel. As in the app, the
+  // panel's own root scrolls, not the frame around it.
   return (
     <aside
       aria-label="GitHub"
       style={{
         width: "min(100%, 680px)",
         height: "100vh",
-        overflow: "auto",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
       }}
     >
       {open && panel}

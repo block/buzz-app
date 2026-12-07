@@ -1440,7 +1440,6 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"
-                | "buzz.web-previews"
                 | "buzz.performance-diagnostics"
                 | "buzz.smart-routing"
                 | "buzz.bitties"
@@ -1636,35 +1635,43 @@ fn failed_default_snapshot_does_not_block_untouched_upgrades() {
 }
 
 #[test]
-fn link_previews_pinned_on_by_v1_0_1_start_off_and_keep_a_later_opt_in() {
-    let home = tempfile::tempdir().unwrap();
-    let root = home.path().join("profiles/test");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(
-        root.join("registry.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "version": 2, "bundledEnabled": true,
-            "bundledOverrides": { "buzz.link-previews": true, "buzz.channels": true },
-            "installed": {}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let enabled = |manager: &Manager| {
-        manager
-            .catalog()
-            .unwrap()
-            .plugins
-            .iter()
-            .find(|plugin| plugin.manifest.id == "buzz.web-previews")
-            .unwrap()
-            .enabled
-    };
-    let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
-    assert!(!enabled(&manager));
-    manager.change("enable", "buzz.web-previews").unwrap();
-    let reopened = Manager::open(Some(home.path().into()), "test", false).unwrap();
-    assert!(enabled(&reopened));
+fn link_previews_start_on_unless_v1_0_1_saved_them_off() {
+    for saved in [Some(true), Some(false), None] {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("profiles/test");
+        fs::create_dir_all(&root).unwrap();
+        let mut overrides = serde_json::json!({ "buzz.channels": true });
+        if let Some(saved) = saved {
+            overrides["buzz.link-previews"] = saved.into();
+        }
+        fs::write(
+            root.join("registry.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2, "bundledEnabled": true,
+                "bundledOverrides": overrides,
+                "installed": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let enabled = |manager: &Manager| {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .iter()
+                .find(|plugin| plugin.manifest.id == "buzz.web-previews")
+                .unwrap()
+                .enabled
+        };
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let expected = saved.unwrap_or(true);
+        assert_eq!(enabled(&manager), expected, "{saved:?}");
+        let action = if expected { "disable" } else { "enable" };
+        manager.change(action, "buzz.web-previews").unwrap();
+        let reopened = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        assert_eq!(enabled(&reopened), !expected, "{saved:?}");
+    }
 }
 
 #[test]

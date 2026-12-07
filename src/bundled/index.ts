@@ -193,7 +193,7 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...linkPreviewsManifest, apiVersion: 1 },
     module: linkPreviews,
-    enabledByDefault: false,
+    enabledByDefault: true,
   },
   {
     manifest: { ...channelsManifest, apiVersion: 1 },

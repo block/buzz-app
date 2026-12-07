@@ -346,8 +346,10 @@ export function withRemoteDmVoiceCalls(
         ? undefined
         : remote.voiceAgent(),
     endedByOwner: remote.endedByOwner,
+    subscribeLocalMicrophone: huddles.subscribeLocalMicrophone,
     voiceListening: huddles.voiceListening,
     voiceThinking: huddles.voiceThinking,
+    openLocalPlayout: huddles.openLocalPlayout,
     trackVoiceTranscript: huddles.trackVoiceTranscript,
     transcriptionSignal: huddles.transcriptionSignal,
   };

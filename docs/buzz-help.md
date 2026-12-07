@@ -370,6 +370,8 @@ Buzz uses the remote provider selected in **Settings → Speech to text** to tra
 Voice-enabled Codex and Goose agents can join Huddles.
 Use the Huddle member controls to add people or agents already in the
 conversation. **Huddle voice** in Codex agent settings picks that agent’s voice.
+In **Audio settings**, **Direct audio with local agents** uses a direct path for local microphone input and agent playback. The relay still carries audio for other participants. If you join from multiple devices, agents receive your microphone audio through the relay so they can hear all your devices.
+**Let agents hear each other** sends audio directly between local Codex agents in the same Huddle.
 During a Huddle that allows transcription, use **Transcription** in the call
 controls or the main window's Huddle Audio settings to start or stop publishing
 speech from your microphone and agents hosted by that call. Other participants

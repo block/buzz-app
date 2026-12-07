@@ -19,7 +19,10 @@ import {
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { Context } from "@deepseek-ai/cordis";
 
-export type HuddleRoutingOption = "liveTranscript";
+export type HuddleRoutingOption =
+  | "directAudio"
+  | "agentCrossTalk"
+  | "liveTranscript";
 type HuddleRouting = Record<HuddleRoutingOption, boolean>;
 
 export type HuddleSnapshot = Readonly<{
@@ -84,6 +87,8 @@ type Attempt = {
   stopAccess?: () => void;
   stopAudioSettings?: () => void;
   sender: ReturnType<typeof createPcmSender>;
+  localPlayout: Map<string, { playing: boolean }>;
+  microphoneListeners: Set<(samples: number[]) => void>;
 };
 const idle: HuddleSnapshot = { phase: "idle", muted: false, participants: [] };
 const message = (error: unknown) =>
@@ -101,6 +106,8 @@ export function createHuddles(
   speech?: Speech,
 ) {
   const routing: HuddleRouting = {
+    directAudio: true,
+    agentCrossTalk: true,
     liveTranscript: true,
   };
   for (const option of Object.keys(routing) as HuddleRoutingOption[]) {
@@ -410,6 +417,8 @@ export function createHuddles(
       connection,
       abort,
       transcriptAbort: new AbortController(),
+      localPlayout: new Map(),
+      microphoneListeners: new Set(),
       sender: createPcmSender(
         (samples) => bridge.send(id, samples),
         abort.signal,
@@ -668,8 +677,13 @@ export function createHuddles(
         return;
       }
       if (event.type === "audio") {
-        activity(event.peer, event.samples);
-        attempt.audio?.play(event.peer, event.samples);
+        if (
+          !routing.directAudio ||
+          !attempt.localPlayout.get(event.peer)?.playing
+        ) {
+          activity(event.peer, event.samples);
+          attempt.audio?.play(event.peer, event.samples);
+        }
         return;
       }
       // Native roster snapshots are unordered. Keep arrival order for the stack;
@@ -682,6 +696,8 @@ export function createHuddles(
       for (const key of participants) present.delete(key);
       participants.push(...present);
       attempt.audio?.participants(participants);
+      for (const [peer, route] of attempt.localPlayout)
+        if (!participants.includes(peer)) route.playing = false;
       for (const peer of speakers.keys())
         if (!participants.includes(peer)) speakers.delete(peer);
       if (event.type === "connected") requests?.dismiss(event.room);
@@ -724,6 +740,9 @@ export function createHuddles(
           activity(destination.viewer, samples);
           attempt.hostedTranscript?.input(samples);
           void attempt.sender.send(samples);
+          if (routing.directAudio)
+            for (const listener of attempt.microphoneListeners)
+              listener(samples);
         },
         () => {
           if (valid(attempt))
@@ -810,12 +829,53 @@ export function createHuddles(
     setRouting(option: HuddleRoutingOption, enabled: boolean) {
       if (routing[option] === enabled) return;
       routing[option] = enabled;
+      if (option === "directAudio")
+        for (const route of current?.localPlayout.values() ?? [])
+          route.playing = false;
       try {
         localStorage.setItem(`buzz.huddle.${option}`, enabled ? "on" : "off");
       } catch {
         // The change still applies for this app session.
       }
       update(snapshot);
+    },
+    openLocalPlayout(call: string, peer: string) {
+      const attempt = current;
+      // Remote owner calls cannot take over this device's speaker.
+      if (!attempt || attempt.id !== call || snapshot.phase !== "connected")
+        return;
+      const route = { playing: false };
+      attempt.localPlayout.set(peer, route);
+      const active = () =>
+        valid(attempt) && attempt.localPlayout.get(peer) === route;
+      return {
+        play(samples: readonly number[]) {
+          if (
+            !routing.directAudio ||
+            !active() ||
+            !snapshot.participants.includes(peer)
+          )
+            return;
+          route.playing = true;
+          activity(peer, samples);
+          attempt.audio?.play(peer, samples);
+        },
+        close() {
+          if (active()) attempt.localPlayout.delete(peer);
+        },
+      };
+    },
+    subscribeLocalMicrophone(
+      call: string,
+      listener: (samples: number[]) => void,
+    ) {
+      const attempt = current;
+      if (!attempt || attempt.id !== call || snapshot.phase !== "connected")
+        return;
+      attempt.microphoneListeners.add(listener);
+      return () => {
+        attempt.microphoneListeners.delete(listener);
+      };
     },
     transcriptionSignal(call: string) {
       if (snapshot.id === call && snapshot.transcriptionEnabled)

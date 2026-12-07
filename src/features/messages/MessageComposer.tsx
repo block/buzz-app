@@ -49,6 +49,8 @@ import {
 import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   allowsOutsideMentions,
+  directMessageAddsAgents,
+  FixedDirectMessage,
   outsideMentionReferences,
   pickedAgents,
   mentionAdmission,
@@ -775,6 +777,7 @@ function Composer({
     };
   }, []);
   const mentionRoster = useContext(DraftMentionRoster)?.recipients;
+  const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);
   currentRoster.current = mentionRoster;
@@ -1707,8 +1710,9 @@ function Composer({
     );
   }
   /** A DM or Solo chat adds no people, so the draft shows who it only names:
-   * a DM's outside keys (a New message's recipients are its roster), and a
-   * Solo chat's references. An edit adds no recipients at all. */
+   * a DM's outside keys the strip doesn't speak for (a New message's
+   * recipients are its roster), and a Solo chat's references. An edit adds no
+   * recipients at all. */
   const place = mentionChannel(session, channelId);
   const namedOnly = editing.target
     ? []
@@ -1716,6 +1720,7 @@ function Composer({
       ? value.recipients.filter(
           (person) =>
             person.pubkey !== session.viewer &&
+            !outside.covered.includes(person.pubkey) &&
             !(
               mentionRoster?.map((member) => member.pubkey) ?? place.members
             )?.includes(person.pubkey),
@@ -2658,6 +2663,7 @@ function Composer({
             pubkey: recipient.pubkey,
             name: recipient.name,
             ...(entry.explicit ? { explicit: true as const } : {}),
+            ...(recipient.agent === true ? { agent: true as const } : {}),
           }
         : null;
     const name = valueRef.current.pending?.find((chip) => chip.id === id)?.name;
@@ -3822,13 +3828,22 @@ function Composer({
           const elsewhere = new Map(
             (agents?.joinable() ?? []).map((agent) => [agent.pubkey, agent]),
           );
-          const bring = captured.recipients.flatMap((person) => {
+          // One entry per person, however often the draft names them.
+          const named = [
+            ...new Map(
+              captured.recipients.map((person) => [person.pubkey, person]),
+            ).values(),
+          ];
+          const bring = named.flatMap((person) => {
             const agent = elsewhere.get(person.pubkey);
             return agent && !channel.members?.includes(person.pubkey)
               ? [agent]
               : [];
           });
-          if (bring.length && channel.channelType !== "dm") {
+          const dm = channel.channelType === "dm";
+          const addsAgents =
+            dm && directMessageAddsAgents(session, channel, fixedDm);
+          if (bring.length && (!dm || addsAgents)) {
             setSending(true);
             setError(undefined);
             const brought = await bringing.prepare(
@@ -3839,19 +3854,15 @@ function Composer({
             if (brought === null) return;
             added = brought;
           }
-          const missing = captured.recipients.filter(
+          const missing = named.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
               !added.includes(person.pubkey),
           );
-          if (missing.length && channel?.channelType === "dm") {
-            // Nobody can be added to a DM, so there is no choice to offer:
-            // outside people become references without a prompt.
-            references = missing.map((person) => person.pubkey);
-            recipients = recipients.filter((key) => !references.includes(key));
-          } else if (missing.length) {
+          if (missing.length) {
             // The draft carries the decision: the viewer's own agents and
             // the people switched on join first, everyone else is a reference.
+            // In a DM only agents have a switch.
             setSending(true);
             setError(undefined);
             const decision = await outside.prepare(
@@ -3862,8 +3873,8 @@ function Composer({
             references = decision.references;
             announceAdded = decision.announce;
             releaseAdded = decision.release;
-            recipients = recipients.filter((key) => !references.includes(key));
           }
+          recipients = recipients.filter((key) => !references.includes(key));
         }
       }
       attempt.signal.throwIfAborted();
@@ -4391,6 +4402,24 @@ function Composer({
     focus: () => input.current?.focus(),
   });
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
+  const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
+  const leadingCommands = useLatestCallbacks({
+    removeAddressed: (pubkey: string) => {
+      const person = addressed.find((item) => item.pubkey === pubkey);
+      if (!person) return;
+      audience?.toggle(person);
+      // The removed avatar took focus with it; typing resumes in the draft.
+      input.current?.focus();
+    },
+    removeRecipient: (pubkey: string) => {
+      input.current?.removeRecipient(pubkey);
+    },
+    attach: (files: File[]) => {
+      const ids = attachFiles(files);
+      if (ids?.length)
+        pickerFocus.current = { ids, owner: document.activeElement };
+    },
+  });
   // Each keystroke projects new arrays; equal ones keep mention consumers still.
   const selectedRecipients = useEqualList(
     value.recipients,
@@ -4407,6 +4436,7 @@ function Composer({
       {!cached && !submission && (
         <TypingIndicator
           audience="humans"
+          presented={presented}
           session={session}
           channelId={channelId}
           threadRootId={threadRootId}
@@ -4429,70 +4459,86 @@ function Composer({
   // Several agents show as avatars that remove on hover, ahead of the
   // toolbar's agent menu; one stays, since a message always goes to someone.
   const severalAddressed = routing && addressed.length > 1;
-  const renderLeadingTools = (tools: ReactNode) => (
-    <>
-      <div
-        className={styles.composerLeadingTools}
-        data-recipients={
-          (routing ? severalAddressed : !!value.recipients.length) || undefined
-        }
-      >
-        {severalAddressed && (
-          <RecipientAvatars
-            session={session}
-            recipients={addressed}
-            mentions={named.map((person) => person.pubkey)}
-            disabled={editingDisabled}
-            remove={(pubkey) => {
-              const person = addressed.find((item) => item.pubkey === pubkey);
-              if (!person) return;
-              audience?.toggle(person);
-              // The removed avatar took focus with it; typing resumes in the draft.
-              input.current?.focus();
-            }}
-          />
+  const stableAddressed = useEqualList(
+    addressed,
+    (a, b) => a.pubkey === b.pubkey && a.name === b.name,
+  );
+  const stableNamedPubkeys = useEqualList(
+    named.map((person) => person.pubkey),
+    (a, b) => a === b,
+  );
+  const attachDisabled = editingDisabled || !!editing.target || replyHeld;
+  const renderLeadingTools = useCallback(
+    (tools: ReactNode) => (
+      <>
+        <div
+          className={styles.composerLeadingTools}
+          data-recipients={
+            (routing ? severalAddressed : !!selectedRecipients.length) ||
+            undefined
+          }
+        >
+          {severalAddressed && (
+            <RecipientAvatars
+              session={session}
+              recipients={stableAddressed}
+              mentions={stableNamedPubkeys}
+              disabled={editingDisabled}
+              remove={leadingCommands.removeAddressed}
+            />
+          )}
+          {tools}
+          {!routing && !!selectedRecipients.length && (
+            <RecipientAvatars
+              session={session}
+              recipients={selectedRecipients}
+              mentions
+              disabled={editingDisabled}
+              remove={leadingCommands.removeRecipient}
+            />
+          )}
+        </div>
+        {canAttach && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              aria-label="Choose attachments"
+              onChange={(event) => {
+                leadingCommands.attach(
+                  Array.from(event.currentTarget.files ?? []),
+                );
+                event.currentTarget.value = "";
+              }}
+            />
+            <IconButton
+              hint="familiar"
+              size="sm"
+              type="button"
+              aria-label="Attach files"
+              title="Attach files"
+              disabled={attachDisabled}
+              onClick={() => picker.current?.click()}
+              icon={<PaperclipIcon size={16} />}
+            />
+          </>
         )}
-        {tools}
-        {!routing && !!value.recipients.length && (
-          <RecipientAvatars
-            session={session}
-            recipients={value.recipients}
-            mentions
-            disabled={editingDisabled}
-            remove={(pubkey) => input.current?.removeRecipient(pubkey)}
-          />
-        )}
-      </div>
-      {canAttach && (
-        <>
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            aria-label="Choose attachments"
-            onChange={(event) => {
-              const ids = attachFiles(
-                Array.from(event.currentTarget.files ?? []),
-              );
-              if (ids?.length)
-                pickerFocus.current = { ids, owner: document.activeElement };
-              event.currentTarget.value = "";
-            }}
-          />
-          <IconButton
-            hint="familiar"
-            size="sm"
-            type="button"
-            aria-label="Attach files"
-            title="Attach files"
-            disabled={editingDisabled || !!editing.target || replyHeld}
-            onClick={() => picker.current?.click()}
-            icon={<PaperclipIcon size={16} />}
-          />
-        </>
-      )}
-    </>
+      </>
+    ),
+    [
+      routing,
+      severalAddressed,
+      selectedRecipients,
+      session,
+      stableAddressed,
+      stableNamedPubkeys,
+      editingDisabled,
+      leadingCommands,
+      canAttach,
+      attachDisabled,
+    ],
   );
   const disclosure =
     !editing.target && forwarded.disclosure ? (
@@ -4525,8 +4571,8 @@ function Composer({
           session={host}
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
-          onEdit={startQueuedEdit}
-          focusComposer={() => input.current?.focus()}
+          onEdit={queuedCommands.onEdit}
+          focusComposer={toolCommands.focus}
         />
       )}
       {/* Stay inside a modal host, but outside workspace modal-isolation boundaries. */}
@@ -4813,7 +4859,10 @@ function Composer({
                 emoji={emojiCatalog.entries}
                 muted={
                   outsidePlace !== "channel"
-                    ? namedOnly.map((person) => person.pubkey)
+                    ? [
+                        ...namedOnly.map((person) => person.pubkey),
+                        ...(editing.target || submission ? [] : outside.muted),
+                      ]
                     : editing.target || submission
                       ? undefined
                       : outside.muted

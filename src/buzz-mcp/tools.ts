@@ -62,7 +62,10 @@ import {
   RELAY_SCAN_PAGE as PAGE,
   scanRelayEvents,
 } from "../features/relay/scan-events";
-import { channelLabelTags } from "../features/relay/channel-labels";
+import {
+  channelIdentity,
+  channelLabelTags,
+} from "../features/relay/channel-labels";
 import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../features/solo/labels";
 import type { RelayEvent } from "../features/relay/events";
 import {
@@ -479,7 +482,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM; returns its channel. A new DM with anyone the relay archived is refused; an existing one still opens.",
+    "Open a DM with people, never agents; returns its channel. Your owner is added, so they see what you say there. A new DM with anyone the relay archived is refused.",
     { to: strs },
     ["to"],
   ),
@@ -490,7 +493,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "mem_set",
-    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates.",
+    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates. A write replaces the whole entry: write the full new text once, never placeholder text over an existing slug.",
     { slug: str, text: str, path, expected: str },
     ["slug"],
   ),
@@ -1535,8 +1538,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
 
   async dm(tools, args) {
     const { client } = tools;
-    const to = list(args.to).map(pubkey);
-    if (!to.length) throw new Error("to is required.");
+    const named = list(args.to).map(pubkey);
+    if (!named.length) throw new Error("to is required.");
+    const agents = await tools.agentsAmong(named);
+    if (agents.length) {
+      const names = await tools.names(agents);
+      throw new Error(
+        `${agents.map((key) => `${names.get(key) ?? key} (${key})`).join(", ")} ${agents.length > 1 ? "are agents" : "is an agent"}. Agents can't open DMs with agents; mention them in a channel instead. No DM was opened.`,
+      );
+    }
+    const to = tools.withOwner(named);
     const first = await tools.findDm(to);
     let found = first.dm;
     let warning = "";
@@ -2371,6 +2382,39 @@ class Tools {
     return metadata;
   }
 
+  /** Which of `pubkeys` (not you) have a profile marked as an agent's: an
+   * owner's `auth` tag or `is_agent`. A guard for the dm tool, not proof. */
+  async agentsAmong(pubkeys: readonly string[]) {
+    const wanted = [...new Set(pubkeys)].filter(
+      (key) => key !== this.client.pubkey,
+    );
+    if (!wanted.length) return [];
+    const profiles = await this.client.query([
+      { kinds: [0], authors: wanted, limit: wanted.length },
+    ]);
+    return newest(profiles)
+      .filter((event) => {
+        const body = parse(event.content);
+        return (
+          event.tags.some((t) => t[0] === "auth") ||
+          body.is_agent === true ||
+          body.isAgent === true
+        );
+      })
+      .map((event) => event.pubkey);
+  }
+
+  /** `people` and your owner, when the host knows it: the people of every
+   * DM the dm tool opens, so the owner sees what the agent says there. */
+  withOwner(people: readonly string[]) {
+    const owner = this.client.owner && pubkey(this.client.owner);
+    return [
+      ...new Set(
+        owner && owner !== this.client.pubkey ? [...people, owner] : people,
+      ),
+    ];
+  }
+
   /** Your DM with exactly `people`, if it exists; never creates one.
    * `complete` is false when your DMs were too many to read them all. */
   async findDm(people: readonly string[]) {
@@ -2401,10 +2445,13 @@ class Tools {
     if (link?.format === "legacy") return this.placeOf(link.channelId);
     if (v.startsWith("@")) {
       const person = await this.author(v.slice(1));
+      // The DM the dm tool opens with them, else an older one without your
+      // owner.
       const dm =
         person === this.client.pubkey
           ? undefined
-          : (await this.findDm([person])).dm;
+          : ((await this.findDm(this.withOwner([person]))).dm ??
+            (await this.findDm([person])).dm);
       if (!dm) throw new Error(`You have no DM with ${v.slice(1)}.`);
       return this.placeOf(tag(dm, "d") as string);
     }
@@ -3844,6 +3891,7 @@ async function lifecycle(
   const { client } = tools;
   const channel = target(tools, args);
   const { kind, content, tags } = lifecycleTemplate(action, channel);
+  if (action === "leave") await refuseOwnConfigChannel(tools, channel);
   await client.publish({ kind, content, tags });
   const shown = async () => {
     if (action === "join" || action === "leave")
@@ -3885,6 +3933,7 @@ async function changeMembers(
     throw new Error("For yourself, use channel_join or channel_leave.");
   if (pubkeys.length > 50)
     throw new Error("Change at most 50 members at a time.");
+  await refuseOwnConfigChannel(tools, channel);
   const { lines, changed } = await tools.change(
     channel,
     change === "add" ? pubkeys : [],
@@ -3893,6 +3942,27 @@ async function changeMembers(
   );
   if (!changed) throw new Error(lines.join("\n"));
   return lines.join("\n");
+}
+
+/** NIP-AP "Config channels": the agent never changes the roster of its own
+ * config or attention channel, or leaves it; only its owner does. The relay
+ * lets a member add keys and leave, so the tools refuse. (It already refuses
+ * a member's archive or delete.) Labels prove nothing, so a channel that only
+ * looks like one is refused too. */
+async function refuseOwnConfigChannel(tools: Tools, channel: string) {
+  const metadata = await tools.metadata(channel);
+  if (!metadata) return;
+  const { type, labels } = channelIdentity(metadata as RelayEvent);
+  if (
+    type === "system" &&
+    labels.includes(tools.client.pubkey) &&
+    labels.some(
+      (label) => label === "agent-config" || label === "agent-attention",
+    )
+  )
+    throw new Error(
+      "This is your own config or Attention channel. Only your owner manages it.",
+    );
 }
 
 /** The `channel` argument, or the current channel only when it is left out. */

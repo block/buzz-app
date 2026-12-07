@@ -16,6 +16,7 @@ import { CodexSetup, explainTurn, managedReleases } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
+import { usageCache } from "../../features/agents/session-usage";
 import { reviewModel } from "./security-review";
 import {
   candidatesFor,
@@ -47,7 +48,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     spawn,
     (input) => ctx.host.request(input),
     releases,
-    launcher && ((onOutput, signal) => launcher.login(onOutput, signal)),
+    launcher &&
+      ((onOutput, signal, version) =>
+        launcher.login(onOutput, signal, version)),
   );
   const start =
     spawn ??
@@ -407,7 +410,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
             throw new Error("Usage is unavailable for remote Codex agents.");
           return runtime.withLauncherSessionIds(
             agent.key,
-            await readUsage({ spawn, readFile }, agent, since, signal),
+            await readUsage(
+              { spawn, readFile, usage: usageCache(agent) },
+              agent,
+              since,
+              signal,
+            ),
           );
         },
       }),

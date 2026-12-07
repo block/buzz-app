@@ -107,6 +107,9 @@ export type PluginManifest = Readonly<{
      * gateway a community advertises, signed as the signed-in user. Desktop
      * only. */
     webhookGateway?: boolean;
+    /** `deviceSettings.set` may change Buzz's own preferences on this
+     * device. Every plugin can read and subscribe to them without it. */
+    deviceSettingWrites?: boolean;
   }>;
 }>;
 // Module evaluation must be pure. apply owns resources through ctx.effect.
@@ -128,6 +131,7 @@ declare module "@deepseek-ai/cordis" {
       agentExecution?: readonly string[];
       agentPromptSections?: readonly string[];
       webhookGateway?: boolean;
+      deviceSettingWrites?: boolean;
     }>;
   }
 }

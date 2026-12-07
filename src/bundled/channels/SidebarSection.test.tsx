@@ -264,6 +264,58 @@ it("filters from the card's Filter submenu and applies a custom window", async (
   ).not.toBeChecked();
 });
 
+it("lists the conversations a filter hides in its submenu, to open them", async () => {
+  const user = userEvent.setup();
+  const select = vi.fn();
+  const toggle = vi.fn();
+  const card = (
+    unreads: boolean,
+    rows: { id: string; name: string; channelType?: "solo" }[],
+  ) => (
+    <SidebarSection
+      sectionKey="channels"
+      title="Channels"
+      open={false}
+      onToggle={toggle}
+      filter={{ days: unreads ? undefined : 7, unreads, change: () => {} }}
+      hiddenChannels={{ rows, select }}
+    >
+      <p>Rows</p>
+    </SidebarSection>
+  );
+  const openFilter = async () => {
+    await user.click(
+      screen.getByRole("button", { name: "More actions for Channels" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
+    return screen.findByRole("menu", { name: "Filter Channels" });
+  };
+  const { rerender } = render(
+    card(true, [{ id: "quiet", name: "Quiet channel" }]),
+  );
+  let filter = await openFilter();
+  const quiet = within(
+    within(filter).getByRole("group", { name: "No unread messages" }),
+  ).getByRole("menuitem", { name: "Quiet channel" });
+  fireEvent.click(quiet);
+  expect(select).toHaveBeenCalledExactlyOnceWith("quiet");
+  expect(toggle).toHaveBeenCalledExactlyOnceWith(true);
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  rerender(
+    card(false, [{ id: "chat", name: "Quiet chat", channelType: "solo" }]),
+  );
+  filter = await openFilter();
+  fireEvent.click(
+    within(
+      within(filter).getByRole("group", {
+        name: "No activity in the last 7 days",
+      }),
+    ).getByRole("menuitem", { name: "Quiet chat" }),
+  );
+  expect(select).toHaveBeenLastCalledWith("chat");
+  expect(toggle).toHaveBeenCalledOnce();
+});
+
 it("opens Custom from the keyboard and keeps a failed save's error in the dialog", async () => {
   const user = userEvent.setup();
   const change = vi.fn().mockRejectedValue(new Error("Relay offline"));

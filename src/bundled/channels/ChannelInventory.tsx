@@ -2576,6 +2576,11 @@ export function ChannelInventory({
                               })()
                             : undefined
                         }
+                        hiddenChannels={{
+                          rows: section.hiddenRows,
+                          selected: shownSelected,
+                          select,
+                        }}
                         sort={
                           preferences.sortWritable
                             ? {

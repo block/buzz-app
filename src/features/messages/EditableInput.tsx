@@ -659,6 +659,46 @@ export function EditableInput({
     };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
+    // WebKit saves the caret as a character count before a system text
+    // replacement (smart quotes, autocorrect) and restores it by that count
+    // afterwards. Beside an uneditable chip that restore can fail, and WebKit
+    // falls back to one character past the replacement, so typing resumes
+    // inside the corrected word ("I’ltakel"). The caret from
+    // before the replacement, mapped through later edits, is put back before
+    // the next key or at the end of the task, whichever comes first.
+    let replacedCaret: number | undefined;
+    const restoreReplacedCaret = () => {
+      const head = replacedCaret;
+      replacedCaret = undefined;
+      if (head === undefined || editor.isDestroyed) return;
+      const { selection, doc } = editor.state;
+      if (
+        !selection.empty ||
+        selection.head === head ||
+        head > doc.content.size
+      )
+        return;
+      editor.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(doc, head)),
+      );
+    };
+    const rememberReplacedCaret = (event: InputEvent) => {
+      replacedCaret = undefined;
+      const { selection } = editor.state;
+      const [range] = event.getTargetRanges?.() ?? [];
+      if (
+        !selection.empty ||
+        !range ||
+        !editor.dom.contains(range.endContainer)
+      )
+        return;
+      if (
+        editor.posAtDOM(range.endContainer, range.endOffset) >= selection.head
+      )
+        return;
+      replacedCaret = selection.head;
+      setTimeout(restoreReplacedCaret);
+    };
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
     // `buzz:paste-plain` sent just before its command, marks it as raw.
@@ -2458,6 +2498,8 @@ export function EditableInput({
           writingsuggestions: "false",
         }),
         dispatchTransaction(tr: Transaction) {
+          if (replacedCaret !== undefined && tr.docChanged)
+            replacedCaret = tr.mapping.map(replacedCaret);
           if (tr.docChanged && current.current.markdownMode === "document") {
             if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
@@ -2682,6 +2724,15 @@ export function EditableInput({
           const named = keyboardKey(event);
           const key = named.toLowerCase();
           if (tableTextSelection()) return handleTableKey(event, key);
+          if (replacedCaret !== undefined) {
+            if (
+              event.metaKey ||
+              event.ctrlKey ||
+              /^(Arrow|Home$|End$|Page)/.test(named)
+            )
+              replacedCaret = undefined;
+            else restoreReplacedCaret();
+          }
           syncNativeSelection();
           const apple = isApplePlatform(navigator.platform);
           const primary = primaryModifier(event);
@@ -2824,6 +2875,7 @@ export function EditableInput({
           },
           mousedown() {
             flushTokens();
+            replacedCaret = undefined;
             plainPaste = false;
             return false;
           },
@@ -2876,6 +2928,7 @@ export function EditableInput({
           },
           compositionstart() {
             flushTokens();
+            replacedCaret = undefined;
             return false;
           },
           beforeinput(_view, event) {
@@ -2889,6 +2942,7 @@ export function EditableInput({
               return true;
             }
             flushTokens();
+            restoreReplacedCaret();
             // Native insertion can restore focus before its input/selectionchange
             // events. That focus must not overwrite the just-advanced caret.
             // Hold until the task ends: ProseMirror reads the inserted text in
@@ -2899,6 +2953,11 @@ export function EditableInput({
               nativeEditing.current = false;
             });
             if (!event.isComposing) syncNativeSelection();
+            if (
+              event.inputType === "insertReplacementText" &&
+              !event.isComposing
+            )
+              rememberReplacedCaret(event);
             // The host's native text-input path can commit a caret key as a
             // control character (Right Arrow arrives as U+001D, or as AppKit's
             // U+F703) typed as text. Cancel it before the DOM changes;

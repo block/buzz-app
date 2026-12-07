@@ -155,13 +155,15 @@ export function AgentMcpServers({
       setPending(false);
     }
   };
-  const taken = new Set([
-    BUZZ_TOOLS,
-    ...(capability.reserved ?? []),
-    ...inherited.map((i) => i.name),
-    ...configNames,
-    ...list.servers.map((s) => s.name),
-  ]);
+  const taken = new Set(
+    [
+      BUZZ_TOOLS,
+      ...(capability.reserved ?? []),
+      ...inherited.map((i) => i.name),
+      ...configNames,
+      ...list.servers.map((s) => s.name),
+    ].map((n) => n.toLowerCase()),
+  );
   const serverOf = (d: Draft, slot: string, enabled: boolean): McpServer => {
     if (d.transport !== "stdio")
       return {
@@ -186,7 +188,11 @@ export function AgentMcpServers({
   const problem = (d: Draft) => {
     const name = d.name.trim();
     if (!NAME.test(name)) return "Use letters, numbers, - and _ only";
-    if (name !== d.replacing && taken.has(name))
+    // Harnesses key names in any case, so `Buzz` takes `buzz`'s.
+    if (
+      name.toLowerCase() !== d.replacing?.toLowerCase() &&
+      taken.has(name.toLowerCase())
+    )
       return "A server already has this name. Choose another.";
     const keys = lines(d.keys);
     if (!keys.every((k) => KEY.test(k)))

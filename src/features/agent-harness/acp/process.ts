@@ -400,9 +400,11 @@ export class AcpProcess {
       throw error;
     }
     const names = new Set(inherited.map((i) => i.name));
+    // Names compare as the harness keys them, whatever their case.
+    const taken = new Set([...names, TOOL_SERVER].map((n) => n.toLowerCase()));
     const own =
       launch.mcp && !launch.mcp.strict
-        ? launch.mcp.servers.filter((s) => !names.has(s.name))
+        ? launch.mcp.servers.filter((s) => !taken.has(s.name.toLowerCase()))
         : [];
     // The agent's servers it sent: a failure of any other name is the harness's.
     const sent = new Set(own.map((s) => s.name));

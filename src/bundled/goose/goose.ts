@@ -295,12 +295,14 @@ export const GOOSE: AcpHooks = {
     if (selects(servers, on)) return;
     const kept = new Set(
       [
-        "developer",
-        ...on.map((i) => i.name).filter((n) => !NOT_OFFERED.has(n)),
+        ...on.map((i) => i.name),
         ...servers.map((s) => s.name),
         TOOL_SERVER,
       ].map(extensionKey),
     );
+    // No server's name, however written, keeps one goose never offers.
+    for (const name of NOT_OFFERED) kept.delete(name);
+    kept.add("developer");
     // The session's own list also has goose's plugin MCP servers, which its
     // config list doesn't.
     const { extensions = [] } = (await goose.request(

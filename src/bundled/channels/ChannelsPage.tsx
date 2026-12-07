@@ -2710,7 +2710,10 @@ function ChannelWorkspace({
         navigation?.signal.aborted
       )
         return false;
-      const parsed = parseBuzzLink(url);
+      const communityOrigin = viewer
+        ? scope.slice(0, -(viewer.length + 1))
+        : undefined;
+      const parsed = parseBuzzLink(url, communityOrigin);
       const linkedChat =
         parsed?.format === "legacy" &&
         !parsed.messageId &&
@@ -2765,10 +2768,16 @@ function ChannelWorkspace({
         parsed?.format === "plugin" &&
         linkedPanel?.pluginId === parsed.pluginId &&
         linkedPanel.addressable;
-      if (isBuzzLink(url) && navigator && viewer && !pluginPanel) {
+      if (
+        isBuzzLink(url, communityOrigin) &&
+        navigator &&
+        viewer &&
+        communityOrigin &&
+        !pluginPanel
+      ) {
         const target = buzzLinkTarget(url, {
           viewer,
-          communityOrigin: scope.slice(0, -(viewer.length + 1)),
+          communityOrigin,
         });
         // Internal panel targets also use buzz:. Only routable links belong
         // to the navigator; registered panels handle the remaining targets.

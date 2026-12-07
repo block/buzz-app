@@ -134,7 +134,6 @@ export type Attribute = (
   saved: unknown,
 ) => Promise<GatewayBinding | undefined>;
 
-/** A process `shutdown` can stop and wait for. */
 type Metadata = {
   models: readonly ClaudeModel[];
   model: string | undefined;
@@ -149,6 +148,7 @@ type Discovery = {
 };
 /** How many times a lookup starts over when settings keep changing under it. */
 const LOOKUPS = 3;
+/** A process `shutdown` can stop and wait for. */
 type Stoppable = Readonly<{ kill(): unknown; exited: Promise<unknown> }>;
 
 type Live = {
@@ -262,11 +262,13 @@ export class AgentSessions {
       if (!discovery)
         return { models: [], model: undefined, effort: undefined };
       if ("metadata" in discovery) return discovery.metadata;
+      const again = () =>
+        !this.disposed && !!discovery.superseded && attempt < LOOKUPS;
       try {
-        return await discovery.result;
+        const metadata = await discovery.result;
+        if (!again()) return metadata;
       } catch (error) {
-        if (this.disposed || !discovery.superseded || attempt >= LOOKUPS)
-          throw error;
+        if (!again()) throw error;
       }
     }
   }
@@ -443,6 +445,13 @@ export class AgentSessions {
         try {
           await admit();
         } catch (error) {
+          // Settings that changed during the check stopped the process it read.
+          if (
+            this.live.get(key) !== live ||
+            !live.process.running ||
+            this.stale(key, live, true)
+          )
+            continue;
           return { ok: false, error: message(error), undelivered: true };
         }
       if (attribute && !live.process.busy)

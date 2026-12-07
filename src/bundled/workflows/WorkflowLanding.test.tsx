@@ -689,9 +689,19 @@ it("keeps a pause quiet while disconnected, then stops waiting after repeated pa
       "Relay requests are still paused.",
     );
     expect(vi.getTimerCount()).toBe(0);
+    await act(async () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry workflow discovery" }),
+      ),
+    );
+    // A completed read earns the next pause its quiet waits again.
+    await act(async () => fixture.reads[4]?.resolve([]));
+    await act(async () => fixture.refresh());
+    await pause(5);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Retry workflow discovery" }),
-    ).toBeInTheDocument();
+      screen.getByText(/^Relay requests paused\./).parentElement,
+    ).toHaveRole("status");
   } finally {
     vi.restoreAllMocks();
     vi.useRealTimers();

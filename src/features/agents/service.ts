@@ -5530,18 +5530,36 @@ export class AgentsService extends Service implements Agents {
     // Not a viewer lookup: a preview must not change what reaches agents.
     await listed(session.channels, signal);
     const channels = [...new Set(Object.values(turns))].filter(Boolean);
+    let unconfirmed: unknown;
     if (channels.length)
       await session.channels
         .resolve?.(channels, { signal, viewerLookup: false })
         .catch((error: unknown) => {
           // A channel it could not confirm only hides its own rows.
           if (signal.aborted) throw error;
+          unconfirmed = error;
         });
-    const events = await session.readRemote([{ ids, limit: ids.length }], {
-      signal,
-      fresh: true,
-    });
-    return events.filter(hasEventProof) as RelayEvent[];
+    const events = (
+      await session.readRemote([{ ids, limit: ids.length }], {
+        signal,
+        fresh: true,
+      })
+    ).filter(hasEventProof) as RelayEvent[];
+    // Nothing found while a channel is still unconfirmed may be a passing
+    // failure, so fail and let the next open read again.
+    if (
+      unconfirmed !== undefined &&
+      !events.length &&
+      channels.some(
+        (id) =>
+          (
+            session.channels.list().channels.find((item) => item.id === id) ??
+            session.channels.get?.(id)
+          )?.cached,
+      )
+    )
+      throw unconfirmed;
+    return events;
   };
   /** The agents the notice names, and only they, are resumed or forgotten. */
   private interruptedKeys() {

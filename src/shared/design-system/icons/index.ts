@@ -137,6 +137,10 @@ import TablerBellIcon from "@tabler/icons-react/dist/esm/icons/IconBell.mjs";
 export const BellIcon = defineIcon("tabler", TablerBellIcon);
 import TablerBellSlashIcon from "@tabler/icons-react/dist/esm/icons/IconBellOff.mjs";
 export const BellSlashIcon = defineIcon("tabler", TablerBellSlashIcon);
+import TablerBellPlusIcon from "@tabler/icons-react/dist/esm/icons/IconBellPlus.mjs";
+export const BellPlusIcon = defineIcon("tabler", TablerBellPlusIcon);
+import TablerBellMinusIcon from "@tabler/icons-react/dist/esm/icons/IconBellMinus.mjs";
+export const BellMinusIcon = defineIcon("tabler", TablerBellMinusIcon);
 import TablerPinIcon from "@tabler/icons-react/dist/esm/icons/IconPinned.mjs";
 export const PinIcon = defineIcon("tabler", TablerPinIcon);
 import TablerPinOffIcon from "@tabler/icons-react/dist/esm/icons/IconPinnedOff.mjs";
@@ -250,6 +254,10 @@ import TablerLinkIcon from "@tabler/icons-react/dist/esm/icons/IconLink.mjs";
 export const LinkIcon = defineIcon("tabler", TablerLinkIcon);
 import TablerLockIcon from "@tabler/icons-react/dist/esm/icons/IconLock.mjs";
 export const LockIcon = defineIcon("tabler", TablerLockIcon);
+import TablerLockOpenIcon from "@tabler/icons-react/dist/esm/icons/IconLockOpen2.mjs";
+export const LockOpenIcon = defineIcon("tabler", TablerLockOpenIcon);
+import TablerDiceIcon from "@tabler/icons-react/dist/esm/icons/IconDice5.mjs";
+export const DiceIcon = defineIcon("tabler", TablerDiceIcon);
 import TablerMagnifyingGlassIcon from "@tabler/icons-react/dist/esm/icons/IconSearch.mjs";
 export const MagnifyingGlassIcon = defineIcon(
   "tabler",

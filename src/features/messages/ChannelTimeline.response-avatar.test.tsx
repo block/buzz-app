@@ -4,6 +4,10 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+import {
+  ActivityIndicatorPresentation,
+  useActivityTypingReplacement,
+} from "../conversation/typing-presentation";
 import { createRelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import { ChannelTimeline } from "./ChannelTimeline";
@@ -123,24 +127,44 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     row("first-retry", 103),
     row("last-retry", 104),
   ];
-  const view = render(
-    <ChannelTimeline
-      channelId="channel"
-      scope="folded-response-avatar"
-      queries={session}
-      chatPresentation
-      window={{
+  function LiveBubble({ messageId }: { messageId: string }) {
+    useActivityTypingReplacement(
+      {
+        session,
         channelId: "channel",
-        rows,
-        status: "ready",
-        hasMore: false,
-        loadingOlder: false,
-        freshness: "verified",
-        error: undefined,
-      }}
-      onOpenLink={() => false}
-    />,
+        threadRootId: undefined,
+        pubkey: agent,
+        presence: true,
+        requestId: "request",
+        liveBubble: true,
+        messageId,
+      },
+      true,
+    );
+    return null;
+  }
+  const timeline = (messageId: string) => (
+    <ActivityIndicatorPresentation>
+      <LiveBubble messageId={messageId} />
+      <ChannelTimeline
+        channelId="channel"
+        scope="folded-response-avatar"
+        queries={session}
+        chatPresentation
+        window={{
+          channelId: "channel",
+          rows,
+          status: "ready",
+          hasMore: false,
+          loadingOlder: false,
+          freshness: "verified",
+          error: undefined,
+        }}
+        onOpenLink={() => false}
+      />
+    </ActivityIndicatorPresentation>
   );
+  const view = render(timeline("last-retry"));
   const animations = () =>
     view.container.querySelectorAll('img[src^="blob:avatar-"]');
   try {
@@ -163,7 +187,33 @@ it("plays the visible compact retry portrait after a folded public failure", asy
       "true",
     );
     expect(loads).toHaveLength(0);
-    live.update([{ pubkey: agent, channelId: "channel" }]);
+    live.update([], {
+      local: [
+        {
+          scope: "test",
+          agent,
+          channelId: "channel",
+          messageId: "request",
+          threadRootId: "request",
+          state: "working",
+          startedAt: 1,
+          step: { tool: "Thinking" },
+        },
+      ],
+    });
+    // The latest bubble owns the cue. An older bubble leaves it on the reply group.
+    expect(
+      view.container.querySelector(
+        "[data-conversation-activity] [data-agent-response-preview]",
+      ),
+    ).toBeNull();
+    expect(loads).toHaveLength(0);
+    view.rerender(timeline("first-retry"));
+    expect(
+      view.container.querySelector(
+        "[data-conversation-activity] [data-agent-response-preview]",
+      ),
+    ).toBeTruthy();
     await waitFor(() => expect(loads).toHaveLength(1));
     expect(transfer.fetch).toHaveBeenCalledWith(`protected:${source}`, {
       signal: expect.any(AbortSignal),
@@ -175,7 +225,7 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     expect(animations()[0]?.closest("[data-message-id]")).toBe(first);
     expect(first?.querySelector('img[src="blob:avatar-1"]')).toBeVisible();
     expect(last?.querySelector('img[src^="blob:avatar-"]')).toBeNull();
-    live.update([]);
+    live.update([], { local: [] });
     await waitFor(() => expect(animations()).toHaveLength(0));
     expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
     expect(first?.querySelector('img[src="still"]')).toBeVisible();

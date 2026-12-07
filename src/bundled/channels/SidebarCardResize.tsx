@@ -732,10 +732,15 @@ function clip(
     // Full/unclipped card needs no per-row geometry reads at all.
     shown = total;
     laidOut = true;
-  } else if (wanted > 0) {
-    // Fast path for vertical lists (and exact tile-row boundaries): if the
-    // row right after `wanted` starts strictly below `rows[wanted - 1]`,
-    // `wanted` already ends a line and no rows past it need measuring.
+  } else if (
+    wanted > 0 &&
+    !rows.some((row) => row.hasAttribute("data-card-leaving"))
+  ) {
+    // Fast path for vertical lists (and exact tile-row boundaries): when no
+    // rows are exiting (AnimatePresence mode="popLayout" keeps leaving rows at
+    // their old tops while survivors reflow underneath), if the row right after
+    // `wanted` starts strictly below `rows[wanted - 1]`, `wanted` already ends
+    // a line and no rows past it need measuring.
     listTop = list.getBoundingClientRect().top - list.scrollTop;
     const lastRow = rows[wanted - 1];
     const nextRow = rows[wanted];
@@ -758,8 +763,8 @@ function clip(
   } else {
     ends = stops(list);
     laidOut = (ends.at(-1) ?? 0) > 0;
-    shown = wanted;
-    end = 0;
+    shown = wanted > 0 ? shownAt(ends, size ?? DEFAULT_SIZE) : wanted;
+    end = shown > 0 ? (ends[shown - 1] ?? 0) : 0;
   }
   const clipped = shown < total;
   // The open conversation never hides past the edge: it shows as one more row

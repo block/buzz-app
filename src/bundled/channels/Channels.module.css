@@ -1285,3 +1285,8 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   display: block;
   block-size: var(--sidebar-scroll-tail, 0px);
 }
+
+/* Match Base UI ContextMenuTrigger's touch-callout suppression on portaled rows. */
+.rowContext {
+  -webkit-touch-callout: none;
+}

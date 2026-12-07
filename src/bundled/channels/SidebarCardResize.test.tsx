@@ -851,3 +851,27 @@ it("preserves exact stop ends when row tops are non-monotonic during a reorder",
   // four, which a stale groupEnd of 50 for index 0 would produce).
   expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
 });
+
+it("falls back to stops() when leaving rows overlap reflowed survivors", () => {
+  writeView("scope", "sidebar:card-sizes", { "group:work": 3 });
+  render(<Card rows={5} />);
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const list = rows[0]?.parentElement as HTMLElement;
+  // Two rows leaving at 0/32px while three survivors reflowed underneath to 0/32/64px.
+  const tops = [0, 32, 0, 32, 64];
+  rows[0]?.setAttribute("data-card-leaving", "");
+  rows[1]?.setAttribute("data-card-leaving", "");
+  for (const [index, row] of rows.entries()) {
+    const top = tops[index] ?? 0;
+    row.getBoundingClientRect = () => ({ top, bottom: top + 32 }) as DOMRect;
+  }
+  list.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  Object.defineProperty(list, "scrollHeight", {
+    value: 96,
+    configurable: true,
+  });
+  resized();
+  // Base stops([0, 32, 0, 32, 64]) = [32, 64, 32, 64, 96]: cap 64px, 2 shown.
+  expect(list.style.maxHeight).toBe("64px");
+  expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
+});

@@ -424,6 +424,7 @@ function ChannelSidebarItemCore({
         const select = menuEnabled ? (
           // biome-ignore lint/a11y/noStaticElementInteractions: Delegates context-menu keys for the nested row button to the shared sidebar ContextMenuRoot.
           <div
+            className={styles.rowContext}
             data-channel-row-context={sectionKey ? channel.id : undefined}
             data-channel-row-section={sectionKey}
             data-context-menu-present={menuOpen || undefined}

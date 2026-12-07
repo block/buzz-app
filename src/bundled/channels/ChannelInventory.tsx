@@ -2373,8 +2373,9 @@ export function ChannelInventory({
         open={contextMenuOpen}
         onOpenChange={(open) => {
           if (open) {
-            if (!currentRowMenu.current)
-              openContextForTarget(lastContextTarget.current);
+            const target = lastContextTarget.current;
+            lastContextTarget.current = null;
+            if (!currentRowMenu.current) openContextForTarget(target);
           } else if (
             currentRowMenu.current &&
             !currentRowMenu.current.triggerId
@@ -2386,7 +2387,6 @@ export function ChannelInventory({
           if (!open) {
             const closedId = lastContextMenu.current?.channelId;
             lastContextMenu.current = undefined;
-            lastContextTarget.current = null;
             setContextMenuPresent(undefined);
             if (closedId) rowMenuClosed(closedId);
           }
@@ -2396,18 +2396,30 @@ export function ChannelInventory({
           render={<div className="contents" />}
           onContextMenu={(event) => {
             lastContextTarget.current = event.target;
-            if (!openContextForTarget(event.target))
+            if (!openContextForTarget(event.target)) {
+              lastContextTarget.current = null;
               event.preventBaseUIHandler();
+            }
           }}
           onTouchStart={(event) => {
-            lastContextTarget.current = event.target;
             const element =
               event.target instanceof Element
                 ? event.target.closest<HTMLElement>(
                     "[data-channel-row-context]",
                   )
                 : null;
-            if (!element) event.preventBaseUIHandler();
+            if (!element) {
+              lastContextTarget.current = null;
+              event.preventBaseUIHandler();
+              return;
+            }
+            lastContextTarget.current = event.target;
+          }}
+          onTouchEnd={() => {
+            lastContextTarget.current = null;
+          }}
+          onTouchCancel={() => {
+            lastContextTarget.current = null;
           }}
         >
           <ChannelSidebarDnd

@@ -1718,7 +1718,7 @@ it("delivers mentions and matching watches once, and never the agent's own event
 });
 
 it("hears someone else's mention as its watches hear their untagged message, and the owner's only as a mention", async () => {
-  const { service, run, emit } = await setup();
+  const { service, run, emit, relay } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await service.save(bot, { attentionEnabled: true });
   const theirs = deploy("theirs", { tags: [["p", bot]] });
@@ -1732,10 +1732,28 @@ it("hears someone else's mention as its watches hear their untagged message, and
       ["buzz:workflow-mention", bot],
     ],
   });
-  emit({ events: [theirs, mine, delegated], channelId: channel });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+  // Unnamed: a read sibling's, for the owner's note, and a stranger's.
+  const profile = event("p", {
+    pubkey: sibling,
+    kind: 0,
+    tags: [["auth", viewer]],
+  });
+  Object.assign(relay.snapshot().session, {
+    profiles: { event: () => profile },
+  });
+  const unnamed = [sibling, other].map((key) =>
+    deploy(key, {
+      tags: [
+        ["p", bot],
+        ["buzz:workflow", "true"],
+        ["buzz:workflow-owner", key],
+      ],
+    }),
+  );
+  emit({ events: [theirs, mine, delegated, ...unnamed], channelId: channel });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(5));
   await settle();
-  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledTimes(5);
   expect(
     run.mock.calls.map(([{ trigger }]) => [
       trigger.type,
@@ -1748,6 +1766,8 @@ it("hears someone else's mention as its watches hear their untagged message, and
       ["watch", "theirs"],
       ["mention", "mine"],
       ["mention", "delegated"],
+      ["mention", sibling],
+      ["watch", other],
     ]),
   );
 });

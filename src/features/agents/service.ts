@@ -3355,6 +3355,8 @@ export class AgentsService extends Service implements Agents {
         if (!inbox) throw new Error("The agent has no reads of its own here");
         return inbox.mentions(filter, signal);
       },
+      profile: (agent, pubkey) =>
+        ownerReads(this.relay(agent.key), agent.pubkey)?.profile(pubkey),
       ownerHidden: (agent, event) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
         const channels = this.bindingOf(agent)?.session.channels;

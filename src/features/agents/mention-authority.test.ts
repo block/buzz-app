@@ -149,3 +149,32 @@ it("takes as a mention only what may pass the check, from its tags alone", () =>
   expect(may(workflow(sibling.pubkey, false))).toBe(false);
   expect(may(workflow(stranger.pubkey, false))).toBe(false);
 });
+
+it("takes a sibling's unnamed workflow as a mention once its profile is read", () => {
+  const other = keypair();
+  const profileOf = (key: typeof sibling, tags: string[][]) =>
+    eventDto(signed(key, { kind: 0, content: "{}", tags }));
+  const claimed = profileOf(sibling, [auth(sibling)]);
+  const profiles = new Map([
+    [sibling.pubkey, claimed],
+    // Another owner's agent, and a profile claiming no owner.
+    [other.pubkey, profileOf(other, [["auth", other.pubkey, "", "00"]])],
+    [stranger.pubkey, profileOf(stranger, [])],
+  ]);
+  const may = (creator: string, read = profiles) =>
+    mayDirect(workflow(creator, false), owner.pubkey, agent.pubkey, (pubkey) =>
+      read.get(pubkey),
+    );
+  // As `mentionAuthority` names it "workflow" for the owner's note.
+  expect(may(sibling.pubkey)).toBe(true);
+  expect(may(sibling.pubkey, new Map())).toBe(false);
+  expect(may(other.pubkey)).toBe(false);
+  expect(may(stranger.pubkey)).toBe(false);
+  // A profile filed under another key, or not a profile, doesn't count.
+  const moved = new Map([[stranger.pubkey, claimed]]);
+  expect(may(stranger.pubkey, moved)).toBe(false);
+  const note = eventDto(
+    signed(sibling, { kind: 1, content: "", tags: [auth(sibling)] }),
+  );
+  expect(may(sibling.pubkey, new Map([[sibling.pubkey, note]]))).toBe(false);
+});

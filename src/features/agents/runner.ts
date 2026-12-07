@@ -640,6 +640,8 @@ export type RunnerHost = {
   ): Promise<void>;
   /** Whether the event is in a DM only the agent, not its owner, can read. */
   ownerHidden?(agent: Agent, event: RelayEvent): boolean;
+  /** A profile the agent's community has already read, with no new read. */
+  profile?(agent: Agent, pubkey: string): RelayEvent | undefined;
   /** Whether the event's channel is a DM between the agent and one other. */
   dm(agent: Agent, event: RelayEvent): boolean;
   /** Whether the event came as it would have with no watch keeping channels
@@ -3166,8 +3168,9 @@ export class AgentRunners {
    * no watch hears. */
   private takesAsMention(agent: Agent, event: RelayEvent) {
     return (
-      mayDirect(event, agent.owner, agent.pubkey) ||
-      !!this.host.ownerHidden?.(agent, event)
+      mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
+        this.host.profile?.(agent, pubkey),
+      ) || !!this.host.ownerHidden?.(agent, event)
     );
   }
   /** The job as it should run now, or undefined when it should not run: a

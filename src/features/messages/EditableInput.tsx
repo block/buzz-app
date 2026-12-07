@@ -1094,6 +1094,7 @@ export function EditableInput({
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
+      replacedCaret = undefined;
       openTokens(start, end);
       // A plugin can restore an exact saved source range inside a table. Open
       // just that table as source, just as openTokens opens an indivisible chip.

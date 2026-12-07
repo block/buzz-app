@@ -2808,6 +2808,15 @@ it("leaves a caret WebKit restored itself after a smart-quote swap", async () =>
   expect(h.input).toHaveValue("I’ll ");
   expect(h.input.selectionStart).toBe(5);
 });
+it("keeps a caret a caller sets before a smart-quote swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    h.input.setSelectionRange(0, 0);
+  });
+  await nextTask();
+  expect(h.input.selectionStart).toBe(0);
+});
 it("keeps a caret the person moves before a smart-quote swap's task ends", async () => {
   const h = mount(chipThenQuote, { links: true });
   await act(async () => {

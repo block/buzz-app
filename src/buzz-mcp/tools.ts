@@ -482,7 +482,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM; returns its channel. When your owner is known, they are added to it, so they see what you say there, and only an existing DM that already includes them is reused. A new DM with anyone the relay archived is refused; such an existing one still opens.",
+    "Open a DM with people, never agents; returns its channel. Your owner is always in it, so they see what you say there. A new DM with anyone the relay archived is refused; an existing one still opens.",
     { to: strs },
     ["to"],
   ),
@@ -1540,6 +1540,13 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const { client } = tools;
     const named = list(args.to).map(pubkey);
     if (!named.length) throw new Error("to is required.");
+    const agents = await tools.agentsAmong(named);
+    if (agents.length) {
+      const names = await tools.names(agents);
+      throw new Error(
+        `${agents.map((key) => `${names.get(key) ?? key} (${key})`).join(", ")} ${agents.length > 1 ? "are agents" : "is an agent"}. Agents can't open DMs with agents; mention them in a channel instead. No DM was opened.`,
+      );
+    }
     const to = tools.withOwner(named);
     const first = await tools.findDm(to);
     let found = first.dm;
@@ -2373,6 +2380,28 @@ class Tools {
       { kinds: [39000], "#d": [channel], limit: 1 },
     ]);
     return metadata;
+  }
+
+  /** Which of `pubkeys` (not you) have a profile marked as an agent's: an
+   * owner's `auth` tag or `is_agent`. A guard for the dm tool, not proof. */
+  async agentsAmong(pubkeys: readonly string[]) {
+    const wanted = [...new Set(pubkeys)].filter(
+      (key) => key !== this.client.pubkey,
+    );
+    if (!wanted.length) return [];
+    const profiles = await this.client.query([
+      { kinds: [0], authors: wanted, limit: wanted.length },
+    ]);
+    return newest(profiles)
+      .filter((event) => {
+        const body = parse(event.content);
+        return (
+          event.tags.some((t) => t[0] === "auth") ||
+          body.is_agent === true ||
+          body.isAgent === true
+        );
+      })
+      .map((event) => event.pubkey);
   }
 
   /** `people` and your owner, when the host knows it: the people of every

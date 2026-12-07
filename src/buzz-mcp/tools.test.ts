@@ -5198,6 +5198,24 @@ it("always includes the agent's owner in a DM it opens", async () => {
   expect(published).toHaveLength(1);
 });
 
+it("opens no DM with an agent", async () => {
+  const agent = keypair().pubkey;
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 0,
+      pubkey: agent,
+      content: JSON.stringify({ name: "Helper" }),
+      tags: [["auth", bob, "", "0".repeat(128)]],
+    }),
+  ]);
+  const publish = vi.spyOn(client, "publish");
+  await expect(
+    callTool(client, {}, "dm", { to: [alice, agent] }),
+  ).rejects.toThrow(`Helper (${agent}) is an agent.`);
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("opens an existing DM with an archived identity past the first page", async () => {
   const dm = (id: string, created_at: number, other: string) =>
     event({

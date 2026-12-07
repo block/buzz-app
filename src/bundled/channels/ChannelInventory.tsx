@@ -3311,11 +3311,23 @@ function SectionRowContextMenu({
   isOpen.current = open;
   const lastTarget = useRef<EventTarget | null>(null);
   const lastMenu = useRef<SectionContextMenuState | undefined>(undefined);
+  const unmount = useRef({ onClose, onClosed, sectionKey });
+  unmount.current = { onClose, onClosed, sectionKey };
   useLayoutEffect(() => {
     if (activeMenu && activeMenu.content !== undefined) {
       lastMenu.current = activeMenu;
     }
   }, [activeMenu]);
+  useEffect(
+    () => () => {
+      const closedId = lastMenu.current?.channelId;
+      lastMenu.current = undefined;
+      if (isOpen.current) unmount.current.onClose();
+      if (closedId)
+        unmount.current.onClosed(closedId, unmount.current.sectionKey);
+    },
+    [],
+  );
   const shownMenu = activeMenu ?? lastMenu.current;
   return (
     <ContextMenuRoot
@@ -3342,6 +3354,9 @@ function SectionRowContextMenu({
         onContextMenu={(event) => {
           lastTarget.current = null;
           if (!onOpenTarget(event.target)) {
+            // Stop at React's root before Base UI's document contextmenu listener
+            // suppresses the native menu on off-row targets (e.g. inline rename/drafts).
+            event.nativeEvent.stopPropagation();
             event.preventBaseUIHandler();
           }
         }}

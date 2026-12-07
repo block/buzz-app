@@ -295,9 +295,7 @@ export function PullFiles({
   // A path can appear twice in one diff, as when a file becomes a symlink.
   const [chosen, setChosen] = useState(new Map<string, boolean>());
   const [failed, setFailed] = useState(new Map<string, Error>());
-  const saves = useRef(
-    new Map<string, { latest: number; done: Promise<unknown> }>(),
-  );
+  const saves = useRef(new Map<string, Promise<unknown>>());
   // A save outlives the panel, so moving or closing it cannot drop the
   // mutation halfway; only the state updates stop.
   const alive = useRef(true);
@@ -319,27 +317,36 @@ export function PullFiles({
     setChosen((current) => update(current, next));
     setFailed((current) => update(current, undefined));
     // Saves of one file run in click order, so the last click wins on GitHub.
-    const previous = saves.current.get(path);
-    const save = {
-      latest: (previous?.latest ?? 0) + 1,
-      done: (previous?.done ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => setPullFileViewed(gh, id, head, path, next)),
-    };
+    const save = (saves.current.get(path) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => setPullFileViewed(gh, id, head, path, next));
     saves.current.set(path, save);
-    save.done.catch((failure) => {
-      if (!alive.current || saves.current.get(path) !== save) return;
-      setChosen((current) => update(current, !next));
-      setFailed((current) => update(current, readable(failure)));
-    });
+    const newest = () => alive.current && saves.current.get(path) === save;
+    // A failure falls back to what GitHub last confirmed, not to the click
+    // before it, which may have failed too.
+    save.then(
+      () => {
+        if (!alive.current) return;
+        setViewed((current) =>
+          current instanceof Map ? update(current, next) : current,
+        );
+        if (newest()) setChosen((current) => update(current, undefined));
+      },
+      (failure) => {
+        if (!newest()) return;
+        setChosen((current) => update(current, undefined));
+        setFailed((current) => update(current, readable(failure)));
+      },
+    );
   }
-  const pending =
-    result === undefined || (!!gh && !!id && hasFiles && viewed === undefined);
+  // Files wait for their Viewed status, so a viewed one never opens first.
+  const waitingForViews = !!gh && !!id && hasFiles && viewed === undefined;
+  const shown = waitingForViews ? undefined : parts;
   const list = useRef<HTMLDivElement>(null);
-  useHoldPlace(list, parts);
+  useHoldPlace(list, shown);
   return (
     <LoadingRegion
-      pending={pending}
+      pending={result === undefined || waitingForViews}
       label="Loading changes from GitHub…"
       feedback={
         result instanceof Error ? (
@@ -357,8 +364,8 @@ export function PullFiles({
         ) : undefined
       }
     >
-      {parts &&
-        (parts.length ? (
+      {shown &&
+        (shown.length ? (
           <>
             {viewed instanceof Error && (
               <div className={styles.fileViewNotice}>
@@ -369,8 +376,13 @@ export function PullFiles({
                   size="sm"
                   onClick={() => {
                     setViewed(undefined);
-                    if (viewed instanceof PushedError && refresh) refresh();
-                    else setAttempt((current) => current + 1);
+                    // A refresh that finds a new head remounts this list;
+                    // one that fails or finds the same head reads again.
+                    void Promise.resolve(
+                      viewed instanceof PushedError && refresh?.(),
+                    ).finally(() => {
+                      if (alive.current) setAttempt((current) => current + 1);
+                    });
                   }}
                 >
                   Retry
@@ -378,7 +390,7 @@ export function PullFiles({
               </div>
             )}
             <div ref={list} className={styles.files}>
-              {parts.map((file, index) => (
+              {shown.map((file, index) => (
                 <PullFile
                   // biome-ignore lint/suspicious/noArrayIndexKey: A file's patch can repeat; its place in this diff cannot.
                   key={index}

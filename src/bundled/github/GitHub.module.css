@@ -32,6 +32,8 @@
    from pinning to it. */
 .root:not([data-panel-content-heading]) {
   overflow-y: visible;
+  /* Keeps its full height, bottom padding included, in the flex scroller. */
+  flex-shrink: 0;
 }
 .root[data-panel-content-heading] {
   isolation: isolate;

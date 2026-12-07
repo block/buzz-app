@@ -1629,6 +1629,9 @@ it("shows a pull request's changes under Changes, with its line counts", async (
   const added = await screen.findByRole("region", { name: "README.md" });
   expect(file).toBeVisible();
   expect(added).toBeVisible();
+  expect(
+    within(screen.getByRole("figure", { name: "README.md" })).getByText("New"),
+  ).toBeVisible();
   const fileChange = within(screen.getByRole("figure", { name: "src/app.ts" }));
   expect(fileChange.getByText("+1")).toBeVisible();
   expect(fileChange.getByText("−1")).toBeVisible();
@@ -1765,9 +1768,13 @@ it("collapses files independently and saves Viewed to GitHub across reopens and 
 it("flips Viewed before GitHub answers, rolls back a failed save, and finishes a save the panel closed on", async () => {
   const user = userEvent.setup();
   const saves: { path: string; done: (failure?: Error) => void }[] = [];
+  let showViews = () => {};
+  const views = new Promise<void>((resolve) => {
+    showViews = resolve;
+  });
   const gh = vi.fn(async (query: string, variables: Record<string, string>) => {
     if (query.includes("PullFileViews"))
-      return {
+      return views.then(() => ({
         node: {
           headRefOid: "abc123",
           files: {
@@ -1775,7 +1782,7 @@ it("flips Viewed before GitHub answers, rolls back a failed save, and finishes a
             pageInfo: { hasNextPage: false, endCursor: null },
           },
         },
-      };
+      }));
     if (query.includes("PullFileViewHead"))
       return { node: { headRefOid: "abc123" } };
     if (query.includes("UpdatePullFileView"))
@@ -1796,6 +1803,16 @@ it("flips Viewed before GitHub answers, rolls back a failed save, and finishes a
     />,
   );
   await user.click(await screen.findByRole("tab", { name: /^Changes/ }));
+  // No file draws until GitHub says which are already viewed.
+  await waitFor(() =>
+    expect(gh).toHaveBeenCalledWith(
+      expect.stringContaining("PullFileViews"),
+      expect.anything(),
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByRole("figure")).not.toBeInTheDocument();
+  showViews();
   const app = await screen.findByRole("checkbox", {
     name: "Viewed: src/app.ts",
   });
@@ -1820,15 +1837,28 @@ it("flips Viewed before GitHub answers, rolls back a failed save, and finishes a
     screen.getByRole("button", { name: "Expand src/app.ts" }),
   ).toBeVisible();
 
+  // Two quick clicks that both fail leave what GitHub last confirmed.
   await user.click(app);
+  await user.click(app);
+  expect(app).toBeChecked();
   await waitFor(() => expect(saves).toHaveLength(2));
+  saves[1]?.done(new Error("GitHub did not answer"));
+  await waitFor(() => expect(saves).toHaveLength(3));
+  saves[2]?.done(new Error("GitHub did not answer"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "GitHub did not answer",
+  );
+  expect(app).toBeChecked();
+
+  await user.click(app);
+  await waitFor(() => expect(saves).toHaveLength(4));
   panel.unmount();
   // No abort signal, so closing the panel cannot stop the mutation.
   expect(gh.mock.calls.at(-1)).toEqual([
     expect.stringContaining("unmarkFileAsViewed"),
     { id: expect.any(String), path: "src/app.ts" },
   ]);
-  saves[1]?.done();
+  saves[3]?.done();
 });
 
 it("opens a pull request again on the view and unsent review it was left with", async () => {

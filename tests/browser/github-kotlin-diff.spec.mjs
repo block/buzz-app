@@ -69,6 +69,21 @@ test.describe("GitHub file review in an inline sheet", () => {
     await expect(
       side.getByRole("button", { name: `Expand ${path}` }),
     ).toBeVisible();
+    const next = "browser-host/relay-broker-api.test.mjs";
+    const nextCollapse = side.getByRole("button", { name: `Collapse ${next}` });
+    const sideTop = (await side.boundingBox()).y;
+    await nextCollapse.evaluate((button) => {
+      const scroller = button.closest("aside");
+      scroller.scrollTop +=
+        button.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top +
+        300;
+    });
+    await expect(nextCollapse).toBeInViewport();
+    await expect(
+      side.getByRole("checkbox", { name: `Viewed: ${next}` }),
+    ).toBeInViewport();
+    expect((await nextCollapse.boundingBox()).y - sideTop).toBeLessThan(40);
   });
 });
 test.afterAll(() => fixtures?.close());

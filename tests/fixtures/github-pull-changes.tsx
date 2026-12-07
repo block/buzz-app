@@ -200,7 +200,6 @@ function Fixture() {
         width: "min(100%, 680px)",
         height: "100vh",
         overflow: "auto",
-        padding: 16,
       }}
     >
       {open && panel}

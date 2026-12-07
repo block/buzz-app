@@ -20,7 +20,7 @@ import {
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { useChannelList } from "../../features/relay/react";
+import { useChannelRoster } from "../../features/relay/react";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelDock } from "../../features/panels/PanelDock";
@@ -108,7 +108,7 @@ export function PageTabs({
     workspace?: ConversationWorkspaceProps;
   }) {
   const tabState = useChannelTabState(session, undefined, `page:${id}`);
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   // Every joined row, as in Channels: sidebar visibility is not access.
   const { joined: channels, profiles } = useChannelLabels(
     // As in Channels, a Huddle room's tabs show the unavailable placeholder.

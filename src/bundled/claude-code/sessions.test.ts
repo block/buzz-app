@@ -1317,6 +1317,29 @@ it("shares a temporary metadata lookup, releases its process, and refreshes afte
   pool.dispose();
 });
 
+it("reads metadata again when settings change before Claude lists its models", async () => {
+  let release!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes, setModel } = sessions({ initialized });
+  const result = pool.metadata();
+  await flush();
+  const [first] = claudes();
+  if (!first) throw new Error("no discovery process");
+  first.withhold = "initialize";
+  release();
+  await flush();
+  setModel("haiku");
+  pool.reconfigure();
+  const metadata = await result;
+  expect(first.killed).toBe(true);
+  expect(metadata.models).not.toHaveLength(0);
+  expect(claudes()).toHaveLength(2);
+  expect(metadata.model).toBe("claude-haiku-5-5");
+  pool.dispose();
+});
+
 it("does not start metadata discovery after its agent is disposed during launch", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {

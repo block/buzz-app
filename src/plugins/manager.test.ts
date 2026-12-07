@@ -730,3 +730,67 @@ it("preloads enabled lazy bundled plugins before activating in catalog order and
   expect(order).toEqual(["lazy.first", "eager.second"]);
   expect(loadDisabled).not.toHaveBeenCalled();
 });
+
+it("retires an in-flight lazy preload when disabled back to the committed catalog", async () => {
+  let resolveLazy!: (module: { apply(): void }) => void;
+  const applyLazy = vi.fn();
+  const loadLazy = vi.fn(
+    () =>
+      new Promise<{ apply(): void }>((resolve) => {
+        resolveLazy = resolve;
+      }),
+  );
+  const catalog = (enabled: boolean): StorageResult => ({
+    status: "ready",
+    externalPluginsPaused: false,
+    catalog: {
+      profile: "test",
+      location: "test",
+      plugins: [
+        {
+          manifest: { id: "lazy.toggle", name: "Toggle", apiVersion: 1 },
+          source: "bundled",
+          enabled,
+          revision: "bundled",
+          previous: null,
+          reloadable: false,
+          error: null,
+        },
+      ],
+    },
+  });
+  const root = new Context();
+  roots.push(root);
+  const plugins = createPluginManager(root, {
+    bundled: [
+      {
+        manifest: { id: "lazy.toggle", name: "Toggle", apiVersion: 1 },
+        load: loadLazy,
+        enabledByDefault: false,
+      },
+    ],
+    storage: {
+      getCatalog: async () => catalog(false),
+      changePlugin: vi.fn(async (action) => catalog(action === "enable")),
+      recoverSettings: vi.fn(),
+      readModule: vi.fn(async () => ""),
+      reloadPlugin: vi.fn(),
+    },
+  });
+  managers.push(plugins);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(plugins.startup()).toBe("ready");
+  expect(loadLazy).not.toHaveBeenCalled();
+
+  await plugins.change("enable", "lazy.toggle");
+  expect(loadLazy).toHaveBeenCalledTimes(1);
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(false);
+
+  await plugins.change("disable", "lazy.toggle");
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(true);
+
+  resolveLazy({ apply: applyLazy });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(applyLazy).not.toHaveBeenCalled();
+  expect(plugins.snapshot().activation["lazy.toggle"]).toBeUndefined();
+});

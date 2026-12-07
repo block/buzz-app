@@ -130,11 +130,16 @@ export function createPluginManager(
 
   function accept(next: StorageResult) {
     const nextKey = JSON.stringify(next);
-    if (
-      (nextKey === JSON.stringify(configuration) || nextKey === pendingKey) &&
-      !refreshError
-    )
+    if (nextKey === pendingKey && !refreshError) return;
+    if (nextKey === JSON.stringify(configuration) && !refreshError) {
+      if (preloading) {
+        ++reconcileSeq;
+        pendingKey = null;
+        preloading = false;
+        publish();
+      }
       return;
+    }
     const desired = desiredPlugins(next);
     const pendingLazy = desired.filter(
       (plugin) =>

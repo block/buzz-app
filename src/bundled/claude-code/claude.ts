@@ -988,6 +988,8 @@ export class ClaudeProcess {
     const { agent, list } = this.mcp;
     // Only a failure's reason is read against the agent's values.
     const values = Object.keys(failed).length ? await mcpValues(agent) : {};
+    // A process retired while they were read reports nothing.
+    if (!this.alive) return [];
     this.mcpFailed = reportMcpFailures(agent, list, failed, values);
     return servers;
   }

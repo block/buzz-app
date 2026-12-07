@@ -1442,6 +1442,8 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.charts"
                 | "buzz.web-previews"
                 | "buzz.performance-diagnostics"
+                | "buzz.smart-routing"
+                | "buzz.bitties"
         );
         assert_eq!(plugin.enabled, default, "{id}");
         if id == "buzz.channels" {
@@ -1472,6 +1474,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         "buzz.bestie",
         "buzz.reminders",
         "buzz.workflows",
+        "buzz.bitties",
     ] {
         for enabled in [true, false] {
             manager

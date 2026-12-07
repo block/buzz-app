@@ -13,6 +13,8 @@ export type {
   HostResponse,
   HostByteRequest,
   HostByteResponse,
+  HostBytePostRequest,
+  HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
   McpHandler,
@@ -31,6 +33,10 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
 export type {
@@ -46,8 +52,15 @@ export type {
   PluginDialogProps,
   PluginFieldProps,
   PluginInputProps,
+  PluginMenuAction,
+  PluginMenuCheckbox,
+  PluginMenuGroup,
   PluginMenuItem,
+  PluginMenuNote,
   PluginMenuProps,
+  PluginMenuRadioGroup,
+  PluginMenuSeparator,
+  PluginMenuSubmenu,
   PluginSwitchProps,
   PluginUi,
 } from "../features/plugin-ui/contract";
@@ -227,6 +240,7 @@ export type {
 export type {
   Agents,
   AgentAddedTab,
+  AgentAvatarSource,
   AgentHandle,
   AgentInstructions,
   AgentType,

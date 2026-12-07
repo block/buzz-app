@@ -39,6 +39,7 @@ import {
 import type {
   Agent,
   AgentHandle,
+  AgentSessions,
   AgentVoiceSeat,
   Delivery,
 } from "../../features/agents/service";
@@ -76,8 +77,8 @@ import {
 } from "../../features/agents/gateway/vectors";
 
 vi.mock("./launcher", () => ({
-  // Buzz's file commands are the launcher's own tests'; these start steps
-  // by name, as the launcher does.
+  // Buzz's file commands are the launcher's own tests'; these start its
+  // processes by name.
   codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
     host.spawn && {
       spawn: host.spawn.bind(host),
@@ -331,6 +332,22 @@ function fixture(
   let appServerSpawns = 0;
   const fileReads: { cwd?: string; path: string }[] = [];
   const adopted: string[] = [];
+  /** Buzz's Codex home, as its launcher answers. */
+  const launcher = {
+    home: vi.fn(async () => {
+      if (home.failing) throw new Error("No home");
+      return "/home/test/Buzz/codex-home";
+    }),
+    adopt: vi.fn(async (threadId: string) => {
+      adopted.push(threadId);
+    }),
+    resolveWorkspace: vi.fn(async () => "/home/test/.buzz"),
+    readFile: vi.fn(async (path: string, cwd?: string) => {
+      fileReads.push({ ...(cwd ? { cwd } : {}), path });
+      const text = path === "attachment.gif" ? GIF : "FILE CONTENT";
+      return Uint8Array.from(text, (char) => char.charCodeAt(0));
+    }),
+  };
   /** Whether Buzz's Codex home can be found. */
   const home = { failing: false };
   const spawn = vi.fn(async (_id: string, value?: HostProcessOptions) => {
@@ -354,20 +371,7 @@ function fixture(
         exited: catalogExit.promise,
       };
     }
-    if (_id === "home") {
-      if (home.failing) value?.onStderr?.("No home\n");
-      else value?.onStdout?.("/home/test/Buzz/codex-home\n");
-      return { ...process, exited: Promise.resolve(home.failing ? 1 : 0) };
-    }
-    if (_id === "adopt") {
-      adopted.push(value?.args?.[0] ?? "");
-      return { ...process, exited: Promise.resolve(0) };
-    }
-    if (_id === "workspace") {
-      value?.onStdout?.("/home/test/.buzz\n");
-      return { ...process, exited: Promise.resolve(0) };
-    }
-    if (_id === "read" || _id === "read-protected") {
+    if (_id === "read-protected") {
       fileReads.push({
         ...(value?.cwd ? { cwd: value.cwd } : {}),
         path: value?.args?.[0] ?? "",
@@ -411,6 +415,44 @@ function fixture(
   // The owner's view, with no channel an own Solo chat unless a test does so.
   const soloChannels = new Set<string>();
   const huddleChannels = new Set<string>();
+  const hiddenChannels = new Set<string>();
+  const relayListeners = new Set<() => void>();
+  let lastActivityAt = 0;
+  const channelView = () => {
+    const listeners = new Set<() => void>();
+    let discoveryRevision = 0;
+    const summary = () => ({
+      id: "channel",
+      name: "test",
+      ...(lastActivityAt > 0 && { lastActivityAt }),
+      ...(huddleChannels.has("channel")
+        ? {
+            description: huddleDescription(
+              "00000000-0000-0000-0000-000000000001",
+            ),
+          }
+        : {}),
+      channelType: soloChannels.has("channel") ? "solo" : "stream",
+    });
+    return {
+      notify: (discoveryChanged = false) => {
+        if (discoveryChanged) discoveryRevision++;
+        for (const listener of listeners) listener();
+      },
+      queries: {
+        discoveryRevision: () => discoveryRevision,
+        subscribeList: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        list: () => ({
+          status: "ready",
+          channels: hiddenChannels.has("channel") ? [] : [summary()],
+        }),
+      },
+    };
+  };
+  let channels = channelView();
   const snapshot = {
     status: "ready",
     scope: scope as string | undefined,
@@ -427,25 +469,7 @@ function fixture(
       },
       read,
       agentMemories: { open: memoryOpen, read: memoryRead },
-      channels: {
-        list: () => ({
-          status: "ready",
-          channels: [
-            {
-              id: "channel",
-              name: "test",
-              ...(huddleChannels.has("channel")
-                ? {
-                    description: huddleDescription(
-                      "00000000-0000-0000-0000-000000000001",
-                    ),
-                  }
-                : {}),
-              channelType: soloChannels.has("channel") ? "solo" : "stream",
-            },
-          ],
-        }),
-      },
+      channels: channels.queries,
       channelWrites: { startingCanvas: () => undefined },
       canvas: {
         available: false,
@@ -461,7 +485,13 @@ function fixture(
       },
     },
   };
-  const relay = { snapshot: () => snapshot } as unknown as RelayData;
+  const relay = {
+    snapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      relayListeners.add(listener);
+      return () => relayListeners.delete(listener);
+    },
+  } as unknown as RelayData;
   const local = {
     get length() {
       return storage.size;
@@ -505,6 +535,7 @@ function fixture(
     resolveDirectory,
     undefined,
     routes,
+    launcher,
   );
   runtimes.push(runtime);
   const events: EventData[] = [];
@@ -620,6 +651,7 @@ function fixture(
     runtime.run(delivery);
   let pluginDispose = () => {};
   let voicePlugin: ((seat: AgentVoiceSeat) => Promise<unknown>) | undefined;
+  let pluginSessions: AgentSessions | undefined;
   if (plugin) {
     vi.stubGlobal("localStorage", local);
     vi.stubGlobal("navigator", { platform: "MacIntel" });
@@ -641,9 +673,11 @@ function fixture(
         register: (type: {
           run: typeof runPlugin;
           voice: typeof voicePlugin;
+          sessions: AgentSessions;
         }) => {
           runPlugin = type.run;
           voicePlugin = type.voice;
+          pluginSessions = type.sessions;
         },
       },
       effect: (effect: () => () => void) => {
@@ -769,6 +803,7 @@ function fixture(
     spawn,
     home,
     adopted,
+    launcher,
     process,
     sent,
     modelIds,
@@ -788,6 +823,20 @@ function fixture(
     complete,
     interrupt,
     snapshot,
+    pluginSessions,
+    hiddenChannels,
+    notifyChannels: () => channels.notify(true),
+    recordChannelActivity: () => {
+      lastActivityAt++;
+      channels.notify();
+    },
+    replaceChannelSession: () => {
+      const previous = channels;
+      channels = channelView();
+      snapshot.session = { ...snapshot.session, channels: channels.queries };
+      for (const listener of relayListeners) listener();
+      return previous.notify;
+    },
     soloChannels,
     huddleChannels,
     exits,
@@ -2232,7 +2281,7 @@ it("contains Codex file-tool reads with its captured policy and reviews the capt
         protection: handle.protection.processProtection,
       }),
     );
-    expect(f.spawn.mock.calls.some(([id]) => id === "read")).toBe(false);
+    expect(f.launcher.readFile).not.toHaveBeenCalled();
     expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
       content: "FILE CONTENT",
     });
@@ -2293,7 +2342,7 @@ it("discovers protected models from the same engine that runs the selected model
     "protected-deep",
   ]);
   expect(f.runtime.preview(f.agent)).toBe(pending);
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["app-server", "home"]);
+  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["app-server"]);
   expect(f.worker.spawn).toHaveBeenCalledTimes(1);
   if (!f.handle) throw new Error("Missing protected handle");
   const picked = preview.models[1];
@@ -2333,7 +2382,7 @@ it("refuses missing or revoked protection before returning a cached model previe
     throw new Error("protection revoked");
   });
   expect(() => f.runtime.preview(f.agent)).toThrow("protection revoked");
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("shows the owner the protection reason only for the protected turn its refusal ended", async () => {
@@ -2753,7 +2802,7 @@ it("invalidates model previews on retirement even when the protection key is unc
     "replacement-deep",
   ]);
   expect(f.worker.spawn).toHaveBeenCalledOnce();
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("refreshes a cached preview when a replacement provider has another protection key", async () => {
@@ -2768,7 +2817,7 @@ it("refreshes a cached preview when a replacement provider has another protectio
     "replacement-deep",
   );
   expect(f.worker.spawn).toHaveBeenCalledOnce();
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("starts a replacement provider's worker once the previous one has exited", async () => {
@@ -5053,17 +5102,14 @@ it("publishes workspace errors without starting work", async () => {
   expect(f.spawn).not.toHaveBeenCalled();
 });
 
-it("resolves a workspace under home through the process host", async () => {
+it("resolves a workspace under home through the launcher", async () => {
   const f = fixture();
   await f.runtime.run({
     ...f.delivery("hello"),
     config: { workspace: "~/code" },
   });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  expect(f.spawn).toHaveBeenCalledWith(
-    "workspace",
-    expect.objectContaining({ cwd: "~/code" }),
-  );
+  expect(f.launcher.resolveWorkspace).toHaveBeenCalledWith("~/code");
   f.runtime.dispose();
 });
 
@@ -5077,10 +5123,7 @@ it.each([{}, { workspace: "" }, { workspace: "  " }])(
       "app-server",
       expect.objectContaining({ cwd: "~/.buzz" }),
     );
-    expect(f.spawn).toHaveBeenCalledWith(
-      "workspace",
-      expect.objectContaining({ cwd: "~/.buzz" }),
-    );
+    expect(f.launcher.resolveWorkspace).toHaveBeenCalledWith("~/.buzz");
     for (const method of ["config/read", "thread/start"])
       expect(
         f.sent.find((wire) => wire.method === method)?.params,
@@ -5100,13 +5143,7 @@ it.each([{}, { workspace: "" }, { workspace: "  " }])(
 
 it("reports a default workspace resolution failure without starting a turn", async () => {
   const f = fixture();
-  const spawn = f.spawn.getMockImplementation();
-  if (!spawn) throw new Error("Missing spawn fixture");
-  f.spawn.mockImplementation(async (id, options) =>
-    id === "workspace"
-      ? { ...f.process, exited: Promise.resolve(1) }
-      : spawn(id, options),
-  );
+  f.launcher.resolveWorkspace.mockRejectedValue(new Error("No such folder"));
   await f.runtime.run({ ...f.delivery("hello"), config: {} });
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
@@ -5879,6 +5916,167 @@ it.each([false, true])(
   },
 );
 
+it.each(["local", "target"])(
+  "delivers %s command notices to activity without rebuilding the session list",
+  async (location) => {
+    const guest = location === "target" ? fixture() : undefined;
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      guest && (async () => guestTarget(guest)),
+    );
+    const process = guest ?? f;
+    const acknowledged = vi.fn();
+    await f.runtime.run({ ...f.delivery("first"), acknowledged });
+    await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey).at(-1)?.status).toBe("Working"),
+    );
+    const started = process.starts()[0];
+    if (!started) throw new Error("Expected started turn");
+    const threadId = (started.params as { threadId: string }).threadId;
+    const step = (command: string) =>
+      process.emit({
+        method: "item/started",
+        params: { threadId, item: { type: "commandExecution", command } },
+      });
+    const notified = vi.fn(() => f.runtime.sessions(pubkey).at(-1));
+    const listed = vi.fn(() => f.runtime.sessions(pubkey).at(-1)?.status);
+    f.runtime.subscribe(notified);
+    f.runtime.subscribeSessions(listed);
+    step("ls");
+    // A repeated observation of the newest session notifies no one.
+    step("ls");
+    expect(notified).toHaveBeenCalledOnce();
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "ls",
+      }),
+    );
+    step("pwd");
+    expect(notified).toHaveBeenCalledTimes(2);
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "pwd",
+      }),
+    );
+    // A listing shows statuses and saved conversations, not details.
+    expect(listed).not.toHaveBeenCalled();
+    await process.complete(0, "done");
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey).at(-1)?.status).not.toBe("Working"),
+    );
+    expect(listed).toHaveLastReturnedWith("Idle");
+  },
+);
+
+it("publishes matching command notices from different sessions in activity order", async () => {
+  const f = fixture();
+  const acknowledged = vi.fn();
+  await f.runtime.run({ ...f.delivery("first"), acknowledged });
+  await f.runtime.run({
+    ...f.delivery("second", "e".repeat(64)),
+    acknowledged,
+  });
+  await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => {
+    expect(f.runtime.sessions(pubkey).map(({ status }) => status)).toEqual([
+      "Working",
+      "Working",
+    ]);
+  });
+  const [first, second] = f
+    .starts()
+    .map(({ params }) => (params as { threadId: string }).threadId);
+  const step = (threadId: string | undefined) => {
+    if (!threadId) throw new Error("Expected started turn");
+    f.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  };
+  const observed = vi.fn(() =>
+    f.runtime.sessions(pubkey).map(({ key, detail }) => ({ key, detail })),
+  );
+  f.runtime.subscribe(observed);
+  const firstKey = JSON.stringify(["channel", root]);
+  const secondKey = JSON.stringify(["channel", "e".repeat(64)]);
+  step(first);
+  step(second);
+  expect(observed).toHaveLastReturnedWith([
+    { key: firstKey, detail: "ls" },
+    { key: secondKey, detail: "ls" },
+  ]);
+  step(first);
+  expect(observed).toHaveBeenCalledTimes(3);
+  expect(observed).toHaveLastReturnedWith([
+    { key: secondKey, detail: "ls" },
+    { key: firstKey, detail: "ls" },
+  ]);
+  await f.complete(0, "");
+  await f.complete(1, "");
+});
+
+it("refreshes a saved conversation when its remote command notice repeats", async () => {
+  vi.setSystemTime(1000);
+  const saving = deferred<void>();
+  const release = deferred<void>();
+  const store = fileStore(new Map(), async (_key, value) => {
+    if (value?.includes('"threadId"') && !value.includes('"pending":true')) {
+      saving.resolve();
+      await release.promise;
+    }
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    store,
+  );
+  const step = (threadId: string) =>
+    guest.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  const write = guest.process.write;
+  guest.process.write = async (data) => {
+    const wire: Wire = JSON.parse(data);
+    if (wire.method === "turn/start") {
+      step((wire.params as { threadId: string }).threadId);
+      vi.setSystemTime(2000);
+    }
+    return write(data);
+  };
+  const listed = vi.fn(() => f.runtime.conversations(pubkey)[0]?.at);
+  f.runtime.subscribeSessions(listed);
+  const started = f.runtime.run(f.delivery("start"));
+  try {
+    await saving.promise;
+    expect(listed).toHaveLastReturnedWith(1000);
+    const wire = guest.starts()[0];
+    if (!wire) throw new Error("Expected started turn");
+    step((wire.params as { threadId: string }).threadId);
+    expect(listed).toHaveLastReturnedWith(2000);
+  } finally {
+    release.resolve();
+    await started;
+    await guest.complete(0, "");
+    await f.runtime.retire(pubkey);
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   { outcome: "accepted", dm: false },
   { outcome: "rejected", dm: false },
@@ -6260,51 +6458,36 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "stops an in-flight file reader at turn end, including late spawn: %s",
-  async (late) => {
-    const f = fixture();
-    await f.runtime.run(f.delivery("work"));
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    const exited = deferred<number | null>();
-    const started = deferred<void>();
-    const gate = deferred<Awaited<ReturnType<typeof f.spawn>>>();
-    const kill = vi.fn(async () => {
-      exited.resolve(null);
-    });
-    const child = { ...f.process, kill, exited: exited.promise };
-    f.spawn.mockImplementationOnce(async () => {
-      started.resolve();
-      return late ? gate.promise : child;
-    });
-    const reading = f.tool(
-      "send",
-      {
-        audience: "everyone",
-        path: "answer.txt",
-        final: true,
-      },
-      undefined,
-      {},
-      gate.promise,
+it("ends a file read still in flight at turn end without sending it", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const started = deferred<void>();
+  const gate = deferred<Uint8Array<ArrayBuffer>>();
+  f.launcher.readFile.mockImplementationOnce(async () => {
+    started.resolve();
+    return gate.promise;
+  });
+  const reading = f.tool("send", {
+    audience: "everyone",
+    path: "answer.txt",
+    final: true,
+  });
+  await started.promise;
+  f.interrupt();
+  try {
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Interrupted"),
     );
-    await started.promise;
-    f.interrupt();
-    try {
-      await vi.waitFor(() =>
-        expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Interrupted"),
-      );
-    } finally {
-      gate.resolve(child);
-    }
-    expect((await reading)?.result).toMatchObject({ success: false });
-    expect(kill).toHaveBeenCalledTimes(1);
-    expect(f.publish).toHaveBeenCalledTimes(1);
-    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
-      content: expect.stringContaining("turn was interrupted"),
-    });
-  },
-);
+  } finally {
+    gate.resolve(new TextEncoder().encode("late"));
+  }
+  expect((await reading)?.result).toMatchObject({ success: false });
+  expect(f.publish).toHaveBeenCalledTimes(1);
+  expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+    content: expect.stringContaining("turn was interrupted"),
+  });
+});
 
 it("lists readable saved conversations newest first from storage, and moves a started one to the front", async () => {
   const f = fixture();
@@ -6349,6 +6532,63 @@ it("lists readable saved conversations newest first from storage, and moves a st
   );
   expect(stored.at(-1)).toBe(latest?.key);
   await f.complete();
+});
+
+it("updates subscribed sessions for channel access changes and ignores message activity", () => {
+  const f = fixture([], undefined, true);
+  const sessions = f.pluginSessions;
+  if (!sessions) throw new Error("Expected Codex session registration");
+  f.storage.set(
+    `buzz.codex.sessions.v21:${scope}:${pubkey}`,
+    JSON.stringify({
+      [JSON.stringify(["channel", root])]: {
+        threadId: "saved",
+        workspace: "/w",
+      },
+    }),
+  );
+  const visible = [{ channelId: "channel", root }];
+  try {
+    expect(sessions.list(pubkey)).toEqual(visible);
+    const observed = vi.fn(() => sessions.list(pubkey));
+    sessions.subscribe(observed);
+    const channelList = vi.spyOn(f.snapshot.session.channels, "list");
+    const channelSummary = vi.fn(() => undefined);
+    Object.assign(f.snapshot.session.channels, { get: channelSummary });
+    f.recordChannelActivity();
+    expect(observed).not.toHaveBeenCalled();
+    expect(channelList).not.toHaveBeenCalled();
+    expect(channelSummary).not.toHaveBeenCalled();
+    f.hiddenChannels.add("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+    observed.mockClear();
+    channelList.mockClear();
+    channelSummary.mockClear();
+    f.recordChannelActivity();
+    expect(observed).not.toHaveBeenCalled();
+    expect(channelList).not.toHaveBeenCalled();
+    expect(channelSummary).not.toHaveBeenCalled();
+    f.hiddenChannels.delete("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith(visible);
+    observed.mockClear();
+    f.hiddenChannels.add("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+    observed.mockClear();
+    f.hiddenChannels.delete("channel");
+    const notifyOldSession = f.replaceChannelSession();
+    expect(observed).toHaveReturnedWith(visible);
+    observed.mockClear();
+    f.hiddenChannels.add("channel");
+    notifyOldSession();
+    expect(observed).not.toHaveBeenCalled();
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+  } finally {
+    f.pluginDispose();
+  }
 });
 
 it("always offers the attention tools, on search, keeps the thread when attention goes off, and says so in the turn", async () => {
@@ -9375,12 +9615,19 @@ it("gives each conversation a durable target key and rotates only its New sessio
   const first = f.delivery("first");
   const otherRoot = "e".repeat(64);
   expect(await f.runtime.listConversations(pubkey)).toEqual([]);
+  let listed: string[] = [];
+  f.runtime.subscribeSessions(() => {
+    listed = f.runtime.conversations(pubkey).map((row) => row.root ?? "");
+  });
   await f.runtime.run(first);
   await vi.waitFor(() => expect(guests[0]?.starts()).toHaveLength(1));
   await f.runtime.run(f.delivery("second conversation", otherRoot));
   await vi.waitFor(() => expect(guests[1]?.starts()).toHaveLength(1));
   expect(f.runtime.conversations(pubkey).map(({ root }) => root)).toEqual(
     expect.arrayContaining([root, otherRoot]),
+  );
+  await vi.waitFor(() =>
+    expect(listed).toEqual(expect.arrayContaining([root, otherRoot])),
   );
   const calls = execution.mock.calls as unknown as [
     string,
@@ -9416,6 +9663,7 @@ it("gives each conversation a durable target key and rotates only its New sessio
     ),
   );
   await f.runtime.session(agent, { channelId: "channel", root }, "new");
+  expect(listed).toEqual([otherRoot]);
   await f.runtime.run(f.delivery("after new"));
   await vi.waitFor(() => expect(guests[2]?.starts()).toHaveLength(1));
   expect(calls[2]?.[1]).toMatchObject({ intent: "new" });
@@ -9446,7 +9694,16 @@ it("gives each conversation a durable target key and rotates only its New sessio
     undefined,
     execution,
   );
+  expect(await restored.runtime.listConversations(pubkey)).toEqual([]);
+  let restoredRoots: (string | undefined)[] = [];
+  restored.runtime.subscribeSessions(() => {
+    restoredRoots = restored.runtime
+      .conversations(pubkey)
+      .map((row) => row.root);
+  });
   for (const [key, value] of saved) restored.storage.set(key, value);
+  await restored.runtime.listConversations(pubkey);
+  expect(restoredRoots).toEqual(expect.arrayContaining([root, otherRoot]));
   await restored.runtime.run(restored.delivery("after restart"));
   await vi.waitFor(() => expect(guests[3]?.starts()).toHaveLength(1));
   expect(calls[3]?.[1]).toMatchObject({
@@ -14810,6 +15067,68 @@ describe("gateway turns", () => {
     ).toBe(previous);
     await f.complete(2);
   });
+
+  it("populates launcherSessionId on SessionUsage from saved gateway bindings and omits absent or malformed ones", async () => {
+    const { f, gatewayed } = routed();
+    await f.runtime.run(gatewayed("@Codex bound"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await finish(f, 0);
+    const launcherId = headersOf(methods(f, "thread/start")[0])?.[
+      "x-gw-launcher-session"
+    ];
+    expect(launcherId).toBeTruthy();
+    // Add an invalid gateway binding alongside the valid saved thread.
+    const key = [...f.storage.keys()].find((k) =>
+      /^buzz\.codex\.sessions\.v\d+:/.test(k),
+    );
+    expect(key).toBeTruthy();
+    const raw = JSON.parse(f.storage.get(key ?? "") ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    raw[JSON.stringify(["bad-channel", "channel"])] = {
+      threadId: "thread-bad",
+      workspace: "~/.buzz",
+      gateway: { v: 1, client_session_id: "invalid" },
+    };
+    f.storage.set(key ?? "", JSON.stringify(raw));
+    // Re-read from storage by checking a fresh usage list via withLauncherSessionIds
+    // (update in-memory entry to match storage as well).
+    const entries = (
+      f.runtime as unknown as {
+        entries: Map<string, { saved: Record<string, unknown> }>;
+      }
+    ).entries;
+    const entry = entries.get(pubkey);
+    if (entry)
+      entry.saved[JSON.stringify(["bad-channel", "channel"])] =
+        raw[JSON.stringify(["bad-channel", "channel"])];
+
+    const usage = (id: string) => ({
+      id,
+      revision: id,
+      gaps: [],
+      startedAt: 1,
+      lastAt: 2,
+      observations: [],
+    });
+    const decorated = await f.runtime.withLauncherSessionIds(pubkey, [
+      usage("thread-1"),
+      usage("thread-unbound"),
+      usage("thread-bad"),
+    ]);
+    expect(decorated).toEqual([
+      {
+        ...usage("thread-1"),
+        launcherSessionId: launcherId,
+        revision: expect.any(String),
+      },
+      usage("thread-unbound"),
+      usage("thread-bad"),
+    ]);
+    expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+    expect(decorated[2]).not.toHaveProperty("launcherSessionId");
+  });
 });
 
 it("reports identified items from the exact native turn without replay freshness", async () => {
@@ -14950,7 +15269,7 @@ it("keeps the first observation of an item batched with the native start reply",
 it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
   const thread = (threadId: string) =>
     JSON.stringify({
       [conversation]: { threadId, workspace: "/guest/project" },

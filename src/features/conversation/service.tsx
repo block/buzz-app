@@ -430,10 +430,15 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (
       typeof value.matches !== "function" ||
+      (value.subscribe !== undefined &&
+        typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
       (value.marker !== undefined && typeof value.marker !== "function")
     )
       throw new Error("A message action needs a matcher");
+    // An unknown group is not an error: an older host files it under `more`.
+    if (value.order !== undefined && typeof value.order !== "number")
+      throw new Error("A message action order must be a number");
     this.actionEntries.register(this.ctx, value);
   }
   registerIdentityMark(value: IdentityMark) {

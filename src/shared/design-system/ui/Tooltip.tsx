@@ -3,6 +3,7 @@ import {
   cloneElement,
   useId,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type AriaAttributes,
@@ -66,16 +67,21 @@ export function Tooltip({
   onOpenChange?(open: boolean): void;
 }) {
   const id = useId();
-  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const [localOpen, setLocalOpen] = useState(false);
   const pressed = useRef(false);
+  const cleanupKeydown = useRef<(() => void) | undefined>(undefined);
   // Focus returning to a pressed trigger, such as when its menu closes, is not
   // a request for the hint. Base UI blocks this only once the hint has opened,
   // which a resting hover may not have done yet. Tabbing ends the press, and so
   // does a key on another item of the trigger's composite widget, such as an
   // arrow key moving a dock's roving focus onto it. Keys inside the trigger's
   // own menu are outside that widget, so menu return stays quiet.
-  useEffect(() => {
+  useEffect(() => () => cleanupKeydown.current?.(), []);
+  const handlePointerDown = () => {
+    pressed.current = true;
+    cleanupKeydown.current?.();
+    const trigger = triggerRef.current;
     if (!trigger) return;
     const win = trigger.ownerDocument.defaultView ?? window;
     const composite = trigger.closest(COMPOSITE_WIDGETS);
@@ -88,19 +94,16 @@ export function Tooltip({
         composite.contains(target);
       if (event.key !== "Tab" && !fromSibling) return;
       pressed.current = false;
+      cleanupKeydown.current?.();
+      cleanupKeydown.current = undefined;
+    };
+    win.addEventListener("keydown", release, true);
+    cleanupKeydown.current = () =>
       win.removeEventListener("keydown", release, true);
-    };
-    const press = () => {
-      pressed.current = true;
-      win.addEventListener("keydown", release, true);
-    };
-    trigger.addEventListener("pointerdown", press);
-    return () => {
-      trigger.removeEventListener("pointerdown", press);
-      win.removeEventListener("keydown", release, true);
-    };
-  }, [trigger]);
+  };
   const open = controlledOpen ?? localOpen;
+  const [portalMounted, setPortalMounted] = useState(open);
+  if (open && !portalMounted) setPortalMounted(true);
   // A trigger whose popup is open, such as a menu or picker, hides its hint
   // under that popup. A disclosure, such as a sidebar or pane toggle, keeps
   // its hint while what it shows is open: its next press closes it.
@@ -116,7 +119,13 @@ export function Tooltip({
       .filter(Boolean)
       .join(" ") || undefined;
   // A native top-layer surface, such as a preview card, paints above any
-  // z-index. A hint inside one joins the top layer after it.
+  // z-index. A hint inside one joins the top layer after it. Only query DOM
+  // ancestors while the tooltip is open so closed buttons pay zero DOM walks.
+  const trigger = open ? triggerRef.current : null;
+  const [, syncInitialOpen] = useState(0);
+  useLayoutEffect(() => {
+    if (open && !trigger && triggerRef.current) syncInitialOpen((n) => n + 1);
+  }, [open, trigger]);
   const topLayer = !!trigger?.closest(":popover-open");
   return (
     <BaseTooltip.Root
@@ -129,12 +138,18 @@ export function Tooltip({
         setLocalOpen(next);
         onOpenChange?.(next);
       }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setPortalMounted(false);
+      }}
       disabled={expanded}
       disableHoverablePopup={follow === "pointer" || disableHoverablePopup}
       trackCursorAxis={follow === "pointer" ? "both" : "none"}
     >
       <BaseTooltip.Trigger
-        ref={setTrigger}
+        ref={(element: HTMLElement | null) => {
+          triggerRef.current = element;
+        }}
+        onPointerDown={handlePointerDown}
         delay={
           hint === "dock"
             ? DOCK_LABEL_REST_MS
@@ -147,40 +162,42 @@ export function Tooltip({
         // that element so its original description cannot replace the hint.
         render={cloneElement(children, { "aria-describedby": describedBy })}
       />
-      <BaseTooltip.Portal>
-        <BaseTooltip.Positioner
-          popover={topLayer ? "manual" : undefined}
-          ref={topLayer ? promote : undefined}
-          // A host can keep hints inside its pane, including when a sibling
-          // pane contains native content above the document's paint layer.
-          collisionBoundary={
-            trigger?.closest<HTMLElement>("[data-overlay-boundary]") ??
-            undefined
-          }
-          side={follow === "pointer" ? "bottom" : side}
-          align={follow === "pointer" ? "start" : "center"}
-          // Clear the physical pointer silhouette; these offsets are not layout spacing.
-          sideOffset={follow === "pointer" ? 18 : 4}
-          alignOffset={follow === "pointer" ? 10 : 0}
-          // Fixed hints never add page scroll width, even while WebKit keeps
-          // one open across a resize.
-          positionMethod="fixed"
-          className="buzz-tooltip-positioner"
-        >
-          <BaseTooltip.Popup
-            role="tooltip"
-            id={id}
-            data-buzz-ui=""
-            data-accent={children.props["data-accent"]}
-            data-color-mode={children.props["data-color-mode"]}
-            className="buzz-tooltip"
-            data-follow={follow}
-            data-hint={hint}
+      {portalMounted && (
+        <BaseTooltip.Portal>
+          <BaseTooltip.Positioner
+            popover={topLayer ? "manual" : undefined}
+            ref={topLayer ? promote : undefined}
+            // A host can keep hints inside its pane, including when a sibling
+            // pane contains native content above the document's paint layer.
+            collisionBoundary={
+              trigger?.closest<HTMLElement>("[data-overlay-boundary]") ??
+              undefined
+            }
+            side={follow === "pointer" ? "bottom" : side}
+            align={follow === "pointer" ? "start" : "center"}
+            // Clear the physical pointer silhouette; these offsets are not layout spacing.
+            sideOffset={follow === "pointer" ? 18 : 4}
+            alignOffset={follow === "pointer" ? 10 : 0}
+            // Fixed hints never add page scroll width, even while WebKit keeps
+            // one open across a resize.
+            positionMethod="fixed"
+            className="buzz-tooltip-positioner"
           >
-            {content}
-          </BaseTooltip.Popup>
-        </BaseTooltip.Positioner>
-      </BaseTooltip.Portal>
+            <BaseTooltip.Popup
+              role="tooltip"
+              id={id}
+              data-buzz-ui=""
+              data-accent={children.props["data-accent"]}
+              data-color-mode={children.props["data-color-mode"]}
+              className="buzz-tooltip"
+              data-follow={follow}
+              data-hint={hint}
+            >
+              {content}
+            </BaseTooltip.Popup>
+          </BaseTooltip.Positioner>
+        </BaseTooltip.Portal>
+      )}
     </BaseTooltip.Root>
   );
 }

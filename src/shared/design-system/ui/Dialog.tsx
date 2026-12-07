@@ -66,7 +66,23 @@ export type DialogProps = {
 };
 
 /** Base UI owns the modal, portal, focus trap, Escape and focus restoration. */
-export function Dialog({
+export function Dialog(props: DialogProps) {
+  const [mounted, setMounted] = useState(props.open);
+  if (props.open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  const { onOpenChangeComplete } = props;
+  return (
+    <MountedDialog
+      {...props}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false);
+        onOpenChangeComplete?.(next);
+      }}
+    />
+  );
+}
+
+function MountedDialog({
   open,
   onOpenChange,
   onOpenChangeComplete,

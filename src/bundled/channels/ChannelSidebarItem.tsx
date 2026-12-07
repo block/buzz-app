@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ComponentType,
   type ReactElement,
@@ -18,7 +19,6 @@ import {
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
   ContextMenuRoot,
-  ContextMenuTrigger,
   MenuPopup,
   MenuTrigger,
   type MenuHandle,
@@ -255,6 +255,13 @@ function ChannelSidebarItemCore({
   useLayoutEffect(() => {
     if (menuContent !== undefined) lastMenuContent.current = menuContent;
   }, [menuContent]);
+  // Mount the row's ContextMenuRoot/MenuPopup only while its menu is open or
+  // exiting so idle sidebar rows carry no per-row Base UI menu/FloatingTree.
+  const [menuPresent, setMenuPresent] = useState(false);
+  const pointAnchor = useRef<{ getBoundingClientRect: () => DOMRect }>(
+    undefined,
+  );
+  if (menuOpen && present && !menuPresent) setMenuPresent(true);
   // Each row keeps only a detached trigger bound to the sidebar's shared
   // MenuRoot, preserving native keyboard focus without per-row roots/popups.
   const menuAction = useMemo(
@@ -445,21 +452,30 @@ function ChannelSidebarItemCore({
         // Keep popup semantics on separate DOM nodes: activity owns the button,
         // the context menu wraps only its select surface.
         const select = menuEnabled ? (
-          <ContextMenuTrigger
-            render={<div />}
+          // biome-ignore lint/a11y/noStaticElementInteractions: Context menu wrapper delegates right-click and Shift+F10/ContextMenu key without adding an interactive role.
+          <div
+            data-context-menu-present={menuPresent || undefined}
+            onContextMenu={(event) => {
+              if (!present || event.defaultPrevented) return;
+              event.preventDefault();
+              const rect = new DOMRect(event.clientX, event.clientY, 0, 0);
+              pointAnchor.current = { getBoundingClientRect: () => rect };
+              if (sectionKey) onOpenMenu?.(channel, sectionKey);
+            }}
             onKeyDown={(event) => {
               if (
                 event.key === "ContextMenu" ||
                 (event.shiftKey && event.key === "F10")
               ) {
                 event.preventDefault();
+                pointAnchor.current = undefined;
                 if (sectionKey)
                   onOpenMenu?.(channel, sectionKey, event.currentTarget);
               }
             }}
           >
             {activity}
-          </ContextMenuTrigger>
+          </div>
         ) : (
           activity
         );
@@ -515,31 +531,36 @@ function ChannelSidebarItemCore({
     ) : (
       row
     );
-  if (!menuEnabled) return rendered;
   return (
-    <ContextMenuRoot
-      open={menuOpen && present}
-      onOpenChange={(open) => {
-        if (open) {
-          if (sectionKey) onOpenMenu?.(channel, sectionKey);
-        } else if (menuOpen) onCloseMenu?.();
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) {
-          lastMenuContent.current = undefined;
-          onMenuClosed?.(channel.id);
-        }
-      }}
-    >
+    <>
       {rendered}
-      <MenuPopup
-        aria-label={menuLabel}
-        anchor={menuOpen ? menuAnchor : undefined}
-        finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-      >
-        {menuContent ?? lastMenuContent.current}
-      </MenuPopup>
-    </ContextMenuRoot>
+      {menuEnabled && menuPresent && (
+        <ContextMenuRoot
+          open={menuOpen && present}
+          onOpenChange={(open) => {
+            if (open) {
+              if (sectionKey) onOpenMenu?.(channel, sectionKey);
+            } else if (menuOpen) onCloseMenu?.();
+          }}
+          onOpenChangeComplete={(open) => {
+            if (!open) {
+              setMenuPresent(false);
+              pointAnchor.current = undefined;
+              lastMenuContent.current = undefined;
+              onMenuClosed?.(channel.id);
+            }
+          }}
+        >
+          <MenuPopup
+            aria-label={menuLabel}
+            anchor={menuOpen ? (menuAnchor ?? pointAnchor.current) : undefined}
+            finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
+          >
+            {menuContent ?? lastMenuContent.current}
+          </MenuPopup>
+        </ContextMenuRoot>
+      )}
+    </>
   );
 }
 

@@ -2801,6 +2801,23 @@ it("puts the caret back for a key typed before the swap's task ends", async () =
   });
   expect(h.input.selectionStart).toBe(chipThenQuote.length);
 });
+it("puts the caret back for Shift+Enter typed before the swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.keyDown(h.input, { key: "Enter", shiftKey: true });
+  });
+  expect(h.input.value.startsWith(chipThenQuote.replace("'", "’"))).toBe(true);
+});
+it("keeps a caret an arrow key moves before a smart-quote swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.keyDown(h.input, { key: "ArrowLeft" });
+  });
+  await nextTask();
+  expect(h.input.selectionStart).not.toBe(chipThenQuote.length);
+});
 it("leaves a caret WebKit restored itself after a smart-quote swap", async () => {
   const h = mount("I'll ");
   await act(async () => swapQuoteBehindCaret(h.input, "saved"));

@@ -2499,8 +2499,6 @@ export function EditableInput({
           writingsuggestions: "false",
         }),
         dispatchTransaction(tr: Transaction) {
-          if (replacedCaret !== undefined && tr.docChanged)
-            replacedCaret = tr.mapping.map(replacedCaret);
           if (tr.docChanged && current.current.markdownMode === "document") {
             if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
@@ -2537,7 +2535,11 @@ export function EditableInput({
             )
               tr.addStoredMark(code.create());
           }
-          const next = previous.applyTransaction(tr).state;
+          const applied = previous.applyTransaction(tr);
+          const next = applied.state;
+          if (replacedCaret !== undefined)
+            for (const each of applied.transactions)
+              replacedCaret = each.mapping.map(replacedCaret);
           if (previous === next) {
             editor.updateState(previous);
             return;
@@ -2725,15 +2727,6 @@ export function EditableInput({
           const named = keyboardKey(event);
           const key = named.toLowerCase();
           if (tableTextSelection()) return handleTableKey(event, key);
-          if (replacedCaret !== undefined) {
-            if (
-              event.metaKey ||
-              event.ctrlKey ||
-              /^(Arrow|Home$|End$|Page)/.test(named)
-            )
-              replacedCaret = undefined;
-            else restoreReplacedCaret();
-          }
           syncNativeSelection();
           const apple = isApplePlatform(navigator.platform);
           const primary = primaryModifier(event);
@@ -2894,6 +2887,16 @@ export function EditableInput({
           // default capture otherwise prevents Escape before React can cancel edits.
           keydown(_view, event) {
             flushTokens();
+            if (replacedCaret !== undefined) {
+              if (
+                event.isComposing ||
+                event.metaKey ||
+                event.ctrlKey ||
+                /^(Arrow|Home$|End$|Page)/.test(keyboardKey(event))
+              )
+                replacedCaret = undefined;
+              else restoreReplacedCaret();
+            }
             // Let the shortcut dispatcher see Command arrows before ProseMirror
             // captures them for caret movement in an empty message input.
             if (

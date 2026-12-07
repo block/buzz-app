@@ -11,7 +11,10 @@ export function useScrollEdges(axis: "inline" | "block") {
     if (!scroller) return;
     let frame = 0;
     const update = () => {
-      frame = 0;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
       // Right-to-left scroll offsets are negative.
       const scrolled = Math.abs(
         axis === "inline" ? scroller.scrollLeft : scroller.scrollTop,
@@ -29,8 +32,12 @@ export function useScrollEdges(axis: "inline" | "block") {
         scroller.toggleAttribute("data-overflow-end", end);
       }
     };
+    const run = () => {
+      frame = 0;
+      update();
+    };
     const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
+      if (!frame) frame = requestAnimationFrame(run);
     };
     update();
     scroller.addEventListener("scroll", update, { passive: true });

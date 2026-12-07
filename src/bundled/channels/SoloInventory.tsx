@@ -30,7 +30,10 @@ import {
   hasSoloDraft,
   useSoloDraftProjects,
 } from "../../features/solo/draft-projects";
-import { ChannelActivityPopover } from "./ChannelActivityPopover";
+import {
+  ChannelActivityPopover,
+  ChannelActivityPopoverHost,
+} from "./ChannelActivityPopover";
 import { useWorkingAgents } from "./useWorkingAgents";
 import { WorkingAgentsBadge } from "./WorkingAgentsBadge";
 import { UnreadBadge } from "./UnreadBadge";
@@ -496,20 +499,22 @@ export function SoloInventory({
     </>
   );
   return (
-    <nav
-      className={styles.sidebarContents}
-      data-sidebar-card-group=""
-      aria-label={`${regions.regions.find((region) => region.source && !region.hidden)?.title ?? "Solo"} conversations`}
-    >
-      {renderContents ? (
-        renderContents(content(), header, pendingClick, content)
-      ) : (
-        <>
-          {header}
-          {content()}
-        </>
-      )}
-    </nav>
+    <ChannelActivityPopoverHost>
+      <nav
+        className={styles.sidebarContents}
+        data-sidebar-card-group=""
+        aria-label={`${regions.regions.find((region) => region.source && !region.hidden)?.title ?? "Solo"} conversations`}
+      >
+        {renderContents ? (
+          renderContents(content(), header, pendingClick, content)
+        ) : (
+          <>
+            {header}
+            {content()}
+          </>
+        )}
+      </nav>
+    </ChannelActivityPopoverHost>
   );
 }
 

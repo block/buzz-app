@@ -6,6 +6,7 @@ import {
 } from "motion/react";
 import {
   forwardRef,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -99,9 +100,16 @@ export function ComposerFormattingTools({
       : options;
   const [toggled, setOpen] = useState(false);
   const open = formatting && (persistent || toggled);
-  const [initiallyOpen] = useState(open);
-  const [everOpened, setEverOpened] = useState(open);
-  if (open && !everOpened) setEverOpened(true);
+  // Keep idle typing free of AnimatePresence/motion wrappers; on the first
+  // open, mount AnimatePresence with the ingress group still present and swap
+  // to formatting on the next commit so the outgoing ingress fade plays.
+  const [mountedMotion, setMountedMotion] = useState(open);
+  const [showFormatting, setShowFormatting] = useState(open);
+  if (open && !mountedMotion) setMountedMotion(true);
+  useEffect(() => {
+    if (open && mountedMotion && !showFormatting) setShowFormatting(true);
+  }, [open, mountedMotion, showFormatting]);
+  const showOpen = mountedMotion && showFormatting && open;
   const reduceMotion = useReducedMotion();
   const [keyboardToggle, setKeyboardToggle] = useState(false);
   const instant = reduceMotion || keyboardToggle;
@@ -109,11 +117,11 @@ export function ComposerFormattingTools({
   const closedToggle = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   useLayoutEffect(() => {
-    if (restoreFocus.current) {
-      (open ? openToggle : closedToggle).current?.focus();
+    if (restoreFocus.current && showOpen === open) {
+      (showOpen ? openToggle : closedToggle).current?.focus();
       restoreFocus.current = false;
     }
-  }, [open]);
+  }, [open, showOpen]);
   const change = (next: boolean, keyboard: boolean) => {
     restoreFocus.current = keyboard;
     setKeyboardToggle(keyboard);
@@ -142,15 +150,15 @@ export function ComposerFormattingTools({
       data-formatting-open={open || undefined}
       data-single-row={singleRow || undefined}
     >
-      {!everOpened ? (
+      {!mountedMotion ? (
         <div className={styles.ingress}>
           {children}
           {formatting && <div className={styles.fixed}>{formatToggle}</div>}
           {trailing}
         </div>
       ) : (
-        <AnimatePresence mode="popLayout" initial={!initiallyOpen}>
-          {open ? (
+        <AnimatePresence mode="popLayout" initial={false}>
+          {showOpen ? (
             <ToolGroup
               key="formatting"
               className={styles.expanded}

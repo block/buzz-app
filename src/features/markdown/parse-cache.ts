@@ -15,6 +15,7 @@ import { ByteLru } from "../relay/budget.ts";
 import {
   containersTooCostly,
   lineNestsTooDeep,
+  mayHoldAutolink,
   strikethroughTooCostly,
 } from "./parse-cost.ts";
 
@@ -257,8 +258,9 @@ export function measureTree(
   return { nodes, tableCells, imageCount };
 }
 
-const GFM_TASK_LIST = /\[[\sxX]\]/;
-const GFM_AUTOLINK = /(?:https?:\/\/|www\.)/i;
+// Over-match GFM task-list boxes, including line endings and blockquote
+// markers split across lines (e.g. "- [\n  ] done" or "> - [\n> ] done").
+const GFM_TASK_LIST = /\[(?:[xX]|[\s>]*)\]/;
 
 /** Whether `content` contains any syntax that GFM extensions (tables,
  * strikethrough, footnotes, task lists, or literal autolinks) could parse
@@ -267,12 +269,9 @@ function mayUseGfm(content: string): boolean {
   return (
     content.includes("~") ||
     content.includes("[^") ||
-    content.includes("@") ||
-    content.includes("\\") ||
-    content.includes("&") ||
+    mayHoldAutolink(content) ||
     (content.includes("-") &&
       (content.includes("|") || content.includes(":"))) ||
-    GFM_AUTOLINK.test(content) ||
     GFM_TASK_LIST.test(content)
   );
 }

@@ -1,9 +1,7 @@
 import { PreviewCard as BasePreviewCard } from "@base-ui/react/preview-card";
 import {
   useCallback,
-  useLayoutEffect,
   useRef,
-  useState,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -84,19 +82,9 @@ export function PreviewCard({
   "aria-label": label,
 }: PreviewCardProps) {
   const triggerRef = useRef<HTMLAnchorElement>(null);
-  const [boundary, setBoundary] = useState<HTMLElement>();
-  const syncBoundary = useCallback(() => {
-    const next =
-      triggerRef.current?.closest<HTMLElement>("[data-overlay-boundary]") ??
-      undefined;
-    setBoundary((current) => (current === next ? current : next));
-  }, []);
   const rememberTrigger = useCallback((element: HTMLAnchorElement | null) => {
     triggerRef.current = element;
   }, []);
-  useLayoutEffect(() => {
-    if (open) syncBoundary();
-  }, [open, syncBoundary]);
   const actions = useRef<BasePreviewCard.Root.Actions>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   // Where the trigger was when opening began, or at the last scroll since.
@@ -239,7 +227,6 @@ export function PreviewCard({
         }
         onOpenChange?.(next, details);
         if (details.isCanceled) return;
-        if (next) syncBoundary();
         triggerPlace.current = next
           ? (triggerRef.current?.getBoundingClientRect() ?? null)
           : null;
@@ -299,8 +286,8 @@ export function PreviewCard({
         }}
       />
       <BasePreviewCard.Portal>
-        <BasePreviewCard.Positioner
-          collisionBoundary={boundary}
+        <PreviewCardPositioner
+          triggerRef={triggerRef}
           side={side}
           // Keep supplemental controls reachable when no side has enough room.
           sticky={sticky}
@@ -347,10 +334,23 @@ export function PreviewCard({
           >
             {children}
           </BasePreviewCard.Popup>
-        </BasePreviewCard.Positioner>
+        </PreviewCardPositioner>
       </BasePreviewCard.Portal>
     </BasePreviewCard.Root>
   );
+}
+/** Mounted only inside Portal while open or exiting so closed triggers avoid
+ * DOM walks while the first open frame still receives its pane boundary. */
+function PreviewCardPositioner({
+  triggerRef,
+  ...props
+}: Omit<BasePreviewCard.Positioner.Props, "collisionBoundary"> & {
+  triggerRef: RefObject<HTMLAnchorElement | null>;
+}) {
+  const boundary =
+    triggerRef.current?.closest<HTMLElement>("[data-overlay-boundary]") ??
+    undefined;
+  return <BasePreviewCard.Positioner {...props} collisionBoundary={boundary} />;
 }
 
 export const plugin = pluginProps<PreviewCardProps>()({

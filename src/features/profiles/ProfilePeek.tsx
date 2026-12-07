@@ -124,6 +124,11 @@ function ProfilePeekContent({
   openingRef: RefObject<boolean>;
 }) {
   const [hoveredAction, setHoveredAction] = useState<"profile" | "message">();
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setHoveredAction(undefined);
+  }
   const presence = usePresenceStatus(
     open ? session?.presence : undefined,
     pubkey,

@@ -51,9 +51,9 @@ import {
   remarkSingletonGfm,
 } from "../markdown/parse-cache";
 import {
-  AUTOLINK_LITERAL,
   inlineWork,
   MAX_INLINE_WORK,
+  mayHoldAutolink,
 } from "../markdown/parse-cost";
 import { InlineText } from "../conversation/InlineText";
 import type { ChannelMessage, Profile } from "../relay/contracts";
@@ -1114,15 +1114,6 @@ const mayNestOrTabulate = (content: string) =>
   content.includes("[^") ||
   content.includes("~");
 
-/** A literal autolink needs `www.`, `http://`, `https://` or, for an email,
- * an `@`. GFM also finds one in text that an escape or a character reference
- * makes, such as `www\.` or `&commat;`. The link adds a level. */
-const mayHoldAutolink = (content: string) =>
-  content.includes("@") ||
-  content.includes("\\") ||
-  content.includes("&") ||
-  AUTOLINK_LITERAL.test(content);
-
 // A verdict keeps its key, the protected body: ~1M characters (~2 MB) in
 // all, enough for the largest body that protection can make.
 const messageBudgets = recentResults<boolean>(
@@ -1242,25 +1233,19 @@ function parsedMarkdownBody(
         : [remarkSingletonGfm, { cells: DOCUMENT_RENDER_CELLS }];
       const bodyText = protectedContent.content;
       const spoilerTag = `<${protectedContent.prefix}spoiler${placeholder.end}>`;
-      const hasAutolink = mayHoldAutolink(bodyText);
-      const hasAngle = bodyText.includes("<");
       const remarkPlugins: NonNullable<
         Parameters<typeof Markdown>[0]["remarkPlugins"]
-      > = [parserPlugin as never];
-      if (hasAutolink)
-        remarkPlugins.push([remarkBareLinkEnd, bodyText] as never);
-      if (
-        bodyText.includes("\n") ||
-        bodyText.includes("\r") ||
-        bodyText.includes("&")
-      )
-        remarkPlugins.push(remarkBreaks);
+      > = [
+        parserPlugin as never,
+        [remarkBareLinkEnd, bodyText] as never,
+        remarkBreaks,
+      ];
       if (bodyText.includes(spoilerTag))
         remarkPlugins.push([remarkSpoilers, spoilerTag] as never);
       remarkPlugins.push([remarkInlineContent, protectedContent] as never);
-      if (hasAngle) remarkPlugins.push(remarkLiteralHtml as never);
-      if (hasAutolink || hasAngle || bodyText.includes("["))
-        remarkPlugins.push([remarkLinkForms, bodyText] as never);
+      if (bodyText.includes("<"))
+        remarkPlugins.push(remarkLiteralHtml as never);
+      remarkPlugins.push([remarkLinkForms, bodyText] as never);
       try {
         return Markdown({
           remarkPlugins,

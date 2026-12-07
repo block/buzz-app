@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { administerMember } from "../../features/channel-members/administration";
 import { canAddMembers } from "../../features/channel-members/members";
 import type { ChannelSummary } from "../../features/relay/contracts";
-import { useChannelList } from "../../features/relay/react";
+import { useChannelRoster } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -82,7 +82,7 @@ export function PrivateChannels({
   bestie: string;
   former?: string;
 }) {
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   const { joined, others } = privateChannels(
     list.channels,
     session.viewer ?? "",

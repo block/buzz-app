@@ -1240,27 +1240,33 @@ function parsedMarkdownBody(
       const parserPlugin = cachedGfm
         ? [remarkCachedTree, cachedGfm.tree]
         : [remarkSingletonGfm, { cells: DOCUMENT_RENDER_CELLS }];
+      const bodyText = protectedContent.content;
+      const spoilerTag = `<${protectedContent.prefix}spoiler${placeholder.end}>`;
+      const hasAutolink = mayHoldAutolink(bodyText);
+      const hasAngle = bodyText.includes("<");
+      const remarkPlugins: NonNullable<
+        Parameters<typeof Markdown>[0]["remarkPlugins"]
+      > = [parserPlugin as never];
+      if (hasAutolink)
+        remarkPlugins.push([remarkBareLinkEnd, bodyText] as never);
+      if (bodyText.includes("\n") || bodyText.includes("\r"))
+        remarkPlugins.push(remarkBreaks);
+      if (bodyText.includes(spoilerTag))
+        remarkPlugins.push([remarkSpoilers, spoilerTag] as never);
+      remarkPlugins.push([remarkInlineContent, protectedContent] as never);
+      if (hasAngle) remarkPlugins.push(remarkLiteralHtml as never);
+      if (hasAutolink || hasAngle || bodyText.includes("["))
+        remarkPlugins.push([remarkLinkForms, bodyText] as never);
       try {
         return Markdown({
-          remarkPlugins: [
-            parserPlugin as never,
-            [remarkBareLinkEnd, protectedContent.content],
-            remarkBreaks,
-            [
-              remarkSpoilers,
-              `<${protectedContent.prefix}spoiler${placeholder.end}>`,
-            ],
-            [remarkInlineContent, protectedContent],
-            remarkLiteralHtml,
-            [remarkLinkForms, protectedContent.content],
-          ],
+          remarkPlugins,
           rehypePlugins: [rehypeMarkupNewlines, rehypeEditedSlot],
           components: markdownComponents,
           skipHtml: true,
           // The live anchor renderer validates URLs. Cached parsing cannot decide
           // whether a panel contribution is still registered.
           urlTransform: (value) => value,
-          children: protectedContent.content,
+          children: bodyText,
         });
       } catch (error) {
         if (isMarkdownTooDeep(error) || isOverCellBudget(error)) return null;

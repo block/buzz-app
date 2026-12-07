@@ -28,6 +28,11 @@
   align-items: center;
   gap: var(--space-2);
 }
+/* A side panel scrolls itself; a nested scroller would keep file headers
+   from pinning to it. */
+.root:not([data-panel-content-heading]) {
+  overflow-y: visible;
+}
 .root[data-panel-content-heading] {
   isolation: isolate;
   padding-inline: var(--space-4);
@@ -473,8 +478,8 @@
 }
 .fileChangeHeader {
   position: sticky;
-  /* Below the sheet's title while the file scrolls past, as on GitHub. */
-  top: var(--sheet-header-height, 0);
+  /* The panel's top padding already clears the sheet's title. */
+  top: 0;
   z-index: 1;
   display: flex;
   align-items: center;

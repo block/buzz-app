@@ -301,6 +301,22 @@ it("reveals labelled custom fields and saves a future time with the note", async
   expect(screen.getByLabelText("Reminder date")).not.toHaveAttribute(
     "data-invalid",
   );
+  const problems = [
+    ["2030-06-19", "09:00", "date", "That date has passed."],
+    ["20300-06-21", "09:00", "date", "Enter a valid date."],
+    ["2030-06-21", "", "time", "Choose a time."],
+  ] as const;
+  for (const [date, time, field, message] of problems) {
+    fireEvent.change(screen.getByLabelText("Reminder date"), {
+      target: { value: date },
+    });
+    fireEvent.change(screen.getByLabelText("Reminder time"), {
+      target: { value: time },
+    });
+    expect(
+      screen.getByLabelText(`Reminder ${field}`),
+    ).toHaveAccessibleDescription(expect.stringContaining(message));
+  }
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: "2099-06-20" },
   });

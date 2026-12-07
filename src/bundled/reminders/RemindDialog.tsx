@@ -170,10 +170,17 @@ export function RemindDialog({
   );
 }
 
+const unparsed = (local: string) => Number.isNaN(new Date(local).getTime());
+
 /** Why a custom date and time can't be saved, and which field to fix. */
 function customTimeProblem(date: string, time: string) {
   if (!date) return { field: "date", message: "Choose a date." } as const;
   if (!time) return { field: "time", message: "Choose a time." } as const;
+  // Date inputs accept 5-digit years, which Date can't parse.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || unparsed(`${date}T00:00`))
+    return { field: "date", message: "Enter a valid date." } as const;
+  if (unparsed(`${date}T${time}`))
+    return { field: "time", message: "Enter a valid time." } as const;
   if (date < todayDateString())
     return {
       field: "date",

@@ -198,9 +198,13 @@ describe("claudeInherited", () => {
           github: { command: "gh", env: { TOKEN: REF } },
           old: { command: "old", disabled: true },
         },
-        projects: { "/home/me/work": { disabledMcpServers: ["db"] } },
+        projects: {
+          "/home/me/work": {
+            mcpServers: { db: { url: "http://db" } },
+            disabledMcpServers: ["db"],
+          },
+        },
       },
-      "~/work/.mcp.json": { mcpServers: { db: { url: "http://db" } } },
     };
     const read = async (path: string, options?: { cwd?: string }) => {
       const key = options?.cwd ? `${options.cwd}/${path}` : path;

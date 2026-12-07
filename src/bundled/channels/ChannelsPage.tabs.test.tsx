@@ -633,7 +633,7 @@ const Origin: RegisteredPanel["component"] = ({ target, context }) => (
     </button>
   </>
 );
-async function linkPanels() {
+async function linkPanels(panel = linkPanel) {
   setThreadPlacementPreference("inline");
   const host = createNavigationController(createMemoryHistory());
   const h = await page(
@@ -643,7 +643,7 @@ async function linkPanels() {
     Origin,
     undefined,
     undefined,
-    linkPanel,
+    panel,
   );
   const root = signed(keypair(), {
     kind: 9,
@@ -751,6 +751,54 @@ it.each([
     host.dispose();
   },
 );
+
+it("a panel moved out of a linked thread retargets the open tab it opens to that thread", async () => {
+  // Kept open, so the second target's tab outlives the move.
+  const { h, host, root, alpha, present, visit, shown, acts } =
+    await linkPanels({ ...linkPanel, keepOpen: true });
+  // The second target has its tab, acting in #Alpha.
+  act(() => {
+    expect(h.panels.requestOpen({ channelId: "alpha", target: next })).toBe(
+      true,
+    );
+  });
+  present();
+  await screen.findByText(acts(next, "alpha"));
+  // A panel read over #Beta's thread, inline over #Alpha, moves beside it.
+  visit({
+    ...alpha,
+    inline: root.id,
+    inlineChannel: "beta",
+    layer: {
+      target: first,
+      threadId: root.id,
+      channelId: "beta",
+      rootId: root.id,
+    },
+  });
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "App" })).getByRole(
+      "button",
+      { name: "Move to side panel" },
+    ),
+  );
+  present();
+  const moved = await screen.findByText(acts(first, "beta"));
+  // Its own navigation opens the open tab in the thread it acts in.
+  fireEvent.click(
+    within(moved.parentElement as HTMLElement).getByRole("button", {
+      name: "Open next",
+    }),
+  );
+  expect(shown()).toEqual({
+    ...alpha,
+    detail: { target: next, rootId: root.id, channelId: "beta" },
+  });
+  present();
+  expect(await screen.findByText(acts(next, "beta"))).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
+  host.dispose();
+});
 
 it("restores a panel moved beside the conversation in the channel and thread it was opened in", async () => {
   const { root, alpha, visit, shown, acts } = await linkPanels();

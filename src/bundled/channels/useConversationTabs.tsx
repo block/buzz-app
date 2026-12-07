@@ -157,6 +157,26 @@ export const historyPanel = (entry: PanelOpening) =>
     entry.panel.key === "buzz.github/object");
 
 /** Shared secondary workspace. Pages retain their main reader and route semantics. */
+/** `next` as it reopens `found`, the open tab of its target. A tab retained
+ * for its channel stays retained when a link reopens it, and a channel tool
+ * that reopens a link's tab takes it over. A link from another conversation
+ * selects the retained tab unchanged. */
+const reopening = (
+  found: PanelOpening | undefined,
+  next: PanelOpening,
+): PanelOpening => {
+  const kept = !next.channelContext ? found?.channelContext : undefined;
+  if (!found || !kept) return next;
+  return found.channelId === next.channelId
+    ? { ...next, channelContext: kept }
+    : found;
+};
+const sameContext = (a: PanelOpening, b: PanelOpening) =>
+  a.channelId === b.channelId &&
+  a.rootId === b.rootId &&
+  a.beside === b.beside &&
+  a.channelContext === b.channelContext;
+
 export function useConversationTabs({
   state: tabState,
   relay,
@@ -370,29 +390,14 @@ export function useConversationTabs({
               entry.panel === next.panel && entry.target === next.target,
           )
         : undefined;
-      // A tab retained for its channel stays retained when a link reopens it,
-      // and a channel tool that reopens a link's tab takes it over. A link
-      // from another conversation selects the retained tab unchanged.
-      const kept =
-        next && !next.channelContext ? found?.channelContext : undefined;
-      const wanted =
-        next && kept
-          ? found?.channelId === next.channelId
-            ? { ...next, channelContext: kept }
-            : found
-          : next;
+      const wanted = next && reopening(found, next);
       const existing =
         found && (append || found.channelContext || found.panel.keepOpen)
           ? found
           : undefined;
       // A link from another conversation retargets the open tab's context.
       const retarget =
-        existing &&
-        wanted &&
-        (existing.channelId !== wanted.channelId ||
-          existing.rootId !== wanted.rootId ||
-          existing.beside !== wanted.beside ||
-          existing.channelContext !== wanted.channelContext)
+        existing && wanted && !sameContext(existing, wanted)
           ? wanted
           : undefined;
       const selected = retarget || existing || wanted;
@@ -467,11 +472,16 @@ export function useConversationTabs({
       const existing = entryList.current.find(
         (item) => item.panel === next && item.target === target,
       );
-      const replacement = existing ?? { ...entry, panel: next, target };
+      // An open tab takes this panel's context, as a link's does in `open`.
+      const wanted = reopening(existing, { ...entry, panel: next, target });
+      const replacement =
+        existing && sameContext(existing, wanted) ? existing : wanted;
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current
-        .map((item) => (item === entry ? replacement : item))
+        .map((item) =>
+          item === entry || item === existing ? replacement : item,
+        )
         .filter((item, index, all) => all.indexOf(item) === index);
       setEntries(entryList.current);
       // An app-like replacement takes its place in the main pane.

@@ -2421,6 +2421,56 @@ describe("GooseRuntime", () => {
     expect(goose?.configured).toEqual(["session-1 provider=openai"]);
   });
 
+  it("opens a new session for a thread's next turn when the agent's MCP list changes", async () => {
+    const { agent, deliver, fake, runtime } = setup();
+    const config = (enabled: boolean) => ({
+      ...DEFAULT_CONFIG,
+      mcpServers: {
+        servers: [
+          {
+            name: "docs",
+            enabled,
+            slot: "00000000000000a1",
+            transport: "http",
+            url: "https://docs.test/mcp",
+            headers: [],
+          },
+        ],
+        enabledInherited: [],
+      },
+    });
+    const turn = async (event: RelayEvent, enabled: boolean) => {
+      runtime.sync([{ ...agent, config: config(enabled) } as unknown as Agent]);
+      await deliver(event, { config: config(enabled) } as Partial<Delivery>);
+      await flush(100);
+    };
+    const first = message("1", "@Gander hi");
+    await turn(first, true);
+    await turn(
+      message("2", "@Gander again", {
+        tags: [
+          ["h", channel],
+          ["e", first.id, "", "reply"],
+          ["p", self],
+        ],
+      }),
+      false,
+    );
+    const opened = fake.geese.flatMap((goose) =>
+      goose.opened.map((session) =>
+        (
+          session._meta as {
+            enabledExtensions?: { name?: string; server?: { name: string } }[];
+          }
+        ).enabledExtensions?.map((e) => e.name ?? e.server?.name),
+      ),
+    );
+    expect(opened).toEqual([
+      ["developer", "docs", "buzz"],
+      ["developer", "buzz"],
+    ]);
+  });
+
   it("starts goose at a saved compaction threshold, keeping an open thread's session when it changes", async () => {
     const { agent, deliver, fake, runtime } = setup();
     const saved = (compactAt: string) =>

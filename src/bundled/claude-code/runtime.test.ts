@@ -6809,3 +6809,46 @@ it("reads an agent's saved sessions once until agent storage changes", async () 
   await saved.delete(channel);
   expect(sessions()).toEqual(["s2"]);
 });
+
+it("starts the next turn in a new process when the agent's MCP list changes", async () => {
+  const mention = (id: string) =>
+    message(id, "@Claude hi", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+  const list = (enabled: boolean) => ({
+    ...DEFAULT_CONFIG,
+    mcpServers: {
+      servers: [
+        {
+          name: "docs",
+          enabled,
+          slot: "00000000000000a1",
+          transport: "http",
+          url: "https://docs.test/mcp",
+          headers: ["TOKEN"],
+        },
+      ],
+      enabledInherited: [],
+    },
+  });
+  // One conversation, so only the list's change can start another process.
+  const { runtime, deliver, claudes } = setup([], { solo: new Set([channel]) });
+  const turn = async (id: string, config: unknown) => {
+    runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+    await flush(10);
+    await deliver({ type: "mention", event: mention(id) }, {
+      config,
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+  };
+  await turn("2", list(true));
+  await turn("3", list(false));
+  const ran = claudes().filter((process) => process.prompts.length);
+  expect(ran.map((process) => process.options.mcpSlots)).toEqual([
+    ["00000000000000A1"],
+    undefined,
+  ]);
+});

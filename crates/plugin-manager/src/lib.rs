@@ -995,6 +995,11 @@ struct Registry {
     #[serde(default)]
     bundled_overrides: BTreeMap<String, bool>,
     installed: BTreeMap<String, Installed>,
+    /// Installs an organization-bundled plugin replaces. This build hides them,
+    /// but `save` writes them back, so a build without that plugin bundled (an
+    /// older Stable) still finds the install and its artifact, even offline.
+    #[serde(skip)]
+    superseded_installed: BTreeMap<String, Installed>,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -1003,6 +1008,7 @@ impl Default for Registry {
             bundled_enabled: true,
             bundled_overrides: BTreeMap::new(),
             installed: BTreeMap::new(),
+            superseded_installed: BTreeMap::new(),
         }
     }
 }
@@ -1494,13 +1500,20 @@ impl Manager {
                 retired = true;
             }
         }
+        // Unlike the retirements above, an organization's replacement may not be
+        // bundled in every build sharing this profile, so the install is kept
+        // on disk and only hidden here. Its on/off choice seeds the bundled
+        // plugin's setting once; later changes to that setting win.
         for plugin in org_plugins() {
             for old_id in &plugin.replaces {
                 if let Some(old) = r.installed.remove(old_id) {
-                    r.bundled_overrides
-                        .entry(plugin.manifest.id.clone())
-                        .or_insert(old.enabled);
-                    retired = true;
+                    if let std::collections::btree_map::Entry::Vacant(setting) =
+                        r.bundled_overrides.entry(plugin.manifest.id.clone())
+                    {
+                        setting.insert(old.enabled);
+                        retired = true;
+                    }
+                    r.superseded_installed.insert(old_id.clone(), old);
                 }
             }
         }
@@ -1533,7 +1546,17 @@ impl Manager {
         Ok(r)
     }
     fn save(&self, r: &Registry) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(r).map_err(err)?;
+        let bytes = if r.superseded_installed.is_empty() {
+            serde_json::to_vec_pretty(r)
+        } else {
+            let mut kept = r.clone();
+            let superseded = std::mem::take(&mut kept.superseded_installed);
+            for (id, old) in superseded {
+                kept.installed.entry(id).or_insert(old);
+            }
+            serde_json::to_vec_pretty(&kept)
+        }
+        .map_err(err)?;
         if bytes.len() as u64 > LIMIT {
             return Err(
                 "Plugin registry exceeds 8 MiB; reduce release metadata or remove plugins".into(),
@@ -4219,11 +4242,96 @@ mod tests {
                         &fs::read(manager.storage_root().join("registry.json")).unwrap(),
                     )
                     .unwrap();
-                    assert!(saved["installed"].get(old_id).is_none());
+                    let kept = &saved["installed"][old_id];
+                    assert_eq!(
+                        [&kept["manifest"], &kept["current"], &kept["enabled"]],
+                        [
+                            &registry["installed"][old_id]["manifest"],
+                            &registry["installed"][old_id]["current"],
+                            &registry["installed"][old_id]["enabled"]
+                        ],
+                        "the install stays on disk for builds without the org plugin"
+                    );
+                    assert_eq!(saved["bundledOverrides"][ORG_ID], was_enabled);
                     assert_eq!(saved["bundledOverrides"]["buzz.usage"], true);
                 }
             }
         });
+    }
+
+    #[test]
+    fn builds_without_the_org_plugin_keep_the_install_it_replaced() {
+        for old_id in [ORG_ID, ORG_OLD_ID] {
+            let home = tempfile::tempdir().unwrap();
+            let source = tempfile::tempdir().unwrap();
+            fs::write(
+                source.path().join("manifest.json"),
+                format!(r#"{{"id":"{old_id}","name":"Cards","apiVersion":1}}"#),
+            )
+            .unwrap();
+            fs::write(
+                source.path().join("plugin.js"),
+                "export function apply() { globalThis.cards = true }",
+            )
+            .unwrap();
+            let open = || Manager::open(Some(home.path().into()), "p", false).unwrap();
+            let cards = |manager: &Manager| {
+                manager
+                    .catalog()
+                    .unwrap()
+                    .plugins
+                    .into_iter()
+                    .filter(|plugin| [ORG_ID, ORG_OLD_ID].contains(&&*plugin.manifest.id))
+                    .collect::<Vec<_>>()
+            };
+            // Stable, without the org plugin: an ordinary install, turned on.
+            let stable = open();
+            stable.install(source.path()).unwrap();
+            stable.change("enable", old_id).unwrap();
+            let revision = cards(&stable)[0].revision.clone();
+
+            // Beta bundles the replacement and hides the install; turning the
+            // bundled plugin off sticks across reopening.
+            super::with_org_plugins(org_cards(), || {
+                let beta = open();
+                let listed = |manager: &Manager| {
+                    cards(manager)
+                        .into_iter()
+                        .map(|plugin| (plugin.manifest.id, plugin.source, plugin.enabled))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(listed(&beta), [(ORG_ID.to_string(), "bundled", true)]);
+                beta.change("disable", ORG_ID).unwrap();
+                assert_eq!(listed(&open()), [(ORG_ID.to_string(), "bundled", false)]);
+                assert!(
+                    beta.install(source.path()).is_err(),
+                    "{old_id} stays reserved"
+                );
+            });
+
+            // Back on Stable, offline: the install, its choice and its code remain.
+            let stable = open();
+            let listed = cards(&stable);
+            assert_eq!(listed.len(), 1, "{old_id}");
+            assert_eq!(listed[0].manifest.id, old_id);
+            assert_eq!(listed[0].source, "external");
+            assert!(listed[0].enabled);
+            assert_eq!(listed[0].revision, revision);
+            assert!(stable
+                .module(old_id, &revision)
+                .unwrap()
+                .contains("cards = true"));
+            stable.change("disable", old_id).unwrap();
+
+            // Beta again: Stable's edit doesn't override Beta's own choice.
+            super::with_org_plugins(org_cards(), || {
+                let cards: Vec<_> = cards(&open())
+                    .into_iter()
+                    .map(|plugin| (plugin.manifest.id, plugin.enabled))
+                    .collect();
+                assert_eq!(cards, [(ORG_ID.to_string(), false)]);
+            });
+        }
     }
 
     #[test]

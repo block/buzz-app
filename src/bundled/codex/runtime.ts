@@ -103,6 +103,7 @@ import {
 import {
   referencedFolders,
   referencedSkills,
+  referencedChips,
 } from "../../features/agent-harness/referenced-folders";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { SessionControls } from "../../features/agent-harness/session-control";
@@ -3047,7 +3048,12 @@ export class CodexRuntime {
         : undefined,
       referencedFolders(event, agent.owner, reads.scope),
     ]);
-    const skills = referencedSkills(event, agent.owner, agent.pubkey);
+    const skills = [
+      referencedSkills(event, agent.owner, agent.pubkey),
+      referencedChips(event),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     // The Canvas states the rule for its folders from whether the
     // conversation has one of its own, which a plugin can assign as its
     // session is admitted. A turn renders it again for where it works.

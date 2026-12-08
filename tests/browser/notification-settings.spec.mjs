@@ -56,6 +56,7 @@ test("Notifications keeps settings separated and button labels contained at supp
       "Direct messages",
       "@Mentions",
       "Thread replies",
+      "Channel posts",
       "Solo chat completions",
     ]) {
       await expect(section.getByRole("combobox", { name })).toBeVisible();

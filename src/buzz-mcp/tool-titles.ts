@@ -82,6 +82,11 @@ export const TOOL_TITLES = {
   bestie_get: "Get Bestie",
   bestie_set: "Set Bestie",
   bestie_clear: "Clear Bestie",
+  sections_list: "List sidebar sections",
+  section_create: "Create sidebar section",
+  section_rename: "Rename sidebar section",
+  section_remove: "Remove sidebar section",
+  section_assign: "Move channel to section",
 } satisfies Record<string, string>;
 
 export type BuzzToolName = keyof typeof TOOL_TITLES;

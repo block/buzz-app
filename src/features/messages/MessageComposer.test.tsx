@@ -10717,7 +10717,7 @@ it("an untouched new chat's pill holds the current default after a remount", asy
 });
 
 it.each([{}])(
-  "disables nonmember channel/thread/media composers and follows membership changes: %j",
+  "disables a nonmember channel composer and follows membership changes: %j",
   (destination) => {
     const h = mount(destination);
     const rows: readonly never[] = [];

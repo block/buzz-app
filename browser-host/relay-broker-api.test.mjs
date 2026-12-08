@@ -691,6 +691,7 @@ test("media proxy neutralizes active, joined and missing content types as downlo
         "application/octet-stream",
       );
       expect(response.headers.get("content-disposition")).toBe("attachment");
+      expect(response.headers.get("accept-ranges")).toBeNull();
       expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
     } finally {
       await h.close();

@@ -392,7 +392,7 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         }
     } else if event.kind == 45010 {
         if event.content.len() > ARTIFACT_CONTENT_BYTES {
-            return Err("Artifact content is too large".into());
+            return Err("Relay event is too large".into());
         }
     } else if event.kind == 28936 {
         // A NIP-43 leave request revokes the signer's own membership: empty

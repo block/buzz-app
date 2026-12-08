@@ -220,9 +220,26 @@ export function WorkingDocsCommunity({
   const title = (doc: DocCard) =>
     docDisplayTitle(doc, trashTitles.get(doc.revision));
   const { channels, profiles, viewer } = workspace.session;
-  useSyncExternalStore(
+  const discoveryRevision = useSyncExternalStore(
     channels.subscribeList,
     channels.discoveryRevision ?? (() => 0),
+  );
+  const shareGroup = useCallback(
+    (doc: DocCard) => {
+      void discoveryRevision;
+      const channel = channels.get?.(doc.channel);
+      if (!channel || channel.viewerRole === "owner") return;
+      if (channel.viewerMembership?.joined) return "direct";
+      if (channel.visibility === "public") return "community";
+    },
+    [channels, discoveryRevision],
+  );
+  const searchableDocs = useMemo(
+    () =>
+      collectionScope === "shared"
+        ? collection.docs.filter(shareGroup)
+        : collection.docs,
+    [collection.docs, collectionScope, shareGroup],
   );
   const identities = useMemo(
     () => [...new Set(collection.docs.map((doc) => doc.event.pubkey))].sort(),
@@ -255,7 +272,7 @@ export function WorkingDocsCommunity({
   );
   const bodyMatches = useDocBodyMatches(
     workspace,
-    collection.docs,
+    searchableDocs,
     query,
     selected === "browse" && !trash,
   );
@@ -377,12 +394,7 @@ export function WorkingDocsCommunity({
     <DocsPage
       community={workspace.session.scope.replace(/:[0-9a-f]{64}$/, "")}
       communityBrand={communityBrand}
-      shareGroup={(doc) => {
-        const channel = channels.get?.(doc.channel);
-        if (!channel || channel.viewerRole === "owner") return;
-        if (channel.viewerMembership?.joined) return "direct";
-        if (channel.visibility === "public") return "community";
-      }}
+      shareGroup={shareGroup}
       author={(doc) => {
         const key = doc.event.pubkey;
         const profile = profileMap.get(key);

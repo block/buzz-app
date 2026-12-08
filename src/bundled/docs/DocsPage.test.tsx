@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { ReadError } from "../../features/relay/errors";
 import { eventDto } from "../../features/relay/events";
@@ -334,6 +340,7 @@ it("shows editor attribution and searches direct shares from the index", async (
 it("uses compact reads to browse and find body text, then reads the selected Doc", async () => {
   const docs: Doc[] = [];
   const fullReads: string[][] = [];
+  const sharedSearchReads: string[] = [];
   const bodySearchStarted = gate();
   const releaseBodySearch = gate();
   const f = await workspaceFixture(undefined, (session) => ({
@@ -346,6 +353,8 @@ it("uses compact reads to browse and find body text, then reads the selected Doc
       return session.snapshotRead(filters, options);
     },
     artifactSummaries: async ({ query, bodyContains }) => {
+      if (bodyContains === "meeting")
+        sharedSearchReads.push(...(query["#d"] ?? []));
       if (bodyContains !== undefined) {
         bodySearchStarted.release();
         await releaseBodySearch.promise;
@@ -409,4 +418,18 @@ it("uses compact reads to browse and find body text, then reads the selected Doc
     await screen.findByRole("region", { name: "Doc contents" }),
   ).toHaveTextContent(selected.markdown);
   expect(fullReads).toEqual([[selected.id]]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Docs" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear search docs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Shared" }));
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Search shared docs" }),
+    {
+      target: { value: "meeting" },
+    },
+  );
+  await waitFor(() => expect(sharedSearchReads).toEqual([selected.id]));
+  expect(
+    await screen.findByRole("link", { name: selected.title }),
+  ).toBeVisible();
 });

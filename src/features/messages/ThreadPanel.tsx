@@ -1803,10 +1803,11 @@ function ThreadMessages({
       ),
     [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
   );
-  // One answer for the whole thread, as its cue is at the end of all of it: a
-  // request in a branch is followed by a reply at the top level, and a request
-  // there by a reply in its branch.
-  const followingAgents = useMemo(
+  // One answer for the whole thread, as an agent's running work shows under
+  // its latest message wherever that is displayed: a request in a branch is
+  // followed by a reply at the top level, and a request there by a reply in
+  // its branch.
+  const following = useMemo(
     () => agentsPostingAfter(loadedRows, agentPubkeys),
     [loadedRows, agentPubkeys],
   );
@@ -2474,10 +2475,11 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
-            followingAgents={stableActivity.agents(
+            anchoredAgents={stableActivity.agents(
               `following:${row.id}`,
-              followingAgents.get(row.id),
+              following.after.get(row.id),
             )}
+            anchorsWork={following.latest.has(row.id)}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
               row.id,
@@ -3056,9 +3058,9 @@ function ThreadMessages({
                       `replied:${snapshot.root.id}`,
                       rootReplies.repliedAgents.get(snapshot.root.id),
                     )}
-                    followingAgents={stableActivity.agents(
+                    anchoredAgents={stableActivity.agents(
                       `following:${snapshot.root.id}`,
-                      followingAgents.get(snapshot.root.id),
+                      following.after.get(snapshot.root.id),
                     )}
                     recordedActivity={stableActivity.activity(
                       snapshot.root.id,

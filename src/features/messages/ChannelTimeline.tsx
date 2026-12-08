@@ -923,7 +923,7 @@ function Timeline({
     agentPubkeys,
   );
   const followingAgents = useMemo(
-    () => agentsPostingAfter(chronologicalRows, agentPubkeys),
+    () => agentsPostingAfter(chronologicalRows, agentPubkeys).after,
     [chronologicalRows, agentPubkeys],
   );
   // Relayed runs fold, focus and restore through the same disclosures as activity.

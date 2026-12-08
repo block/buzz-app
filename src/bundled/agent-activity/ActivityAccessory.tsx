@@ -1,8 +1,11 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import {
+  useAnchoredAgents,
   useEndCueAgents,
   useRecordedActivityAgents,
+  useWorkAnchor,
+  useWorkHandoff,
 } from "../../features/conversation/typing-presentation";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useProfileGeneration } from "../../features/relay/react";
@@ -96,8 +99,8 @@ const settledOutcome = ({
   ((state === "done" || state === "superseded") && !!notice);
 /** Activity belongs to the exact triggering message, not the composer. Once an
  * agent has publicly replied, its outcome follows that reply instead, and its
- * work still running shows below its later messages, in the conversation's
- * own cue. */
+ * work still running shows below its later messages: under its latest one
+ * where the host names that row, else in the conversation's own cue. */
 export function ActivityAccessory(props: ActivityProps) {
   if (
     props.message?.notice === "execution-failure" &&
@@ -118,6 +121,7 @@ export function ActivityAccessory(props: ActivityProps) {
           representedAgents={undefined}
           repliedAgents={undefined}
           followingAgents={undefined}
+          anchoredAgents={undefined}
           stoppedRequest={undefined}
           stoppedAgent={author}
           // Visibility follows the request's scope, not the reply row's layout.
@@ -126,8 +130,40 @@ export function ActivityAccessory(props: ActivityProps) {
           }
         />
       )}
+      {props.anchorsWork && author && (
+        <AnchoredWork {...props} author={author} />
+      )}
     </>
   );
+}
+/** Under an agent's latest message, that agent's running work on each earlier
+ * request whose row has handed it here. Each stays that request's activity,
+ * with its own Stop and transcript. */
+function AnchoredWork(props: ActivityProps & { author: string }) {
+  const { author, ...row } = props;
+  const requests = useWorkAnchor(
+    row.session,
+    row.channelId,
+    shownInConversation(row),
+    author,
+  );
+  return requests.map((request) => (
+    <MessageActivity
+      key={request.id}
+      {...row}
+      message={request}
+      threadRootId={request.threadRootId}
+      representedAgents={undefined}
+      repliedAgents={undefined}
+      followingAgents={undefined}
+      anchoredAgents={undefined}
+      stoppedRequest={undefined}
+      workingAgent={author}
+      threadScoped={
+        row.messageLayout === "thread" || !!row.message?.threadRootId
+      }
+    />
+  ));
 }
 /** The thread whose conversation shows this row's bubble. A thread's root row
  * has no thread root of its own, but its bubble shows in that thread's
@@ -143,9 +179,11 @@ const shownInConversation = ({
 }) => threadRootId ?? (messageLayout === "thread" ? message?.id : undefined);
 type MessageActivityProps = ActivityProps & {
   stoppedAgent?: string;
+  workingAgent?: string;
   threadScoped?: boolean;
 };
-/** With `stoppedAgent`, only that agent's outcome for `message`. */
+/** With `stoppedAgent`, only that agent's outcome for `message`; with
+ * `workingAgent`, only that agent's running work for it. */
 function MessageActivity(props: MessageActivityProps) {
   const { session, channelId, message } = props;
   const messageId = message?.id;
@@ -186,16 +224,25 @@ function MessageWork(
   },
 ) {
   const { session, channelId, message, canOpen, stoppedAgent } = props;
-  const { hasWork, subscribe, onIdle } = props;
+  const { hasWork, subscribe, onIdle, workingAgent } = props;
   const messageId = message?.id;
   const recorded = useRecordedActivityAgents(session, channelId, messageId);
   // An agent still working after a public message of its own shows below that
-  // message, in the cue at the end of the conversation, once that cue shows it.
+  // message: under the agent's latest one while that row is mounted, else in
+  // the cue at the end of the conversation, once that cue shows it.
+  const conversation = shownInConversation(props);
+  const anchored = props.anchoredAgents;
+  const anchors = useAnchoredAgents(
+    session,
+    channelId,
+    conversation,
+    hasWork && !!anchored?.length,
+  );
   const following = props.followingAgents;
   const cued = useEndCueAgents(
     session,
     channelId,
-    shownInConversation(props),
+    conversation,
     hasWork && !!following?.length,
   );
   const snapshot = useSyncExternalStore(
@@ -210,6 +257,8 @@ function MessageWork(
     [snapshot, channelId, messageId],
   );
   const entries = [...work.live, ...work.stopped].filter((entry) => {
+    if (workingAgent)
+      return entry.agent === workingAgent && entry.state === "working";
     const outcome = settledOutcome(entry);
     return stoppedAgent
       ? outcome && entry.agent === stoppedAgent
@@ -253,14 +302,6 @@ function MessageWork(
   const visible = (entry: RequestWork) => {
     if (!canOpen(profileActivityViewTarget(entry.agent) ?? "")) return false;
     if (recorded.has(entry.agent)) return false;
-    // Only running work moves. A queued request has not started, so no later
-    // message answers it, and a failure stays on the request that failed.
-    if (
-      entry.state === "working" &&
-      following?.includes(entry.agent) &&
-      cued.has(entry.agent)
-    )
-      return false;
     const threadScoped =
       props.threadScoped ??
       (props.messageLayout === "thread" || !!message?.threadRootId);
@@ -309,10 +350,34 @@ function MessageWork(
     }
     return true;
   };
-  const shown: Entry[] = entries
-    // Published replies do not end work. Only a mounted history owner can
-    // replace this indicator (via recorded), including when Stop is unavailable.
-    .filter(visible)
+  // Published replies do not end work. Only a mounted history owner can
+  // replace this indicator (via recorded), including when Stop is unavailable.
+  const present = entries.filter(visible);
+  // Only running work moves. A queued request has not started, so no later
+  // message answers it, and a failure stays on the request that failed.
+  const handed = present.filter(
+    (entry) =>
+      entry.state === "working" &&
+      !!anchored?.includes(entry.agent) &&
+      anchors.has(entry.agent),
+  );
+  useWorkHandoff(
+    session,
+    channelId,
+    conversation,
+    message,
+    handed.map((entry) => entry.agent),
+  );
+  const shown: Entry[] = present
+    .filter(
+      (entry) =>
+        !handed.includes(entry) &&
+        !(
+          entry.state === "working" &&
+          following?.includes(entry.agent) &&
+          cued.has(entry.agent)
+        ),
+    )
     .map((entry) => {
       const choice = choices.identities.find(
         (row) => row.pubkey === entry.agent,
@@ -389,16 +454,38 @@ function MessageWork(
   useEffect(() => {
     if (idle) onIdle();
   }, [idle, onIdle]);
-  if (!bubble.length) return null;
+  // This message still presents the work it handed to an anchor row, which
+  // shows the same request: the conversation's cue stays out throughout.
+  const claim = (
+    entry: Pick<Entry, "agent" | "lifecycle" | "turns">,
+    shared: boolean,
+  ) => (
+    <TypingReplacement
+      shared={shared}
+      requestId={
+        entry.lifecycle ||
+        entry.turns.some((turn) =>
+          turn.triggeringEventIds?.includes(messageId ?? ""),
+        )
+          ? messageId
+          : undefined
+      }
+      key={entry.agent}
+      {...props}
+      agent={entry.agent}
+    />
+  );
+  const handedClaims = handed.map((entry) => claim(entry, true));
   const primary = bubble[0];
-  if (!primary) return null;
   const compact = bubble.every(settledOutcome);
-  return (
+  const view = primary && (
     <section
       ref={section}
-      className={`${styles.root} buzz-arrive`}
+      // Work that moves under the agent's message was already showing: it
+      // takes its new place without arriving again.
+      className={workingAgent ? styles.root : `${styles.root} buzz-arrive`}
       data-message-activity=""
-      data-arrive="grow"
+      data-arrive={workingAgent ? undefined : "grow"}
       data-leaving={shown.length ? undefined : ""}
       data-buzz-ui=""
       aria-label="Agent activity on this message"
@@ -432,28 +519,19 @@ function MessageWork(
         picture={avatarMedia(primary.picture, session.media)}
         layout={props.messageLayout}
       >
-        {shown.map((entry) => (
-          <TypingReplacement
-            // A settled outcome is not working, so it leaves the cue alone, as
-            // does running work the cue is to show below the agent's later
-            // message. A queued request's acknowledgement stays its own cue.
-            shared={
+        {/* The request's own row claims the work an anchor row shows. */}
+        {!workingAgent &&
+          shown.map((entry) =>
+            claim(
+              entry,
+              // A settled outcome is not working, so it leaves the cue alone,
+              // as does running work the cue is to show below the agent's
+              // later message. A queued request's acknowledgement stays its
+              // own cue.
               entry.state === "waiting" ||
-              (entry.working && !following?.includes(entry.agent))
-            }
-            requestId={
-              entry.lifecycle ||
-              entry.turns.some((turn) =>
-                turn.triggeringEventIds?.includes(messageId ?? ""),
-              )
-                ? messageId
-                : undefined
-            }
-            key={entry.agent}
-            {...props}
-            agent={entry.agent}
-          />
-        ))}
+                (entry.working && !following?.includes(entry.agent)),
+            ),
+          )}
         <ActivityBubble
           key={`${channelId}:${message?.id ?? ""}`}
           {...props}
@@ -464,6 +542,12 @@ function MessageWork(
         />
       </AgentResponsePreview>
     </section>
+  );
+  return (
+    <>
+      {handedClaims}
+      {view}
+    </>
   );
 }
 

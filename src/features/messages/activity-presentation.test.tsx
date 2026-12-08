@@ -339,7 +339,7 @@ it("maps each request to its agents' latest public replies", () => {
   expect(repliedAgents.has("later")).toBe(false);
 });
 
-it("lists the agents that posted after each message, unchanged while they take turns", () => {
+it("lists the agents that posted after each message, unchanged while they take turns, and each agent's latest message", () => {
   const human = "h".repeat(64);
   const other = "9".repeat(64);
   const agents = new Set([agent, other]);
@@ -354,17 +354,19 @@ it("lists the agents that posted after each message, unchanged while they take t
     message("later", human, { threadRootId: "root" }),
   ];
   const first = agentsPostingAfter(thread, agents);
-  expect(first.get("root")).toEqual([agent]);
-  expect(first.get("asked")).toEqual([agent]);
-  expect(first.has("answer")).toBe(false);
-  expect(first.has("later")).toBe(false);
+  expect(first.after.get("root")).toEqual([agent]);
+  expect(first.after.get("asked")).toEqual([agent]);
+  expect(first.after.has("answer")).toBe(false);
+  expect(first.after.has("later")).toBe(false);
+  // A person's later message leaves the agent's latest message as it was.
+  expect([...first.latest]).toEqual(["answer"]);
   // Each agent's next message leaves every earlier message's list as it was,
   // so the memoized rows above it are not rendered again.
   const { result } = renderHook(() => useStableRowActivity());
   const stable = (rows: ChannelMessage[]) =>
     result.current.agents(
       "following:asked",
-      agentsPostingAfter(rows, agents).get("asked"),
+      agentsPostingAfter(rows, agents).after.get("asked"),
     );
   const reply = (id: string, authorId: string) =>
     message(id, authorId, { threadRootId: "root", replyParentId: "root" });
@@ -372,7 +374,13 @@ it("lists the agents that posted after each message, unchanged while they take t
   const both = stable(turns);
   expect(both).toHaveLength(2);
   expect(stable([...turns, reply("b2", other)])).toBe(both);
-  expect(stable([...turns, reply("b2", other), reply("a3", agent)])).toBe(both);
+  const more = [...turns, reply("b2", other), reply("a3", agent)];
+  expect(stable(more)).toBe(both);
+  // Only an agent's own next message moves its latest one.
+  expect([...agentsPostingAfter(more, agents).latest].sort()).toEqual([
+    "a3",
+    "b2",
+  ]);
 });
 
 it("binds an agent update to the request it claims only when that is a loaded human request in its conversation", () => {

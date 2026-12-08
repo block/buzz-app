@@ -182,6 +182,8 @@ export type MessageRowProps = {
   representedAgents?: readonly string[] | undefined;
   repliedAgents?: readonly string[] | undefined;
   followingAgents?: readonly string[] | undefined;
+  anchoredAgents?: readonly string[] | undefined;
+  anchorsWork?: boolean | undefined;
   stoppedRequest?: ChannelMessage | undefined;
   staticMentions?: boolean | undefined;
   getThreadRoot?: (() => ChannelMessage | undefined) | undefined;
@@ -379,6 +381,8 @@ function MessageRowContent({
   representedAgents,
   repliedAgents,
   followingAgents,
+  anchoredAgents,
+  anchorsWork,
   stoppedRequest,
   alignViewer = true,
 
@@ -1561,6 +1565,8 @@ function MessageRowContent({
         representedAgents={representedAgents}
         repliedAgents={repliedAgents}
         followingAgents={followingAgents}
+        anchoredAgents={anchoredAgents}
+        anchorsWork={anchorsWork}
         stoppedRequest={stoppedRequest}
         messageLayout={layout}
         session={session}

@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 
 type Replacement = Readonly<{
@@ -31,10 +32,19 @@ type Conversation = Readonly<{
   channelId: string;
   threadRootId: string | undefined;
 }>;
+/** A request whose row leaves an agent's running work to that agent's anchor
+ * row in the same conversation. */
+type Handoff = Conversation & { agent: string; request: ChannelMessage };
+const sameConversation = (a: Conversation, b: Conversation) =>
+  a.session === b.session &&
+  a.channelId === b.channelId &&
+  a.threadRootId === b.threadRootId;
 function createPresentation() {
   const entries = new Map<symbol, Replacement>();
   const latest = new Map<symbol, Conversation & { messageId: string }>();
   const endCues = new Map<symbol, Conversation & { agents: string }>();
+  const anchors = new Map<symbol, Conversation & { agent: string }>();
+  let handoffs: readonly Handoff[] = [];
   const listeners = new Set<() => void>();
   let snapshot: readonly Replacement[] = [];
   const publish = () => {
@@ -64,11 +74,8 @@ function createPresentation() {
       };
     },
     latestMessage: ({ session, channelId, threadRootId }: Conversation) =>
-      [...latest.values()].find(
-        (entry) =>
-          entry.session === session &&
-          entry.channelId === channelId &&
-          entry.threadRootId === threadRootId,
+      [...latest.values()].find((entry) =>
+        sameConversation(entry, { session, channelId, threadRootId }),
       )?.messageId,
     nameLatestMessage(value: Conversation & { messageId: string }) {
       const token = Symbol();
@@ -80,11 +87,8 @@ function createPresentation() {
     },
     /** The agents a conversation's end cue shows, as a `:`-joined key. */
     endCue: ({ session, channelId, threadRootId }: Conversation) =>
-      [...endCues.values()].find(
-        (entry) =>
-          entry.session === session &&
-          entry.channelId === channelId &&
-          entry.threadRootId === threadRootId,
+      [...endCues.values()].find((entry) =>
+        sameConversation(entry, { session, channelId, threadRootId }),
       )?.agents ?? "",
     showEndCue(value: Conversation & { agents: string }) {
       const token = Symbol();
@@ -92,6 +96,36 @@ function createPresentation() {
       publish();
       return () => {
         if (endCues.delete(token)) publish();
+      };
+    },
+    /** The agents with a mounted anchor row in a conversation, as a
+     * `:`-joined key. */
+    anchored: (conversation: Conversation) =>
+      [
+        ...new Set(
+          [...anchors.values()]
+            .filter((entry) => sameConversation(entry, conversation))
+            .map((entry) => entry.agent),
+        ),
+      ]
+        .sort()
+        .join(":"),
+    anchor(value: Conversation & { agent: string }) {
+      const token = Symbol();
+      anchors.set(token, value);
+      publish();
+      return () => {
+        if (anchors.delete(token)) publish();
+      };
+    },
+    /** Replaced, never changed in place: a reader keeps it as its snapshot. */
+    handoffs: () => handoffs,
+    handOff(...values: Handoff[]) {
+      handoffs = [...handoffs, ...values];
+      publish();
+      return () => {
+        handoffs = handoffs.filter((entry) => !values.includes(entry));
+        publish();
       };
     },
   };
@@ -270,6 +304,78 @@ export function useEndCueAgents(
     emptyKey,
   );
   return useMemo(() => keySet(key), [key]);
+}
+const noHandoffs: readonly Handoff[] = [];
+const noRequests: readonly ChannelMessage[] = [];
+/** A mounted row that shows `agent`'s running work under it: the agent's
+ * latest message in the conversation. Returns the requests whose rows have
+ * handed that work to it. Without an agent, it is no anchor. */
+export function useWorkAnchor(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  agent: string | undefined,
+) {
+  const context = useContext(ActivityPresentation);
+  const store = agent ? context : undefined;
+  useLayoutEffect(() => {
+    if (!store || !agent) return;
+    return store.anchor({ session, channelId, threadRootId, agent });
+  }, [store, session, channelId, threadRootId, agent]);
+  const getHandoffs = () => store?.handoffs() ?? noHandoffs;
+  const handoffs = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    getHandoffs,
+    getHandoffs,
+  );
+  return useMemo(() => {
+    const requests = handoffs
+      .filter(
+        (entry) =>
+          entry.agent === agent &&
+          sameConversation(entry, { session, channelId, threadRootId }),
+      )
+      .map((entry) => entry.request);
+    return requests.length ? requests : noRequests;
+  }, [handoffs, session, channelId, threadRootId, agent]);
+}
+/** Agents whose anchor row is mounted in this conversation. Off, it reads
+ * nothing and never re-renders on the store. */
+export function useAnchoredAgents(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  enabled = true,
+) {
+  const context = useContext(ActivityPresentation);
+  const store = enabled ? context : undefined;
+  const getKey = () =>
+    store?.anchored({ session, channelId, threadRootId }) ?? "";
+  const key = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    getKey,
+    emptyKey,
+  );
+  return useMemo(() => keySet(key), [key]);
+}
+/** A request's row hands these agents' running work to their anchor rows. */
+export function useWorkHandoff(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  request: ChannelMessage | undefined,
+  agents: readonly string[],
+) {
+  const store = useContext(ActivityPresentation);
+  const key = agents.join(":");
+  useLayoutEffect(() => {
+    if (!store || !request || !key) return;
+    return store.handOff(
+      ...key
+        .split(":")
+        .map((agent) => ({ session, channelId, threadRootId, agent, request })),
+    );
+  }, [store, session, channelId, threadRootId, request, key]);
 }
 /** Agents whose step details a mounted row shows in this conversation. With
  * `latestMessageId`, a live bubble on any other message does not count. */

@@ -1316,17 +1316,17 @@ test.describe("A membership note during a Solo chat turn", () => {
   });
 });
 
-// The thread's rows, the bubble under a request and the thread's own cue are
-// three owners that must agree on one place for a working agent. A reply's
-// branch is another list of rows, and the agent's reply need not be in the
-// list its request is in.
+// The thread's rows, the bubble under a request, the row under the agent's
+// latest message and the thread's own cue must agree on one place for a
+// working agent. A reply's branch is another list of rows, and the agent's
+// reply need not be in the list its request is in.
 for (const requestIs of [
   "a reply",
   "the thread root",
   "a reply in a branch",
   "a reply answered in its own branch",
 ])
-  test(`an agent's work shows below its replies in a thread when its request is ${requestIs}`, async ({
+  test(`an agent's work shows under its latest reply in a thread when its request is ${requestIs}`, async ({
     page,
     app,
   }) => {
@@ -1378,12 +1378,12 @@ for (const requestIs of [
     await expect(
       thread.getByRole("textbox", { name: "Reply to thread", exact: true }),
     ).toBeVisible();
-    const openBranch = (parent) =>
+    const branch = (parent) =>
       thread
         .getByRole("listitem")
         .filter({ has: page.locator(`[data-message-id="${parent.id}"]`) })
-        .getByRole("button", { name: /^View 1 reply/ })
-        .click();
+        .getByRole("button", { name: /^View 1 reply/ });
+    const openBranch = (parent) => branch(parent).click();
     let request = top;
     if (requestIs !== "the thread root") {
       const earlier =
@@ -1409,39 +1409,81 @@ for (const requestIs of [
       .locator("[data-message-activity], [data-conversation-activity]")
       .filter({ hasText: "Reading notes.txt" })
       .filter({ visible: true });
-    const below = async (text) => {
-      const message = thread.getByText(text, { exact: true });
-      await expect(message).toBeVisible();
+    // Once, below `above` and above `next`, the message after it if any.
+    const under = async (above, next) => {
+      const upper = thread.getByText(above, { exact: true });
+      const lower = next && thread.getByText(next, { exact: true });
+      await expect(lower ?? upper).toBeVisible();
       await expect(cues).toHaveCount(1);
       await expect
         .poll(async () => {
-          const [cue, row] = await Promise.all([
+          const [cue, top, bottom] = await Promise.all([
             cues.boundingBox(),
-            message.boundingBox(),
+            upper.boundingBox(),
+            lower?.boundingBox(),
           ]);
-          return !!cue && !!row && cue.y >= row.y + row.height;
+          return (
+            !!cue &&
+            !!top &&
+            cue.y >= top.y + top.height &&
+            (!lower || (!!bottom && cue.y + cue.height <= bottom.y))
+          );
         })
         .toBe(true);
     };
-    // Before any reply the request is the thread's last message.
-    await below(request.content);
-    const key = new Uint8Array(32);
-    key[31] = 1;
-    const agentSays = (content, parent) =>
+    const says = (author, content, parent) => {
+      const key = new Uint8Array(32);
+      key[31] = author;
       app.relay.publish(
         "primary",
         finalizeEvent(inThread(content, false, parent), key),
       );
+    };
+    const agentSays = (content, parent) => says(1, content, parent);
+    const someoneSays = (content) => says(2, content);
+    // Until the agent posts, its work stays under the request, and another
+    // person's message goes below it.
+    await under(request.content);
+    // From here to the end of the work, every frame shows it exactly once.
+    await page.evaluate(() => {
+      const frames = new Set();
+      const sample = () => {
+        frames.add(
+          [
+            ...document.querySelectorAll(
+              "[data-thread-rows] :is([data-message-activity]:not([aria-hidden]), [data-conversation-activity])",
+            ),
+          ].filter((node) => node.textContent.includes("Reading notes.txt"))
+            .length,
+        );
+        window.workFrames = { frames, next: requestAnimationFrame(sample) };
+      };
+      sample();
+    });
+    someoneSays("Any update?");
+    await under(request.content, "Any update?");
+    // A branch that is closed mounts no row for the reply inside it.
     if (requestIs === "a reply answered in its own branch") {
       agentSays("Checking that now", request);
+      await expect(branch(request)).toBeVisible();
+      await under(request.content, "Any update?");
       await openBranch(request);
     } else agentSays("Checking that now");
-    await below("Checking that now");
+    await under("Checking that now");
+    // Another person's message does not move it from the agent's reply.
+    someoneSays("Thanks");
+    await under("Checking that now", "Thanks");
+    // The agent's next message does.
     agentSays("Still checking");
-    await below("Still checking");
-    // Someone else's message also goes above the work still running.
-    app.relay.publish("primary", app.sign(inThread("Any update?", false)));
-    await below("Any update?");
+    await under("Still checking");
+    someoneSays("No rush");
+    await under("Still checking", "No rush");
+    expect(
+      await page.evaluate(() => {
+        cancelAnimationFrame(window.workFrames.next);
+        return [...window.workFrames.frames];
+      }),
+    ).toEqual([1]);
     await page.evaluate(
       (id) => window.localAgentFixture.finish(id, true),
       request.id,

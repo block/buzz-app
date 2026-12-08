@@ -313,6 +313,13 @@ export type ComposerAccessoryProps = Readonly<{
    * whatever it answers; their work still running shows below it, in the
    * conversation's own activity cue. */
   followingAgents?: readonly string[] | undefined;
+  /** As `followingAgents`, where the host marks each agent's latest message
+   * with `anchorsWork`: their work still running shows under that message
+   * while its row is mounted, and stays under this one otherwise. */
+  anchoredAgents?: readonly string[] | undefined;
+  /** This row is its author's latest public message in its conversation: the
+   * author's work still running on earlier messages shows under it. */
+  anchorsWork?: boolean | undefined;
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */
   stoppedRequest?: ChannelMessage | undefined;

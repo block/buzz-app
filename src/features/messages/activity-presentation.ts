@@ -180,17 +180,19 @@ const authorsOf = (list: readonly ChannelMessage[]) =>
       .map((row) => row.authorId),
   );
 
-/** For each message, the agents with a public message after it, whichever
- * request that message answers. `rows` is one whole conversation in the order
- * it was posted, a thread's with its root and every branch: a thread reply's
- * link is flattened to the thread's root, so neither the link nor the level a
- * reply is displayed at says which request it answers. */
+/** `after`: for each message, the agents with a public message after it,
+ * whichever request that message answers. `latest`: each agent's latest public
+ * message. `rows` is one whole conversation in the order it was posted, a
+ * thread's with its root and every branch: a thread reply's link is flattened
+ * to the thread's root, so neither the link nor the level a reply is displayed
+ * at says which request it answers. */
 export function agentsPostingAfter(
   rows: readonly ChannelMessage[],
   agents: ReadonlySet<string> | undefined,
 ) {
   const authors = authorsOf(rows);
   const after = new Map<string, readonly string[]>();
+  const latest = new Set<string>();
   let following: readonly string[] = [];
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index];
@@ -199,12 +201,14 @@ export function agentsPostingAfter(
     if (
       (authors.has(row.authorId) || agents?.has(row.authorId)) &&
       !following.includes(row.authorId)
-    )
+    ) {
+      latest.add(row.id);
       // Sorted, so agents taking turns to post leave each earlier message's
       // list equal and its memoized row alone.
       following = [...following, row.authorId].sort();
+    }
   }
-  return after;
+  return { after, latest };
 }
 
 /** Shared projection for timeline and thread; hosts own scrolling and disclosure state. */

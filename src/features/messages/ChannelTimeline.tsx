@@ -26,6 +26,7 @@ import {
 import { DayDivider } from "./MessageTimestamp";
 import type {
   ConversationExtensions,
+  ConversationKind,
   ConversationWorkspaceProps,
 } from "../conversation/contracts";
 import type { RelaySession } from "../relay/session";
@@ -302,6 +303,8 @@ export type ChannelTimelineProps = {
   chatPresentation?: boolean | undefined;
   /** False: rows open existing threads but offer none to start; see MessageRow. */
   startsThreads?: boolean | undefined;
+  /** For details policies; see MessageRow. */
+  conversationKind?: ConversationKind | undefined;
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   revealMessageId?: string | undefined;
@@ -370,6 +373,7 @@ function Timeline({
   onOpenMediaReview,
   chatPresentation = false,
   startsThreads = true,
+  conversationKind,
 }: ChannelTimelineProps) {
   // Links outside a message row, such as profiles in a membership notice or an
   // activity preview, open over this conversation's view, as a row's do.
@@ -1168,8 +1172,10 @@ function Timeline({
   latestPublicId.current = lastPublicMessage?.id;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  // Only the latest message is placed: an older row that opens on its own,
+  // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
-    autoOpened.current = id;
+    if (id === latestPublicId.current) autoOpened.current = id;
   }, []);
   // Rows the list unmounts come back expanded or folded as they were left.
   const [detailsState] = useState(() => new Map<string, DetailsState>());
@@ -2882,6 +2888,7 @@ function Timeline({
                   onAutoOpenDetails={openedDetails}
                   detailsState={detailsState}
                   latest={!inside && row.id === lastPublicMessage?.id}
+                  conversationKind={conversationKind}
                   day={!inside && day && !disclosure}
                 />
               );

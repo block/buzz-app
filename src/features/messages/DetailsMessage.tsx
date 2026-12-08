@@ -1,9 +1,24 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type {
+  ContributionReader,
+  ConversationKind,
+  DetailsPolicy,
+} from "../conversation/contracts";
+import type { ChannelMessage } from "../relay/contracts";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
 
 const HEADING = /^H[1-6]$/;
+const NO_POLICIES: readonly DetailsPolicy[] = [];
+const noPolicies = () => NO_POLICIES;
+const unsubscribed = () => () => {};
 
 /** The lines of the brief, from the style sheet. */
 const briefLines = (clip: HTMLElement) =>
@@ -46,12 +61,15 @@ function holdsBack(clip: HTMLElement) {
 export type DetailsState = {
   toggled?: boolean | undefined;
   wasLatest: boolean;
+  /** A plugin's details policy opened it. */
+  policyOpened?: true | undefined;
 };
 
 /** A details message reads in the chat as its opening brief, and expands and
  * folds in place, in a channel as in a thread. The latest one from the
  * viewer's own agent starts expanded unless the setting says otherwise, and
- * stays so as newer messages arrive. */
+ * stays so as newer messages arrive. A plugin's details policy can open any
+ * one, which then stays open the same way. */
 export function DetailsMessage({
   messageId,
   preview,
@@ -59,6 +77,10 @@ export function DetailsMessage({
   onAutoOpen,
   kept,
   latestOwn = false,
+  message,
+  policies,
+  conversationKind,
+  latest = false,
 }: {
   messageId: string;
   /** The whole message as the chat renders it; only its brief shows until it
@@ -72,6 +94,14 @@ export function DetailsMessage({
   kept?: Map<string, DetailsState> | undefined;
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
+  /** The message, for details policies. */
+  message?: ChannelMessage | undefined;
+  /** Plugin policies that may open it; hosts without plugins pass none. */
+  policies?: ContributionReader<DetailsPolicy> | undefined;
+  /** Where it shows, for details policies. */
+  conversationKind?: ConversationKind | undefined;
+  /** The last public message in this view, for details policies. */
+  latest?: boolean | undefined;
 }) {
   const opens = useDetailsDisplayPreference().display === "open";
   const saved = kept?.get(messageId);
@@ -79,13 +109,41 @@ export function DetailsMessage({
   // being read.
   const [wasLatest, setWasLatest] = useState(latestOwn || !!saved?.wasLatest);
   if (latestOwn && !wasLatest) setWasLatest(true);
+  // Read here rather than by the row, which is memoized: enabling, disabling
+  // or reloading a plugin re-renders only this.
+  const active = useSyncExternalStore(
+    policies?.subscribe ?? unsubscribed,
+    policies?.snapshot ?? noPolicies,
+    policies?.snapshot ?? noPolicies,
+  );
+  const policyOpens =
+    !!message &&
+    active.some((policy) => {
+      try {
+        return (
+          policy.opensByDefault(message, {
+            conversationKind,
+            isLatest: latest,
+          }) === true
+        );
+      } catch {
+        return false;
+      }
+    });
+  // Once a policy opens it, it stays open, as the latest does.
+  const [policyOpened, setPolicyOpened] = useState(!!saved?.policyOpened);
+  if (policyOpens && !policyOpened) setPolicyOpened(true);
   // Until it is folded or expanded, it follows the setting.
   const [toggled, setToggled] = useState(saved?.toggled);
-  const expanded = toggled ?? (opens && wasLatest);
+  const expanded = toggled ?? ((opens && wasLatest) || policyOpened);
   useLayoutEffect(() => {
-    if (wasLatest || toggled !== undefined)
-      kept?.set(messageId, { toggled, wasLatest });
-  }, [kept, messageId, toggled, wasLatest]);
+    if (wasLatest || policyOpened || toggled !== undefined)
+      kept?.set(messageId, {
+        toggled,
+        wasLatest,
+        ...(policyOpened && { policyOpened }),
+      });
+  }, [kept, messageId, toggled, wasLatest, policyOpened]);
   const autoOpen = expanded && toggled === undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the list places it once each time it opens on its own.
   useLayoutEffect(() => {

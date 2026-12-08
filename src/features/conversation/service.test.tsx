@@ -443,6 +443,40 @@ it("registers a send gate with only an id and hold, and withdraws it with its pl
   );
 });
 
+it("registers a details policy and withdraws it with its plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "solo",
+          title: "Solo",
+        } as never),
+      ).toThrow("id, title and opensByDefault");
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "Bad id",
+          title: "Solo",
+          opensByDefault: () => true,
+        }),
+      ).toThrow("id, title and opensByDefault");
+      ctx.conversation.registerDetailsPolicy({
+        id: "solo",
+        title: "Solo",
+        opensByDefault: () => true,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(0),
+  );
+});
+
 it("publishes a kept message for a plugin", async () => {
   const send = vi.fn(() => "event-id");
   const session = { messages: { send } } as never;

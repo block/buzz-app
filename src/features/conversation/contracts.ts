@@ -416,6 +416,7 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  detailsPolicies?: ContributionReader<DetailsPolicy>;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
@@ -437,6 +438,34 @@ export type SendGate = Readonly<{
   ): boolean | Readonly<{ refuse: string }>;
 }>;
 export type { OutgoingMessage };
+/** The kind of conversation a message shows in. */
+export type ConversationKind = "solo" | "dm" | "channel";
+/** Where a details message shows, for a `DetailsPolicy`. */
+export type DetailsPolicyContext = Readonly<{
+  /** A Solo chat, a DM or any other channel. Undefined where a message shows
+   * outside a conversation, such as in search results or activity. */
+  conversationKind: ConversationKind | undefined;
+  /** Whether it is the last public message in this view, a channel's or a
+   * thread's. In a thread without replies, that is the root. It is not the
+   * latest details message. */
+  isLatest: boolean;
+}>;
+/** Opens a details message in full where it first shows, instead of its
+ * opening brief with Show more. Answer true to open it; any other answer,
+ * including a throw, leaves it to the host and to other policies, and any one
+ * policy that answers true opens it. Policies can only open: once one opens a
+ * message, it stays open as newer messages arrive, until the reader folds it,
+ * and the reader's own Show more or Show less always wins. Asked on every
+ * render of a details message in a conversation's timeline or thread, so
+ * answer at once. */
+export type DetailsPolicy = Readonly<{
+  id: string;
+  title: string;
+  opensByDefault(
+    message: ChannelMessage,
+    context: DetailsPolicyContext,
+  ): true | undefined;
+}>;
 
 /** One document revision of the draft an annotator may mark: the projected text
  * completion providers observe, without the selection. `prose` lists its

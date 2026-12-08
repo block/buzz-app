@@ -241,6 +241,28 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   newChatFixture,
   {
     manifest: {
+      id: "fixture.details-policy",
+      name: "Details policy fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // Opens only messages written for it, so other journeys are unchanged.
+        ctx.conversation.registerDetailsPolicy({
+          id: "policy-brief",
+          title: "Policy briefs",
+          opensByDefault: (message, { conversationKind }) =>
+            conversationKind === "channel" &&
+            message.content.startsWith("Policy brief")
+              ? true
+              : undefined,
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notices",
       name: "Notice fixture",
       apiVersion: 1,

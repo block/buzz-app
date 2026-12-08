@@ -1,18 +1,20 @@
 // The sidebar section tools: the owner's sections in the agent's community,
 // which an agent running on the owner's device can arrange for them.
 import type { BuzzClient } from "./client";
+import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
 import type { Tool } from "./tools";
 
 const id = { type: "string", description: "A section id from sections_list." };
 const name = { type: "string" };
 const tool = (
-  name: string,
+  name: BuzzToolName,
   description: string,
   properties: Readonly<Record<string, object>>,
   required: readonly string[],
   annotations: Tool["annotations"],
 ): Tool => ({
   name,
+  title: TOOL_TITLES[name],
   description,
   inputSchema: {
     type: "object",

@@ -140,7 +140,8 @@ export function ActivityAccessory(props: ActivityProps) {
 }
 /** Under an agent's message, that agent's running work on each earlier
  * request whose row has handed it here. Each stays that request's activity,
- * with its own Stop and transcript. */
+ * with its own Stop and transcript, and is drawn as the next row of the
+ * message's group, as a second message from the agent would be. */
 function AnchoredWork(props: ActivityProps & { author: string }) {
   const { author, ...row } = props;
   const handed = useWorkAnchor(
@@ -178,6 +179,7 @@ function AnchoredWork(props: ActivityProps & { author: string }) {
       anchoredAgents={undefined}
       stoppedRequest={undefined}
       workingAgent={author}
+      continued={handed.includes(request) && request !== handed.at(-1)}
       released={!handed.includes(request)}
       onReleased={release}
       threadScoped={
@@ -201,6 +203,8 @@ const shownInConversation = ({
 type MessageActivityProps = ActivityProps & {
   stoppedAgent?: string;
   workingAgent?: string;
+  /** More of `workingAgent`'s work shows below this, under the same message. */
+  continued?: boolean;
   /** The request's row has taken `workingAgent`'s work back: it shows
    * nothing new here, and `onReleased` runs once nothing is left to leave. */
   released?: boolean;
@@ -525,7 +529,7 @@ function MessageWork(
       ref={section}
       // Work that moves under the agent's message was already showing: it
       // takes its new place without arriving again, and leaves as any other.
-      className={`${styles.root} buzz-arrive ${workingAgent && shown.length ? styles.moved : ""}`}
+      className={`${styles.root} buzz-arrive ${workingAgent ? styles.joined : ""} ${workingAgent && shown.length ? styles.moved : ""}`}
       data-message-activity=""
       data-arrive="grow"
       data-leaving={shown.length ? undefined : ""}
@@ -560,6 +564,12 @@ function MessageWork(
         }))}
         picture={avatarMedia(primary.picture, session.media)}
         layout={props.messageLayout}
+        // Under its agent's own message, the work is the next row of that
+        // message's group, and keeps that form while it leaves.
+        continues={
+          workingAgent ? (shown.length ? "live" : "leaving") : undefined
+        }
+        stackNext={props.continued}
       >
         {/* The request's own row claims the work an anchor row shows. */}
         {!workingAgent &&

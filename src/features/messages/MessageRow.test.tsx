@@ -3,7 +3,7 @@ import {
   createLocalAgentActivity,
   REPLY_CORRELATION_MS,
 } from "../agents/local-activity";
-import { Profiler, StrictMode } from "react";
+import { Profiler, StrictMode, useEffect, useState } from "react";
 import { ExpandedActivityGroupContext } from "./ActivityDisclosure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -55,6 +55,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { createMediaSeek } from "./collapsed-media";
 import { MessageRow } from "./MessageRow";
+import { AgentResponsePreview } from "./AgentResponsePreview";
 import { OpenPinnedMessagesContext } from "./use-pins";
 import { ReportMessageProvider } from "./ReportMessageDialog";
 import { MessageContextMenus } from "./MessageActionBar";
@@ -2717,6 +2718,122 @@ it("forwards replied agents and the stopped request to response accessories", ()
   });
   try {
     expect(seen).toHaveBeenLastCalledWith(repliedAgents, request);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("stacks onto its author's work shown under it, and is whole again when that work leaves or moves", () => {
+  const subscribe = () => () => {};
+  const channels = { channels: [], status: "ready" };
+  const noTyping: never[] = [];
+  const catalog = { entries: [] };
+  const profiles = new Map();
+  const library = { identities: [] };
+  const session = {
+    channels: { list: () => channels, subscribeList: subscribe },
+    messages: {},
+    emoji: { snapshot: () => catalog, subscribe },
+    profiles: { snapshot: () => profiles, subscribe },
+    agentChoices: { snapshot: () => library, subscribe },
+    typing: { snapshot: () => noTyping, subscribe },
+  } as unknown as RelaySession;
+  // What an accessory draws under the row for work the row's author still
+  // runs: `live` while it shows, `leaving` while it animates out, and
+  // nothing once the work has moved to another row.
+  let show = (_work: "live" | "leaving" | undefined) => {};
+  function Work() {
+    const [work, setWork] = useState<"live" | "leaving">();
+    useEffect(() => {
+      show = setWork;
+    }, []);
+    return work ? (
+      <AgentResponsePreview name="Mic" pubkey={authorId} continues={work}>
+        Working
+      </AgentResponsePreview>
+    ) : null;
+  }
+  const noEntries: never[] = [];
+  const empty = { snapshot: () => noEntries, subscribe };
+  const entries = [
+    {
+      id: "activity",
+      key: "test:activity",
+      pluginId: "test",
+      revision: "1",
+      title: "Agent activity",
+      placement: "response" as const,
+      component: Work,
+    },
+  ];
+  const authorId = "ab".repeat(32);
+  const open = vi.fn(() => true);
+  const view = renderMessage({
+    row: { ...row, authorId },
+    profile: { name: "Mic" },
+    onOpenLink: open,
+    canOpenLink: () => true,
+    session,
+    scope: "test",
+    layout: "thread",
+    anchorsWork: true,
+    extensions: {
+      inline: empty,
+      links: empty,
+      messages: empty,
+      tools: empty,
+      accessories: { snapshot: () => entries, subscribe },
+    },
+  });
+  try {
+    const part = (selector: string) => {
+      const node = view.container.querySelector<HTMLElement>(selector);
+      if (!node) throw new Error(`Missing ${selector}`);
+      return node;
+    };
+    const message = () => part("[data-highlight-surface]");
+    const work = () => part("[data-agent-response-preview]");
+    const avatar = (inside: HTMLElement) =>
+      within(inside).queryByRole("button", { name: "View Mic profile" });
+    // Alone, the message ends its own group, with its avatar.
+    expect(avatar(message())).toBeInTheDocument();
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    // The work is the group's next row, as a second message from the same
+    // sender would be: the two stack, the work has no name line, and the
+    // group's one avatar, which opens the profile, is on its last row.
+    act(() => show("live"));
+    expect(message()).toHaveAttribute("data-stack-next");
+    expect(work()).toHaveAttribute("data-stack-previous");
+    expect(within(work()).queryByText("Mic")).toBeNull();
+    expect(avatar(message())).toBeNull();
+    expect(avatar(work())).toBeInTheDocument();
+    // Work that moves to another row is gone at once, and the message is
+    // whole in the same commit.
+    act(() => show(undefined));
+    expect(
+      view.container.querySelector("[data-agent-response-preview]"),
+    ).toBeNull();
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toBeInTheDocument();
+    // The avatar on the work opens the sender's profile, as the message's
+    // own does.
+    act(() => show("live"));
+    expect(avatar(message())).toBeNull();
+    const ends = avatar(work());
+    if (!ends) throw new Error("Missing the group's avatar");
+    act(() => ends.focus());
+    fireEvent.click(ends);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      profileTarget(authorId),
+      expect.anything(),
+    );
+    // Work that ends keeps its form while it leaves. The message is whole
+    // from the start of that, and takes the focus its avatar had.
+    act(() => show("leaving"));
+    expect(message()).not.toHaveAttribute("data-stack-next");
+    expect(avatar(message())).toHaveFocus();
+    expect(work()).toHaveAttribute("data-stack-previous");
+    expect(within(work()).queryByText("Mic")).toBeNull();
   } finally {
     view.unmount();
   }

@@ -1435,55 +1435,172 @@ for (const requestIs of [
         })
         .toBe(true);
     };
-    const says = (author, content, parent) => {
+    const signed = (author, content, parent) => {
       const key = new Uint8Array(32);
       key[31] = author;
-      app.relay.publish(
-        "primary",
-        finalizeEvent(inThread(content, false, parent), key),
-      );
+      return finalizeEvent(inThread(content, false, parent), key);
     };
-    const agentSays = (content, parent) => says(1, content, parent);
-    const someoneSays = (content) => says(2, content);
-    // Until the agent posts, its work stays under the request, and another
-    // person's message goes below it.
-    await under(request.content);
-    // From here to the end of the work, every frame shows it exactly once.
-    await page.evaluate(() => {
-      const frames = new Set();
-      const sample = () => {
-        frames.add(
-          [
-            ...document.querySelectorAll(
-              "[data-thread-rows] :is([data-message-activity]:not([aria-hidden]), [data-conversation-activity])",
-            ),
-          ].filter((node) => node.textContent.includes("Reading notes.txt"))
-            .length,
+    // The frames sampled below watch each of the agent's messages from
+    // before it shows.
+    const agentSays = async (content, parent) => {
+      const event = signed(1, content, parent);
+      await page.evaluate((id) => window.workFrames.replies.push(id), event.id);
+      app.relay.publish("primary", event);
+      return event;
+    };
+    const someoneSays = (content) => {
+      const event = signed(2, content);
+      app.relay.publish("primary", event);
+      return event;
+    };
+    // Under its agent's own message the work is the next row of that
+    // message's group, drawn as a second message from the agent would be.
+    const row = (message) =>
+      thread.locator(`[data-message-id="${message.id}"]`);
+    const profile = (message) =>
+      row(message).getByRole("button", {
+        name: "View Local tester profile",
+        exact: true,
+      });
+    const named = cues.getByText("Local tester", { exact: true });
+    // The avatar a message's work draws for the message's group.
+    const ends = (message) =>
+      row(message).locator("[data-message-activity]").getByRole("button", {
+        name: "View Local tester profile",
+        exact: true,
+      });
+    // How far a row's last bubble, its message's or its work's, is from the
+    // row's end, and how far its work's bubble is from its message's.
+    const places = (message) =>
+      row(message).evaluate((node) => {
+        const box = (element) => element?.getBoundingClientRect();
+        const bubble = box(node.querySelector("[data-message-action-anchor]"));
+        const work = box(
+          node.querySelector(
+            '[data-message-activity]:not([aria-hidden]) button[aria-label^="View agent activity:"]',
+          ),
         );
-        window.workFrames = { frames, next: requestAnimationFrame(sample) };
+        return {
+          tail: box(node).bottom - (work ?? bubble).bottom,
+          gap: work && work.top - bubble.bottom,
+        };
+      });
+    // The work continues the message `reply`: no name of its own, as close as
+    // `pair`, one person's two messages in a row, and the group's avatar is
+    // the one on its last row, which opens the agent's profile. The group
+    // ends as `last` does, a message that ends its own group.
+    const joined = async (reply, last, pair) => {
+      await expect(named).toHaveCount(0);
+      await expect(ends(reply)).toBeVisible();
+      await expect(profile(reply)).toHaveCount(1);
+      const [group, single, first, second] = await Promise.all([
+        places(reply),
+        places(last),
+        ...(pair ?? []).map((message) =>
+          row(message).locator("[data-message-action-anchor]").boundingBox(),
+        ),
+      ]);
+      expect(group.tail).toBeCloseTo(single.tail, 1);
+      if (first && second)
+        expect(group.gap).toBeCloseTo(second.y - first.y - first.height, 1);
+    };
+    // With no work under it, `reply` has its own avatar and ends as `last`
+    // does.
+    const whole = async (reply, last) => {
+      await expect(profile(reply)).toBeVisible();
+      await expect(ends(reply)).toHaveCount(0);
+      const [was, single] = await Promise.all([places(reply), places(last)]);
+      expect(was.gap).toBeUndefined();
+      expect(was.tail).toBeCloseTo(single.tail, 1);
+    };
+    // Until the agent posts, its work stays under the request, and another
+    // person's message goes below it. Under another sender's message it
+    // keeps its own name.
+    await under(request.content);
+    await expect(named).toBeVisible();
+    // From here to the end of the work, every frame shows it exactly once,
+    // and shows each of the agent's messages with one name and one avatar
+    // that opens its profile, on the message or on the work joined to it.
+    await page.evaluate(() => {
+      const state = {
+        frames: new Set(),
+        groups: new Set(),
+        replies: [],
+        working: true,
+      };
+      window.workFrames = state;
+      const { frames, groups, replies } = state;
+      const sample = () => {
+        if (state.working)
+          frames.add(
+            [
+              ...document.querySelectorAll(
+                "[data-thread-rows] :is([data-message-activity]:not([aria-hidden]), [data-conversation-activity])",
+              ),
+            ].filter((node) => node.textContent.includes("Reading notes.txt"))
+              .length,
+          );
+        for (const id of replies) {
+          const row = document.querySelector(
+            `[data-thread-rows] [data-message-id="${id}"]`,
+          );
+          if (!row) continue;
+          const shown = (node) => !node.closest("[aria-hidden], .sr-only");
+          groups.add(
+            [
+              [
+                ...row.querySelectorAll(
+                  'button[aria-label="View Local tester profile"]',
+                ),
+              ].filter(shown).length,
+              [...row.querySelectorAll("strong")].filter(
+                (name) => shown(name) && name.textContent === "Local tester",
+              ).length,
+            ].join(),
+          );
+        }
+        state.next = requestAnimationFrame(sample);
       };
       sample();
     });
-    someoneSays("Any update?");
+    const anyone = someoneSays("Any update?");
     await under(request.content, "Any update?");
     // A branch that is closed mounts no row for the reply inside it.
-    if (requestIs === "a reply answered in its own branch") {
-      agentSays("Checking that now", request);
+    const nested = requestIs === "a reply answered in its own branch";
+    const first = await agentSays(
+      "Checking that now",
+      nested ? request : undefined,
+    );
+    if (nested) {
       await expect(branch(request)).toBeVisible();
       await under(request.content, "Any update?");
       await openBranch(request);
-    } else agentSays("Checking that now");
+    }
     await under("Checking that now");
-    // Another person's message does not move it from the agent's reply.
-    someoneSays("Thanks");
+    await joined(first, anyone);
+    // Another person's messages do not move it from the agent's reply. The
+    // one below the work starts with its sender's name, as below any other
+    // sender's message.
+    const pair = [someoneSays("Thanks"), someoneSays("Thanks again")];
     await under("Checking that now", "Thanks");
+    await expect(
+      thread.getByText("Thanks again", { exact: true }),
+    ).toBeVisible();
+    await joined(first, pair[1], pair);
+    await expect(
+      row(nested ? anyone : pair[0]).getByText(anyone.pubkey.slice(0, 10), {
+        exact: true,
+      }),
+    ).toBeVisible();
     // The agent's next message does, and takes the keyboard focus that was
-    // on the work's Stop.
+    // on the work's Stop. The message it left is whole again.
     const stop = cues.getByRole("button", { name: /^Stop / });
     await stop.focus();
-    agentSays("Still checking");
+    const second = await agentSays("Still checking");
     await under("Still checking");
     await expect(stop).toBeFocused();
+    await joined(second, pair[1], pair);
+    await whole(first, pair[1]);
     someoneSays("No rush");
     await under("Still checking", "No rush");
     // The agent's latest message can be inside the branch of a reply above
@@ -1491,7 +1608,7 @@ for (const requestIs of [
     // above the request. The work stays under the agent's latest message
     // below the request both times.
     if (requestIs === "a reply") {
-      agentSays("About the earlier one", earlier);
+      await agentSays("About the earlier one", earlier);
       await expect(branch(earlier)).toBeVisible();
       await under("Still checking", "No rush");
       await openBranch(earlier);
@@ -1502,13 +1619,22 @@ for (const requestIs of [
     }
     expect(
       await page.evaluate(() => {
-        cancelAnimationFrame(window.workFrames.next);
+        window.workFrames.working = false;
         return [...window.workFrames.frames];
       }),
     ).toEqual([1]);
+    // When the work ends, the message it was joined to is whole again from
+    // the frame the work starts to leave.
     await page.evaluate(
       (id) => window.localAgentFixture.finish(id, true),
       request.id,
     );
     await expect(cues).toHaveCount(0);
+    await whole(second, pair[1]);
+    expect(
+      await page.evaluate(() => {
+        cancelAnimationFrame(window.workFrames.next);
+        return [...window.workFrames.groups];
+      }),
+    ).toEqual(["1,1"]);
   });

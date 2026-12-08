@@ -34,6 +34,7 @@ import {
   useWorkPlaces,
 } from "../../features/conversation/typing-presentation";
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
+import { MessageGroupContext } from "../../features/messages/AgentResponsePreview";
 import {
   claimProfileTranscript,
   profileTranscriptInvocation,
@@ -2660,6 +2661,21 @@ it("shows an agent's running work under the message its thread places it at, onc
     );
     return null;
   }
+  // Each row offers its group, as a message row does, and records the work
+  // that joins it.
+  const joined = new Set<string>();
+  const group = (id: string) => ({
+    avatar: <span>Avatar of {id}</span>,
+    join: () => {
+      joined.add(id);
+      return () => void joined.delete(id);
+    },
+  });
+  const groups = {
+    request: group("request"),
+    first: group("first"),
+    second: group("second"),
+  };
   // A thread's rows in order: the request at its root, a second request, then
   // Blossom's two messages. `place` is the one the thread places the work at,
   // and marks when its row is `mounted`.
@@ -2671,11 +2687,13 @@ it("shows an agent's running work under the message its thread places it at, onc
     <ActivityIndicatorPresentation>
       <Places place={place} />
       <div data-testid="request">
-        <ActivityAccessory
-          {...props}
-          messageLayout="thread"
-          anchoredAgents={anchoredAgents}
-        />
+        <MessageGroupContext value={groups.request}>
+          <ActivityAccessory
+            {...props}
+            messageLayout="thread"
+            anchoredAgents={anchoredAgents}
+          />
+        </MessageGroupContext>
       </div>
       <div data-testid="queued">
         <ActivityAccessory
@@ -2688,13 +2706,15 @@ it("shows an agent's running work under the message its thread places it at, onc
       </div>
       {(["first", "second"] as const).map((id) => (
         <div key={id} data-testid={id}>
-          <ActivityAccessory
-            {...props}
-            threadRootId={root}
-            message={row(id, A)}
-            messageLayout="thread"
-            anchorsWork={mounted && place === id}
-          />
+          <MessageGroupContext value={groups[id]}>
+            <ActivityAccessory
+              {...props}
+              threadRootId={root}
+              message={row(id, A)}
+              messageLayout="thread"
+              anchorsWork={mounted && place === id}
+            />
+          </MessageGroupContext>
         </div>
       ))}
       <TypingIndicator
@@ -2730,10 +2750,19 @@ it("shows an agent's running work under the message its thread places it at, onc
       screen.queryByRole("button", {
         name: /^(Activity: .* working|Reading file\.ts)$/,
       });
-    // Until an agent posts, its work is under the request.
+    // The name line a row of work has under another sender's message.
+    const named = (id: string) =>
+      within(screen.getByTestId(id)).queryByText(/^(Blossom|Bubbles)$/, {
+        selector: "strong > *",
+      });
+    // Until an agent posts, its work is under the request. The request is
+    // another sender's message, so the work keeps its own name and joins no
+    // group.
     expect(under("request")).toHaveAccessibleName(
       "View agent activity: Blossom, Reading file.ts; Bubbles, working",
     );
+    expect(named("request")).toBeVisible();
+    expect([...joined]).toEqual([]);
     // Blossom posted since: its work is under that message. Bubbles has not,
     // so its work stays under the request. The thread's cue shows neither.
     view.rerender(ui([A], "first"));
@@ -2744,8 +2773,17 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Blossom, Reading file.ts",
     );
     expect(cue()).toBeNull();
+    // Under Blossom's own message the work is the next row of that message's
+    // group: it joins the group, has no name of its own, and draws the
+    // group's avatar. Bubbles' work, under the request, keeps its name.
+    expect([...joined]).toEqual(["first"]);
+    expect(named("first")).toBeNull();
+    expect(
+      within(screen.getByTestId("first")).getByText("Avatar of first"),
+    ).toBeVisible();
+    expect(named("request")).toHaveTextContent("Bubbles");
     // Its next message takes the work with it, and the keyboard focus that
-    // was on the work's Stop.
+    // was on the work's Stop. The message it left is no longer joined.
     const stop = () => screen.getByRole("button", { name: "Stop Blossom" });
     act(() => stop().focus());
     view.rerender(ui([A], "second"));
@@ -2756,6 +2794,8 @@ it("shows an agent's running work under the message its thread places it at, onc
     expect(screen.getByTestId("second")).toContainElement(stop());
     expect(stop()).toHaveFocus();
     expect(cue()).toBeNull();
+    expect([...joined]).toEqual(["second"]);
+    expect(named("second")).toBeNull();
     // A request queued behind that work has not started, so nothing posted
     // answers it: it still says it was received.
     act(() => void begin(next));
@@ -2773,6 +2813,8 @@ it("shows an agent's running work under the message its thread places it at, onc
     );
     expect(under("second")).toBeNull();
     expect(cue()).toBeNull();
+    expect([...joined]).toEqual([]);
+    expect(named("request")).toBeVisible();
     // So it does while the thread places it nowhere: the agent's messages
     // are hidden, or shown above the request.
     view.rerender(ui([A]));
@@ -2781,14 +2823,16 @@ it("shows an agent's running work under the message its thread places it at, onc
     );
     expect(cue()).toBeNull();
     // Work that fails leaves the agent's message; its outcome stays on the
-    // request.
+    // request. The message it was joined to is whole again at once.
     view.rerender(ui([A], "second"));
     expect(under("second")).not.toBeNull();
+    expect([...joined]).toEqual(["second"]);
     act(() => work.finish({ ok: false, error: "Provider unavailable" }));
     expect(
       within(screen.getByTestId("request")).getByText("Couldn’t finish"),
     ).toBeVisible();
     expect(screen.queryByText("Reading file.ts")).toBeNull();
+    expect([...joined]).toEqual([]);
   } finally {
     view.unmount();
     f.dispose();

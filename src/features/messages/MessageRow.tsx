@@ -7,7 +7,10 @@ import {
   ExpandedActivityGroupContext,
 } from "./ActivityDisclosure";
 import { ActivityOutcome } from "./ActivityOutcome";
-import { AgentResponsePreview } from "./AgentResponsePreview";
+import {
+  AgentResponsePreview,
+  MessageGroupContext,
+} from "./AgentResponsePreview";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import { useSpringLoaded } from "./spring-loaded-drag";
 import { useActivityIndicator } from "./use-activity-indicator";
@@ -377,7 +380,7 @@ function MessageRowContent({
   smallAvatar = false,
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
-  stackNext = false,
+  stackNext: stacksNext = false,
   representedAgents,
   repliedAgents,
   followingAgents,
@@ -394,6 +397,29 @@ function MessageRowContent({
   agentPubkeys,
 }: MessageContentProps) {
   const [avatarFocused, setAvatarFocused] = useState(false);
+  // Work its author still runs, drawn under this row, is the next row of this
+  // row's group for as long as it shows, as a second message would be. The
+  // group's avatar is this row's, drawn where the group ends.
+  const [continued, setContinued] = useState(0);
+  const stackNext = stacksNext || continued > 0;
+  const ownAvatar = useRef<HTMLDivElement>(null);
+  const avatarFocusReturns = useRef(false);
+  const joinGroup = useCallback(() => {
+    setContinued((count) => count + 1);
+    return (avatarFocused: boolean) => {
+      avatarFocusReturns.current ||= avatarFocused;
+      setContinued((count) => count - 1);
+    };
+  }, []);
+  // The avatar is back on this row, and so is the focus it had.
+  useLayoutEffect(() => {
+    const returns = avatarFocusReturns.current;
+    avatarFocusReturns.current = false;
+    if (returns && !continued)
+      ownAvatar.current
+        ?.querySelector("button")
+        ?.focus({ preventScroll: true });
+  }, [continued]);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
@@ -1159,7 +1185,13 @@ function MessageRowContent({
       channelId={row.channelId}
       target={target}
       onOpen={openLink}
-      onFocusChange={setAvatarFocused}
+      // Only this row's own copy holds its place for focus; the copy that
+      // ends the group stays where it is drawn.
+      onFocusChange={(focused) =>
+        setAvatarFocused(
+          focused && !!ownAvatar.current?.contains(document.activeElement),
+        )
+      }
       trigger={
         <IconButton
           size={
@@ -1559,28 +1591,32 @@ function MessageRowContent({
   // Work the message started, such as an agent's activity and its controls.
   const responseContent = () =>
     active && session && scope && extensions?.accessories ? (
-      <ComposerAccessories
-        registry={extensions.accessories}
-        placement="response"
-        representedAgents={representedAgents}
-        repliedAgents={repliedAgents}
-        followingAgents={followingAgents}
-        anchoredAgents={anchoredAgents}
-        anchorsWork={anchorsWork}
-        stoppedRequest={stoppedRequest}
-        messageLayout={layout}
-        session={session}
-        scope={scope}
-        channelId={row.channelId}
-        threadRootId={row.threadRootId}
-        message={row}
-        onFocusedRemoval={() =>
-          menuTrigger.current?.focus({ preventScroll: true })
-        }
-        openThread={openSummaryThread}
-        canOpen={canOpenLink ?? (() => false)}
-        open={openLink}
-      />
+      <MessageGroupContext
+        value={anchorsWork ? { avatar, join: joinGroup } : undefined}
+      >
+        <ComposerAccessories
+          registry={extensions.accessories}
+          placement="response"
+          representedAgents={representedAgents}
+          repliedAgents={repliedAgents}
+          followingAgents={followingAgents}
+          anchoredAgents={anchoredAgents}
+          anchorsWork={anchorsWork}
+          stoppedRequest={stoppedRequest}
+          messageLayout={layout}
+          session={session}
+          scope={scope}
+          channelId={row.channelId}
+          threadRootId={row.threadRootId}
+          message={row}
+          onFocusedRemoval={() =>
+            menuTrigger.current?.focus({ preventScroll: true })
+          }
+          openThread={openSummaryThread}
+          canOpen={canOpenLink ?? (() => false)}
+          open={openLink}
+        />
+      </MessageGroupContext>
     ) : null;
   const reactionsInBubble =
     !attachmentOnly && !row.huddle && !shownRow && !emojiOnly && !row.diff;
@@ -1684,7 +1720,7 @@ function MessageRowContent({
             {/* Bubbles end a group with its avatar; a flat list starts with it. */}
             {!renderMessage &&
               (!(flat ? stackPrevious : stackNext) || avatarFocused) && (
-                <div className={styles.messageAvatar} data-message-avatar="">
+                <div ref={ownAvatar} className={styles.messageAvatar} data-message-avatar="">
                   {avatar}
                 </div>
               )}

@@ -25,8 +25,15 @@ const channels = {
     notes: "desktop",
   },
 };
-const [command, version, assetDir, manifestPath, binaryPath, currentPath] =
-  process.argv.slice(2);
+const [
+  command,
+  version,
+  preservesArg,
+  assetDir,
+  manifestPath,
+  binaryPath,
+  currentPath,
+] = process.argv.slice(2);
 const [channelName, channel] =
   Object.entries(channels).find(([, { pattern }]) => pattern.test(version)) ??
   [];
@@ -43,7 +50,7 @@ const assets = {
   "linux-x86_64-appimage": `Buzz_${version}_x86_64.AppImage`,
 };
 const usage =
-  "Usage: preview-feed.mjs generate|verify <version> <asset-dir> <manifest-file> <macos-app-binary-file> [current-manifest-file]";
+  "Usage: preview-feed.mjs generate|verify <version> <preserves-calendar-timer-history:true|false> <asset-dir> <manifest-file> <macos-app-binary-file> [current-manifest-file]";
 
 // The preview feed may still serve a stable release (one installs preview users
 // were moved to), so it compares across formats by SemVer precedence: a
@@ -155,13 +162,30 @@ function verifyMacosBinary() {
   );
 }
 
+// Only releases containing calendar timers (#4526) may be offered as a
+// rollback target (docs/releases.md), so the field is absent otherwise.
+const preserves = { true: true, false: false }[preservesArg];
+const field = "preservesCalendarTimerHistory";
+
 function validate(manifest, platforms) {
   assert.equal(manifest.version, version);
   assert.deepEqual(manifest.platforms, platforms);
+  assert.equal(manifest[field], preserves || undefined, `Wrong ${field}`);
+}
+
+// A same-version manifest stays byte-for-byte, except that a release
+// confirmed to preserve calendar timer history may gain the field.
+function sameVersionManifest(currentText) {
+  const current = JSON.parse(currentText);
+  if (!preserves || current[field]) return currentText;
+  return `${JSON.stringify({ ...current, [field]: true }, null, 2)}\n`;
 }
 
 if (command !== "generate" && command !== "verify") throw new Error(usage);
-assert.ok(assetDir && manifestPath && binaryPath, usage);
+assert.ok(
+  preserves !== undefined && assetDir && manifestPath && binaryPath,
+  usage,
+);
 const key = publicKey();
 const platforms = Object.fromEntries(
   Object.entries(assets).map(([target, asset]) => {
@@ -181,8 +205,9 @@ if (command === "generate") {
   if (currentPath) {
     const current = JSON.parse(readFileSync(currentPath, "utf8"));
     if (current.version === version) {
-      validate(current, platforms);
-      writeFileSync(manifestPath, readFileSync(currentPath, "utf8"));
+      const text = sameVersionManifest(readFileSync(currentPath, "utf8"));
+      validate(JSON.parse(text), platforms);
+      writeFileSync(manifestPath, text);
       process.exit(0);
     }
   }
@@ -194,6 +219,7 @@ if (command === "generate") {
         notes: `Buzz ${version} ${channel.notes}`,
         pub_date: new Date().toISOString(),
         platforms,
+        ...(preserves && { [field]: true }),
       },
       null,
       2,
@@ -208,7 +234,7 @@ if (command === "generate") {
     if (order === 0) {
       assert.equal(
         readFileSync(manifestPath, "utf8"),
-        readFileSync(currentPath, "utf8"),
+        sameVersionManifest(readFileSync(currentPath, "utf8")),
         "Same-version manifest differs",
       );
     }

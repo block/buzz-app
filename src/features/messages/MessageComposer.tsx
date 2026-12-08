@@ -4425,11 +4425,11 @@ function Composer({
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
     !attachments.items.length;
-  // Forum posts, forwards, edits and Solo chats are not scheduled.
+  // Forum posts, forwards, edits and a Solo chat not yet started are not
+  // scheduled.
   const scheduler =
     !editing.target &&
     !submission &&
-    !ownSoloConversation &&
     !value.forward &&
     channels().find((channel) => channel.id === channelId)?.channelType !==
       "forum"

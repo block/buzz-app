@@ -26545,6 +26545,55 @@ describe("synced teams", () => {
       expect(moves(f)).toEqual({});
     });
 
+    it("retries a move its community reconnects during, once that try ends", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const answers = [
+        async (edit: { saving?: (sent: TeamSent) => Promise<void> }) => {
+          await edit.saving?.(sent);
+          return first.promise;
+        },
+        async () => ({
+          ok: true,
+          added: [alder],
+          removed: [],
+          skipped: [],
+          created: true,
+        }),
+      ];
+      const channels = teamChannels(async (edit) => answers.shift()?.(edit));
+      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Reconnected while the first try is still out.
+      f.recover();
+      t.confirm(channels.stores.get(home));
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.storage.get(teamsKey)).not.toContain("Mine"),
+      );
+      expect(channels.saveTeam).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't retry a move that something other than a reconnect asks for during it", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const channels = teamChannels(async (edit) => {
+        await edit.saving?.(sent);
+        return first.promise;
+      });
+      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Releasing another team's hold asks every community to move its teams.
+      f.service.holdTeam("other")();
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.service.teamSync("local-1")).toEqual({ local: "failed" }),
+      );
+      // A retry would start straight away; let anything queued run.
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(channels.saveTeam).toHaveBeenCalledOnce();
+    });
+
     it("records the attempt durably before its first relay save", async () => {
       const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
       const stored: unknown[] = [];

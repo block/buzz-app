@@ -51,25 +51,31 @@ export function MentionLabel({
 }) {
   const Icon = agent ? RobotIcon : AtIcon;
   const lead = graphemes.segment(label).containing(0)?.segment ?? "";
+  const sigil = agent ? "agent @" : "@";
+  // The artwork carries the role itself: WebKit breaks a nowrap line after an
+  // inline-block or SVG when a wrapping element closes before the next letter.
   return (
     <>
       <span className={styles.lead}>
-        <span role="img" aria-label={agent ? "agent @" : "@"}>
-          {avatar ? (
-            <span className="inline-chip-avatar">
-              <Avatar
-                src={avatar}
-                alt=""
-                fallback={label}
-                fallbackContent={<Icon aria-hidden="true" />}
-                size="fill"
-                shape={agent ? "squircle" : "circle"}
-              />
-            </span>
-          ) : (
-            <Icon aria-hidden="true" className={styles.icon} />
-          )}
-        </span>
+        {avatar ? (
+          <span className="inline-chip-avatar" role="img" aria-label={sigil}>
+            <Avatar
+              src={avatar}
+              alt=""
+              fallback={label}
+              fallbackContent={<Icon aria-hidden="true" />}
+              size="fill"
+              shape={agent ? "squircle" : "circle"}
+            />
+          </span>
+        ) : (
+          <Icon
+            role="img"
+            aria-label={sigil}
+            aria-hidden={false}
+            className={styles.icon}
+          />
+        )}
         {lead}
       </span>
       {label.slice(lead.length)}

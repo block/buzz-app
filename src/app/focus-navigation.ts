@@ -181,24 +181,41 @@ export function installComposerClickFocus() {
   let origin: HTMLElement | null | undefined;
   let touch = false;
   let dismissing = false;
+  // An IME composition in progress, and whether a press interrupted one.
+  let composing = false;
+  let interrupted = false;
   let frame: number | undefined;
   const down = (event: PointerEvent) => {
     origin = focusedWorkspace();
     // A finger or pen tap must not raise an on-screen keyboard.
     touch = event.pointerType === "touch" || event.pointerType === "pen";
     dismissing = !!document.querySelector(DISMISSIBLE);
+    // The press itself may end the composition (its editor blurs), so note it
+    // now, before focus moves.
+    interrupted = composing;
+  };
+  const cancel = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
   };
   // A key pressed before the frame (Escape closing what the click opened, say,
   // while rendering stalls) or focus moved by anything after the click
   // supersedes the click; that focus work stands.
-  const key = () => {
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    frame = undefined;
+  const key = (event: KeyboardEvent) => {
+    // A key outside composition means none is open, even if its end was lost.
+    if (!event.isComposing) composing = false;
+    cancel();
+  };
+  const compose = (event: CompositionEvent) => {
+    composing = event.type === "compositionstart";
   };
   const click = (event: MouseEvent) => {
     if (
       touch ||
       dismissing ||
+      // An incidental click must not carry marked text away from its editor.
+      interrupted ||
+      composing ||
       // Keyboard activation (detail 0) keeps keyboard focus where it is.
       event.detail === 0 ||
       event.button !== 0 ||
@@ -237,12 +254,16 @@ export function installComposerClickFocus() {
   };
   window.addEventListener("pointerdown", down, true);
   window.addEventListener("keydown", key, true);
-  window.addEventListener("focusin", key, true);
+  window.addEventListener("focusin", cancel, true);
+  window.addEventListener("compositionstart", compose, true);
+  window.addEventListener("compositionend", compose, true);
   window.addEventListener("click", click);
   return () => {
     window.removeEventListener("pointerdown", down, true);
     window.removeEventListener("keydown", key, true);
-    window.removeEventListener("focusin", key, true);
+    window.removeEventListener("focusin", cancel, true);
+    window.removeEventListener("compositionstart", compose, true);
+    window.removeEventListener("compositionend", compose, true);
     window.removeEventListener("click", click);
     if (frame !== undefined) cancelAnimationFrame(frame);
   };

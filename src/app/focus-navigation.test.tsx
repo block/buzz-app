@@ -159,15 +159,54 @@ it("leaves fields, tab strips, overlays and text selections alone", async () => 
   expect(menu).toHaveFocus();
   rerender(<Shell />);
 
-  // A drag that selects message text keeps it selected for copying.
+  // A drag that selects message text keeps it selected for copying, through
+  // the mouse release and the click that follows it.
   const message = screen.getByText("Main message");
-  await user.pointer({ keys: "[MouseLeft]", target: message });
+  await user.pointer({ keys: "[MouseLeft>]", target: message });
   const range = document.createRange();
   range.selectNodeContents(message);
   document.getSelection()?.removeAllRanges();
   document.getSelection()?.addRange(range);
+  await user.pointer({ keys: "[/MouseLeft]", target: message });
   await settle();
   expect(message).toHaveFocus();
+  expect(document.getSelection()?.toString()).toBe("Main message");
+});
+
+it("an IME composition survives an incidental click elsewhere", async () => {
+  const user = userEvent.setup();
+  render(<Shell />);
+  const thread = screen.getByRole("textbox", { name: "Thread draft" });
+  const main = screen.getByRole("textbox", { name: "Main draft" });
+  await user.click(thread);
+  fireEvent.compositionStart(thread);
+  // The press focuses the row, as WebKit does, and the editor is left alone.
+  await user.click(screen.getByText("Main message"));
+  await settle();
+  expect(main).not.toHaveFocus();
+  fireEvent.compositionEnd(thread);
+  // Once the composition commits, clicks resume typing again.
+  await user.click(screen.getByText("Main message"));
+  await settle();
+  expect(main).toHaveFocus();
+});
+
+it("a press that ends a composition does not carry focus away", async () => {
+  const user = userEvent.setup();
+  render(<Shell />);
+  const thread = screen.getByRole("textbox", { name: "Thread draft" });
+  await user.click(thread);
+  fireEvent.compositionStart(thread);
+  const message = screen.getByText("Main message");
+  // The row takes focus on press and the editor commits its marked text.
+  message.addEventListener(
+    "mousedown",
+    () => fireEvent.compositionEnd(thread),
+    { once: true },
+  );
+  await user.click(message);
+  await settle();
+  expect(screen.getByRole("textbox", { name: "Main draft" })).not.toHaveFocus();
 });
 
 it("a pane without a message box keeps its focus", async () => {

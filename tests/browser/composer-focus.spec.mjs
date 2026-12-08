@@ -1,7 +1,7 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 import { openPage } from "./navigation.mjs";
-import { open } from "./timeline.mjs";
+import { frames, open } from "./timeline.mjs";
 import { createHash } from "node:crypto";
 
 test.use({ productionBroker: true, dmLabels: true, developmentReact: true });
@@ -286,4 +286,70 @@ test.describe("retained agent focus", () => {
     );
     await expect(input).toHaveJSProperty("value", retained);
   });
+});
+
+// Browser boundary: a real drag selection and the click after its release, and
+// an IME composition, must keep focus where it is rather than resume typing.
+test("a click in history resumes typing, except after a text selection or during a composition", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const input = page.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  const history = page.getByRole("region", {
+    name: "Channel message history",
+    exact: true,
+  });
+  // The first stretch of message text in the newest row, in page coordinates.
+  const text = await history.evaluate((scroller) => {
+    const rows = [...scroller.querySelectorAll("[data-message-id]")].reverse();
+    for (const row of rows) {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if ((node.textContent ?? "").trim().length < 4) continue;
+        if (node.parentElement?.closest("button, a, time")) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = range.getClientRects()[0];
+        if (box && box.width > 24)
+          return { x: box.left, y: box.top + box.height / 2, width: box.width };
+      }
+    }
+    return null;
+  });
+  expect(text, "history has selectable message text").not.toBeNull();
+
+  await page.mouse.click(text.x + 2, text.y);
+  await expect(input).toBeFocused();
+  await input.evaluate((node) => node.blur());
+
+  await page.mouse.move(text.x + 1, text.y);
+  await page.mouse.down();
+  await page.mouse.move(text.x + text.width - 1, text.y, { steps: 5 });
+  await page.mouse.up();
+  await frames(page);
+  await expect(input).not.toBeFocused();
+  expect(
+    await page.evaluate(() => String(document.getSelection()).length),
+  ).toBeGreaterThan(0);
+
+  await input.click();
+  await input.evaluate((node) =>
+    node.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    ),
+  );
+  await page.mouse.click(text.x + 2, text.y);
+  await frames(page);
+  await expect(input).not.toBeFocused();
+  await page.evaluate(() =>
+    document.activeElement?.dispatchEvent(
+      new CompositionEvent("compositionend", { bubbles: true }),
+    ),
+  );
+  await page.mouse.click(text.x + 2, text.y);
+  await expect(input).toBeFocused();
 });

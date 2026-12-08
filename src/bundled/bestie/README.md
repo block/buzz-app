@@ -240,7 +240,8 @@ are there.
   under way, and stays while Self-review is off and the note is kept. It is
   also offered while a save is unconfirmed, and then deletes the note only if
   it reads as exactly what that save sent, or is still the note that save
-  replaced; a note you saved since stays. Bestie
+  replaced. A note you saved since stays, unless you saved exactly the bytes
+  that save sent: that one reads as Self-review's and goes too. Bestie
   deleting the note with its own memory tools does the same, and its lessons
   then count as ones the owner took out.
 

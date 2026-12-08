@@ -304,13 +304,13 @@
   }
   /* The row button already sits inside the gutter fill, so its padding
      measures from the painted edge without adding the fill again. The pill
-     ends on the row inset, the overflow glyph's trailing edge.
-     Hover ties this rule's specificity, so it must stay after it. */
+     ends on the row inset at rest, and clears the full menu slot on reveal. */
   .sidebarContents
     .organizedRow
     > div
     > [data-variant="row"]:has([data-solo-working-indicator]:not(:empty)) {
-    padding-inline-end: var(--sidebar-row-inset, var(--session-row-inset));
+    --working-row-inset: var(--sidebar-row-inset, var(--session-row-inset));
+    padding-inline-end: var(--working-row-inset);
   }
   .sidebarContents
     .organizedRow:has(> [data-solo-row-action]):is(
@@ -323,7 +323,7 @@
     > [data-variant="row"] {
     padding-inline-end: calc(
       var(--session-action-size) +
-      var(--sidebar-row-inset, var(--session-row-inset))
+      var(--working-row-inset, var(--session-trailing-offset))
     );
   }
 }

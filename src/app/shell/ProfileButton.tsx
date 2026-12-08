@@ -79,6 +79,7 @@ export function ProfileButton({
   accountActions,
   appearance,
   settingsSelected,
+  settingsOpen = false,
   pluginRecommendations = 0,
   onSettings,
 }: {
@@ -86,6 +87,8 @@ export function ProfileButton({
   accountActions: AccountActionsService;
   appearance: Appearance;
   settingsSelected: boolean;
+  /** Settings is open over the shell, where a toast would cover its controls. */
+  settingsOpen?: boolean;
   pluginRecommendations?: number;
   /** Opens Settings, optionally at one of its own sections. */
   onSettings(section?: "profile" | "plugins"): void;
@@ -575,12 +578,13 @@ export function ProfileButton({
             .map(renderAction)}
         </MenuPopup>
       </MenuRoot>
-      {profiles && selected && viewer && connection.status === "ready" && (
+      {profiles && selected && connection.scope && (
         <TimeZoneChangePrompt
-          key={`${selected}\n${viewer}`}
+          key={connection.scope}
           communities={communities}
-          profile={`${selected}\n${viewer}`}
+          scope={connection.scope}
           saved={communityProfile?.tz}
+          hidden={settingsOpen}
           inspect={() => communityApi.inspectProfile(selected, session)}
           publish={(profile, existing) =>
             communityApi.publishProfile(selected, profile, existing)

@@ -194,6 +194,26 @@ test.describe("time zone change prompt", () => {
       path: testInfo.outputPath("time-zone-change-prompt.png"),
     });
 
+    // Settings hides the question, which would cover its Close button.
+    await page
+      .getByRole("button", { name: "Your profile", exact: true })
+      .click();
+    await page
+      .locator("[data-profile-menu]")
+      .getByRole("menuitem", { name: /, edit profile$/ })
+      .click();
+    await expect(
+      settingsDialog(page).getByRole("checkbox", {
+        name: "Ask to update my time zone when this computer’s changes",
+      }),
+    ).toBeChecked();
+    await expect(prompt).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath("time-zone-change-setting.png"),
+    });
+    await closeSettings(page);
+    await expect(prompt).toBeVisible();
+
     const other = await context.newPage();
     app.watchPageErrors(other);
     await other.goto(app.origin);
@@ -208,5 +228,28 @@ test.describe("time zone change prompt", () => {
       .toBe("America/New_York");
     await expect(prompt).toHaveCount(0);
     await expect(other.getByRole("dialog", question)).toHaveCount(0);
+  });
+
+  // WebKit keeps a link such as US/Eastern where V8 resolves it.
+  test.describe("a saved alias of the browser's zone", () => {
+    test.use({ profileTimeZone: "US/Eastern" });
+
+    test("asks nothing", async ({ page, app }) => {
+      await page.goto(app.origin);
+      await page
+        .getByRole("button", { name: "Your profile", exact: true })
+        .click();
+      // The menu names the viewer from the same profile the question reads.
+      await expect(
+        page
+          .locator("[data-profile-menu]")
+          .getByRole("menuitem", { name: "Fixture Reader, edit profile" }),
+      ).toBeVisible();
+      // An open menu hides everything outside it from role queries.
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-profile-menu]")).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(app.ownProfile("primary").tz).toBe("US/Eastern");
+    });
   });
 });

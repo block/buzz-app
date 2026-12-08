@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Communities } from "../communities/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -6,58 +6,19 @@ import {
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
 import { profileTimeZone, sameTimeZone } from "./local-time";
-import { deviceTimeZone, updateTimeZone } from "./share-time-zone";
+import {
+  answerTimeZone,
+  deviceTimeZone,
+  subscribeTimeZoneAnswer,
+  timeZoneAnswer,
+  updateTimeZone,
+} from "./share-time-zone";
+import { useTimeZonePromptPreference } from "./time-zone-prompt-preference";
 import { zoneLabel } from "./TimeZoneField";
 
-// The device zone each profile's owner has already answered for, by profile.
-// Shared by every window, so an answer in one closes the question in all.
-const answeredKey = "buzz-time-zone-change-answered.v1";
-const answeredEvent = "buzz-time-zone-change-answered";
-// Held by the one window that shows the prompt.
+// Held by the one window that asks.
 const promptLock = "buzz-time-zone-change-prompt";
-let unsaved: string | undefined;
 
-function answeredSnapshot() {
-  if (unsaved !== undefined) return unsaved;
-  try {
-    return localStorage.getItem(answeredKey) ?? "{}";
-  } catch {
-    return "{}";
-  }
-}
-function parseAnswered(snapshot: string): Record<string, string> {
-  try {
-    const saved: unknown = JSON.parse(snapshot);
-    if (saved && typeof saved === "object" && !Array.isArray(saved))
-      return Object.fromEntries(
-        Object.entries(saved).filter(([, zone]) => typeof zone === "string"),
-      );
-  } catch {}
-  return {};
-}
-function storeAnswered(answered: Record<string, string>) {
-  unsaved = JSON.stringify(answered);
-  try {
-    localStorage.setItem(answeredKey, unsaved);
-    unsaved = undefined;
-  } catch {
-    // Unsaved, the answer still holds in this window.
-  }
-  window.dispatchEvent(new Event(answeredEvent));
-}
-function subscribeAnswered(listener: () => void) {
-  const storage = (event: StorageEvent) => {
-    if (event.key !== answeredKey && event.key !== null) return;
-    unsaved = undefined;
-    listener();
-  };
-  window.addEventListener(answeredEvent, listener);
-  window.addEventListener("storage", storage);
-  return () => {
-    window.removeEventListener(answeredEvent, listener);
-    window.removeEventListener("storage", storage);
-  };
-}
 // The platform has no time zone change event; a device moves between zones
 // while the app is closed, hidden or in the background.
 function subscribeDevice(listener: () => void) {
@@ -70,42 +31,47 @@ function subscribeDevice(listener: () => void) {
 }
 
 /** Asks whether the profile's shared time zone should follow this device once
- * the two differ. Either answer settles that device zone for this profile, so
- * it asks again only after the device moves to another zone. Nothing is asked
- * of a profile that shares no zone. */
+ * the two keep different clocks. Either answer settles that device zone for
+ * this profile, so it asks again only after the device moves to another zone.
+ * Nothing is asked of a profile that shares no zone, or once the question is
+ * turned off in Settings. */
 export function TimeZoneChangePrompt({
   communities,
-  profile,
+  scope,
   saved,
+  hidden,
   inspect,
   publish,
 }: {
   communities: Communities;
-  /** The community and viewer whose profile this is. */
-  profile: string;
+  /** The community and viewer whose profile this is, as a relay partition. */
+  scope: string;
   /** The profile's `tz`. */
   saved: string | undefined;
+  /** Keeps the question, and this window's claim on it, out of sight. */
+  hidden: boolean;
   inspect: Parameters<typeof updateTimeZone>[0]["inspect"];
   publish: Parameters<typeof updateTimeZone>[0]["publish"];
 }) {
   const device = useSyncExternalStore(subscribeDevice, deviceTimeZone);
-  const snapshot = useSyncExternalStore(subscribeAnswered, answeredSnapshot);
-  const answered = useMemo(() => parseAnswered(snapshot), [snapshot]);
+  const answered = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => subscribeTimeZoneAnswer(scope, listener),
+      [scope],
+    ),
+    () => timeZoneAnswer(scope),
+  );
   const zone = profileTimeZone(saved);
   const asking =
+    useTimeZonePromptPreference() &&
     !!zone &&
     !!device &&
-    !sameTimeZone(zone, device) &&
-    answered[profile] !== device;
+    answered !== device &&
+    !sameTimeZone(zone, device);
   // An answer lasts while the device stays in the zone it was given for.
   useEffect(() => {
-    if (!device) return;
-    const current = Object.entries(answered).filter(
-      ([, answer]) => answer === device,
-    );
-    if (current.length !== Object.keys(answered).length)
-      storeAnswered(Object.fromEntries(current));
-  }, [answered, device]);
+    if (device && answered && answered !== device) answerTimeZone(scope);
+  }, [scope, answered, device]);
   const [held, setHeld] = useState(false);
   useEffect(() => {
     if (!asking) return;
@@ -130,9 +96,7 @@ export function TimeZoneChangePrompt({
   const [updating, setUpdating] = useState(false);
   const [failed, setFailed] = useState<string>();
   const notify = useToastNotification();
-  if (!asking || !held || !device) return null;
-  const answer = () =>
-    storeAnswered({ ...parseAnswered(answeredSnapshot()), [profile]: device });
+  if (!asking || !held || !device || hidden) return null;
   return (
     <ToastNotice
       key={device}
@@ -153,7 +117,7 @@ export function TimeZoneChangePrompt({
           updateTimeZone({ communities, zone: device, inspect, publish })
             .then(
               (updated) => {
-                answer();
+                answerTimeZone(scope, device);
                 if (updated) notify("Time zone updated", "success");
               },
               () => setFailed(device),
@@ -163,7 +127,12 @@ export function TimeZoneChangePrompt({
       >
         Update
       </Button>
-      <Button size="sm" variant="ghost" disabled={updating} onClick={answer}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={updating}
+        onClick={() => answerTimeZone(scope, device)}
+      >
         Not now
       </Button>
     </ToastNotice>

@@ -18,40 +18,27 @@ export function profileTimeZone(value: unknown): string | undefined {
   return zone;
 }
 
-// Renamed zones some engines still list only by their old name (V8 lists
-// Asia/Calcutta, not Asia/Kolkata), so search finds either spelling and
-// comparison treats both as one zone.
-export const renamedTimeZones: Readonly<Record<string, string>> = {
-  "Africa/Asmera": "Africa/Asmara",
-  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
-  "America/Godthab": "America/Nuuk",
-  "America/Indianapolis": "America/Indiana/Indianapolis",
-  "America/Louisville": "America/Kentucky/Louisville",
-  "Asia/Calcutta": "Asia/Kolkata",
-  "Asia/Katmandu": "Asia/Kathmandu",
-  "Asia/Rangoon": "Asia/Yangon",
-  "Asia/Saigon": "Asia/Ho_Chi_Minh",
-  "Atlantic/Faeroe": "Atlantic/Faroe",
-  "Europe/Kiev": "Europe/Kyiv",
-  "Pacific/Enderbury": "Pacific/Kanton",
-  "Pacific/Ponape": "Pacific/Pohnpei",
-  "Pacific/Truk": "Pacific/Chuuk",
-};
-
-/** Whether two zone names are the same zone; an alias such as Asia/Calcutta
- * equals Asia/Kolkata whichever of the two the engine resolves to. */
-export function sameTimeZone(a: string, b: string): boolean {
-  const canonical = (zone: string) => {
-    try {
-      const resolved = new Intl.DateTimeFormat("en-US", {
-        timeZone: zone,
-      }).resolvedOptions().timeZone;
-      return renamedTimeZones[resolved] ?? resolved;
-    } catch {
-      return zone;
-    }
+/** Whether two zones keep the same clock from `now` through the next year,
+ * as a zone and its aliases do. Engines disagree on which names they resolve
+ * (WebKit keeps US/Pacific where V8 answers America/Los_Angeles), so this
+ * compares what the zones do, not what they are called. */
+export function sameTimeZone(a: string, b: string, now = new Date()): boolean {
+  if (a === b) return true;
+  const clock = (timeZone: string) => {
+    const format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "longOffset",
+    });
+    let offsets = "";
+    for (let week = 0; week <= 52; week++)
+      offsets += format.format(now.getTime() + week * 604_800_000);
+    return offsets;
   };
-  return canonical(a) === canonical(b);
+  try {
+    return clock(a) === clock(b);
+  } catch {
+    return false;
+  }
 }
 
 /** Minutes the zone is ahead of UTC at `at`, including daylight saving;

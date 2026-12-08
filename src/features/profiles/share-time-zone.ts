@@ -46,10 +46,10 @@ const running = new Map<string, Promise<boolean>>();
 
 type ProfileRead = ReturnType<typeof profileFromEvent>;
 
-/** Whether a background write may add `tz`: the profile exists, has no `tz`
- * key, and the profile writer would leave its other fields as they are. */
-function shareable({ exists, existing, profile }: ProfileRead) {
-  if (!exists || "tz" in existing) return false;
+/** Whether the profile writer would leave the profile's other fields as they
+ * are; it writes the display name over a different `name`. */
+function preserved({ exists, existing, profile }: ProfileRead) {
+  if (!exists) return false;
   const name = profile.name.trim();
   const written: Record<string, unknown> = {
     name,
@@ -64,6 +64,11 @@ function shareable({ exists, existing, profile }: ProfileRead) {
     )
   );
 }
+
+/** Whether a background write may add `tz`: the profile has no `tz` key and
+ * keeps its other fields. */
+const shareable = (read: ProfileRead) =>
+  !("tz" in read.existing) && preserved(read);
 
 /** Shares the device zone once per launch per community. A fresh read of the
  * viewer's own profile triggers it; a strong read just before publishing is
@@ -171,11 +176,11 @@ async function attemptShare({
   }
 }
 
-/** Replaces the profile's saved zone with `zone` because its owner asked, as
- * a Settings save of the zone alone does: a strong read supplies what is
- * published, and a second confirms it. A profile that shares no zone, or
- * already shares `zone`, is left alone. Resolves whether it published; throws
- * when the zone was not saved. */
+/** Replaces the profile's saved zone with `zone` because its owner asked: a
+ * strong read supplies what is published, and a second confirms it. A profile
+ * that shares no zone, or already keeps `zone`'s clock, is left alone.
+ * Resolves whether it published. Throws when the zone was not saved: the
+ * writer would change another field, or a profile save is running. */
 export async function updateTimeZone({
   communities,
   zone,
@@ -190,25 +195,64 @@ export async function updateTimeZone({
     existing: Record<string, unknown>,
   ): Promise<void>;
 }): Promise<boolean> {
+  if (!profileTimeZone(zone)) throw new Error("Not a time zone");
   // A background write already handed to the writer would land after this.
   await backgroundProfileWrites(communities);
   const saves = profileSaveGeneration(communities);
   const current = await inspect();
   const saved = profileTimeZone(current.existing.tz);
   if (!saved || sameTimeZone(saved, zone)) return false;
-  const name = current.profile.name.trim();
-  // A profile save in Settings publishes its own read; do not write over it.
-  if (!name || profileSavedSince(communities, saves))
-    throw new Error("The profile is being edited");
-  const write = publish(
-    { ...current.profile, name, about: current.profile.about?.trim() ?? "" },
-    { ...current.existing, tz: zone },
-  );
+  if (!preserved(current) || profileSavedSince(communities, saves))
+    throw new Error("The profile cannot be updated from here");
+  const write = publish(current.profile, { ...current.existing, tz: zone });
   trackBackgroundProfileWrite(communities, write);
   await write;
   if ((await inspect()).existing.tz !== zone)
     throw new Error("The time zone change is not current");
   return true;
+}
+
+const answerEvent = "buzz-time-zone-change-answered";
+const answerKey = (scope: string) =>
+  `buzz-time-zone-change-answered.v1:${scope}`;
+// Answers this window could not save; they hold until it closes.
+const unsavedAnswers = new Map<string, string>();
+
+/** The device zone the profile's owner last answered the change prompt for. */
+export function timeZoneAnswer(scope: string): string | undefined {
+  try {
+    return (
+      unsavedAnswers.get(scope) ??
+      localStorage.getItem(answerKey(scope)) ??
+      undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** Remembers the answer for `zone`, or forgets it. Every window shares it. */
+export function answerTimeZone(scope: string, zone?: string) {
+  unsavedAnswers.delete(scope);
+  try {
+    if (zone) localStorage.setItem(answerKey(scope), zone);
+    else localStorage.removeItem(answerKey(scope));
+  } catch {
+    if (zone) unsavedAnswers.set(scope, zone);
+  }
+  window.dispatchEvent(new Event(answerEvent));
+}
+
+export function subscribeTimeZoneAnswer(scope: string, listener: () => void) {
+  const storage = (event: StorageEvent) => {
+    if (event.key === answerKey(scope) || event.key === null) listener();
+  };
+  window.addEventListener(answerEvent, listener);
+  window.addEventListener("storage", storage);
+  return () => {
+    window.removeEventListener(answerEvent, listener);
+    window.removeEventListener("storage", storage);
+  };
 }
 
 /** Test seam: forget which communities were settled. */

@@ -4,9 +4,10 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { profileFromEvent } from "../communities/api";
-import type { Communities } from "../communities/service";
+import type { Communities, PersonalProfile } from "../communities/service";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { TimeZoneChangePrompt } from "./TimeZoneChangePrompt";
+import { setTimeZonePromptPreference } from "./time-zone-prompt-preference";
 
 const device = vi.hoisted(() => ({ zone: "America/New_York" }));
 vi.mock("./share-time-zone", async (original) => ({
@@ -45,9 +46,11 @@ function profileStore(tz: string | undefined) {
     website: "https://example.org",
     ...(tz === undefined ? {} : { tz }),
   };
+  // The hosts' profile writer: the display name is written to both names.
   const publish = vi.fn(
-    async (_profile: unknown, existing: Record<string, unknown>) => {
-      content = existing;
+    async (profile: PersonalProfile, existing: Record<string, unknown>) => {
+      const name = profile.name.trim();
+      content = { ...existing, ...profile, name, display_name: name };
     },
   );
   return {
@@ -61,17 +64,18 @@ function profileStore(tz: string | undefined) {
 function Prompt({
   store,
   saved = store.saved(),
-  profile = "https://community.example.org\nviewer",
+  hidden = false,
 }: {
   store: ReturnType<typeof profileStore>;
   saved?: string | undefined;
-  profile?: string;
+  hidden?: boolean;
 }) {
   return (
     <TimeZoneChangePrompt
       communities={communities}
-      profile={profile}
+      scope="https://community.example.org:viewer"
       saved={saved}
+      hidden={hidden}
       inspect={store.inspect}
       publish={store.publish}
     />
@@ -142,6 +146,9 @@ it("Update saves and publishes the device zone, keeping other fields", async () 
     { name: "Mic", picture: "", about: "" },
     { name: "Mic", website: "https://example.org", tz: "America/New_York" },
   );
+  expect(await store.inspect()).toMatchObject({
+    existing: { website: "https://example.org", tz: "America/New_York" },
+  });
   expect(screen.queryByRole("dialog", question("America/New York"))).toBeNull();
   // The saved zone now matches, and stays quiet for a window that lags.
   view.rerender(
@@ -213,6 +220,7 @@ it.each([
   ["an old name for the device zone", "Asia/Calcutta", "Asia/Kolkata"],
   ["a new name for the device zone", "Europe/Kyiv", "Europe/Kiev"],
   ["a link to the device zone", "US/Pacific", "America/Los_Angeles"],
+  ["another name for UTC", "Etc/GMT", "UTC"],
   ["no zone", undefined, "America/New_York"],
   ["the opt-out", "", "America/New_York"],
 ])("asks nothing when the profile saved %s", async (_case, saved, zone) => {
@@ -253,4 +261,45 @@ it("asks in one window when several are open, and an answer settles all", async 
   await userEvent.click(screen.getByRole("button", { name: "Not now" }));
   await act(async () => {});
   expect(prompts()).toHaveLength(0);
+});
+
+it("stays out of sight behind Settings without giving the question away", async () => {
+  const store = profileStore("Pacific/Honolulu");
+  const view = render(
+    <ToastProvider>
+      <Prompt store={store} hidden />
+    </ToastProvider>,
+  );
+  render(
+    <ToastProvider>
+      <Prompt store={store} hidden />
+    </ToastProvider>,
+  );
+  await act(async () => {});
+  expect(prompts()).toHaveLength(0);
+
+  view.rerender(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByRole("dialog", question("America/New York")),
+  ).toBeVisible();
+});
+
+it("asks nothing once the question is turned off, in every window", async () => {
+  render(
+    <ToastProvider>
+      <Prompt store={profileStore("Pacific/Honolulu")} />
+    </ToastProvider>,
+  );
+  await screen.findByRole("dialog", question("America/New York"));
+  act(() => setTimeZonePromptPreference(false));
+  expect(prompts()).toHaveLength(0);
+
+  act(() => setTimeZonePromptPreference(true));
+  expect(
+    await screen.findByRole("dialog", question("America/New York")),
+  ).toBeVisible();
 });

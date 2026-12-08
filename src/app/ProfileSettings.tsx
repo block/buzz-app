@@ -38,7 +38,12 @@ import {
 import type { Membership } from "../features/communities/service";
 import { communityName } from "../features/communities/names";
 import { profileTimeZone } from "../features/profiles/local-time";
+import { Checkbox } from "../shared/design-system/ui/Checkbox";
 import { TimeZoneField } from "../features/profiles/TimeZoneField";
+import {
+  setTimeZonePromptPreference,
+  useTimeZonePromptPreference,
+} from "../features/profiles/time-zone-prompt-preference";
 import {
   deviceTimeZone,
   withDeviceTimeZone,
@@ -134,6 +139,7 @@ export function ProfileSettings({
   >(community ? "idle" : "ready");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
+  const askTimeZone = useTimeZonePromptPreference();
   const [draft, setDraft] = useState<PersonalProfile | null>(null);
   // Unset until the time zone is edited; null clears the shared zone.
   const [tzDraft, setTzDraft] = useState<string | null>();
@@ -495,6 +501,15 @@ export function ProfileSettings({
                         setSaved(false);
                         setError("");
                       }}
+                    />
+                  )}
+                  {community && (
+                    // A device choice, applied at once and not part of Save.
+                    <Checkbox
+                      label="Ask to update my time zone when this computer’s changes"
+                      checked={askTimeZone}
+                      disabled={tz === undefined}
+                      onCheckedChange={setTimeZonePromptPreference}
                     />
                   )}
                   {error && (

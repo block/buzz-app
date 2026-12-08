@@ -5,7 +5,7 @@ import {
   beginProfileSave,
   endProfileSave,
 } from "../communities/profile-saves";
-import type { Communities } from "../communities/service";
+import type { Communities, PersonalProfile } from "../communities/service";
 import { newer, type EventData } from "../relay/events";
 import { keypair, profile } from "../relay/testing";
 import {
@@ -321,18 +321,21 @@ it("publishes nothing after a failed publication and tries again on the next rea
 
 function update(
   content: Record<string, unknown>,
-  communities = {} as Communities,
+  options: { communities?: Communities; to?: string } = {},
 ) {
+  // The hosts' profile writer: the display name is written to both names.
   const publish = vi.fn(
-    async (_profile: unknown, existing: Record<string, unknown>) => {
-      content = existing;
+    async (written: PersonalProfile, existing: Record<string, unknown>) => {
+      const name = written.name.trim();
+      content = { ...existing, ...written, name, display_name: name };
     },
   );
   return {
     publish,
+    content: () => content,
     updated: updateTimeZone({
-      communities,
-      zone,
+      communities: options.communities ?? ({} as Communities),
+      zone: options.to ?? zone,
       inspect: async () => profileFromEvent(profile(viewer, content)),
       publish,
     }),
@@ -340,40 +343,54 @@ function update(
 }
 
 it("replaces a saved zone with the requested one, keeping the profile's fields", async () => {
-  const { publish, updated } = update({
-    name: " Mic ",
+  const { content, updated } = update({
+    name: "Mic",
     website: "https://example.org",
     tz: "Pacific/Honolulu",
   });
   expect(await updated).toBe(true);
-  expect(publish).toHaveBeenCalledExactlyOnceWith(
-    { name: "Mic", picture: "", about: "" },
-    { name: " Mic ", website: "https://example.org", tz: zone },
-  );
+  expect(content()).toEqual({
+    name: "Mic",
+    display_name: "Mic",
+    picture: "",
+    about: "",
+    website: "https://example.org",
+    tz: zone,
+  });
 });
 
 it.each([
   ["has no zone", { name: "Mic" }],
   ["opted out", { name: "Mic", tz: "" }],
-  [
-    "already shares the zone under its old name",
-    { name: "Mic", tz: "Asia/Calcutta" },
-  ],
+  ["shares the zone under its old name", { name: "Mic", tz: "Asia/Calcutta" }],
 ])("leaves a profile that %s as it is", async (_case, content) => {
   const { publish, updated } = update(content);
   expect(await updated).toBe(false);
   expect(publish).not.toHaveBeenCalled();
 });
 
-it("refuses to update while a profile save is running or when the write is not confirmed", async () => {
+it.each([
+  [
+    "the writer would rename a distinct handle",
+    { name: "mic", display_name: "Mic", tz: "Pacific/Honolulu" },
+    {},
+  ],
+  ["the profile has no name", { tz: "Pacific/Honolulu" }, {}],
+  ["the zone is not one", { name: "Mic", tz: "Pacific/Honolulu" }, { to: "" }],
+])("publishes nothing and fails when %s", async (_case, content, options) => {
+  const { publish, updated } = update(content, options);
+  await expect(updated).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("publishes nothing and fails while a profile save is running", async () => {
   const communities = {} as Communities;
   beginProfileSave(communities);
-  const running = update({ name: "Mic", tz: "Pacific/Honolulu" }, communities);
-  await expect(running.updated).rejects.toThrow();
-  expect(running.publish).not.toHaveBeenCalled();
+  const { publish, updated } = update(
+    { name: "Mic", tz: "Pacific/Honolulu" },
+    { communities },
+  );
+  await expect(updated).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
   endProfileSave(communities);
-
-  const unconfirmed = update({ name: "Mic", tz: "Pacific/Honolulu" });
-  unconfirmed.publish.mockImplementationOnce(async () => {});
-  await expect(unconfirmed.updated).rejects.toThrow();
 });

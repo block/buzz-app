@@ -29,7 +29,8 @@ Short conversational answers can stay in the message.
    receive accepted updates live; each tool save is a complete revision, not a
    token-by-token stream.
 
-New Docs are private to the owner and creating agent. A link does not grant
+New Docs are private to the owner and creating agent; a doc the owner creates in
+the app also admits their saved Bestie as a viewer unless they turned that off. A link does not grant
 other conversation participants access. Never broaden access automatically to
 make delivery work: use the existing sharing permissions and ask the owner to
 share when needed. If Docs cannot save or verify, report the limitation rather

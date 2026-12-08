@@ -3,6 +3,7 @@ import {
   type ArtifactSummaryReader,
 } from "../../features/relay/artifact-summaries";
 import { attestedOwner } from "../../features/agents/owner-attestation";
+import { savedAgentStore } from "../../features/solo/default-agent";
 import {
   memberAuthority,
   memberChangeConfirmed,
@@ -62,6 +63,16 @@ export class DocCreationUnconfirmed extends Error {}
 const documentLabel = (id: string) => `${DOC_LABEL}.${id}`;
 
 /** Feature-owned orchestration; the session and host retain all signing/access authority. */
+class MemberChangeWithdrawn extends Error {
+  constructor() {
+    super("Sharing was turned off before it was sent.");
+  }
+}
+
+// A cold start reads the account's Bestie and agent list; a doc saved before
+// they arrive waits this long for them, then stays private.
+const BESTIE_WAIT_MS = 15_000;
+
 export function createDocsWorkspace(session: RelaySession) {
   const lifetime = new AbortController();
   // Unsaved work belongs to this identity/session, never a URL or relay record.
@@ -269,6 +280,79 @@ export function createDocsWorkspace(session: RelaySession) {
     )
       throw new Error("This caller’s ownership could not be verified.");
   }
+  /** Resolves once the account's saved Bestie and the agent list are known,
+   * or when `caller` aborts. */
+  function bestieKnown(caller: AbortSignal) {
+    const saved = savedAgentStore(session, session.scope);
+    const choices = session.agentChoices;
+    choices.ensure(true, true);
+    const known = () => {
+      const { complete, pending, archives } = choices.snapshot();
+      return (
+        (!session.mainAgent || saved.known()) &&
+        complete &&
+        !pending &&
+        (archives.status === "ready" || archives.status === "unavailable")
+      );
+    };
+    return new Promise<string | undefined>((resolve, reject) => {
+      const stop = [saved.subscribe(check), choices.subscribe(check)];
+      const release = choices.retain();
+      function check() {
+        if (!known() && !caller.aborted) return;
+        for (const unsubscribe of stop) unsubscribe();
+        release();
+        caller.removeEventListener("abort", check);
+        if (caller.aborted) reject(caller.reason);
+        else resolve(saved.snapshot());
+      }
+      caller.addEventListener("abort", check, { once: true });
+      check();
+    });
+  }
+  /** Adds the account's saved Bestie to a doc you just created as a viewer,
+   * once it's known and verified as yours, and only while `enabled` holds.
+   * Never a stand-in agent: without a saved Bestie nothing is granted. */
+  async function shareWithBestie(
+    address: DocAddress,
+    enabled: () => boolean,
+    caller?: AbortSignal,
+  ): Promise<
+    | { status: "granted" | "none" | "off" | "unknown"; name?: string }
+    | { status: "failed"; name: string; confirmed: boolean }
+  > {
+    const active = AbortSignal.any([
+      signal(caller),
+      AbortSignal.timeout(BESTIE_WAIT_MS),
+    ]);
+    let bestie: string | undefined;
+    try {
+      bestie = await bestieKnown(active);
+    } catch {
+      return signal(caller).aborted ? { status: "off" } : { status: "unknown" };
+    }
+    const agent = session.agentChoices
+      .snapshot()
+      .selectable.find((choice) => choice.pubkey === bestie);
+    if (!bestie || !agent) return { status: "none" };
+    const name = agent.managedName ?? agent.name;
+    const saved = savedAgentStore(session, session.scope);
+    let queued = false;
+    try {
+      await verifyCreatingAgent(bestie, signal(caller));
+      await setMember(address, bestie, "read", caller, {
+        expectedRole: "absent",
+        proceed: () => {
+          queued = enabled() && saved.snapshot() === bestie;
+          return queued;
+        },
+      });
+      return { status: "granted", name };
+    } catch (error) {
+      if (error instanceof MemberChangeWithdrawn) return { status: "off" };
+      return { status: "failed", name, confirmed: !queued };
+    }
+  }
   async function setMember(
     address: DocAddress,
     key: string,
@@ -305,18 +389,23 @@ export function createDocsWorkspace(session: RelaySession) {
       );
     const role =
       access === "read" ? "guest" : access === "admin" ? "admin" : "member";
-    if (options.proceed && !options.proceed())
-      throw new Error("Sharing was turned off before it was sent.");
+    const proceed = () => {
+      if (options.proceed && !options.proceed())
+        throw new MemberChangeWithdrawn();
+    };
+    if (!previous && access !== "remove" && !session.outbox?.supports(9000))
+      throw new Error("Sharing is unavailable on this connection.");
     if (previous) {
-      if (access === "remove" || previous !== role)
+      if (access === "remove" || previous !== role) {
+        proceed();
         await session.memberAdministration.run(address.channel, {
           pubkey: key,
           expectedRole: previous,
           role: access === "remove" ? "remove" : role,
         });
-    } else if (access !== "remove") {
-      if (!session.outbox?.supports(9000))
-        throw new Error("Sharing is unavailable on this connection.");
+      }
+    } else if (access !== "remove" && session.outbox) {
+      proceed();
       // A reader is admitted directly as guest, never briefly as an editor.
       const id = session.outbox.send({
         kind: 9000,
@@ -549,6 +638,7 @@ export function createDocsWorkspace(session: RelaySession) {
     generalAccess,
     drafts,
     setMember,
+    shareWithBestie,
     /** Whether `agent` can open a doc: already a member or able to read a
      * community-viewable doc, able once you share it, or neither. */
     async agentAccess(

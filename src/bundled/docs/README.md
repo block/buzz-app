@@ -36,6 +36,8 @@ explicitly closing its tab retires that visit. A standalone link opens Docs.
 For each agent it addresses that can't open the doc, the draft shows a line, and
 for a doc you manage a **Share when I send** switch (off until you turn it on)
 that adds the agent as a viewer before the chat starts.
+Docs you create add your saved, verified Bestie as a viewer unless **Bestie can
+read my docs** is off in Docs settings on that device.
 
 Agents use `doc_help`, `doc_get`, `doc_set`, `doc_history` and `doc_delete`.
 They verify a save, return its Doc reference and update that same address on

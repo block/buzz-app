@@ -185,14 +185,14 @@ export function NewDocDocument({
           .then((result) => {
             if (result.status === "unknown")
               notify(
-                "Your Bestie wasn’t given access to this doc. You can add it in Share doc.",
+                "Your Bestie wasn’t given access to this doc. You can add it with the Share button.",
                 "error",
               );
             else if (result.status === "failed")
               notify(
                 result.confirmed
-                  ? `${result.name} couldn’t be given access to this doc. You can add it in Share doc.`
-                  : `Couldn’t confirm that ${result.name} can read this doc. Check Share doc before trying again.`,
+                  ? `${result.name} couldn’t be given access to this doc. You can add it with the Share button.`
+                  : `Couldn’t confirm that ${result.name} can read this doc. Check the Share button before trying again.`,
                 "error",
               );
           });

@@ -39,7 +39,7 @@ export function DocsSettings({
         />
         <SwitchPreferenceRow
           label="Bestie can read my docs"
-          description="On this device, docs you create add your Bestie as a viewer. Change it per doc in Share doc."
+          description="On this device, docs you create add your Bestie as a viewer. Change it per doc with the Share button."
           checked={reads.on}
           onCheckedChange={(checked) => {
             if (active()) agentAccess.set(checked);

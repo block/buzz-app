@@ -31,7 +31,9 @@ import { archiveHides, type IdentityArchives } from "./identity-archives";
 /** Shared profile reads for any feature, independent of channel history. */
 export interface ProfileQueries {
   snapshot(): ReadonlyMap<string, Profile>;
-  subscribe(listener: () => void): () => void;
+  /** A scoped subscriber keeps its displayed identities ahead of unrelated
+   * cache entries while mounted. Count and byte limits still apply. */
+  subscribe(listener: () => void, ids?: readonly string[]): () => void;
   /** Fetch missing profiles; optional enrichment can yield to conversation reads.
    * A view that shows these people's statuses reads them beside the profiles.
    * `live` marks a want that a live-delivered event raised: the first read of
@@ -138,10 +140,12 @@ export function createProfileDirectory(
   // DM partners: eviction takes them last, so a large roster cannot turn a
   // DM label back into a key. Bounded to half the base entry count.
   let kept: ReadonlySet<string> = new Set();
+  // Scoped views share identity holds; leaving one must not release another's.
+  const observed = new Map<string, number>();
   const events = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
-    (id) => kept.has(id),
+    (id) => observed.has(id) || kept.has(id),
   );
   // One entry per open view; the largest sets the limit.
   const reservations = new Set<{ members: number }>();
@@ -220,6 +224,7 @@ export function createProfileDirectory(
         verifiedFlush ??= setTimeout(flushVerified);
       },
       verification.refresh,
+      (id) => observed.has(id),
     );
   function flushVerified() {
     clearTimeout(verifiedFlush);
@@ -777,10 +782,23 @@ export function createProfileDirectory(
   }
   const queries: ProfileQueries = Object.freeze({
     snapshot: () => snapshot,
-    subscribe(listener: () => void) {
+    subscribe(listener: () => void, ids: readonly string[] = []) {
+      const held = [...new Set(ids)];
+      for (const id of held) {
+        observed.set(id, (observed.get(id) ?? 0) + 1);
+        events.get(id);
+      }
       listeners.add(listener);
+      let active = true;
       return () => {
+        if (!active) return;
+        active = false;
         listeners.delete(listener);
+        for (const id of held) {
+          const count = observed.get(id) ?? 0;
+          if (count > 1) observed.set(id, count - 1);
+          else observed.delete(id);
+        }
       };
     },
     ensure: (
@@ -915,6 +933,7 @@ export function createProfileDirectory(
       clearTimeout(shrinking);
       clearTimeout(holding);
       listeners.clear();
+      observed.clear();
     },
   };
 }

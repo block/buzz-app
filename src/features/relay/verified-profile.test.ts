@@ -1119,6 +1119,72 @@ it("notifies when ensure evicts a subject, not when it only adds one", async () 
   }
 });
 
+it("keeps a subscribed verified name through unrelated reads without freezing revocation", async () => {
+  const { createProfileDirectory } = await import("./profile-directory");
+  const { selectProfiles } = await import("./profile-selection");
+  const { profile } = await import("./testing");
+  const subscriptions: {
+    subjects: readonly string[];
+    sink: VerifiedProfileSink;
+    stopped: boolean;
+  }[] = [];
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority,
+      subscribe(filter, sink) {
+        const entry = { subjects: filter["#d"], sink, stopped: false };
+        subscriptions.push(entry);
+        return () => {
+          entry.stopped = true;
+        };
+      },
+    },
+  );
+  const selection = selectProfiles(directory.queries, [alice.pubkey]);
+  const stop = selection.subscribe(() => {});
+  try {
+    directory.accept([
+      profile(alice, {
+        name: "Public Alice",
+        picture: "https://example.org/alice.png",
+      }),
+    ]);
+    await directory.ensure([alice.pubkey]);
+    const first = subscriptions[0];
+    assert(first);
+    first.sink.event(projection());
+    first.sink.eose();
+    await tick();
+    const shown = selection.snapshot().get(alice.pubkey);
+    expect(shown?.verified?.displayName).toBe("Alice");
+    await directory.ensure(
+      Array.from({ length: 1024 }, (_, i) => i.toString(16).padStart(64, "0")),
+      "background",
+    );
+    await tick();
+    expect(selection.snapshot().get(alice.pubkey)).toBe(shown);
+    expect(directory.queries.verifiedHeld?.(alice.pubkey)).toBe(true);
+    const active = subscriptions.find(
+      (entry) => !entry.stopped && entry.subjects.includes(alice.pubkey),
+    );
+    assert(active);
+    active.sink.event(retract(11));
+    active.sink.eose();
+    await tick();
+    expect(selection.snapshot().get(alice.pubkey)).toMatchObject({
+      name: "Public Alice",
+      picture: "https://example.org/alice.png",
+    });
+    expect(selection.snapshot().get(alice.pubkey)?.verified).toBeUndefined();
+  } finally {
+    stop();
+    directory.dispose();
+  }
+});
+
 it("keeps kind-0 enrichment retryable after a verified-only profile loads", async () => {
   const { createProfileDirectory } = await import("./profile-directory");
   let sink: VerifiedProfileSink | undefined;

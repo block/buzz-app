@@ -22,9 +22,14 @@ export function createVerifiedProfileDirectory(
   readDiscovery?: (
     signal: AbortSignal,
   ) => Promise<VerifiedProfileAuthority | null>,
+  keep?: (subject: string) => boolean,
 ) {
   let limit = PROFILE_CACHE_BASE;
-  const heads = new ByteLru<RelayEvent>(limit, limit * PROFILE_ENTRY_BYTES);
+  const heads = new ByteLru<RelayEvent>(
+    limit,
+    limit * PROFILE_ENTRY_BYTES,
+    keep,
+  );
   // Least recently ensured first.
   const wanted = new Set<string>();
   const checked = new Set<string>();
@@ -304,13 +309,16 @@ export function createVerifiedProfileDirectory(
       }
     });
   }
-  /** Drops the least recently ensured identities past the limit. */
+  /** Drops unobserved identities first, then the least recently ensured if
+   * subscribed identities alone exceed the hard limit. */
   function trim() {
     const gone = new Set<string>();
-    for (const oldest of wanted) {
-      if (wanted.size - gone.size <= limit) break;
-      gone.add(oldest);
-    }
+    for (const spare of [true, false])
+      for (const oldest of wanted) {
+        if (wanted.size - gone.size <= limit) break;
+        if (spare && keep?.(oldest)) continue;
+        gone.add(oldest);
+      }
     forget(gone);
   }
   /** Evicted identities leave membership, so a later ensure asks again. */

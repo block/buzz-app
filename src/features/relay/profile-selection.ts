@@ -31,7 +31,7 @@ export function selectProfiles(
         const old = snapshot;
         read();
         if (snapshot !== old) listener();
-      });
+      }, ids);
     },
   };
 }

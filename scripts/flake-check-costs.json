@@ -63,18 +63,9 @@
         3.2, 2.6
       ]
     },
-    "tests/browser/agent-avatar-edit.spec.mjs": {},
     "tests/browser/agent-creation-review.spec.mjs": {
       "failed agent creation keeps its error above sticky actions and allows retry": [
         2.6, 3.7
-      ]
-    },
-    "tests/browser/agent-harness-menu.spec.mjs": {
-      "hosted harness help consumes Escape before its menu after pointer entry": [
-        3.1, 4.5
-      ],
-      "local harness help consumes Escape before its menu after pointer entry": [
-        2.8, 4.3
       ]
     },
     "tests/browser/agent-library.spec.mjs": {
@@ -113,13 +104,7 @@
     "tests/browser/apps-panel.spec.mjs": {
       "Apps keeps its last native URL after Cordis rerenders and pool eviction": [
         2.1, 2.1
-      ],
-      "hover hints stay readable beside an app (dark, 260px)": [3.4, 3.4],
-      "hover hints stay readable beside an app (dark, 420px)": [3.4, 3.6],
-      "hover hints stay readable beside an app (dark, 720px)": [3.4, 3.3],
-      "hover hints stay readable beside an app (light, 260px)": [3.3, 3.8],
-      "hover hints stay readable beside an app (light, 420px)": [3.1, 3.4],
-      "hover hints stay readable beside an app (light, 720px)": [3.1, 3.3]
+      ]
     },
     "tests/browser/artifact-storage.spec.mjs": {
       "aborts page and progress commits when the owner closes": [0.3, 0.4],
@@ -326,8 +311,6 @@
       "identity menus preserve modal focus and addition returns focus only to its owner": [
         3.6, 3.9
       ],
-      "initial member spinner preserves list geometry at 1280px": [1.4, 1.4],
-      "initial member spinner preserves list geometry at 390px": [0.8, 1.3],
       "large known-agent searches mount only the first invitation page": [
         14.2, 19.5
       ],
@@ -572,8 +555,6 @@
       ]
     },
     "tests/browser/composer-recipients.spec.mjs": {
-      "recipient replacement keeps explicitly disabled bold typing": [4.5, 4.6],
-      "recipient replacement keeps explicitly enabled bold typing": [5.1, 4.9],
       "recipient replacement preserves native selection, formatting, focus and undo": [
         6.4, 6
       ]
@@ -1009,7 +990,6 @@
         4.5, 7.6
       ]
     },
-    "tests/browser/inbox-refresh-layout.spec.mjs": {},
     "tests/browser/inbox-restoration.spec.mjs": {
       "Inbox restores its conversation after visiting Messages and another page": [
         4.6, 11.8
@@ -1329,7 +1309,6 @@
       ],
       "touch › opens the message menu without hover": [2.8, 5.1]
     },
-    "tests/browser/message-delivery-polish.spec.mjs": {},
     "tests/browser/message-edit.spec.mjs": {
       "Cmd+Up edits in the existing composer and restores native focus, draft history and attachments": [
         15.9, 12.9
@@ -1984,7 +1963,6 @@
         4.9, 4.3
       ]
     },
-    "tests/browser/profile-verification.spec.mjs": {},
     "tests/browser/profiles.spec.mjs": {
       "Close after same-scope replacement retires earlier profile visits through Back/Forward": [
         10.4, 7.2
@@ -2054,7 +2032,6 @@
         11.1, 14.3
       ]
     },
-    "tests/browser/reminders-layout.spec.mjs": {},
     "tests/browser/right-pane-dismissal.spec.mjs": {
       "Close all retires mixed active and inactive content visits": [6.6, 14.2],
       "Close all tabs uses an unresolved reply tab's hinted thread identity": [
@@ -2116,7 +2093,6 @@
         13.2, 21
       ]
     },
-    "tests/browser/settings-layout.spec.mjs": {},
     "tests/browser/settings-sidebar-width.spec.mjs": {
       "Settings keeps the channel sidebar width across navigation and reload": [
         9.7, 17.7
@@ -2204,7 +2180,6 @@
         17.3, 49.2
       ]
     },
-    "tests/browser/sidebar-headings.spec.mjs": {},
     "tests/browser/sidebar-reveal.spec.mjs": {
       "a user scroll before a delayed entry renders keeps that position for its destination": [
         0.5, 1.1
@@ -2390,9 +2365,6 @@
       "cached workspace remains usable when live reconnect stalls": [6.2, 9.1],
       "document launch uses dark background and a centered logo before React": [
         3.1, 5.5
-      ],
-      "document launch uses light background and a centered logo before React": [
-        2.7, 5.5
       ],
       "fresh roster omission removes cached conversation and its next-launch record": [
         11.6, 13.7
@@ -2627,8 +2599,6 @@
       "custom emoji completion keeps the large preview and caret on one line": [
         6.5, 3.4
       ],
-      "dark emoji keyboard selection is visible against its popup": [5.4, 3.7],
-      "dark mention keyboard selection is visible against its popup": [5.5, 4],
       "editable composer exposes its listbox popup relationship only while suggestions are open": [
         6.4, 3.2
       ],

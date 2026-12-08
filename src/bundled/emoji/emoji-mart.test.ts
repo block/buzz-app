@@ -184,6 +184,9 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
       "buzz-custom/fixture/stack-of-books-tall": 3,
       "buzz-custom/fixture/stamp_books": 5,
       smile: 10,
+      blush: 50,
+      "-1": 50,
+      studio_microphone: 7,
     }),
   );
   const host = document.body.appendChild(document.createElement("div"));
@@ -205,6 +208,7 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
       "stamp",
       "stamp-books",
       "books-pile",
+      "---",
     ].map((shortcode) => ({
       shortcode,
       url: `https://a.test/${shortcode}.png`,
@@ -252,8 +256,19 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
     // differs only by separators, is picked more.
     await search("stack-of-books", ":stack-of-books:");
     await search("stamp-books", ":stamp-books:");
+    await search(":stamp-books:", ":stamp-books:");
     // Among keyword matches, which Mart scores by offset, picks lead.
-    await search("happy", "Grinning Face with Smiling Eyes");
+    await search("happy", "Smiling Face with Smiling Eyes");
+    // But a name prefix beats a more chosen keyword match.
+    await search("sm", "Grinning Face with Smiling Eyes");
+    // Punctuation alone makes no name exact, so picks decide.
+    await search("-", "Thumbs Down");
+    // Fuzzy fallbacks, for queries Mart cannot match, are ordered by picks too.
+    await search("stmp", ":stamp:");
+    expect(results().slice(1, 3)).toEqual([
+      "Studio Microphone",
+      ":stamp_books:",
+    ]);
   } finally {
     dispose();
   }

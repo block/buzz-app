@@ -40,6 +40,8 @@ function rankByUsage<T extends { id: string }>(
   const tier = (emoji: T) => {
     const shown = name(emoji).toLowerCase();
     if (shown === literal) return 0;
+    // Punctuation alone names nothing; `---` is not an exact match for `-`.
+    if (!query) return 3;
     const loose = normalize(shown);
     return loose === query ? 1 : loose.startsWith(query) ? 2 : 3;
   };
@@ -959,13 +961,14 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
     // tie-break pushed past the limit still makes it in.
     const matches: { id: string; search?: string }[] | null | undefined =
       await martSearch(value, { maxResults: Infinity, caller: undefined });
+    const uses = pickerEmojiUsage();
     const results =
       matches &&
       rankByUsage(
         String(value),
         matches,
         (emoji) => values.get(emoji.id)?.shortcode ?? emoji.id,
-        pickerEmojiUsage(),
+        uses,
       ).slice(0, limit);
     if (!results || results.length >= limit) return results;
     const found = new Set(results.map(({ id }) => id));
@@ -982,11 +985,17 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
       }),
       // Mart leaves unsupported emoji in its dictionary without search terms.
     ].filter(({ emoji }) => emoji.search && !found.has(emoji.id));
+    // As in colon suggestions, exact and prefix shortcodes lead the rest, and
+    // picks order each group.
     const fuzzy = rankShortcodes(
       String(value).replaceAll(":", ""),
       candidates,
       ({ shortcode }) => shortcode,
-    );
+    )
+      .map((match) => ({ ...match, uses: uses(match.item.emoji.id) }))
+      .sort(
+        (a, b) => Math.min(a.tier, 2) - Math.min(b.tier, 2) || b.uses - a.uses,
+      );
     const extra = new Set(fuzzy.map(({ item }) => item.emoji));
     return [...results, ...extra].slice(0, limit);
   };

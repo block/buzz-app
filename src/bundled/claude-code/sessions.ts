@@ -416,6 +416,7 @@ export class AgentSessions {
     }: DeliveryOptions,
     handed: () => void,
   ): Promise<Settled> {
+    let readmitted = 0;
     for (;;) {
       if (this.disposed)
         return { ok: false, error: "Claude was stopped", undelivered: true };
@@ -451,11 +452,13 @@ export class AgentSessions {
         try {
           await admit();
         } catch (error) {
-          // Settings that changed during the check stopped the process it read.
+          // Settings that changed during the check stopped the process it
+          // read. A process that keeps dying on its own settles here instead.
           if (
-            this.live.get(key) !== live ||
-            !live.process.running ||
-            this.stale(key, live, true)
+            readmitted++ < LOOKUPS &&
+            (this.live.get(key) !== live ||
+              !live.process.running ||
+              this.stale(key, live, true))
           )
             continue;
           return { ok: false, error: message(error), undelivered: true };

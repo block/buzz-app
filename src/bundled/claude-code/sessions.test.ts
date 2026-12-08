@@ -1474,6 +1474,21 @@ it("reopens a conversation whose admission check settings changed under", async 
   pool.dispose();
 });
 
+it("settles an admission whose process keeps exiting before Claude lists its models", async () => {
+  const { pool, claudes } = sessions();
+  const admit = async () => {
+    const process = claudes().at(-1);
+    process?.exit(1, "bad flag\n");
+    const { models } = await pool.metadata();
+    if (!models.length) throw new Error("Couldn't check the effort");
+  };
+  await expect(
+    pool.deliver("c/root", "hello", 1, { admit }),
+  ).resolves.toMatchObject({ ok: false, undelivered: true });
+  expect(claudes().length).toBeLessThan(10);
+  pool.dispose();
+});
+
 it("reads metadata again when settings change while its lookup stops", async () => {
   let release!: () => void;
   const killing = new Promise<void>((resolve) => {

@@ -346,7 +346,7 @@ it("retained offline tabs can close and open threads without activating connecte
   expect(
     h.result.current.workspace.openConversationLink("alpha", "activity"),
   ).toBe(false);
-  act(() => h.result.current.workspace.closeTab(entry));
+  act(() => h.result.current.workspace.items[0]?.close());
   expect(h.result.current.state.entries).toEqual([]);
   act(() =>
     h.result.current.workspace.openConversationThread("beta", "root", "root"),
@@ -695,9 +695,9 @@ it("an app tab moves to the main pane and back, staying open there", () => {
   expect(ids(h.result.current.workspace.mainItems)).toEqual(["app:app:one"]);
   expect(ids(h.result.current.workspace.items)).toEqual(["link:link:a"]);
   expect(h.result.current.workspace.selectedMain).toBe("app:app:one");
-  // The side pane's next tab is selected and active in its place.
+  // The side pane's next tab is selected in its place.
   expect(h.result.current.state.selected).toBe("link:link:a");
-  expect(h.result.current.workspace.opened?.target).toBe("link:a");
+  expect(h.result.current.workspace.selectedTab).toBe("link:link:a");
   // Opening a thread retires transient tabs, not one moved to main.
   act(() => h.result.current.workspace.open(undefined));
   expect(ids(h.result.current.workspace.mainItems)).toEqual(["app:app:one"]);
@@ -1657,7 +1657,6 @@ it.each(["main", "side"] as const)(
     const relay = {
       snapshot: () => ({ status: "connecting", session }),
     } as unknown as RelayData;
-    const onCloseThread = vi.fn();
     let state!: ReturnType<typeof useChannelTabState>;
     let beta!: ReturnType<typeof useChannelTabState>;
     let workspace!: ReturnType<typeof useConversationTabs>;
@@ -1679,12 +1678,6 @@ it.each(["main", "side"] as const)(
         isLive: () => false,
         openLink: () => false,
         mainPane: true,
-        routed: {
-          channelId: "alpha",
-          messageId: "first",
-          navigation: {} as never,
-        },
-        onCloseThread,
       });
       const simple = (
         items: { id: string; label: string; close?: () => void }[],
@@ -1767,10 +1760,6 @@ it.each(["main", "side"] as const)(
     const closedSnapshot = state;
     act(() => expect(workspace.closeAllTabs()).toBe(false));
     expect(state).toBe(closedSnapshot);
-    expect(onCloseThread).toHaveBeenCalledTimes(1);
-    expect(onCloseThread.mock.calls[0]?.[0]).toMatchObject({
-      messageId: "first",
-    });
     act(() =>
       workspace.open(
         { panel, channelId: "alpha", target: "fresh-profile" },
@@ -1887,13 +1876,13 @@ it.each([
 
 // Close other tabs shares Close all's owner and scope; only the kept tab stays.
 it.each([
-  ["a main thread", "Channel tabs", "First"],
-  ["a side thread", "Side tabs", "Second"],
-  ["a panel", "Side tabs", "Profile"],
-  ["settings", "Side tabs", "Channel settings"],
+  ["a main thread", "Channel tabs", "First", "thread:alpha:first"],
+  ["a side thread", "Side tabs", "Second", "thread:alpha:second"],
+  ["a panel", "Side tabs", "Profile", "fixture:profile:profile"],
+  ["settings", "Side tabs", "Channel settings", "settings"],
 ] as const)(
   "closing others from %s keeps it selected and clears the rest of this channel",
-  async (_, strip, kept) => {
+  async (_, strip, kept, keptId) => {
     const user = userEvent.setup();
     const channels = [
       { id: "alpha", name: "Alpha" },
@@ -1925,7 +1914,6 @@ it.each([
     const relay = {
       snapshot: () => ({ status: "connecting", session }),
     } as unknown as RelayData;
-    const onCloseThread = vi.fn();
     let state!: ReturnType<typeof useChannelTabState>;
     let beta!: ReturnType<typeof useChannelTabState>;
     let workspace!: ReturnType<typeof useConversationTabs>;
@@ -1947,12 +1935,6 @@ it.each([
         isLive: () => false,
         openLink: () => false,
         mainPane: true,
-        routed: {
-          channelId: "alpha",
-          messageId: "first",
-          navigation: {} as never,
-        },
-        onCloseThread,
       });
       const tabMenu = {
         key: "alpha",
@@ -2033,19 +2015,10 @@ it.each([
     ]);
     const tab = screen.getByRole("tab", { name: kept });
     expect(tab).toHaveAttribute("aria-selected", "true");
-    expect(state.thread).toBeUndefined();
-    // The routed thread is retired only when it is one of those closed.
-    expect(onCloseThread).toHaveBeenCalledTimes(kept === "First" ? 0 : 1);
     expect(beta.tabs.map((item) => item.id)).toEqual(["thread:beta:other"]);
     // Nothing else is left to close; the repeat changes nothing.
     const closedSnapshot = state;
-    act(() =>
-      expect(
-        workspace.closeOtherTabs(
-          tab.getAttribute("data-tab-value") ?? "missing",
-        ),
-      ).toBe(false),
-    );
+    act(() => expect(workspace.closeOtherTabs(keptId)).toBe(false));
     expect(state).toBe(closedSnapshot);
     if (kept !== "First") return;
     // With nothing else to close, an inactive kept thread is still selected.

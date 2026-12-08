@@ -520,8 +520,8 @@ async function pointerClick(page, locator, point) {
     let clicked = false;
     element.addEventListener(
       "click",
-      () => {
-        clicked = true;
+      (event) => {
+        clicked = event.isTrusted;
       },
       { once: true },
     );
@@ -756,6 +756,234 @@ test.describe("a forwarded gallery at the latest message", () => {
     }
     expect(hovered.tiles).toEqual(trips.at(-1).returned.tiles);
     expectInset(hovered.control, hovered.tiles[0]);
+  });
+});
+
+test.describe("a forwarded gallery before later messages", () => {
+  test.use({ historyCounts: { alpha: 40, beta: 1 } });
+
+  test("restores the first-tile overlay through two partial wheel round trips", async ({
+    page,
+    app,
+  }, info) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { history, row, append } = await openMediaFixture(page, app);
+    const { card } = forwardGallery(row, append, "Photo album", true);
+    const previews = card.locator(mediaPreview);
+    const gallery = card.locator("[data-image-grid]");
+    const hide = button(card, "Hide 4 images");
+    const show = button(card, "4 images");
+    await expect(previews).toHaveCount(4);
+    await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
+    await settle(page, history);
+    const latest = await galleryGeometry(hide);
+    const point = {
+      x: (latest.history.left + latest.card.left) / 2,
+      y: center(latest.history).y,
+    };
+    await page.mouse.move(point.x, point.y);
+    // Keep the reader on the gallery as the later messages arrive.
+    await wheel(page, -100, history);
+    for (let index = 1; index <= 8; index++) {
+      const content = `Later message ${index}`;
+      const later = row(
+        append(`${content}\n\nA follow-up in this channel.`, [], false),
+      );
+      await expect(later).toContainText(content);
+    }
+    await settle(page, history);
+    const beforeAlign = await galleryGeometry(hide);
+    await wheel(
+      page,
+      Math.round(beforeAlign.tiles[0].top - beforeAlign.history.top - 150),
+      history,
+    );
+    const initial = await galleryGeometry(hide);
+    await info.attach("partial wheel fixture position", {
+      body: JSON.stringify({ latest, beforeAlign, initial }),
+      contentType: "application/json",
+    });
+    expect(
+      await card.evaluate((element, { x, y }) => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          element.closest("[data-message-scroller]").contains(hit) &&
+          !element.contains(hit)
+        );
+      }, point),
+    ).toBe(true);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => opacity(hide)).toBe(0);
+    expectInset(initial.control, initial.tiles[0]);
+    expect(
+      Math.abs(initial.tiles[0].top - initial.history.top - 150),
+    ).toBeLessThanOrEqual(1);
+    for (const tile of initial.tiles) expectInside(tile, initial.history);
+    await page.screenshot({ path: info.outputPath("partial-initial-off.png") });
+
+    const activity = await gallery.evaluateHandle((element) => {
+      const group = element.parentElement;
+      const overlay = element.previousElementSibling;
+      const card = group.closest("[data-forwarded-attachments]").parentElement;
+      const scroller = card.closest("[data-message-scroller]");
+      const writes = [];
+      const observer = new MutationObserver((records) => {
+        for (const { target, attributeName, oldValue } of records) {
+          writes.push({
+            time: performance.now(),
+            attribute: attributeName,
+            oldValue,
+            value: target.getAttribute(attributeName),
+          });
+        }
+      });
+      observer.observe(group, {
+        attributeFilter: ["data-disclosure-row"],
+        attributeOldValue: true,
+      });
+      observer.observe(overlay, {
+        attributeFilter: ["style"],
+        attributeOldValue: true,
+      });
+      return {
+        takeWrites: () => writes.splice(0),
+        disconnect: () => observer.disconnect(),
+        async frames() {
+          const read = (node) => node.getBoundingClientRect().toJSON();
+          const frames = [];
+          for (let frame = 0; frame < 8; frame++) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            frames.push({
+              scroll: scroller.scrollTop,
+              card: read(card),
+              gallery: read(element),
+              control: read(overlay),
+            });
+          }
+          return frames;
+        },
+      };
+    });
+    const sample = async () => {
+      const writes = await activity.evaluate((probe) => probe.takeWrites());
+      const frames = await activity.evaluate((probe) => probe.frames());
+      const idleWrites = await activity.evaluate((probe) => probe.takeWrites());
+      return { writes, frames, idleWrites };
+    };
+    const expectMovement = (before, after, delta) => {
+      const movement = after.scroll - before.scroll;
+      // The regression changes scroll height during the gesture. The timeline
+      // can compensate for that change as it keeps the reader's row anchored.
+      const heightChange = Math.abs(after.card.height - before.card.height);
+      expect(Math.sign(movement)).toBe(Math.sign(delta));
+      expect(Math.abs(movement - delta)).toBeLessThanOrEqual(heightChange + 1);
+    };
+    const trips = [];
+    for (const trip of [1, 2]) {
+      const start = await galleryGeometry(hide);
+      await wheel(page, 220, history);
+      const turn = await galleryGeometry(hide);
+      const intersection = await gallery.evaluate(
+        (element) =>
+          new Promise((resolve) => {
+            const observer = new IntersectionObserver(([entry]) => {
+              observer.disconnect();
+              resolve({
+                ratio: entry.intersectionRatio,
+                gallery: entry.boundingClientRect.toJSON(),
+                visible: entry.intersectionRect.toJSON(),
+              });
+            });
+            observer.observe(element);
+          }),
+      );
+      expectMovement(start, turn, 220);
+      expect(intersection.ratio).toBeGreaterThan(0);
+      expect(intersection.ratio).toBeLessThan(1);
+      const atTurn = await sample();
+      await page.screenshot({
+        path: info.outputPath(`partial-turn-${trip}.png`),
+      });
+
+      await wheel(page, -220, history);
+      const returned = await galleryGeometry(hide);
+      expectMovement(turn, returned, -220);
+      await expect.poll(() => opacity(hide)).toBe(0);
+      const atReturn = await sample();
+      await page.screenshot({
+        path: info.outputPath(`partial-return-${trip}-off.png`),
+      });
+      trips.push({ start, turn, intersection, returned, atTurn, atReturn });
+    }
+
+    const returned = trips.at(-1).returned;
+    const tile = center(returned.tiles[0]);
+    await page.mouse.move(tile.x, tile.y);
+    await expect.poll(() => opacity(hide)).toBe(1);
+    await settle(page, history);
+    const hovered = await galleryGeometry(hide);
+    const atHover = await sample();
+    await activity.evaluate((probe) => probe.disconnect());
+    await activity.dispose();
+    await page.screenshot({ path: info.outputPath("partial-return-on.png") });
+    const hidePoint = center(hovered.control);
+    await pointerClick(page, hide, hidePoint);
+    await expect(previews).toHaveCount(0);
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    await settle(page, history);
+    const showPoint = center(await box(show));
+    await page.screenshot({ path: info.outputPath("partial-hidden.png") });
+    await pointerClick(page, show, showPoint);
+    await expect(previews).toHaveCount(4);
+    await expect(hide).toHaveAttribute("aria-expanded", "true");
+    await settle(page, history);
+    const restored = await galleryGeometry(hide);
+    await page.screenshot({ path: info.outputPath("partial-shown.png") });
+    await info.attach("partial wheel geometry and pointer clicks", {
+      body: JSON.stringify({
+        initial,
+        trips,
+        hovered,
+        atHover,
+        hidePoint,
+        showPoint,
+        restored,
+      }),
+      contentType: "application/json",
+    });
+
+    const relativeToCard = ({ card, tiles, control }) =>
+      [...tiles, control].map(({ left, top, width, height }) => ({
+        left: left - card.left,
+        top: top - card.top,
+        width,
+        height,
+      }));
+    for (const geometry of [
+      ...trips.map(({ returned }) => returned),
+      hovered,
+      restored,
+    ]) {
+      expect.soft(geometry.card.height).toBe(initial.card.height);
+      expect.soft(geometry.captionGap).toBe(initial.captionGap);
+      expect.soft(relativeToCard(geometry)).toEqual(relativeToCard(initial));
+      expect
+        .soft(Math.abs(geometry.card.top - initial.card.top))
+        .toBeLessThanOrEqual(1);
+      expectInset(geometry.control, geometry.tiles[0]);
+    }
+    for (const { turn } of trips) {
+      expect(turn.card.height).toBe(initial.card.height);
+      expect(turn.captionGap).toBe(initial.captionGap);
+    }
+    expect(hovered.tiles).toEqual(returned.tiles);
+    expect(hovered.control).toEqual(returned.control);
+    for (const { frames } of [
+      ...trips.flatMap(({ atTurn, atReturn }) => [atTurn, atReturn]),
+      atHover,
+    ]) {
+      expect(frames).toEqual(frames.map(() => frames[0]));
+    }
   });
 });
 

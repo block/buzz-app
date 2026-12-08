@@ -66,6 +66,16 @@ export function CollapsibleMediaGroup({
     if (typeof ResizeObserver === "undefined") return;
 
     const row = container.closest<HTMLElement>(`.${styles.message}`);
+    const attachments = images.hasAttribute("data-image-grid")
+      ? container.closest("[data-forwarded-attachments]")
+      : null;
+    const card = attachments?.parentElement;
+    const history = card?.closest("[data-message-scroller]");
+    let clipRetries: [min: number, max: number][] = [];
+    const placeOnScroll = () => {
+      const top = container.getBoundingClientRect().top;
+      if (clipRetries.some(([min, max]) => min <= top && top <= max)) place();
+    };
     let toolbar: HTMLElement | null = null;
     const place = (layout = true) => {
       const next =
@@ -82,7 +92,24 @@ export function CollapsibleMediaGroup({
           });
         }
       }
-      placeMediaDisclosure(container, images, overlay, row, toolbar, layout);
+      const nextRetries: typeof clipRetries = [];
+      placeMediaDisclosure(
+        container,
+        images,
+        overlay,
+        row,
+        toolbar,
+        layout,
+        (min, max) => nextRetries.push([min, max]),
+      );
+      if (layout || !container.hasAttribute("data-disclosure-row")) {
+        if (nextRetries.length && !clipRetries.length) {
+          history?.addEventListener("scroll", placeOnScroll, { passive: true });
+        } else if (!nextRetries.length && clipRetries.length) {
+          history?.removeEventListener("scroll", placeOnScroll);
+        }
+        clipRetries = nextRetries;
+      }
     };
     const resize = new ResizeObserver((entries) =>
       place(entries.some(({ target }) => target !== toolbar)),
@@ -105,10 +132,6 @@ export function CollapsibleMediaGroup({
     };
     resize.observe(container);
     if (row) resize.observe(row);
-    const attachments = images.hasAttribute("data-image-grid")
-      ? container.closest("[data-forwarded-attachments]")
-      : null;
-    const card = attachments?.parentElement;
     let captionChildren: Element[] = [];
     const observeCaption = () => {
       if (!card) return;
@@ -124,7 +147,6 @@ export function CollapsibleMediaGroup({
       captionChildren = next;
     };
     if (card) {
-      const history = card.closest("[data-message-scroller]");
       if (history) resize.observe(history);
       resize.observe(card);
       observeCaption();
@@ -158,37 +180,20 @@ export function CollapsibleMediaGroup({
         subtree: true,
       });
     }
-    let galleryReentering = false;
     const clip =
       card &&
       typeof IntersectionObserver !== "undefined" &&
       new IntersectionObserver(
         (entries) => {
-          let recheck = false;
-          for (const { target, isIntersecting, intersectionRatio } of entries) {
-            if (target === images) {
-              // A gallery can return before its disclosure fits in the clip.
-              // Also reconsider when the gallery finishes entering history.
-              if (!isIntersecting) galleryReentering = true;
-              else if (galleryReentering) {
-                recheck = true;
-                galleryReentering = intersectionRatio < 1;
-              }
-            } else {
-              recheck ||=
-                intersectionRatio < 1 &&
-                !container.hasAttribute("data-disclosure-row");
-            }
-          }
-          if (recheck) place();
+          if (
+            !container.hasAttribute("data-disclosure-row") &&
+            entries.some(({ intersectionRatio }) => intersectionRatio < 1)
+          )
+            place();
         },
         { threshold: [0, 1] },
       );
-    // Follow gallery visibility independently of the control's placement.
-    if (clip) {
-      clip.observe(images);
-      clip.observe(overlay);
-    }
+    if (clip) clip.observe(overlay);
     // The floating action bar mounts on demand. Capture its toggle even
     // before the first toolbar element has been measured.
     row?.addEventListener("toggle", placeOverlay, true);
@@ -203,6 +208,7 @@ export function CollapsibleMediaGroup({
       mutations.disconnect();
       captionChanges?.disconnect();
       if (clip) clip.disconnect();
+      history?.removeEventListener("scroll", placeOnScroll);
       actionPosition.disconnect();
       row?.removeEventListener("toggle", placeOverlay, true);
       row?.removeEventListener("animationend", placeOverlay);

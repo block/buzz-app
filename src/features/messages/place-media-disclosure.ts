@@ -156,6 +156,7 @@ export function placeMediaDisclosure(
   row: HTMLElement | null,
   toolbar: HTMLElement | null,
   layout: boolean,
+  retryInClip: (minTop: number, maxTop: number) => void,
 ) {
   const button = overlay.querySelector("button");
   const icon = button?.querySelector("svg");
@@ -169,7 +170,9 @@ export function placeMediaDisclosure(
   const gridCard = card && list.hasAttribute("data-image-grid") ? card : null;
   const reserved = group.hasAttribute("data-disclosure-row");
   if (reserved && !layout) return;
-  const reserve = () => group.setAttribute("data-disclosure-row", "");
+  const reserve = () => {
+    if (!reserved) group.setAttribute("data-disclosure-row", "");
+  };
   const place = (candidate: Position) => {
     updatePosition(overlay, candidate);
     if (reserved) group.removeAttribute("data-disclosure-row");
@@ -205,14 +208,15 @@ export function placeMediaDisclosure(
   const visible = gridCard && position(clippingBounds(group));
   // Keep the last placement until a gallery comes back into view. Its actual
   // bounds include any reserved row, which still travels with the tiles.
-  if (
-    visible &&
-    galleryRect &&
-    (!visible.width ||
-      !visible.height ||
-      !overlaps(position(galleryRect), visible))
-  )
+  if (visible && (!visible.width || !visible.height)) return;
+  if (visible && galleryRect && !overlaps(position(galleryRect), visible)) {
+    const clipTop = frame.top + visible.top;
+    retryInClip(
+      clipTop - (galleryRect.bottom - frame.top) + 1,
+      clipTop + visible.height - (galleryRect.top - frame.top) - 1,
+    );
     return;
+  }
   const style = getComputedStyle(button);
   // The inline Button's padding supplies the same spacing as the media inset.
   const inset = Number.parseFloat(style.paddingInlineStart);
@@ -260,12 +264,23 @@ export function placeMediaDisclosure(
       return;
     }
   }
-  const fitsInClip = (candidate: Position) =>
-    !visible ||
-    (candidate.start >= visible.start &&
-      candidate.start + candidate.width <= visible.start + visible.width &&
-      candidate.top >= visible.top &&
-      candidate.top + candidate.height <= visible.top + visible.height);
+  const fitsInClip = (candidate: Position) => {
+    if (!visible) return true;
+    if (
+      candidate.start < visible.start ||
+      candidate.start + candidate.width > visible.start + visible.width ||
+      candidate.height > visible.height
+    ) {
+      return false;
+    }
+    const min = frame.top + visible.top - candidate.top;
+    const max = min + visible.height - candidate.height;
+    if (min <= frame.top && frame.top <= max) return true;
+    // Scroll changes the group's viewport position. Retry only when a safe
+    // overlay can fit, even if the rest of the gallery is still clipped.
+    retryInClip(min, max);
+    return false;
+  };
 
   const previewsInRow = new Set([
     ...previews,
@@ -298,7 +313,8 @@ export function placeMediaDisclosure(
     candidate.start + candidate.width <= preview.start + preview.width &&
     candidate.top >= preview.top &&
     candidate.top + candidate.height <= preview.top + preview.height;
-  if (!clears(normal) || !fitsOnPreview(normal) || !fitsInClip(normal)) {
+  const fitsOnFirstTile = clears(normal) && fitsOnPreview(normal);
+  if (!fitsOnFirstTile || !fitsInClip(normal)) {
     const surface = card ?? row ?? group;
     const bounds = cardBounds ?? position(surface.getBoundingClientRect());
     if (!bounds.width) return;
@@ -319,7 +335,6 @@ export function placeMediaDisclosure(
     const fits = (candidate: Position) =>
       candidate.start >= bounds.start &&
       candidate.start + candidate.width <= bounds.start + bounds.width &&
-      fitsInClip(candidate) &&
       (!card ||
         (candidate.top >= bounds.top &&
           candidate.top + candidate.height <= bounds.top + bounds.height));
@@ -336,7 +351,8 @@ export function placeMediaDisclosure(
       (candidate) =>
         fits(candidate) &&
         !media.some((item) => overlaps(candidate, item)) &&
-        clearsNearby(candidate),
+        clearsNearby(candidate) &&
+        fitsInClip(candidate),
     );
     if (besidePreview) placed = besidePreview;
     else {
@@ -364,7 +380,8 @@ export function placeMediaDisclosure(
           (!navigation ||
             navigation.closest("[inert]") ||
             getComputedStyle(navigation).visibility !== "visible" ||
-            !overlaps(below, position(navigation.getBoundingClientRect())))
+            !overlaps(below, position(navigation.getBoundingClientRect()))) &&
+          fitsInClip(below)
         ) {
           place(below);
           return;
@@ -400,8 +417,8 @@ export function placeMediaDisclosure(
         };
         if (
           fitsOnPreview(corner) &&
-          fitsInClip(corner) &&
-          clearsNearby(corner)
+          clearsNearby(corner) &&
+          fitsInClip(corner)
         ) {
           place(corner);
           return;
@@ -441,7 +458,8 @@ export function placeMediaDisclosure(
             (candidate) =>
               fits(candidate) &&
               clearsNearby(candidate) &&
-              !media.some((item) => overlaps(candidate, item)),
+              !media.some((item) => overlaps(candidate, item)) &&
+              fitsInClip(candidate),
           );
         if (free) {
           freePosition = free;
@@ -449,7 +467,11 @@ export function placeMediaDisclosure(
         }
       }
       if (!freePosition) {
-        if (gridCard && layout) reserve();
+        // A row above the first tile would be clipped too. Keep the current
+        // placement while the reader scrolls the tile back into reach.
+        const rowClippedAbove =
+          fitsOnFirstTile && visible && normal.top < visible.top;
+        if (gridCard && layout && !rowClippedAbove) reserve();
         return;
       }
       placed = freePosition;

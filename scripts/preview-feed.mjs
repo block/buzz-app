@@ -164,7 +164,7 @@ function verifyMacosBinary() {
 
 // Only releases containing calendar timers (#4526) may be offered as a
 // rollback target (docs/releases.md), so the field is absent otherwise.
-const preserves = { true: true, false: false }[preservesArg];
+const preserves = preservesArg === "true";
 const field = "preservesCalendarTimerHistory";
 
 function validate(manifest, platforms) {
@@ -175,7 +175,10 @@ function validate(manifest, platforms) {
 
 if (command !== "generate" && command !== "verify") throw new Error(usage);
 assert.ok(
-  preserves !== undefined && assetDir && manifestPath && binaryPath,
+  ["true", "false"].includes(preservesArg) &&
+    assetDir &&
+    manifestPath &&
+    binaryPath,
   usage,
 );
 const key = publicKey();

@@ -48,7 +48,7 @@ import {
   type AgentProtection,
 } from "../../features/agent-protection/service";
 import type { RelayData } from "../../features/relay/service";
-import type { EventData } from "../../features/relay/events";
+import type { EventData, ReadFilter } from "../../features/relay/events";
 import type { Profile } from "../../features/relay/contracts";
 import { eventDto } from "../../features/relay/events";
 import { keypair, signed } from "../../features/relay/testing";
@@ -183,6 +183,7 @@ function fixture(
   let thread = 0;
   const sent: Wire[] = [];
   const modelIds: [string, string] = ["test-model", "deep-model"];
+  const voiceSessionItems: unknown[] = [];
   const voiceCatalog = { v3: ["cove", "maple"] as string[] | undefined };
   /** Methods the server answers with a JSON-RPC error instead of a result. */
   const failing = new Set<string>();
@@ -371,6 +372,28 @@ function fixture(
         exited: catalogExit.promise,
       };
     }
+    if (appServer && !value?.cwd && options) {
+      const readExit = deferred<number | null>();
+      return {
+        write: async (data: string) => {
+          const request: Wire = JSON.parse(data);
+          if (request.id == null) return;
+          const result =
+            request.method === "thread/turns/list"
+              ? { data: [{ id: "recent" }], nextCursor: null }
+              : request.method === "thread/items/list"
+                ? {
+                    data: voiceSessionItems.map((item) => ({ item })),
+                    nextCursor: null,
+                  }
+                : {};
+          value?.onStdout?.(`${JSON.stringify({ id: request.id, result })}\n`);
+        },
+        end: async () => readExit.resolve(0),
+        kill: async () => readExit.resolve(null),
+        exited: readExit.promise,
+      };
+    }
     if (_id === "read-protected") {
       fileReads.push({
         ...(value?.cwd ? { cwd: value.cwd } : {}),
@@ -400,7 +423,9 @@ function fixture(
     ...(event as object),
     id: "d".repeat(64),
   }));
-  const read = vi.fn(async () => [] as EventData[]);
+  const read = vi.fn(
+    async (_filters?: readonly ReadFilter[]) => [] as EventData[],
+  );
   const memories: { slug: string; body: string; createdAt: number }[] = [];
   const memoryRead = vi.fn(async () => ({ entries: memories, partial: false }));
   const memoryView = {
@@ -808,6 +833,7 @@ function fixture(
     sent,
     modelIds,
     voiceCatalog,
+    voiceSessionItems,
     failing,
     failures,
     delayedInterruptCompletions,
@@ -3550,6 +3576,46 @@ it("starts a turn without history when the history read times out", async () => 
   f.complete();
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({ content: "DONE" });
+});
+it("starts a typed turn when the transcript history exceeds its read budget", async () => {
+  const f = fixture();
+  const request = f.delivery("CURRENT_REQUEST");
+  if (request.trigger.type !== "mention") throw new Error("Missing mention");
+  const previous = {
+    ...request.trigger.event,
+    id: "a".repeat(64),
+    created_at: request.trigger.event.created_at - 1,
+    content: "OLDER_FRAGMENT",
+  };
+  const revisions = Array.from({ length: 500 }, (_, index) => ({
+    ...previous,
+    id: (index + 1).toString(16).padStart(64, "0"),
+    content: "x".repeat(18_000),
+    kind: 40003,
+    tags: [
+      ["h", "channel"],
+      ["e", previous.id],
+    ],
+  }));
+  f.read.mockResolvedValueOnce([previous]).mockResolvedValueOnce(revisions);
+
+  try {
+    await f.runtime.run(request);
+    await vi.waitFor(() =>
+      expect(f.starts().length + f.publish.mock.calls.length).toBeGreaterThan(
+        0,
+      ),
+    );
+    expect(f.starts()).toHaveLength(1);
+    const input = JSON.stringify(f.starts()[0]?.params);
+    expect(input).toContain("CURRENT_REQUEST");
+    expect(input).not.toContain("OLDER_FRAGMENT");
+    f.complete();
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({ content: "DONE" });
+  } finally {
+    await f.runtime.dispose();
+  }
 });
 it("accepts a steer without history when the history read times out", async () => {
   const f = fixture();
@@ -8644,22 +8710,48 @@ describe("voice seats", () => {
     );
     expect(late?.result).toMatchObject({ success: false });
   });
-  it("posts only nonempty final transcripts without notifying or replying", async () => {
-    const f = await seated();
+  it("accepts empty assistant finals while ignoring empty user finals", async () => {
+    const transcriptDelta = vi.fn();
+    const f = await seated({ transcriptDelta });
+    for (const [threadId, role, delta] of [
+      ["thread-1", "assistant", "spoken"],
+      ["thread-1", "assistant", " words"],
+      ["thread-1", "user", "owner audio"],
+      ["thread-2", "assistant", "another thread"],
+    ])
+      f.emit({
+        method: "thread/realtime/transcript/delta",
+        params: { threadId, role, delta },
+      });
+    expect(transcriptDelta.mock.calls).toEqual([["spoken"], [" words"]]);
     for (const [method, text] of [
       ["thread/realtime/transcript/done", "hello @someone"],
       ["thread/realtime/transcript/done", "  "],
       ["item/completed", "duplicate"],
     ] as const)
       f.emit({ method, params: { threadId: "thread-1", role: "user", text } });
-    await vi.waitFor(() => expect(f.seat.transcript).toHaveBeenCalledTimes(1));
-    expect(f.seat.transcript).toHaveBeenCalledWith("owner", "hello @someone");
+    for (const text of ["", null])
+      f.emit({
+        method: "thread/realtime/transcript/done",
+        params: { threadId: "thread-1", role: "assistant", text },
+      });
+    await vi.waitFor(() => expect(f.seat.transcript).toHaveBeenCalledTimes(2));
+    expect(f.seat.transcript).toHaveBeenCalledWith(
+      "agent",
+      "",
+      expect.any(Function),
+    );
+    expect(f.seat.transcript).toHaveBeenCalledWith(
+      "owner",
+      "hello @someone",
+      expect.any(Function),
+    );
     await f.connection.close();
     f.emit({
       method: "thread/realtime/transcript/done",
       params: { threadId: "thread-1", role: "assistant", text: "late" },
     });
-    expect(f.seat.transcript).toHaveBeenCalledTimes(1);
+    expect(f.seat.transcript).toHaveBeenCalledTimes(2);
   });
   it("rejects unsupported devices at registration before opening media", async () => {
     vi.stubGlobal("RTCPeerConnection", undefined);
@@ -10189,7 +10281,7 @@ it("uses the default local flow without opening or claiming execution", async ()
 
 function scoped(
   d: Pick<Delivery, "config" | "agent">,
-  scope: "channel" | "community" = "community",
+  scope: "thread" | "channel" | "community" = "community",
 ) {
   const config = { ...(d.config as object), scope };
   return { config, agent: { ...d.agent, config } as unknown as Agent };
@@ -10668,6 +10760,187 @@ describe("a thread that keeps the base sections it started with", () => {
       shown: composeBase({ scope: "thread", place: "conversation" }).key,
     });
     await connection.close();
+  });
+
+  it("briefs the Realtime voice model at startup and when the Huddle roster changes", async () => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    f.huddleChannels.add("channel");
+    const d = f.delivery("unused");
+    f.events.push(
+      ...Array.from({ length: 21 }, (_, index) => ({
+        id: (index + 100).toString(16).padStart(64, "0"),
+        pubkey: owner,
+        kind: 9,
+        content: `Recent message number ${index}.`,
+        created_at: 20 + index,
+        tags: [["h", "channel"]],
+      })),
+      {
+        id: "ef".repeat(32),
+        pubkey: owner,
+        kind: 9,
+        content: "Unrelated conversation message.",
+        created_at: 42,
+        tags: [["h", "unrelated"]],
+      },
+    );
+    f.events.push(
+      ...Array.from({ length: 51 }, (_, index) => ({
+        id: (index + 200).toString(16).padStart(64, "0"),
+        pubkey: owner,
+        kind: 9,
+        content: "Thread reply",
+        created_at: 100 + index,
+        tags: [
+          ["h", "channel"],
+          ["e", "d".repeat(64), "", "reply"],
+        ],
+      })),
+    );
+    f.read.mockImplementation(async (filters) => {
+      const found = await f.query(filters ?? []);
+      const [filter] = filters ?? [];
+      if (!filter?.["#h"] || !filter.kinds?.includes(9)) return found;
+      return found
+        .filter(
+          (event) =>
+            !filter.top_level || !event.tags.some((tag) => tag[3] === "reply"),
+        )
+        .sort((a, b) => b.created_at - a.created_at)
+        .slice(0, filter.limit);
+    });
+    let typedMessage:
+      | ((message: { speaker: string; text: string }) => void)
+      | undefined;
+    let names = ["John"];
+    let notify = () => {};
+    const unsubscribe = vi.fn();
+    const controller = new AbortController();
+    const connection = await f.runtime.voice(
+      {
+        config: d.config,
+        agent: { ...d.agent, config: d.config } as unknown as Agent,
+        conversation: { channelId: "channel", root: "d".repeat(64) },
+        launchConversation: { channelId: "channel" },
+        participants: {
+          snapshot: () => names,
+          subscribe: (listener: () => void) => {
+            notify = listener;
+            return unsubscribe;
+          },
+        },
+        subscribeTypedMessages(listener) {
+          typedMessage = listener;
+          return () => {
+            typedMessage = undefined;
+          };
+        },
+        signal: controller.signal,
+        async output() {},
+        async transcript() {},
+        ended() {},
+      },
+      d.agent,
+    );
+    try {
+      const briefing = vi.mocked(openVoice).mock.calls.at(-1)?.[8];
+      expect(briefing).toContain("live Buzz Huddle");
+      expect(briefing).toContain(JSON.stringify(d.agent.name));
+      expect(briefing).toContain('"John"');
+      expect(briefing).toContain("Recent message number 1.");
+      expect(briefing).toContain("Recent message number 20.");
+      expect(briefing).not.toContain("Recent message number 0.");
+      expect(briefing).not.toContain("Unrelated conversation message.");
+      notify();
+      expect(
+        f.sent.filter((wire) => wire.method === "thread/realtime/appendText"),
+      ).toHaveLength(0);
+      names = ["John", "Gigi"];
+      notify();
+      notify();
+      await vi.waitFor(() => {
+        expect(
+          f.sent.filter((wire) => wire.method === "thread/realtime/appendText"),
+        ).toEqual([
+          expect.objectContaining({
+            params: expect.objectContaining({
+              role: "developer",
+              text: expect.stringContaining('["John","Gigi"]'),
+            }),
+          }),
+        ]);
+      });
+      typedMessage?.({ speaker: "John", text: "The deployment is paused." });
+      await vi.waitFor(() => {
+        expect(
+          f.sent
+            .filter((wire) => wire.method === "thread/realtime/appendText")
+            .at(-1)?.params,
+        ).toEqual(
+          expect.objectContaining({
+            role: "developer",
+            text: expect.stringContaining("The deployment is paused."),
+          }),
+        );
+      });
+    } finally {
+      await connection.close();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("keeps typed messages arriving during voice setup and excludes briefing duplicates", async () => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("unused");
+    const known = {
+      id: "ab".repeat(32),
+      speaker: "John",
+      text: "Already in the briefing",
+    };
+    f.events.push({
+      id: known.id,
+      kind: 9,
+      pubkey: owner,
+      content: known.text,
+      created_at: 20,
+      tags: [["h", "channel"]],
+    });
+    f.read.mockImplementation((filters) => f.query(filters ?? []));
+    let receive: ((message: typeof known) => void) | undefined;
+    vi.mocked(openVoice).mockImplementationOnce(async () => {
+      receive?.(known);
+      receive?.({
+        ...known,
+        id: "ba".repeat(32),
+        text: "Typed while connecting",
+      });
+      return { input: vi.fn(), close: vi.fn() };
+    });
+    const connection = await join(f, d, {
+      conversation: { channelId: "channel" },
+      subscribeTypedMessages(listener) {
+        receive = listener;
+        return () => {
+          receive = undefined;
+        };
+      },
+    });
+    try {
+      expect(vi.mocked(openVoice).mock.lastCall?.[8]).toContain(known.text);
+      await vi.waitFor(() => {
+        expect(
+          f.sent.filter((wire) => wire.method === "thread/realtime/appendText"),
+        ).toMatchObject([
+          {
+            params: { text: expect.stringContaining("Typed while connecting") },
+          },
+        ]);
+      });
+    } finally {
+      await connection.close();
+    }
   });
 
   it("does not carry what an old thread's saved prompt showed to its fresh replacement", async () => {
@@ -12572,52 +12845,224 @@ it("releases cancelled Codex community wakes before earlier work finishes", asyn
   }
 });
 
-it("steers a community DM into an active Huddle voice turn", async () => {
+it.each(["the Huddle room", "the originating DM", "an unrelated DM"])(
+  "routes a typed follow-up from %s during an active community Huddle turn",
+  async (source) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("@Codex change that");
+    const { config } = scoped(d);
+    const room = source === "the Huddle room";
+    const inConversation = source !== "an unrelated DM";
+    const acknowledged = vi.fn();
+    if (room) f.huddleChannels.add("channel");
+    else {
+      f.snapshot.session.channels.list = () => ({
+        status: "ready",
+        channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+      });
+    }
+    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+    d.trigger.event.tags = [["h", "channel"]];
+    const connection = await join(
+      f,
+      d,
+      inConversation
+        ? {
+            conversation: { channelId: "channel" },
+            ...(room ? {} : { resumeOnClose: () => true }),
+          }
+        : {},
+    );
+    try {
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "spoken" } },
+      });
+      await f.runtime.run({
+        ...d,
+        config,
+        model: "test-model",
+        effort: "low",
+        acknowledged,
+      });
+      expect(
+        f.sent.find((wire) => wire.method === "turn/steer")?.params,
+      ).toMatchObject({ threadId: "thread-1", expectedTurnId: "spoken" });
+      expect(acknowledged).toHaveBeenCalledWith({ steering: true });
+      expect(f.starts()).toHaveLength(0);
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "spoken", status: "completed" },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(
+          f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
+        ).toMatchObject({ threadId: "thread-1" }),
+      );
+      expect(f.starts()).toHaveLength(0);
+    } finally {
+      await connection.close();
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("briefs voice with Buzz I/O from the backing session and the originating conversation", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();
-  const d = f.delivery("@Codex change that");
+  const d = f.delivery("The other DM request.");
   const { config } = scoped(d);
-  const acknowledged = vi.fn();
-  f.snapshot.session.channels.list = () => ({
-    status: "ready",
-    channels: [{ id: "channel", name: "DM", channelType: "dm" }],
-  });
   if (d.trigger.type !== "mention") throw new Error("Expected a mention");
-  d.trigger.event.tags = [["h", "channel"]];
-  const connection = await join(f, d);
+  d.trigger.event.tags = [["h", "other-dm"]];
+  const postedId = "fb".repeat(32);
+  const bothId = "fc".repeat(32);
+  const deletedId = "fe".repeat(32);
+  f.events.push(
+    {
+      id: postedId,
+      pubkey,
+      kind: 40002,
+      created_at: 12,
+      content: JSON.stringify({ content: "The other DM answer." }),
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: bothId,
+      pubkey: owner,
+      kind: 9,
+      created_at: 13,
+      content: "A room message without a mention.",
+      tags: [["h", "channel"]],
+    },
+    {
+      id: "fd".repeat(32),
+      pubkey: owner,
+      kind: 9,
+      created_at: 14,
+      content: "An unrelated message in the DM.",
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: deletedId,
+      pubkey: owner,
+      kind: 9,
+      created_at: 14,
+      content: "A deleted message.",
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: "ff".repeat(32),
+      pubkey: owner,
+      kind: 5,
+      created_at: 15,
+      content: "",
+      tags: [
+        ["h", "other-dm"],
+        ["e", deletedId],
+      ],
+    },
+  );
+  f.read.mockImplementation((filters) => f.query(filters ?? []));
   try {
-    f.emit({
-      method: "turn/started",
-      params: { threadId: "thread-1", turn: { id: "spoken" } },
-    });
-    await f.runtime.run({
-      ...d,
-      config,
-      model: "test-model",
-      effort: "low",
-      acknowledged,
-    });
-    expect(
-      f.sent.find((wire) => wire.method === "turn/steer")?.params,
-    ).toMatchObject({ threadId: "thread-1", expectedTurnId: "spoken" });
-    expect(f.starts()).toHaveLength(0);
-    expect(acknowledged).toHaveBeenCalledWith({ steering: true });
-    f.emit({
-      method: "turn/completed",
-      params: {
-        threadId: "thread-1",
-        turn: { id: "spoken", status: "completed" },
+    await f.runtime.run({ ...d, config, channelId: "other-dm" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const input = (f.starts()[0]?.params as { input: unknown[] } | undefined)
+      ?.input;
+    f.voiceSessionItems.push(
+      { type: "userMessage", content: input },
+      { type: "agentMessage", text: "Private draft answer." },
+      {
+        type: "dynamicToolCall",
+        namespace: "buzz",
+        tool: "send",
+        success: true,
+        contentItems: [
+          {
+            type: "inputText",
+            text: `sent ${postedId}\nsent ${bothId}\nsent ${deletedId}`,
+          },
+        ],
       },
-    });
-    await vi.waitFor(() =>
-      expect(
-        f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
-      ).toMatchObject({ threadId: "thread-1" }),
     );
-    expect(f.starts()).toHaveLength(0);
+    await f.complete(0);
+    const connected = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+    });
+    try {
+      const briefing = vi.mocked(openVoice).mock.calls.at(-1)?.[8];
+      expect(briefing).toContain("The other DM request.");
+      expect(briefing).toContain("The other DM answer.");
+      expect(
+        briefing?.match(/A room message without a mention\./g),
+      ).toHaveLength(1);
+      expect(briefing).not.toContain("A deleted message.");
+      expect(briefing).not.toContain("An unrelated message in the DM.");
+      expect(briefing).not.toContain("Private draft answer.");
+    } finally {
+      await connected.close();
+    }
   } finally {
     f.runtime.dispose();
-    await connection.close();
+  }
+});
+
+it("keeps the Realtime briefing within the encoded startup budget", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("Start the backing session.");
+  const { config } = scoped(d);
+  const messages = (channel: string, offset: number) =>
+    Array.from({ length: 20 }, (_, index) => ({
+      id: (offset + index).toString(16).padStart(64, "0"),
+      pubkey: owner,
+      kind: 9,
+      created_at: 100 + offset + index,
+      content: `${channel}-${index}: ${"漢".repeat(380)}`,
+      tags: [["h", channel]],
+    }));
+  const sessionMessages = messages("other-dm", 10);
+  f.events.push(...messages("channel", 40), ...sessionMessages);
+  f.read.mockImplementation((filters) => f.query(filters ?? []));
+  try {
+    await f.runtime.run({ ...d, config, channelId: "other-dm" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.voiceSessionItems.push({
+      type: "dynamicToolCall",
+      namespace: "buzz",
+      tool: "send",
+      success: true,
+      contentItems: [
+        {
+          type: "inputText",
+          text: sessionMessages.map(({ id }) => `sent ${id}`).join("\n"),
+        },
+      ],
+    });
+    await f.complete(0);
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+    });
+    try {
+      const briefing = vi.mocked(openVoice).mock.calls.at(-1)?.[8];
+      expect(briefing).toContain("channel-19:");
+      expect(briefing).toContain("other-dm-19:");
+      expect(briefing).toContain(
+        "Keep information from other conversations private",
+      );
+      expect(new TextEncoder().encode(briefing).length).toBeLessThanOrEqual(
+        8192 * 4,
+      );
+    } finally {
+      await connection.close();
+    }
+  } finally {
+    f.runtime.dispose();
   }
 });
 
@@ -12753,6 +13198,153 @@ it("starts a preparing community turn on a new app-server when Huddle speech wil
     expect(inputText(f.starts()[0])).toContain("typed in another conversation");
     await f.complete(0, "");
   } finally {
+    f.runtime.dispose();
+    await connection.close();
+  }
+});
+
+it.each([
+  ["community", "dm"],
+  ["community", "stream"],
+  ["channel", "stream"],
+  ["thread", "stream"],
+] as const)(
+  "keeps the Huddle connected when speech arrives before room text dispatches (%s, %s)",
+  async (sessionScope, channelType) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("typed in the Huddle conversation");
+    const { config } = scoped(d, sessionScope);
+    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+    if (channelType === "dm") d.trigger.event.tags = [["h", "channel"]];
+    const ended = vi.fn();
+    vi.spyOn(f.snapshot.session.channels, "list").mockReturnValue({
+      status: "ready",
+      channels: [{ id: "channel", name: "Conversation", channelType }],
+    });
+    const connection = await join(f, d, {
+      config,
+      conversation: {
+        channelId: "channel",
+        ...(channelType === "stream" && { root }),
+      },
+      ended,
+      resumeOnClose: () => true,
+    });
+    const preparing = deferred<void>();
+    const core = deferred<string | null | undefined>();
+    f.core.mockImplementationOnce(() => {
+      preparing.resolve();
+      return core.promise;
+    });
+    try {
+      await f.runtime.run({ ...d, config });
+      await preparing.promise;
+      const notify = (method: string, id: string) =>
+        f.emit({
+          method,
+          params: { threadId: "thread-1", turn: { id, status: "completed" } },
+        });
+      notify("turn/started", "first-spoken");
+      expect(ended).not.toHaveBeenCalled();
+      core.resolve(undefined);
+      const reply = await f.tool(
+        "send",
+        { text: "spoken response", audience: "everyone" },
+        -1,
+        { threadId: "thread-1", turnId: "first-spoken" },
+      );
+      expect(reply?.result).toMatchObject({ success: true });
+      expect(f.starts()).toHaveLength(0);
+      const final = (turnId: string, text: string) =>
+        f.emit({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId,
+            item: { type: "agentMessage", text, phase: "final_answer" },
+          },
+        });
+      final("first-spoken", "Spoken final");
+      notify("turn/completed", "first-spoken");
+      notify("turn/started", "second-spoken");
+      const followup = await f.tool(
+        "send",
+        { text: "continued speech", audience: "everyone" },
+        -1,
+        { threadId: "thread-1", turnId: "second-spoken" },
+      );
+      expect(followup?.result).toMatchObject({ success: true });
+      expect(f.starts()).toHaveLength(0);
+      notify("turn/completed", "second-spoken");
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(inputText(f.starts()[0])).toContain(
+        "typed in the Huddle conversation",
+      );
+      final("turn-1", "Typed final");
+      notify("turn/completed", "turn-1");
+      await vi.waitFor(() =>
+        expect(
+          f.publish.mock.calls.map(
+            ([event]) => (event as { content: string }).content,
+          ),
+        ).toEqual(["spoken response", "continued speech", "Typed final"]),
+      );
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      core.resolve(undefined);
+      f.runtime.dispose();
+      await connection.close();
+    }
+  },
+);
+
+it("stops a preparing typed Huddle turn without interrupting the spoken turn", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("typed request");
+  const { config } = scoped(d, "channel");
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel", root },
+  });
+  const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+  const work = vi.fn<Delivery["workingUntil"]>();
+  const preparing = deferred<void>();
+  const core = deferred<undefined>();
+  f.core.mockImplementationOnce(() => {
+    preparing.resolve();
+    return core.promise;
+  });
+  const notify = (method: string) =>
+    f.emit({
+      method,
+      params: {
+        threadId: "thread-1",
+        turn: { id: "spoken", status: "completed" },
+      },
+    });
+  try {
+    await f.runtime.run({ ...d, config, interruptible, workingUntil: work });
+    await preparing.promise;
+    notify("turn/started");
+    await interruptible.mock.lastCall?.[0]();
+    let outcome: unknown;
+    void work.mock.lastCall?.[0].then((value) => {
+      outcome = value;
+    });
+    await vi.waitFor(() =>
+      expect(outcome).toEqual({ ok: true, stopped: true }),
+    );
+    expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(false);
+    core.resolve(undefined);
+    notify("turn/completed");
+    await connection.close();
+    expect(f.starts()).toHaveLength(0);
+    expect(f.publish).not.toHaveBeenCalled();
+  } finally {
+    core.resolve(undefined);
+    notify("turn/completed");
     f.runtime.dispose();
     await connection.close();
   }
@@ -15483,108 +16075,6 @@ it("keeps the first observation of an item batched with the native start reply",
   }
 });
 
-it("switches active Solo work to voice and back to text on the same Codex thread", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture();
-  f.soloChannels.add("channel");
-  const d = f.delivery("finish my work");
-  const { config } = scoped(d, "channel");
-  const signal = new AbortController();
-  try {
-    await f.runtime.run({ ...d, config });
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    const connected = await join(f, d, {
-      config,
-      conversation: { channelId: "channel" },
-      signal: signal.signal,
-      resumeOnClose: () => true,
-    });
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
-    expect(f.starts()[1]?.params).toMatchObject({
-      threadId: "thread-1",
-    });
-    expect(JSON.stringify(f.starts()[1]?.params)).toContain(
-      "interrupted while joining the Huddle",
-    );
-    signal.abort();
-    await connected.close();
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
-    const text = f.starts()[2]?.params;
-    expect(text).toMatchObject({ threadId: "thread-1" });
-    expect(JSON.stringify(text)).toContain("interrupted when the Huddle ended");
-    expect(
-      f.sent
-        .filter((wire) => wire.method === "turn/interrupt")
-        .map((wire) => wire.params),
-    ).toEqual([
-      { threadId: "thread-1", turnId: "turn-1" },
-      { threadId: "thread-1", turnId: "turn-2" },
-    ]);
-    await f.complete(2);
-  } finally {
-    signal.abort();
-    f.runtime.dispose();
-  }
-});
-
-it.each([false, true])(
-  "resumes a delegated spoken turn after leaving (Codex interrupted first: %s)",
-  async (interruptedFirst) => {
-    vi.stubGlobal("RTCPeerConnection", class {});
-    const f = fixture();
-    f.soloChannels.add("channel");
-    const d = f.delivery("spoken work");
-    const { config } = scoped(d, "channel");
-    const signal = new AbortController();
-    try {
-      const connected = await join(f, d, {
-        config,
-        conversation: { channelId: "channel" },
-        signal: signal.signal,
-        resumeOnClose: () => true,
-      });
-      f.emit({
-        method: "turn/started",
-        params: { threadId: "thread-1", turn: { id: "speech-1" } },
-      });
-      await vi.waitFor(() =>
-        expect(
-          f.runtime
-            .sessions(d.agent.key)
-            .some((view) => view.status === "Working"),
-        ).toBe(true),
-      );
-      if (interruptedFirst)
-        f.emit({
-          method: "turn/completed",
-          params: {
-            threadId: "thread-1",
-            turn: { id: "speech-1", status: "interrupted" },
-          },
-        });
-      signal.abort();
-      await connected.close();
-
-      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-      expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
-      expect(JSON.stringify(f.starts()[0]?.params)).toContain(
-        "interrupted when the Huddle ended",
-      );
-      expect(
-        f.sent.find((wire) => wire.method === "turn/interrupt")?.params,
-      ).toEqual(
-        interruptedFirst
-          ? undefined
-          : { threadId: "thread-1", turnId: "speech-1" },
-      );
-      await f.complete(0);
-    } finally {
-      signal.abort();
-      f.runtime.dispose();
-    }
-  },
-);
-
 it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
@@ -15637,4 +16127,421 @@ it("lists an execution agent's conversations from one storage scan until agent s
   expect(threads()).toEqual(["changed"]);
   expect(threads()).toEqual(["changed"]);
   expect(scans).toBe(4);
+});
+
+it("switches active Solo work to voice and back to text on the same Codex thread", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  f.soloChannels.add("channel");
+  const d = f.delivery("finish my work");
+  const { config } = scoped(d, "channel");
+  const signal = new AbortController();
+  try {
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const connected = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      signal: signal.signal,
+      resumeOnClose: () => true,
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).toMatchObject({
+      threadId: "thread-1",
+    });
+    expect(JSON.stringify(f.starts()[1]?.params)).toContain(
+      "Buzz posts that same reply in this conversation",
+    );
+    signal.abort();
+    await connected.close();
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+    const text = f.starts()[2]?.params;
+    expect(text).toMatchObject({ threadId: "thread-1" });
+    expect(JSON.stringify(text)).toContain("interrupted when the Huddle ended");
+    expect(JSON.stringify(text)).not.toContain(
+      "Buzz posts that same reply in this conversation",
+    );
+    expect(
+      f.sent
+        .filter((wire) => wire.method === "turn/interrupt")
+        .map((wire) => wire.params),
+    ).toEqual([
+      { threadId: "thread-1", turnId: "turn-1" },
+      { threadId: "thread-1", turnId: "turn-2" },
+    ]);
+    await f.complete(2);
+  } finally {
+    signal.abort();
+    f.runtime.dispose();
+  }
+});
+
+it.each([
+  { interruptedFirst: false, steer: false },
+  { interruptedFirst: true, steer: false },
+  { interruptedFirst: false, steer: true },
+  { interruptedFirst: true, steer: false, settled: true },
+])(
+  "resumes a delegated spoken turn after leaving (interrupted: $interruptedFirst, steered: $steer, settled: $settled)",
+  async ({ interruptedFirst, steer, settled }) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    if (steer)
+      f.snapshot.session.channels.list = () => ({
+        status: "ready",
+        channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+      });
+    else f.soloChannels.add("channel");
+    const d = f.delivery("spoken work");
+    const { config } = scoped(d, steer ? "community" : "channel");
+    const signal = new AbortController();
+    try {
+      const connected = await join(f, d, {
+        config,
+        conversation: { channelId: "channel" },
+        signal: signal.signal,
+        resumeOnClose: () => true,
+      });
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "speech-1" } },
+      });
+      await vi.waitFor(() =>
+        expect(
+          f.runtime
+            .sessions(d.agent.key)
+            .some((view) => view.status === "Working"),
+        ).toBe(true),
+      );
+      if (steer) {
+        const followUp = f.delivery("Keep the accepted steering");
+        if (followUp.trigger.type !== "mention")
+          throw new Error("Expected a mention");
+        followUp.trigger.event.tags = [["h", "channel"]];
+        await f.runtime.run({
+          ...followUp,
+          config,
+          model: "test-model",
+          effort: "low",
+        });
+        await vi.waitFor(() =>
+          expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(
+            true,
+          ),
+        );
+      }
+      if (interruptedFirst)
+        f.emit({
+          method: "turn/completed",
+          params: {
+            threadId: "thread-1",
+            turn: { id: "speech-1", status: "interrupted" },
+          },
+        });
+      if (settled) {
+        await vi.waitFor(() =>
+          expect(f.runtime.sessions(d.agent.key)[0]?.status).toBe(
+            "Interrupted",
+          ),
+        );
+      }
+      signal.abort();
+      await connected.close();
+
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
+      expect(JSON.stringify(f.starts()[0]?.params)).toContain(
+        "interrupted when the Huddle ended",
+      );
+      expect(
+        f.sent.find((wire) => wire.method === "turn/interrupt")?.params,
+      ).toEqual(
+        interruptedFirst
+          ? undefined
+          : { threadId: "thread-1", turnId: "speech-1" },
+      );
+      await f.complete(0);
+    } finally {
+      signal.abort();
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("reports a failed reply destination lookup without starting a turn", async () => {
+  const f = fixture();
+  const d = f.delivery("reply here");
+  if (d.trigger.type !== "mention") throw new Error("Missing mention");
+  const parent = "d".repeat(64);
+  d.trigger.event.tags = [
+    ["h", "channel"],
+    ["e", root, "", "root"],
+    ["e", parent, "", "reply"],
+  ];
+  f.read.mockImplementation(async (filters) => {
+    if (filters?.some(({ ids }) => ids?.includes(parent)))
+      throw new Error("Relay timed out");
+    return [];
+  });
+  try {
+    await f.runtime.run(d);
+    let outcome: unknown;
+    void f.workingUntil.mock.calls[0]?.[0].then((value) => {
+      outcome = value;
+    });
+    await vi.waitFor(() => expect(outcome ?? f.starts()[0]).toBeDefined());
+    expect(f.starts()).toHaveLength(0);
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("reply destination"),
+    });
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
+it.each([
+  ["threaded stream", false, false, false],
+  ["stream Huddle card subthread", false, false, false],
+  ["stream Huddle card subthread", false, false, true],
+  ["threaded stream", true, false, false],
+  ["threaded DM", false, false, false],
+  ["threaded DM", true, false, false],
+  ["top-level DM", false, false, false],
+  ["threaded stream", false, true, false],
+] as const)(
+  "publishes a completed typed Huddle answer in a %s only in its own conversation (steered elsewhere: %s, disconnected: %s, using send: %s)",
+  async (where, elsewhere, disconnected, useSend) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("finish this");
+    const dm = where.endsWith("DM");
+    const topLevel = where === "top-level DM";
+    const card =
+      where === "stream Huddle card subthread" ? "d".repeat(64) : undefined;
+    if (card && d.trigger.type === "mention") {
+      d.trigger.event.tags = [
+        ["h", "channel"],
+        ["e", root, "", "root"],
+        ["e", card, "", "reply"],
+      ];
+      const mention = d.trigger.event;
+      f.read.mockImplementation(async (filters) =>
+        filters?.some(({ ids }) => ids?.includes(card))
+          ? [
+              {
+                ...mention,
+                id: card,
+                tags: [
+                  ["h", "channel"],
+                  ["e", root, "", "reply"],
+                  ["buzz:huddle-card", "00000000-0000-4000-8000-000000000001"],
+                ],
+              } as EventData,
+            ]
+          : [],
+      );
+    }
+    if (dm) {
+      f.snapshot.session.channels.list = () => ({
+        status: "ready",
+        channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+      });
+      if (topLevel && d.trigger.type === "mention")
+        d.trigger.event.tags = [["h", "channel"]];
+    }
+    const { config } = scoped(d, topLevel || elsewhere ? "channel" : "thread");
+    const output = vi.fn(async () => {});
+    const signal = new AbortController();
+    try {
+      const connected = await join(f, d, {
+        config,
+        conversation: { channelId: "channel", ...(!topLevel && { root }) },
+        signal: signal.signal,
+        resumeOnClose: () => !disconnected,
+        output,
+      });
+      await f.runtime.run({ ...d, config });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      if (elsewhere) {
+        const steer = f.delivery("Continue in another thread", "e".repeat(64));
+        await vi.waitFor(() =>
+          expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+        );
+        await f.runtime.run({
+          ...steer,
+          config,
+          model: "test-model",
+          effort: "low",
+        });
+        await vi.waitFor(() =>
+          expect(
+            f.sent.filter((wire) => wire.method === "turn/steer"),
+          ).toHaveLength(1),
+        );
+      }
+      if (disconnected) signal.abort();
+      if (useSend) {
+        const result = await f.tool("send", {
+          text: "Copper orchard.",
+          audience: "everyone",
+          final: true,
+        });
+        expect(result?.result).toMatchObject({ success: true });
+      }
+      f.emit({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "agentMessage",
+            phase: "final_answer",
+            text: "Copper orchard.",
+          },
+        },
+      });
+      await f.complete(0, "");
+      await vi.waitFor(() =>
+        expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+      );
+      expect(f.publish).toHaveBeenCalledTimes(elsewhere ? 0 : 1);
+      expect(output).not.toHaveBeenCalled();
+      if (topLevel) {
+        const event = f.publish.mock.calls[0]?.[0] as EventData | undefined;
+        expect(event?.tags.filter(([name]) => name === "e")).toEqual([]);
+      }
+      if (!elsewhere)
+        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+          content: "Copper orchard.",
+          tags: expect.arrayContaining([
+            ["h", "channel"],
+            ...(card
+              ? [
+                  ["e", root, "", "root"],
+                  ["e", card, "", "reply"],
+                ]
+              : []),
+          ]),
+        });
+      await connected.close();
+    } finally {
+      signal.abort();
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("does not auto-post final text when speech joins an Attention turn in a Huddle", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  f.soloChannels.add("channel");
+  const d = f.delivery("check this");
+  const { config } = scoped(d, "channel");
+  const signal = new AbortController();
+  const transcript = vi.fn(async () => {});
+  try {
+    const connected = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      signal: signal.signal,
+      resumeOnClose: () => true,
+      transcript,
+    });
+    await f.runtime.run({
+      ...d,
+      config,
+      trigger: {
+        type: "attention",
+        id: "huddle-timer",
+        at: Date.now(),
+        channel: "channel",
+        topLevel: true,
+        text: "Resume background work.",
+      },
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.emit({
+      method: "item/completed",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        item: {
+          type: "agentMessage",
+          phase: "final_answer",
+          text: "Only for the spoken request.",
+        },
+      },
+    });
+    f.emit({
+      method: "thread/realtime/transcript/done",
+      params: {
+        threadId: "thread-1",
+        role: "assistant",
+        text: "The spoken answer.",
+      },
+    });
+    await f.complete(0, "");
+    await connected.close();
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(transcript).toHaveBeenCalledExactlyOnceWith(
+      "agent",
+      "The spoken answer.",
+      expect.any(Function),
+    );
+  } finally {
+    signal.abort();
+    f.runtime.dispose();
+  }
+});
+
+it("defaults spoken Huddle sends to the card while retaining the enclosing Codex session", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("earlier work in this thread");
+  const { config } = scoped(d, "thread");
+  const parentId = "d".repeat(64);
+  await f.runtime.run({ ...d, config });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0);
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel", root, parentId },
+    resumeOnClose: () => true,
+  });
+  try {
+    const native = { threadId: "thread-1", turnId: "voice-note" };
+    f.emit({
+      method: "turn/started",
+      params: { threadId: native.threadId, turn: { id: native.turnId } },
+    });
+    const result = await f.tool(
+      "send",
+      { text: "Huddle notes", audience: "everyone" },
+      0,
+      native,
+    );
+    expect(result?.result).toMatchObject({ success: true });
+    expect(f.publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tags: expect.arrayContaining([
+          ["h", "channel"],
+          ["e", root, "", "root"],
+          ["e", parentId, "", "reply"],
+        ]),
+      }),
+      expect.any(Function),
+    );
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: native.threadId,
+        turn: { id: native.turnId, status: "completed" },
+      },
+    });
+  } finally {
+    await connection.close();
+    await f.runtime.dispose();
+  }
 });

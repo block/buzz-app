@@ -1,4 +1,6 @@
 import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
+import { threadReplyTags } from "../relay/thread-reference";
+import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -108,6 +110,7 @@ import {
   type Membership,
   unconfirmedAgentEvent,
 } from "./native";
+import { streamVoiceTranscript } from "./voice-transcript";
 import type { AgentKey } from "./membership";
 import { setAttention, type AgentRecord, type TimerProgress } from "./store";
 import type { Start } from "./agent-start";
@@ -1339,26 +1342,132 @@ export class AgentRunners {
     const team = this.host.team(agent.key);
     seat.signal.throwIfAborted();
     const ownerName = this.host.displayName(agent, agent.owner) ?? agent.owner;
+    const destination = seat.transcriptDestination;
+    const publication = new AbortController();
+    let finishing = 0;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const consent = () =>
+      seat.transcriptionSignal
+        ? seat.transcriptionSignal()
+        : publication.signal;
+    const canStream =
+      !seat.transcriptDisabled && destination && seat.streamTranscript;
+    let streaming: ReturnType<typeof streamVoiceTranscript> | undefined;
+    let streamingConsent: AbortSignal | undefined;
+    let speechConsent: AbortSignal | null | undefined;
+    const transcriptStream = (permission: AbortSignal) => {
+      if (!destination || !seat.streamTranscript || seat.transcriptDisabled)
+        return;
+      if (streamingConsent === permission) return streaming;
+      streamingConsent = permission;
+      const signal = AbortSignal.any([publication.signal, permission]);
+      streaming = streamVoiceTranscript(
+        destination,
+        signal,
+        seat.streamTranscript,
+        (event) => handle.publish(event, () => signal.throwIfAborted()),
+        async (id) => {
+          signal.throwIfAborted();
+          const events = await handle.query([
+            {
+              ids: [id],
+              kinds: [9],
+              "#h": [destination.channelId],
+              limit: 1,
+              consistency: "strong",
+            },
+          ]);
+          return events.some((event) => event.id === id);
+        },
+      );
+      return streaming;
+    };
+    if (canStream)
+      seat.signal.addEventListener(
+        "abort",
+        () => {
+          if (finishing && seat.resumeOnClose?.() === true)
+            deadline = setTimeout(() => publication.abort(), 3000);
+          else publication.abort();
+        },
+        { once: true },
+      );
+    const {
+      trackTranscriptFinal,
+      transcriptionSignal: _consent,
+      ...providerSeat
+    } = seat;
     return voice({
-      ...seat,
+      ...providerSeat,
+      ...(canStream && {
+        transcriptDelta: (delta) => {
+          if (seat.signal.aborted) return;
+          if (speechConsent === undefined) speechConsent = consent() ?? null;
+          if (speechConsent) transcriptStream(speechConsent)?.append(delta);
+        },
+      }),
       agent,
       config: start.config,
       revisions: start.revisions,
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
-      async transcript(speaker, text) {
-        if (seat.signal.aborted || !text.trim()) return;
+      async transcript(speaker, text, onPublished) {
+        if (seat.transcriptDisabled || seat.signal.aborted) return;
+        if (
+          speaker === "owner" &&
+          (destination || seat.ownerTranscriptDisabled)
+        )
+          return;
+        const permission =
+          speechConsent === undefined ? consent() : speechConsent;
+        speechConsent = undefined;
+        if (!permission || permission.aborted) return;
+        const liveStream = transcriptStream(permission);
+        if (liveStream) {
+          finishing++;
+          try {
+            const final = liveStream.finish(text).then(
+              (id) => {
+                if (id && !permission.aborted) onPublished?.(id);
+              },
+              (error: unknown) => {
+                if (!permission.aborted) throw error;
+              },
+            );
+            trackTranscriptFinal?.(final);
+            await final;
+          } finally {
+            if (--finishing === 0 && seat.signal.aborted) {
+              clearTimeout(deadline);
+              publication.abort();
+            }
+          }
+          return;
+        }
+        if (!text.trim()) return;
         const name = speaker === "owner" ? ownerName : agent.name;
-        await handle.publish(
-          {
-            kind: 9,
-            content: `${name} (transcribed by ${agent.name}): ${text}`,
-            tags: [
-              ["h", seat.transcriptChannel ?? seat.conversation.channelId],
-            ],
-          },
-          () => seat.signal.throwIfAborted(),
-        );
+        const published = await handle
+          .publish(
+            {
+              kind: 9,
+              content: destination
+                ? text
+                : `${name} (transcribed by ${agent.name}): ${text}`,
+              tags: [
+                ["h", destination?.channelId ?? seat.conversation.channelId],
+                [MESSAGE_SOURCE_TAG, "huddle-transcript"],
+                ...threadReplyTags(destination?.root, destination?.parentId),
+              ],
+            },
+            () => {
+              seat.signal.throwIfAborted();
+              permission.throwIfAborted();
+            },
+          )
+          .catch((error: unknown) => {
+            if (!permission.aborted) throw error;
+          });
+        if (published && !permission.aborted) onPublished?.(published.id);
       },
     });
   }
@@ -3029,7 +3138,11 @@ export class AgentRunners {
       addressable &&
       event.kind === 9 &&
       event.pubkey !== agent.pubkey &&
-      this.host.dm(agent, event)
+      this.host.dm(agent, event) &&
+      !event.tags.some(
+        ([name, source]) =>
+          name === MESSAGE_SOURCE_TAG && source === "huddle-transcript",
+      )
     )
       return { triggers: [{ type: "mention", event }] };
     // An addressed event the owner's app hears for the owner never reaches a

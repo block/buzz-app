@@ -1,12 +1,22 @@
 import { huddleRoom } from "./lifecycle";
+import { huddleCreatesCard, huddlePostingLocation } from "./bridge";
 import type { RelaySession } from "../relay/session";
-import type { Attachment, ChannelMessage } from "../relay/contracts";
+import type {
+  Attachment,
+  ChannelMessage,
+  ChannelSummary,
+} from "../relay/contracts";
 import type { Delivery } from "../relay/outbox";
+import type { ThreadView } from "../relay/threads";
+import { threadReference } from "../relay/thread-reference";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 
 export type HuddleDiscussion = {
   composer?: string | undefined;
+  conversation?: ChannelSummary["huddleTranscript"];
+  postingLocation?: string;
+  postingChannel?: string;
   version: number;
   historyLimited: boolean;
   status: "loading" | "ready" | "error";
@@ -49,10 +59,14 @@ export function createHuddleDiscussion(
   changed: () => void,
 ) {
   let disposed = false;
+  let destination: ChannelSummary["huddleTranscript"];
+  let thread: ThreadView | undefined;
+  let stopWindow: (() => void) | undefined;
   let version = 0;
   let resolved = false;
   let legacyVerified = false;
   let loading = 0;
+  let verifiedParent: string | undefined;
   let sending = false;
   let sent = 0;
   let error: string | undefined;
@@ -63,18 +77,16 @@ export function createHuddleDiscussion(
       changed();
     }
   };
-  const stop = session.channels.subscribeWindow(room, notify);
-  const stopList = session.channels.subscribeList(notify);
   const stopProfiles = session.profiles.subscribe(notify);
-  async function load() {
+  async function load(resolveRoom = true) {
     const attempt = ++loading;
     error = undefined;
     resolved = false;
     try {
-      await session.channels.resolve?.([room], { signal: controller.signal });
+      if (resolveRoom)
+        await session.channels.resolve?.([room], { signal: controller.signal });
       if (disposed || attempt !== loading) return;
-      const metadata = channel();
-      if (metadata?.parentChannelId === undefined && session.relayAuthor) {
+      if (channel()?.parentChannelId === undefined && session.relayAuthor) {
         // Legacy rooms have no parent marker. Only the relay's signed audio
         // lifecycle can establish this link; a user-authored card is not proof.
         const events = await session.read(
@@ -99,27 +111,81 @@ export function createHuddleDiscussion(
             huddleRoom(event) === room,
         );
       }
+      const metadata = channel();
+      if (!routeMatches(metadata)) destination = conversationFor(metadata);
+      verifiedParent = metadata?.parentChannelId;
+      if (destination && destination.channelId !== parent)
+        throw new Error("Invalid Huddle conversation");
+      if (destination && !session.channels.get?.(parent)) {
+        await session.channels.resolve?.([parent], {
+          signal: controller.signal,
+        });
+        if (disposed || attempt !== loading) return;
+      }
       resolved = true;
       if (!available()) {
         resolved = false;
         throw new Error("Huddle identity unavailable");
       }
-      session.channels.ensure(room);
+      stopWindow?.();
+      thread?.dispose();
+      thread = undefined;
+      if (destination?.root) {
+        const anchor = destination.parentId ?? destination.root;
+        const nested = anchor !== destination.root;
+        thread = session.thread(destination.channelId, anchor, {
+          exact: nested,
+          subthread: nested,
+        });
+        stopWindow = thread.subscribe(notify);
+        notify();
+        await thread.refresh(
+          nested
+            ? { messageId: anchor, sourceThreadId: destination.root }
+            : undefined,
+        );
+      } else {
+        const id = destination?.channelId ?? room;
+        stopWindow = session.channels.subscribeWindow(id, notify);
+        session.channels.ensure(id);
+      }
     } catch {
-      if (!disposed && attempt === loading)
+      if (!disposed && attempt === loading) {
+        resolved = false;
         error =
           "Couldn’t load this Huddle conversation. Retry to check its connection and access.";
+      }
     }
     notify();
   }
   const channel = () =>
     session.channels.get?.(room) ??
     session.channels.list().channels.find((c) => c.id === room);
+  const conversationFor = (metadata: ChannelSummary | undefined) =>
+    metadata?.huddleTranscription === "room"
+      ? undefined
+      : metadata?.huddleTranscript;
+  const routeMatches = (metadata: ChannelSummary | undefined) => {
+    const next = conversationFor(metadata);
+    return (
+      metadata?.parentChannelId === verifiedParent &&
+      next?.channelId === destination?.channelId &&
+      next?.root === destination?.root &&
+      next?.parentId === destination?.parentId
+    );
+  };
   const available = () => {
     const c = channel();
+    const parentChannel = destination && session.channels.get?.(parent);
     return (
       resolved &&
       !!c &&
+      routeMatches(c) &&
+      (!destination ||
+        (!!parentChannel &&
+          !parentChannel.cached &&
+          !parentChannel.pending &&
+          !!session.viewer)) &&
       ((c.huddle === true && c.parentChannelId === parent) ||
         (legacyVerified &&
           c.parentChannelId === undefined &&
@@ -127,19 +193,78 @@ export function createHuddleDiscussion(
           c.channelType === "stream"))
     );
   };
+  const target = () => destination?.channelId ?? room;
   const writable = () => {
-    const c = channel();
-    return available() && !!c && !c.archived && !c.readOnly && !c.cached;
+    const c = destination ? session.channels.get?.(target()) : channel();
+    return (
+      available() &&
+      !!c &&
+      !c.archived &&
+      !c.readOnly &&
+      !c.cached &&
+      (!thread || thread.snapshot().status === "ready")
+    );
+  };
+  const timeline = () => {
+    const snapshot = thread?.snapshot();
+    if (snapshot)
+      return {
+        rows: snapshot.replies,
+        status: snapshot.status,
+        error: snapshot.error,
+        hasMore: snapshot.canLoadMore,
+      };
+    return session.channels.window(target());
   };
   void load();
+  const stopList = session.channels.subscribeList(() => {
+    notify();
+    const metadata = channel();
+    if (
+      !metadata?.huddle ||
+      metadata.parentChannelId !== parent ||
+      routeMatches(metadata)
+    )
+      return;
+    queueMicrotask(() => {
+      const latest = channel();
+      if (
+        !disposed &&
+        latest?.huddle &&
+        latest.parentChannelId === parent &&
+        !routeMatches(latest)
+      )
+        void load(false);
+    });
+  });
   return {
     available,
+    writable,
+    conversation: () => destination,
     snapshot(): HuddleDiscussion {
-      const window = session.channels.window(room);
+      const window = timeline();
       const profiles = session.profiles.snapshot();
       const rows = visibleMessages(window.rows);
+      const accessible = available();
+      const origin =
+        destination && session.channels.get?.(destination.channelId);
+      const postingLocation = origin
+        ? huddlePostingLocation(
+            Array.from(origin.name).slice(0, 1000).join(""),
+            origin.channelType,
+            !!destination?.root,
+          )
+        : "the temporary Huddle channel";
       return {
         version,
+        ...(destination && { conversation: destination }),
+        ...(accessible && {
+          postingLocation,
+          ...(origin &&
+            huddleCreatesCard(origin.channelType) && {
+              postingChannel: `#${Array.from(origin.name).slice(0, 1000).join("")}`,
+            }),
+        }),
         historyLimited:
           (rows.length >= 200 && window.hasMore) || rows.length > 200,
         status:
@@ -152,15 +277,15 @@ export function createHuddleDiscussion(
         writable: writable(),
         sending,
         sent,
-        hasMore: resolved && window.hasMore && rows.length < 200,
-        rows: (available() ? rows : []).slice(-200).map((r) => {
+        hasMore: accessible && window.hasMore && rows.length < 200,
+        rows: (accessible ? rows : []).slice(-200).map((r) => {
           const profile = profiles.get(r.authorId);
           const pictureUrl = avatarSource(profile?.picture);
           const picture = avatarMedia(pictureUrl, session.media);
           return {
             id: r.id,
             authorId: r.authorId,
-            channelId: room,
+            channelId: target(),
             attachments: r.attachments.flatMap((attachment) => {
               // Keep one malformed metadata value from rejecting the entire native view.
               // URLs are omitted, never truncated into a different resource.
@@ -249,7 +374,16 @@ export function createHuddleDiscussion(
       error = undefined;
       notify();
       try {
-        await session.messages.send(room, text);
+        if (destination?.root)
+          await session.messages.reply(
+            target(),
+            destination.root,
+            text,
+            [],
+            [],
+            destination.parentId,
+          );
+        else await session.messages.send(target(), text);
         if (!disposed) sent++;
       } catch (cause) {
         if (!disposed)
@@ -270,7 +404,10 @@ export function createHuddleDiscussion(
             item.event.id === id &&
             item.event.pubkey === session.viewer &&
             ["failed", "unknown"].includes(item.delivery) &&
-            item.event.tags.some((t) => t[0] === "h" && t[1] === room),
+            item.event.tags.some((t) => t[0] === "h" && t[1] === target()) &&
+            threadReference(item.event)?.rootId === destination?.root &&
+            (!destination?.parentId ||
+              threadReference(item.event)?.parentId === destination.parentId),
         );
       if (disposed || !available() || !item) return;
       if (dismiss)
@@ -278,27 +415,34 @@ export function createHuddleDiscussion(
           error = "Couldn’t discard this message.";
           notify();
         });
-      else if (writable()) session.outbox?.retry(id, writable);
+      else if (writable()) {
+        const conversation = destination;
+        session.outbox?.retry(
+          id,
+          () => destination === conversation && writable(),
+        );
+      }
     },
     retry: () => {
-      const window = session.channels.window(room);
+      const window = timeline();
       if (available() && window.status === "ready" && window.error) {
-        session.channels.loadOlder(room);
+        if (thread) void thread.loadMore();
+        else session.channels.loadOlder(target());
         return;
       }
       void load();
     },
     older: () => {
-      if (
-        available() &&
-        visibleMessages(session.channels.window(room).rows).length < 200
-      )
-        session.channels.loadOlder(room);
+      if (available() && visibleMessages(timeline().rows).length < 200) {
+        if (thread) void thread.loadMore();
+        else session.channels.loadOlder(target());
+      }
     },
     dispose() {
       disposed = true;
       controller.abort();
-      stop();
+      stopWindow?.();
+      thread?.dispose();
       stopList();
       stopProfiles();
     },

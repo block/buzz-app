@@ -9,7 +9,11 @@ import { threadTitleClaim } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
-import { huddleRoom } from "../huddle/lifecycle";
+import {
+  huddleCardRoom,
+  huddleLifecycleBody,
+  huddleRoom,
+} from "../huddle/lifecycle";
 import { newer } from "./events";
 import type { EventData } from "./events";
 import {
@@ -351,8 +355,34 @@ export function foldMessages(
       continue;
     const aux = overlays.get(event.id) ?? [];
     if (deleted(event)) continue;
-    if (event.kind === 48100 || event.kind === 48103) {
-      const room = huddleRoom(event);
+    const summary = parseSummary(summaries.get(event.id));
+    const pending = includeReplies
+      ? []
+      : (replies.get(event.id)?.filter((reply) => !deleted(reply)) ?? []);
+    // The relay lists participants by signer, so a pending reply whose signer
+    // it lists but not its author (a relay-signed workflow reply) leads as that
+    // signer rather than adding a second identity.
+    const repliers = pending.map((reply) => {
+      const author = messageAuthor(reply, signingAuthority);
+      return !summary.participants.includes(author) &&
+        summary.participants.includes(reply.pubkey)
+        ? reply.pubkey
+        : author;
+    });
+    const repliesSummary = {
+      replyCount: summary.replyCount + pending.length,
+      // Pending repliers lead, returning ones included, so they stay within
+      // the visible avatar stack.
+      participants: freezeArray([
+        ...new Set([...repliers, ...summary.participants]),
+      ]),
+    };
+    const cardRoom = huddleCardRoom(event);
+    if (cardRoom || event.kind === 48100 || event.kind === 48103) {
+      const room = cardRoom ?? huddleRoom(event);
+      const lifecycle = huddleLifecycleBody(event);
+      if (event.kind === 48100 && typeof lifecycle?.card_id === "string")
+        continue;
       if (!room || room === channelId) continue;
       // End authority is checked with matching starts when cards are collapsed.
       rows.push(
@@ -361,17 +391,22 @@ export function foldMessages(
           channelId,
           authorId: event.pubkey,
           createdAt: event.created_at,
-          content: event.kind === 48100 ? "Huddle started" : "Huddle ended",
+          content: event.kind === 48103 ? "Huddle ended" : "Huddle started",
+          threadRootId: threadReference(event)?.rootId,
+          replyParentId: threadReference(event)?.parentId,
           huddle: {
             room,
+            ...(cardRoom && { threaded: true as const }),
+            ...((cardRoom || lifecycle?.transcripts_in_origin === true) && {
+              inlineTranscripts: true as const,
+            }),
             state:
-              event.kind === 48100 ? ("started" as const) : ("ended" as const),
+              event.kind === 48103 ? ("ended" as const) : ("started" as const),
           },
           mentions: [],
           attachments: [],
           reactions: [],
-          replyCount: 0,
-          participants: [],
+          ...repliesSummary,
         }),
       );
       continue;
@@ -435,20 +470,6 @@ export function foldMessages(
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
-    const summary = parseSummary(summaries.get(event.id));
-    const pending = includeReplies
-      ? []
-      : (replies.get(event.id)?.filter((reply) => !deleted(reply)) ?? []);
-    // The relay lists participants by signer, so a pending reply whose signer
-    // it lists but not its author (a relay-signed workflow reply) leads as that
-    // signer rather than adding a second identity.
-    const repliers = pending.map((reply) => {
-      const author = messageAuthor(reply, signingAuthority);
-      return !summary.participants.includes(author) &&
-        summary.participants.includes(reply.pubkey)
-        ? reply.pubkey
-        : author;
-    });
     const forward = readForward({ ...event, content });
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
@@ -582,18 +603,13 @@ export function foldMessages(
           aux.filter((item) => item.kind === 7),
           deleted,
         ),
-        replyCount: summary.replyCount + pending.length,
-        // Pending repliers lead, returning ones included, so they stay within
-        // the visible avatar stack.
-        participants: freezeArray([
-          ...new Set([...repliers, ...summary.participants]),
-        ]),
+        ...repliesSummary,
       }),
     );
   }
-  return (collapseHuddles ? collapseHuddleCards(rows, relayAuthor) : rows).sort(
-    compareMessages,
-  );
+  return (
+    collapseHuddles ? collapseHuddleCards(rows, relayAuthor, events) : rows
+  ).sort(compareMessages);
 }
 
 /** Count people, but retain event IDs for author-only removal and duplicate cleanup. */
@@ -657,11 +673,49 @@ export function groupReactions(
 export function collapseHuddleCards(
   rows: ChannelMessage[],
   relayAuthor: string,
+  events: Iterable<EventData>,
 ): ChannelMessage[] {
+  if (!rows.some((row) => row.huddle)) return rows;
   const key = (row: ChannelMessage) => `${row.channelId}:${row.huddle?.room}`;
+  const announcements = new Map<
+    string,
+    { event: EventData; cardId: unknown }
+  >();
+  const roomsWithCards = new Set<string>();
+  const cardLinkedEnds = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 48103) {
+      if (typeof huddleLifecycleBody(event)?.card_id === "string")
+        cardLinkedEnds.add(event.id);
+    } else if (event.kind === 9) {
+      const room = huddleCardRoom(event);
+      if (room) roomsWithCards.add(`${channelRowChannel(event)}:${room}`);
+    }
+    if (event.kind !== 48100) continue;
+    const room = huddleRoom(event);
+    if (!room) continue;
+    const id = `${channelRowChannel(event)}:${room}`;
+    const cardId = huddleLifecycleBody(event)?.card_id;
+    if (typeof cardId === "string" && HEX64.test(cardId))
+      roomsWithCards.add(id);
+    const previous = announcements.get(id)?.event;
+    if (
+      !previous ||
+      event.created_at < previous.created_at ||
+      (event.created_at === previous.created_at && event.id < previous.id)
+    )
+      announcements.set(id, { event, cardId });
+  }
+  const matchesAnnouncement = (row: ChannelMessage) => {
+    if (!row.huddle?.threaded) return true;
+    const start = announcements.get(key(row));
+    return (
+      !start || (start.cardId === row.id && start.event.pubkey === row.authorId)
+    );
+  };
   const starts = new Map<string, ChannelMessage>();
   for (const row of rows) {
-    if (row.huddle?.state !== "started") continue;
+    if (row.huddle?.state !== "started" || !matchesAnnouncement(row)) continue;
     const previous = starts.get(key(row));
     if (
       !previous ||
@@ -671,10 +725,15 @@ export function collapseHuddleCards(
       starts.set(key(row), row);
   }
   const authorized = rows.filter((row) => {
-    if (row.huddle?.state !== "ended" || row.authorId === relayAuthor)
-      return true;
+    if (row.huddle?.state !== "ended") return matchesAnnouncement(row);
     const start = starts.get(key(row));
-    return start?.authorId === row.authorId && start.createdAt <= row.createdAt;
+    const creator = announcements.get(key(row))?.event;
+    if (!start && (cardLinkedEnds.has(row.id) || roomsWithCards.has(key(row))))
+      return false;
+    return (
+      row.authorId === relayAuthor ||
+      (creator?.pubkey === row.authorId && creator.created_at <= row.createdAt)
+    );
   });
   if (!starts.size) return authorized;
   const ends = new Map<string, number>();

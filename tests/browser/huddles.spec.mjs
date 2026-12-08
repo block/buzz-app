@@ -926,6 +926,7 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   // A DM call opens the room picker, leaving DM membership unchanged.
   await page.getByRole("button", { name: "Switch conversation" }).click();
   await page.getByRole("button", { name: "Start or join a huddle" }).click();
+  await page.getByRole("switch", { name: "Transcription by default" }).click();
   await page.getByRole("button", { name: "Start huddle" }).click();
   await page.getByRole("button", { name: "Close Huddle window" }).click();
   await active.getByRole("button", { name: "Huddle options" }).click();
@@ -1006,11 +1007,8 @@ test("lifecycle read errors preserve Join and later View for active calls", asyn
   ).toBeVisible();
 });
 
-// Browser boundary: the separate presentation expands without crowding the call,
-// retains its draft across tab switching, and shares the room with the saved panel.
-test("Huddle chat expands beside the call and stays separate from Live transcript", async ({
-  page,
-}) => {
+// The chat opens beside the call and shares its messages with the saved panel.
+test("Huddle chat opens directly beside the call", async ({ page }) => {
   await page.goto(`${origin}/tests/fixtures/huddles.html?chrome&legacyRoom`);
   const card = page.getByRole("region", { name: "Huddle", exact: true });
   await expect(
@@ -1047,19 +1045,11 @@ test("Huddle chat expands beside the call and stays separate from Live transcrip
   await expect(
     panel.getByText("Let’s keep our notes here while we talk."),
   ).toBeVisible();
+  await expect(panel.getByRole("tablist")).toHaveCount(0);
   const portrait = await panel.locator("img").boundingBox();
   expect(portrait.width).toBeLessThanOrEqual(32);
   const composer = panel.getByRole("textbox", { name: "Message this Huddle" });
   await composer.fill("Follow up after this call");
-  await panel
-    .getByRole("tab", { name: "Live transcript", exact: true })
-    .click();
-  await expect(
-    panel.getByRole("heading", { name: "No live transcript", exact: true }),
-  ).toBeVisible();
-  await expect(composer).toHaveCount(0);
-  await panel.getByRole("tab", { name: "Thread", exact: true }).click();
-  await expect(composer).toHaveText("Follow up after this call");
   await composer.press("Enter");
   await expect(
     panel
@@ -1414,7 +1404,10 @@ test("DM requests share window and capsule controls without capturing audio unti
     capsule.getByRole("img", { name: "In this Huddle: Alex", exact: true }),
   ).toBeVisible();
   await expect(
-    request.getByRole("button", { name: "Join", exact: true }),
+    request.getByRole("button", {
+      name: "Join without transcription",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     capsule.getByRole("button", { name: "Decline", exact: true }),
@@ -1439,7 +1432,10 @@ test("DM requests share window and capsule controls without capturing audio unti
     }, mode);
     for (const surface of [request, capsule]) {
       const join = await surface
-        .getByRole("button", { name: "Join", exact: true })
+        .getByRole("button", {
+          name: surface === request ? "Join without transcription" : "Join",
+          exact: true,
+        })
         .boundingBox();
       const decline = await surface
         .getByRole("button", { name: "Decline", exact: true })
@@ -1551,7 +1547,9 @@ test("window Join and compact Decline operate on the same incoming request", asy
   ).toBe(0);
   await page.reload();
   await trigger.click();
-  await request.getByRole("button", { name: "Join", exact: true }).click();
+  await request
+    .getByRole("button", { name: "Join without transcription", exact: true })
+    .click();
   await expect(
     page.getByRole("group", { name: "Active Huddle", exact: true }),
   ).toBeVisible();
@@ -1573,7 +1571,10 @@ test("window Join and compact Decline operate on the same incoming request", asy
       );
       await trigger.click();
       await surface
-        .getByRole("button", { name: "Join", exact: true })
+        .getByRole("button", {
+          name: surface === request ? "Join without transcription" : "Join",
+          exact: true,
+        })
         .press("Enter");
       const cancel = surface.getByRole("button", {
         name: "Cancel",
@@ -1603,7 +1604,10 @@ test("window Join and compact Decline operate on the same incoming request", asy
         );
         // Both views remain retryable; the companion owns focus after reopening.
         await expect(
-          request.getByRole("button", { name: "Join", exact: true }),
+          request.getByRole("button", {
+            name: "Join without transcription",
+            exact: true,
+          }),
         ).toBeFocused();
       }
     }
@@ -1699,7 +1703,10 @@ test("accepting preserves both request avatars until connected, then moves them 
   await expect(request).toBeVisible();
   await expect(capsule).toBeVisible();
   await expect(
-    request.getByRole("button", { name: "Join", exact: true }),
+    request.getByRole("button", {
+      name: "Join without transcription",
+      exact: true,
+    }),
   ).toBeDisabled();
   await expect(
     capsule.getByRole("button", { name: "Join", exact: true }),
@@ -1767,7 +1774,9 @@ test("accepting preserves both request avatars until connected, then moves them 
   await page
     .getByRole("button", { name: "Simulate incoming DM Huddle" })
     .click();
-  await request.getByRole("button", { name: "Join", exact: true }).click();
+  await request
+    .getByRole("button", { name: "Join without transcription", exact: true })
+    .click();
   await expect(
     request.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeEnabled();
@@ -1783,6 +1792,136 @@ test("accepting preserves both request avatars until connected, then moves them 
         avatars.every((el) => getComputedStyle(el).transform === "none"),
       ),
   ).toBe(true);
+});
+
+test("without a speech provider, joining skips transcription and keeps audio device controls", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?transcription=on&noProvider`,
+  );
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  const call = page.getByRole("complementary", {
+    name: "Huddle window preview",
+  });
+  await expect(call).toBeVisible();
+  await expect(
+    page.getByRole("alertdialog", { name: "Join Huddle?" }),
+  ).toHaveCount(0);
+  await expect(call.getByRole("switch", { name: "Transcription" })).toHaveCount(
+    0,
+  );
+  const capsule = page.getByRole("group", {
+    name: "Active Huddle",
+    exact: true,
+  });
+  await capsule.getByRole("button", { name: "Audio settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Audio settings" });
+  await expect(
+    settings.getByRole("combobox", { name: "Microphone" }),
+  ).toBeVisible();
+  await expect(
+    settings.getByRole("combobox", { name: "Speakers" }),
+  ).toBeVisible();
+  await expect(settings.getByRole("switch")).toHaveCount(0);
+});
+
+test("canceling a Huddle join from Chat actions returns focus to the menu button", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&transcription=off&joinMenu`,
+  );
+  const trigger = page.getByRole("button", {
+    name: "Chat actions",
+    exact: true,
+  });
+  await expect(
+    page.getByRole("button", { name: "Join active huddle" }),
+  ).toBeVisible();
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "Join active huddle" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Join Huddle?" });
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test("transcription stays in sync between the call and main window controls", async ({
+  page,
+}) => {
+  await page.goto(`${origin}/tests/fixtures/huddles.html?transcription=off`);
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  const joinDialog = page.getByRole("alertdialog", { name: "Join Huddle?" });
+  await expect(
+    joinDialog.getByRole("switch", {
+      name: "Transcribe my audio and post in the original conversation in Design",
+    }),
+  ).not.toBeChecked();
+  await joinDialog.getByRole("button", { name: "Join Huddle" }).click();
+  const capsule = page.getByRole("group", {
+    name: "Active Huddle",
+    exact: true,
+  });
+  const companion = page.getByRole("complementary", {
+    name: "Huddle window preview",
+  });
+  const callToggle = companion.getByRole("switch", {
+    name: "Transcription",
+    exact: true,
+  });
+  await expect(callToggle).toBeEnabled();
+  const settings = page.getByRole("dialog", {
+    name: "Audio settings",
+    exact: true,
+  });
+  const quickToggle = settings.getByRole("switch", {
+    name: "Transcription",
+    exact: true,
+  });
+  const partialToggle = settings.getByRole("switch", {
+    name: "Show partial transcripts",
+  });
+  const capsuleSettings = capsule.getByRole("button", {
+    name: "Audio settings",
+  });
+  const callSettings = companion.getByRole("button", {
+    name: "Audio settings",
+  });
+
+  await capsuleSettings.click();
+  await expect(quickToggle).not.toBeChecked();
+  await expect(partialToggle).toBeHidden();
+  await quickToggle.click();
+  await expect(callToggle).toBeChecked();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).toBeChecked();
+  await partialToggle.click();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+
+  await callSettings.click();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await callToggle.click();
+  await expect(callToggle).not.toBeChecked();
+  await callSettings.click();
+  await expect(partialToggle).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+
+  await capsuleSettings.click();
+  await expect(quickToggle).not.toBeChecked();
+  await expect(partialToggle).toBeHidden();
+  await quickToggle.click();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).not.toBeChecked();
 });
 
 // Browser proof: the shared popover/Select portals work in each surface and
@@ -1801,7 +1940,11 @@ test("audio settings mirror device choices between compact and window controls",
   const companion = page.getByRole("complementary", {
     name: "Huddle window preview",
   });
+  await capsule.getByRole("button", { name: "Mute", exact: true }).click();
   await capsule.getByRole("button", { name: "Audio settings" }).click();
+  await expect(
+    capsule.getByRole("button", { name: "Unmute", exact: true }),
+  ).toBeVisible();
   await page.getByRole("combobox", { name: "Microphone", exact: true }).click();
   await page
     .getByRole("option", { name: "USB microphone", exact: true })
@@ -1811,6 +1954,9 @@ test("audio settings mirror device choices between compact and window controls",
     page.getByRole("dialog", { name: "Audio settings", exact: true }),
   ).toHaveCount(0);
   await companion.getByRole("button", { name: "Audio settings" }).click();
+  await expect(
+    companion.getByRole("button", { name: "Unmute", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("combobox", { name: "Microphone", exact: true }),
   ).toContainText("USB microphone");
@@ -1939,49 +2085,6 @@ test("long caller names keep compact request controls inside the shell", async (
       await expect(capsule).toHaveCount(0);
     }
   }
-});
-
-test("pending companion attachment send survives a transcript tab switch", async ({
-  page,
-}) => {
-  await page.goto(`${origin}/tests/fixtures/huddles.html?chrome`);
-  await page
-    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
-    .click();
-  const companion = page.getByRole("complementary", {
-    name: "Huddle window preview",
-    exact: true,
-  });
-  await companion
-    .getByRole("button", { name: "Huddle chat", exact: true })
-    .click();
-  const editor = companion.getByRole("textbox", {
-    name: "Message this Huddle",
-  });
-  await page.evaluate(() => window.huddleFixture.holdUpload());
-  try {
-    await editor.fill("Pending upload");
-    await companion.getByLabel("Choose attachments").setInputFiles({
-      name: "held.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("held bytes"),
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.huddleFixture.stats.uploadWaiting))
-      .toBe(1);
-    await editor.press("Enter");
-    await companion
-      .getByRole("tab", { name: "Live transcript", exact: true })
-      .click();
-    await expect(editor).toBeHidden();
-    await companion.getByRole("tab", { name: "Thread", exact: true }).click();
-  } finally {
-    await page.evaluate(() => window.huddleFixture.releaseUpload());
-  }
-  await expect
-    .poll(() => page.evaluate(() => window.huddleFixture.stats.sent.length))
-    .toBe(1);
-  await expect(editor).toBeEmpty();
 });
 
 test("an inactive call error does not suppress the next incoming call", async ({

@@ -15,15 +15,26 @@ pub(crate) struct View {
     #[serde(default)]
     error: Option<String>,
     muted: bool,
+    #[serde(default)]
+    transcription_enabled: bool,
+    #[serde(default)]
+    transcription_available: bool,
     level: f32,
     dark: bool,
     participants: Vec<Person>,
     #[serde(default)]
     audio_settings: Option<AudioSettings>,
     #[serde(default)]
+    routing: Option<AudioRouting>,
+    #[serde(default)]
     discussion: Option<Discussion>,
     #[serde(default)]
     discussion_open: bool,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AudioRouting {
+    live_transcript: bool,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -48,6 +59,12 @@ struct AudioDevice {
 struct Discussion {
     #[serde(default)]
     composer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<DiscussionConversation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posting_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posting_channel: Option<String>,
     version: u64,
     history_limited: bool,
     status: String,
@@ -57,6 +74,15 @@ struct Discussion {
     sent: u64,
     has_more: bool,
     rows: Vec<DiscussionRow>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiscussionConversation {
+    channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -147,6 +173,8 @@ pub(crate) enum Action {
     RefreshAudio,
     InputDevice,
     OutputDevice,
+    LiveTranscript,
+    Transcription,
     Mute,
     Leave,
     Minimize,
@@ -244,6 +272,19 @@ fn validate(view: &View) -> Result<()> {
             d.composer
                 .as_ref()
                 .is_some_and(|t| uuid::Uuid::parse_str(t).is_err())
+                || d.conversation.as_ref().is_some_and(|c| {
+                    uuid::Uuid::parse_str(&c.channel_id).is_err()
+                        || [&c.root, &c.parent_id]
+                            .into_iter()
+                            .flatten()
+                            .any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+                || d.posting_location
+                    .as_ref()
+                    .is_some_and(|name| name.len() > 4096)
+                || d.posting_channel
+                    .as_ref()
+                    .is_some_and(|name| name.len() > 4096)
                 || !matches!(d.status.as_str(), "loading" | "ready" | "error")
                 || d.error.as_ref().is_some_and(|e| e.len() > 8192)
                 || d.rows.len() > 200
@@ -603,6 +644,10 @@ pub(crate) fn huddle_window_action<R: tauri::Runtime>(
         if text.as_ref().is_none_or(|id| id.len() > 4096) {
             return Err("Invalid audio device".into());
         }
+    } else if matches!(action, Action::LiveTranscript | Action::Transcription) {
+        if !matches!(text.as_deref(), Some("on" | "off")) {
+            return Err("Invalid Huddle routing setting".into());
+        }
     } else if text.is_some() {
         return Err("Unexpected Huddle message".into());
     }
@@ -732,12 +777,15 @@ mod tests {
             phase: "connected".into(),
             error: None,
             muted: false,
+            transcription_enabled: false,
+            transcription_available: false,
             level: 0.0,
             dark: false,
             participants: vec![],
             discussion: None,
             discussion_open: false,
             audio_settings: None,
+            routing: None,
         }
     }
     #[test]
@@ -798,6 +846,9 @@ mod tests {
         let mut presentation = view("00000000-0000-4000-8000-000000000001");
         presentation.discussion = Some(Discussion {
             composer: None,
+            conversation: None,
+            posting_location: Some("a thread in #general".into()),
+            posting_channel: Some("#general".into()),
             version: 1,
             history_limited: false,
             status: "ready".into(),
@@ -832,8 +883,23 @@ mod tests {
                 delivery: "unknown".into(),
             }],
         });
-        let encoded = serde_json::to_value(&presentation).unwrap();
+        let mut encoded = serde_json::to_value(&presentation).unwrap();
+        let conversation = serde_json::json!({
+            "channelId": "00000000-0000-4000-8000-000000000002",
+            "root": "aa".repeat(32),
+            "parentId": "bb".repeat(32),
+        });
+        assert_eq!(
+            encoded["discussion"]["postingLocation"],
+            "a thread in #general"
+        );
+        encoded["discussion"]["conversation"] = conversation.clone();
         let decoded: View = serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap()["discussion"]["conversation"],
+            conversation
+        );
+        assert!(validate(&decoded).is_ok());
         let row = &decoded.discussion.as_ref().unwrap().rows[0];
         assert_eq!(row.mentions, vec!["cd".repeat(32)]);
         assert_eq!(row.mention_references, vec!["ef".repeat(32)]);

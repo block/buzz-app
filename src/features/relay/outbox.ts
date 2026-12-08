@@ -8,6 +8,7 @@ import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
+import { MESSAGE_SOURCE_TAG } from "./contracts";
 import {
   bytes,
   isCatalogKind,
@@ -111,10 +112,16 @@ export interface Outbox {
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
+  /** Wait for an in-flight publication of this exact write to settle. */
+  waitForPublication?(id: string): Promise<void>;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
    * toward its admission. */
-  replace?(input: OutboxInput, retired: readonly string[]): Promise<string>;
+  replace?(
+    input: OutboxInput,
+    retired: readonly string[],
+    active?: () => boolean,
+  ): Promise<string>;
   /** Establish durable recovery, then synchronously consume its source while
    * holding the receipt's shared dismissal lock. */
   recover(
@@ -136,7 +143,12 @@ export interface Outbox {
     hold?: (id: string) => Promise<void>,
   ): void;
   /** owner: the recovery its caller owns and releases with an unconfirmed send. */
-  dismiss(id: string, owner?: OutboxRecovery): Promise<void>;
+  dismiss(
+    id: string,
+    owner?: OutboxRecovery,
+    /** Recheck delivery under the publication lock before removing intent. */
+    verify?: () => Promise<boolean>,
+  ): Promise<void>;
   /** Durable explicit dismissal, with delivery evidence at removal. */
   observeDismiss(listener: (item: OutgoingEvent) => void): () => void;
 }
@@ -245,6 +257,13 @@ const SAVED_BYTES =
 
 // Canvas and recipe saves, which a later save of the same document can retire.
 const RETIRABLE_KINDS = new Set([40100, 30078]);
+/** The guard distinguishes hosted capture from ordinary transcript sends. */
+export const isHostedTranscriptWrite = (item: OutgoingEvent) =>
+  item.guarded === true &&
+  item.event.tags.some(
+    ([tag, value]) =>
+      tag === MESSAGE_SOURCE_TAG && value === "huddle-transcript",
+  );
 
 const EARLIER_SAVE_SENDING =
   "An earlier save is still sending. Try again in a moment.";
@@ -791,22 +810,30 @@ export function createOutbox(
       // transport publisher crosses that boundary, including for signed retries.
       if (closed || !find(id)) return;
       signal.throwIfAborted();
+      const hostedTranscript = isHostedTranscriptWrite(current);
       const publish = () =>
         profiling.measureAsync("send.publish", id, () => {
           check?.();
           checkAdmission(id);
           publishing = true;
-          return Promise.race([writer.publish(signed, signal), aborted]);
+          const writing = writer.publish(signed, signal);
+          return hostedTranscript ? writing : Promise.race([writing, aborted]);
         });
-      const receipt = await (storage.lock && RETIRABLE_KINDS.has(signed.kind)
-        ? storage.lock(id, async () => {
-            // Another window may have replaced this save before it took the lock.
-            await forgetRemoved(new Set([id]));
-            if (closed || !find(id)) throw abortError();
-            signal.throwIfAborted();
-            return publish();
-          })
-        : publish());
+      const publication =
+        hostedTranscript || (storage.lock && RETIRABLE_KINDS.has(signed.kind))
+          ? locked(id, async () => {
+              // Another window may have removed the write before we got the lock.
+              if (storage.lock) await forgetRemoved(new Set([id]));
+              if (closed || !find(id)) throw abortError();
+              signal.throwIfAborted();
+              return publish();
+            })
+          : publish();
+      // A native transcript write may outlive the attempt's deadline. Report
+      // the timeout promptly, while holding the lock until transport settles.
+      const receipt = await (hostedTranscript
+        ? Promise.race([publication, aborted])
+        : publication);
       if (closed || signal.aborted) return;
       if (awaitsReceipt(signed))
         onReceipt(signed, typeof receipt === "string" ? receipt : undefined);
@@ -1378,8 +1405,13 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active, { hold }).id,
-    async replace(input: OutboxInput, retired: readonly string[]) {
-      const next = enqueue(input, undefined, undefined, { retiring: retired });
+    waitForPublication: (id: string) => locked(id, async () => {}),
+    async replace(
+      input: OutboxInput,
+      retired: readonly string[],
+      active?: () => boolean,
+    ) {
+      const next = enqueue(input, undefined, active, { retiring: retired });
       await next.persisted;
       return next.id;
     },
@@ -1400,6 +1432,7 @@ export function createOutbox(
         !(item.event.kind === 9000 && item.acknowledged) &&
         !isWorkflowOperation(item.event) &&
         !attempts.has(id) &&
+        !swaps.has(id) &&
         !dismissing.has(id)
       ) {
         restoredReceipts.delete(id);
@@ -1426,7 +1459,11 @@ export function createOutbox(
         dismissListeners.delete(listener);
       };
     },
-    dismiss(id: string, owner?: OutboxRecovery) {
+    dismiss(
+      id: string,
+      owner?: OutboxRecovery,
+      verify?: () => Promise<boolean>,
+    ) {
       const pending = dismissing.get(id);
       if (pending) return pending;
       if (closed || attempts.has(id)) return Promise.resolve();
@@ -1444,13 +1481,17 @@ export function createOutbox(
               : "Confirm this message in New message before removing it",
           ),
         );
-      const remove = () => persist(id, "dismiss");
+      const remove = async () => {
+        if (!verify || (await verify())) await persist(id, "dismiss");
+      };
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)
       )
         .then(() => {
-          admissionGates.delete(id);
-          sendHolds.delete(id);
+          if (!find(id)) {
+            admissionGates.delete(id);
+            sendHolds.delete(id);
+          }
         })
         .finally(() => dismissing.delete(id));
       dismissing.set(id, work);

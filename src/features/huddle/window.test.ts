@@ -8,6 +8,7 @@ import {
 } from "./window";
 import type { Huddles, HuddleSnapshot } from "./service";
 import type { RelayData } from "../relay/service";
+import type { ChannelSummary } from "../relay/contracts";
 import { createRelaySession } from "../relay/session";
 function harness() {
   const store = createRelaySession(null);
@@ -26,10 +27,15 @@ function harness() {
   };
   const listeners = new Set<() => void>();
   const call: Huddles = {
+    canTranscribe: () => false,
     voiceError() {},
+    dismissTranscriptError() {},
     remoteVoiceError() {},
     voiceListening() {},
     voiceThinking() {},
+    trackVoiceTranscript() {},
+    transcriptionSignal: () => undefined,
+    setTranscription() {},
     snapshot: () => snapshot,
     subscribe(fn) {
       listeners.add(fn);
@@ -38,10 +44,13 @@ function harness() {
       };
     },
     canJoin: () => true,
+    joinTranscription: async () => undefined,
+    autoInvite: () => [],
     join: async () => {},
     start: async () => {},
     mute: vi.fn(),
     refreshAudioSettings: vi.fn(),
+    setRouting: vi.fn(),
     selectAudioDevice: vi.fn(),
     leave: vi.fn(async () => {}),
     dispose: async () => {},
@@ -484,6 +493,13 @@ it("routes audio settings only from the current companion call", async () => {
     h.action(id, "refreshAudio");
     h.action(id, "inputDevice", "microphone");
     h.action(id, "outputDevice", "speakers");
+    h.action(id, "liveTranscript", "off");
+    h.action(id, "liveTranscript", "invalid");
+    h.action("previous-call", "liveTranscript", "on");
+    expect(h.call.setRouting).toHaveBeenCalledExactlyOnceWith(
+      "liveTranscript",
+      false,
+    );
     expect(h.call.refreshAudioSettings).toHaveBeenCalledOnce();
     expect(h.call.selectAudioDevice).toHaveBeenCalledWith(
       "input",
@@ -690,9 +706,56 @@ it("reads unchanged participants again after an access purge", async () => {
   await h.dispose();
 });
 
+it("replaces the companion composer when the verified discussion destination changes", async () => {
+  const h = harness();
+  const subscriptions = new Set<() => void>();
+  let metadata: ChannelSummary = {
+    id: "room",
+    name: "Huddle",
+    huddle: true,
+    parentChannelId: "channel",
+  };
+  h.connection.session.channels.resolve = async () => {};
+  h.connection.session.channels.get = (id) =>
+    id === "room" ? metadata : { id, name: "Design", members: ["viewer"] };
+  h.connection.session.viewer = "viewer";
+  h.connection.session.channels.subscribeList = (fn) => {
+    subscriptions.add(fn);
+    return () => {
+      subscriptions.delete(fn);
+    };
+  };
+  const discussion = () =>
+    vi.mocked(h.bridge.update).mock.lastCall?.[1]?.discussion;
+  try {
+    h.release();
+    h.set({ ...h.call.snapshot(), room: "room" });
+    await h.companion.open();
+    h.action(h.call.snapshot().id ?? "", "thread");
+    await vi.waitFor(() =>
+      expect(discussion()?.composer).toEqual(expect.any(String)),
+    );
+    const originalComposer = discussion()?.composer;
+    metadata = { ...metadata, huddleTranscript: { channelId: "channel" } };
+    for (const listener of subscriptions) listener();
+    await vi.waitFor(() => {
+      expect(discussion()?.conversation).toEqual({ channelId: "channel" });
+      expect(discussion()?.composer).toEqual(expect.any(String));
+      expect(discussion()?.composer).not.toBe(originalComposer);
+    });
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("releases discussion subscriptions when reopening the companion fails", async () => {
   const h = harness();
   const stopWindow = vi.fn();
+  h.connection.session.channels.resolve = async () => {};
+  h.connection.session.channels.get = (id) =>
+    id === "room"
+      ? { id, name: "Huddle", huddle: true, parentChannelId: "channel" }
+      : undefined;
   vi.spyOn(h.connection.session.channels, "subscribeWindow").mockReturnValue(
     stopWindow,
   );
@@ -701,9 +764,10 @@ it("releases discussion subscriptions when reopening the companion fails", async
     h.set({ ...h.call.snapshot(), room: "room" });
     await h.companion.open();
     h.action(h.call.snapshot().id ?? "", "thread");
-    expect(h.connection.session.channels.subscribeWindow).toHaveBeenCalledWith(
-      "room",
-      expect.any(Function),
+    await vi.waitFor(() =>
+      expect(
+        h.connection.session.channels.subscribeWindow,
+      ).toHaveBeenCalledWith("room", expect.any(Function)),
     );
     vi.mocked(h.bridge.open).mockRejectedValueOnce(new Error("Focus failed"));
     await expect(h.companion.open()).rejects.toThrow("Focus failed");
@@ -714,8 +778,10 @@ it("releases discussion subscriptions when reopening the companion fails", async
     });
     await h.companion.open();
     h.action(h.call.snapshot().id ?? "", "thread");
-    expect(h.connection.session.channels.subscribeWindow).toHaveBeenCalledTimes(
-      2,
+    await vi.waitFor(() =>
+      expect(
+        h.connection.session.channels.subscribeWindow,
+      ).toHaveBeenCalledTimes(2),
     );
   } finally {
     await h.dispose();

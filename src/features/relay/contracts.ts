@@ -59,6 +59,10 @@ export type ChannelSummary = Readonly<{
   autoJoin?: true;
   /** Presentation-only parent from signed channel metadata; never grants access. */
   parentChannelId?: string | undefined;
+  huddleTranscription?: "off" | "room";
+  huddleTranscript?:
+    | Readonly<{ channelId: string; root?: string; parentId?: string }>
+    | undefined;
   /** Marked Huddle room; presented through its parent conversation, not the sidebar. */
   huddle?: true;
   /** Metadata update time used for stable work-history ordering. */
@@ -118,6 +122,7 @@ export type Attachment = Readonly<{
 }>;
 /** Signed URL binding a timecoded reply to one attachment in a media gallery. */
 export const MEDIA_TARGET_TAG = "buzz:media";
+export const MESSAGE_SOURCE_TAG = "buzz:message-source";
 export const INVOCATION_INTENT_TAG = "buzz:invocation-intent";
 export const INVOCATION_INTENT_VERSION = 1;
 /** Relay-authored membership activity, not a membership grant or user message. */
@@ -184,6 +189,8 @@ export type ChannelMessage = Readonly<{
   huddle?: Readonly<{
     room: string;
     state: "started" | "ended";
+    inlineTranscripts?: true;
+    threaded?: true;
     endedAt?: number;
   }>;
   /** Current body came from a replacement edit; original recipients do not bind its prose. */

@@ -1,4 +1,5 @@
 import { useHuddleRequestFocus } from "./useHuddleRequestFocus";
+import { useHuddleJoin } from "./HuddleJoinDialog";
 import { HuddleAudioSettings } from "./HuddleAudioSettings";
 import { LayoutGroup } from "motion/react";
 import { useId } from "react";
@@ -59,6 +60,10 @@ function HuddleCapsuleContent({
 }) {
   const call = useSyncExternalStore(huddles.subscribe, huddles.snapshot);
   const { session } = useSyncExternalStore(relay.subscribe, relay.snapshot);
+  const join = useHuddleJoin(
+    huddles,
+    `${call.destination?.scope}:${call.room}`,
+  );
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
@@ -142,8 +147,22 @@ function HuddleCapsuleContent({
             data-huddle-join=""
             disabled={call.phase === "connecting"}
             onClick={() => {
-              focus.cancel.current?.focus({ preventScroll: true });
-              void huddles.join(destination, room);
+              join.ask(
+                destination,
+                room,
+                () => {
+                  const current = huddles.snapshot();
+                  return (
+                    current.phase === "incoming" &&
+                    current.room === room &&
+                    current.destination?.scope === destination.scope
+                  );
+                },
+                {
+                  onJoin: () =>
+                    focus.cancel.current?.focus({ preventScroll: true }),
+                },
+              );
             }}
           >
             Join
@@ -159,6 +178,7 @@ function HuddleCapsuleContent({
             {call.phase === "connecting" ? "Cancel" : "Decline"}
           </Button>
         </span>
+        {call.phase === "incoming" && join.dialog}
       </fieldset>
     );
   }
@@ -182,7 +202,20 @@ function HuddleCapsuleContent({
         </Button>
       </fieldset>
     );
-  if (call.phase !== "connected") return null;
+  const transcriptNotice = call.transcriptError && (
+    <ToastNotice
+      title={
+        call.phase === "idle"
+          ? "Huddle transcript may be incomplete"
+          : "Microphone transcript unavailable"
+      }
+      description={call.transcriptError}
+      closeLabel="Dismiss microphone transcript warning"
+      onDismiss={() => huddles.dismissTranscriptError(call.id)}
+    />
+  );
+  if (call.phase !== "connected")
+    return call.phase === "idle" ? transcriptNotice || null : null;
   return (
     <div className={styles.capsuleWrap}>
       {call.error && (
@@ -195,6 +228,7 @@ function HuddleCapsuleContent({
           }}
         />
       )}
+      {transcriptNotice}
       {presentation.error && (
         <ToastNotice
           title="Couldn’t update Huddle"
@@ -251,6 +285,11 @@ function HuddleCapsuleContent({
         <HuddleAudioSettings
           compact
           state={call.audioSettings}
+          routing={call.routing}
+          setRouting={huddles.setRouting}
+          transcriptionEnabled={call.transcriptionEnabled}
+          transcriptionAvailable={call.transcriptionAvailable}
+          setTranscription={huddles.setTranscription}
           refresh={huddles.refreshAudioSettings}
           select={huddles.selectAudioDevice}
         />

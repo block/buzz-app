@@ -25,7 +25,16 @@ import { Panel } from "../../src/shared/design-system/ui/Panel";
 import { HuddleCapsule } from "../../src/bundled/huddles/HuddleCapsule";
 import { HuddleWindowView } from "../../src/bundled/huddles/HuddleWindowView";
 import { ChannelMembersButton } from "../../src/bundled/channels/ChannelMembersDialog";
-import { HuddleLauncher } from "../../src/bundled/huddles/HuddleLauncher";
+import {
+  createHuddleMenuPrompts,
+  HuddleLauncher,
+  HuddleMenuPrompt,
+} from "../../src/bundled/huddles/HuddleLauncher";
+import {
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../src/shared/design-system/ui/Menu";
 import { IconButton } from "../../src/shared/design-system/ui/IconButton";
 import {
   MagnifyingGlassIcon,
@@ -41,12 +50,17 @@ import {
   type HuddleWindowAction,
 } from "../../src/features/huddle/window";
 import { createHuddles } from "../../src/features/huddle/service";
-import { openHuddleAudio } from "../../src/features/huddle/audio";
+import {
+  openHuddleAudio,
+  type OpenHuddleAudio,
+} from "../../src/features/huddle/audio";
+import type { Speech } from "../../src/features/speech/service";
 import type {
   HuddleBridge,
   HuddleUpdate,
 } from "../../src/features/huddle/bridge";
 import { createRelaySession } from "../../src/features/relay/session";
+import type { Outbox } from "../../src/features/relay/outbox";
 import type {
   ChannelMessage,
   Profile,
@@ -145,6 +159,12 @@ const room = {
   get parentChannelId() {
     return legacyRoom ? undefined : lifecycleParent;
   },
+  ...(new URLSearchParams(location.search).has("transcription") && {
+    huddleTranscript: { channelId: destination.channelId },
+    ...(new URLSearchParams(location.search).get("transcription") === "off" && {
+      huddleTranscription: "off" as const,
+    }),
+  }),
   members: invitePicker ? [viewer] : [viewer, peer],
 };
 let discussionRows: ChannelMessage[] = [
@@ -166,8 +186,39 @@ const roomAdministration = {
   ...store.session.memberAdministration.snapshot(roomId),
   status: "ready" as const,
 };
+const transcriptionFixture = new URLSearchParams(location.search).has(
+  "transcription",
+);
+const readFixture = async (
+  filters: readonly { kinds?: readonly number[] }[],
+) => {
+  if (invitePicker && filters.some((filter) => filter.kinds?.includes(39002)))
+    return [
+      {
+        id: "89".repeat(32),
+        pubkey: viewer,
+        kind: 39002,
+        created_at: 1,
+        content: "",
+        tags: [
+          ["d", roomId],
+          ["p", viewer, "owner"],
+        ],
+        sig: "",
+      },
+    ];
+  return legacyRoom ? [lifecycleEvent(48101, startedAt)] : [];
+};
 const session = {
   ...store.session,
+  ...(transcriptionFixture && {
+    outbox: {
+      snapshot: () => [],
+      send() {
+        throw new Error("The speech fixture does not publish transcripts");
+      },
+    } as unknown as Outbox,
+  }),
   scope: destination.scope,
   viewer,
   relayAuthor: viewer,
@@ -335,24 +386,8 @@ const session = {
       return messageId;
     },
   },
-  read: async (filters: readonly { kinds?: readonly number[] }[]) => {
-    if (invitePicker && filters.some((filter) => filter.kinds?.includes(39002)))
-      return [
-        {
-          id: "89".repeat(32),
-          pubkey: viewer,
-          kind: 39002,
-          created_at: 1,
-          content: "",
-          tags: [
-            ["d", roomId],
-            ["p", viewer, "owner"],
-          ],
-          sig: "",
-        },
-      ];
-    return legacyRoom ? [lifecycleEvent(48101, startedAt)] : [];
-  },
+  read: readFixture,
+  readRemote: readFixture,
   media: (url: string) =>
     url.startsWith("https://fixture.example/media/") && url.endsWith(".png")
       ? "/tests/fixtures/design-system/assets/avatar.png"
@@ -429,7 +464,7 @@ const bridge: HuddleBridge = {
   },
 };
 const realAudio = new URLSearchParams(location.search).has("audio");
-const huddles = createHuddles(relay, bridge, async (...args) => {
+const openFixtureAudio: OpenHuddleAudio = async (...args) => {
   stats.audioOpened++;
   let deviceState: AudioSettingsState = {
     inputs: [
@@ -471,6 +506,9 @@ const huddles = createHuddles(relay, bridge, async (...args) => {
         mute() {},
         play() {},
         participants() {},
+        ...(transcriptionFixture && {
+          transcriptionTrack: () => ({ enabled: false }) as MediaStreamTrack,
+        }),
         close() {
           settings.close();
         },
@@ -482,7 +520,31 @@ const huddles = createHuddles(relay, bridge, async (...args) => {
       audio.close();
     },
   };
-});
+};
+const hasSpeechProvider = !new URLSearchParams(location.search).has(
+  "noProvider",
+);
+const speech: Speech = {
+  backend: () => (hasSpeechProvider ? "fixture/speech" : undefined),
+  status: () => (hasSpeechProvider ? "ready" : "unavailable"),
+  subscribe: () => () => {},
+  registerProvider: () => () => {},
+  retireProvider() {},
+  listen(options) {
+    options.onState?.("listening");
+    return {
+      stop: () => options.onState?.("idle"),
+      cancel: () => options.onState?.("idle"),
+    };
+  },
+};
+const huddles = createHuddles(
+  relay,
+  bridge,
+  openFixtureAudio,
+  undefined,
+  speech,
+);
 const stopRing = createHuddleRing(huddles, () => {
   const audio = new Audio(HUDDLE_RING);
   // Count clip starts, not `playing` events. `playing` also fires whenever one
@@ -659,6 +721,8 @@ const cardRegistry: ContributionReader<MessageRenderer> = {
   snapshot: () => cardRenderers,
   subscribe: () => () => {},
 };
+const menuPrompts = createHuddleMenuPrompts();
+
 function Fixture() {
   useKeyboardFocusVisibility();
   useSyncExternalStore(
@@ -827,6 +891,29 @@ function Fixture() {
             huddles={huddles}
             showWindow={companion.open}
           />
+          {new URLSearchParams(location.search).has("joinMenu") && (
+            <>
+              <MenuRoot>
+                <MenuTrigger>Chat actions</MenuTrigger>
+                <MenuPopup aria-label="Chat actions">
+                  <HuddleLauncher
+                    menu={menuPrompts.open}
+                    context={destination}
+                    available={() => true}
+                    relay={relay}
+                    huddles={huddles}
+                    showWindow={companion.open}
+                  />
+                </MenuPopup>
+              </MenuRoot>
+              <HuddleMenuPrompt
+                prompts={menuPrompts}
+                relay={relay}
+                huddles={huddles}
+                showWindow={companion.open}
+              />
+            </>
+          )}
           <IconButton
             size="toolbar"
             aria-label="Channel settings"

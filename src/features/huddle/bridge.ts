@@ -1,5 +1,21 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { relayOrigin } from "../communities/destination";
+import type { ChannelSummary } from "../relay/contracts";
+
+export type HuddleTranscription = "off" | "room" | "origin";
+
+export function huddleCreatesCard(type: ChannelSummary["channelType"]) {
+  return type === "stream" || type === "forum";
+}
+
+export function huddlePostingLocation(
+  name: string,
+  type: ChannelSummary["channelType"],
+  inThread: boolean,
+) {
+  const conversation = huddleCreatesCard(type) ? `#${name}` : name;
+  return inThread ? `a thread in ${conversation}` : conversation;
+}
 
 export type HuddleDestination = Readonly<{
   scope: string;
@@ -7,6 +23,9 @@ export type HuddleDestination = Readonly<{
   relayUrl: string;
   channelId: string;
   channelName: string;
+  root?: string;
+  threadTranscripts?: boolean;
+  transcription?: HuddleTranscription;
 }>;
 export type HuddleUpdate =
   | { type: "connected"; room: string; participants: string[] }
@@ -38,6 +57,13 @@ export const nativeHuddles: HuddleBridge = {
         viewer: destination.viewer,
         parent: destination.channelId,
         room: room ?? null,
+        origin: room
+          ? null
+          : {
+              root: destination.root ?? null,
+              card: destination.threadTranscripts ?? false,
+              transcription: destination.transcription ?? null,
+            },
         agent: agent ?? null,
       },
       updates,

@@ -786,6 +786,16 @@ function MessageRowContent({
                 props={{
                   message: row,
                   session,
+                  ...(contextMenu && {
+                    contextMenuFocus: () => {
+                      const target = rowRef.current;
+                      if (!target?.isConnected || target.closest("[inert]"))
+                        return menuTrigger.current;
+                      if (!target.hasAttribute("tabindex"))
+                        target.tabIndex = -1;
+                      return target;
+                    },
+                  }),
                   close: () => setOpenAction(undefined),
                 }}
                 registry={extensions.actions}

@@ -421,6 +421,7 @@ export type MessageComposerProps = {
     | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
   threadRootId?: string;
+  draftStorageKey?: string | undefined;
   /** Physical source thread when threadRootId is a task anchor. */
   sourceRootId?: string | undefined;
   /** The viewer's latest message in this thread, once the thread has loaded.
@@ -699,6 +700,7 @@ function Composer({
   onOpenLink,
   canOpenLink,
   threadRootId,
+  draftStorageKey,
   sourceRootId,
   threadSeed,
   replyParentId,
@@ -762,7 +764,11 @@ function Composer({
     ? threadDraftKey(channelId, threadRootId, sourceRootId)
     : undefined;
   const draftKey =
-    heldDraftKey ?? submission?.draftKey ?? threadKey ?? `draft:${channelId}`;
+    heldDraftKey ??
+    submission?.draftKey ??
+    draftStorageKey ??
+    threadKey ??
+    `draft:${channelId}`;
   // Held text can still wait in the composer that this one replaces.
   useState(() => heldDraftKey && flushPendingDraft(scope, heldDraftKey));
   const [admitting, setAdmitting] = useState(false);

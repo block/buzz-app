@@ -363,14 +363,20 @@ if that desktop app is up and running.
 
 ## Huddles
 
-Huddles need the desktop app. The headphone button in a channel or DM header
-starts or joins one. Codex agents have voice, and Goose agents can too. Your
-running agent joins when it's a member of the huddle: starting a huddle in its
-DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
-voice. An agent hears whatever your microphone picks up, including people near
-you, and audio sent just before someone leaves can be credited to whoever takes
-their place.
+Huddles need the desktop app. Use the headphone button in a channel or DM, or start a Huddle from a thread. Before starting, use **Transcription by default** to set your own initial setting and suggest a choice to people joining. Each participant chooses whether to transcribe their microphone. Typed chat and enabled transcripts post in the original conversation. In channels, they appear in a thread on the Huddle card or in the thread where the Huddle started. People with access to that conversation can read the messages. The Huddle ends when the last person leaves.
+
+Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. When Buzz can verify the transcript destination, the join prompt’s **Transcribe my audio and post in …** toggle names the transcript destination and starts at the host’s suggested setting. Joining from the separate incoming-call window leaves your microphone transcription off. If you have no speech-to-text provider set up, Buzz hides the transcription controls and you can still start or join the Huddle.
+
+Voice-enabled Codex and Goose agents can join Huddles.
+Use the Huddle member controls to add people or agents already in the
+conversation. **Huddle voice** in Codex agent settings picks that agent’s voice.
+During a Huddle, use **Transcription** in the call controls or the main window’s Huddle Audio settings to start or stop publishing your microphone transcript. Other participants choose their own settings.
+While transcription is on, **Show partial transcripts** in Huddle Audio settings lets you choose whether transcript text updates during speech. Finished transcripts still post when partial transcripts are off.
+Codex voice shares the session for the original conversation, according to the
+agent’s session scope. The voice model sees the current participants, recent chat
+messages, and new messages you type in that conversation. Codex Realtime provides agent audio, and replies from ordinary text turns appear in the chat. When you leave,
+unfinished Codex work in this conversation can continue in text. Use **Stop**
+on the work to cancel it.
 
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the
@@ -387,10 +393,6 @@ availability. Existing calls keep their settings until rejoin. Turning voice off
 ends them. Starting a huddle in a Goose agent's DM adds it only while the switch
 is on. Typed messages in the same conversation wait until Goose leaves voice.
 Each spoken line posts to the transcript after a second of quiet.
-
-If joining interrupts a Codex agent's typed work, it continues in the same
-session once the voice seat opens. Closing the Huddle lets that work finish.
-Use **Stop** on the work to cancel it.
 
 ## Workflows
 

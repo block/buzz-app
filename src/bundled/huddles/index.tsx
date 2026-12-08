@@ -1,3 +1,4 @@
+import { relayOrigin } from "../../features/communities/destination";
 import {
   remoteDmVoiceCalls,
   withRemoteDmVoiceCalls,
@@ -16,7 +17,12 @@ import {
 } from "../../features/huddle/service";
 import { createHuddleWindow } from "../../features/huddle/window";
 import { HuddleCapsule } from "./HuddleCapsule";
-import { HuddleLauncher, SoloHuddleMenu } from "./HuddleLauncher";
+import {
+  createHuddleMenuPrompts,
+  HuddleLauncher,
+  HuddleMenuPrompt,
+  SoloHuddleMenu,
+} from "./HuddleLauncher";
 import { HuddleCard, huddleTarget, parseHuddleTarget } from "./HuddleCard";
 import { HuddlePanel } from "./HuddlePanel";
 
@@ -26,6 +32,7 @@ export const inject = [
   "conversation",
   "navigation",
   "agents",
+  "speech",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
   if (!nativeHuddles.available) return;
@@ -33,8 +40,26 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ctx.relay,
     nativeHuddles,
     openHuddleAudio,
-    (connection, destination) =>
-      dmVoiceAgent(connection, destination, ctx.agents)?.pubkey,
+    (connection, destination) => {
+      const dm = dmVoiceAgent(connection, destination, ctx.agents);
+      if (dm) return dm.pubkey;
+      const channel = connection.session.channels.get?.(destination.channelId);
+      if (channel?.channelType !== "solo") return;
+      return ctx.agents
+        .snapshot()
+        .running.filter(
+          (agent) =>
+            agent.type === "buzz.codex/codex" &&
+            agent.place === "here" &&
+            agent.owner === destination.viewer &&
+            relayOrigin(agent.relay) === relayOrigin(destination.relayUrl) &&
+            !agent.protection &&
+            !agent.executionBinding &&
+            channel.members?.includes(agent.pubkey),
+        )
+        .map((agent) => agent.pubkey);
+    },
+    ctx.speech,
   );
   const remoteVoices = remoteDmVoiceCalls(ctx.relay, ctx.agents);
   const stopVoices = createHuddleVoices(
@@ -97,14 +122,46 @@ export const apply: PluginModule["apply"] = (ctx) => {
     remoteVoices.dispose();
     await Promise.all([stopVoices(), companion.dispose(), huddles.dispose()]);
   });
+  const prompts = createHuddleMenuPrompts();
   ctx.conversation.registerChatMenu((props) => (
     <SoloHuddleMenu
       {...props}
+      prompts={prompts}
+      agents={ctx.agents}
       relay={ctx.relay}
       huddles={huddles}
       showWindow={companion.open}
     />
   ));
+  ctx.conversation.registerMessageAction({
+    id: "thread-huddle",
+    title: "Start a huddle in thread",
+    placement: "menu",
+    matches: (message, session) => {
+      const type = session.channels.get?.(message.channelId)?.channelType;
+      return (
+        !message.huddle &&
+        !message.membership &&
+        /^[0-9a-f]{64}$/.test(message.id) &&
+        (type === "stream" ||
+          type === "forum" ||
+          (type === "dm" && !!message.threadRootId))
+      );
+    },
+    component: ({ session, message, contextMenuFocus }) => (
+      <SoloHuddleMenu
+        session={session}
+        contextMenuFocus={contextMenuFocus}
+        agents={ctx.agents}
+        channelId={message.channelId}
+        root={message.threadRootId ?? message.id}
+        prompts={prompts}
+        relay={ctx.relay}
+        huddles={huddles}
+        showWindow={companion.open}
+      />
+    ),
+  });
   ctx.panels.register({
     id: "huddles",
     title: "Huddles",
@@ -112,16 +169,29 @@ export const apply: PluginModule["apply"] = (ctx) => {
     inline: false,
     matches: (target) => !!parseHuddleTarget(target),
     toolbar: () => (
-      <HuddleCapsule
-        huddles={huddles}
-        relay={ctx.relay}
-        companion={companion}
-      />
+      <>
+        <HuddleCapsule
+          huddles={huddles}
+          relay={ctx.relay}
+          companion={companion}
+        />
+        <HuddleMenuPrompt
+          prompts={prompts}
+          huddles={huddles}
+          relay={ctx.relay}
+          agents={ctx.agents}
+          showWindow={companion.open}
+        />
+      </>
     ),
     channelLauncher: (props) => (
       <HuddleLauncher
         agents={ctx.agents}
         {...props}
+        context={{
+          ...props.context,
+          ...(props.context.threadId && { root: props.context.threadId }),
+        }}
         relay={ctx.relay}
         huddles={huddles}
         showWindow={companion.open}

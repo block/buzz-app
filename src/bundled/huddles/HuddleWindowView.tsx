@@ -11,6 +11,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useHuddleComposer } from "./HuddleComposer";
 import { HuddleAvatarCloud } from "./HuddleAvatarCloud";
 import { HuddleDiscussionView } from "./HuddleDiscussionView";
+import { Switch } from "../../shared/design-system/ui/Switch";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   ChatCircleIcon,
@@ -160,10 +161,25 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
               {error || view.error}
             </p>
           )}
+          {view.transcriptionAvailable && (
+            <Switch
+              label="Transcription"
+              checked={view.transcriptionEnabled === true}
+              disabled={view.phase !== "connected"}
+              onCheckedChange={(enabled) =>
+                act("transcription", enabled ? "on" : "off")
+              }
+            />
+          )}
           <div className={styles.windowControlBar}>
             <HuddleAudioSettings
               quiet
               state={view.audioSettings}
+              routing={view.routing}
+              transcriptionEnabled={view.transcriptionEnabled}
+              setRouting={(option, enabled) =>
+                act(option, enabled ? "on" : "off")
+              }
               refresh={() => act("refreshAudio")}
               select={(kind, id) =>
                 act(kind === "input" ? "inputDevice" : "outputDevice", id)

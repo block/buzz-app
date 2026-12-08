@@ -19,6 +19,7 @@ import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Field } from "../../shared/design-system/ui/Field";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
@@ -179,14 +180,30 @@ const REASONS: Record<ScheduledSendReason, string> = {
   channel_deleted: "The conversation was deleted.",
 };
 
+/** Rows already in send order, under their local day ("Today", "Friday"). */
+function byDay(items: ScheduledSend[], now: number) {
+  const groups: { day: string; items: ScheduledSend[] }[] = [];
+  for (const item of items) {
+    const day =
+      item.sendAt === undefined
+        ? "No send time"
+        : dueDateLabel(item.sendAt, now).replace(/ at .*$/, "");
+    const last = groups.at(-1);
+    if (last?.day === day) last.items.push(item);
+    else groups.push({ day, items: [item] });
+  }
+  return groups;
+}
+
 function outcome(item: ScheduledSend, now: number) {
   switch (item.state) {
     case "pending":
       if (item.sendAt === undefined) return "Scheduled";
       if (item.sendAt <= now) return "Sending now…";
-      return `Sends ${dueDateLabel(item.sendAt, now)
-        .replace(/^Today /, "today ")
-        .replace(/^Tomorrow/, "tomorrow")}`;
+      return `Sends at ${new Date(item.sendAt * 1000).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      })}`;
     case "overdue":
       return "Sending… The community hasn't reported the result yet.";
     case "sent":
@@ -388,17 +405,24 @@ export function ScheduleSend({
             </p>
           )}
           {here.length ? (
-            <ul className={styles.list}>
-              {here.map((item) => (
-                <ScheduledRow
-                  key={item.id}
-                  item={item}
-                  scheduled={scheduled}
-                  unavailable={state.unavailable === true}
-                  notify={notify}
-                />
+            <div className={styles.groups}>
+              {byDay(here, nowSeconds()).map(({ day, items }) => (
+                <section key={day}>
+                  <InlineHeader title={day} />
+                  <ul className={styles.list}>
+                    {items.map((item) => (
+                      <ScheduledRow
+                        key={item.id}
+                        item={item}
+                        scheduled={scheduled}
+                        unavailable={state.unavailable === true}
+                        notify={notify}
+                      />
+                    ))}
+                  </ul>
+                </section>
               ))}
-            </ul>
+            </div>
           ) : (
             <p className="text-body text-subtle">
               {state.status === "loading"

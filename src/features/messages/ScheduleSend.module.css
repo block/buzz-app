@@ -10,17 +10,23 @@
   gap: var(--space-3);
 }
 
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
 .list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .list > * + * {
-  padding-block-start: var(--space-4);
+  padding-block-start: var(--space-3);
   border-block-start: 1px solid var(--border-standard);
 }
 

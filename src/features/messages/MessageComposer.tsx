@@ -234,7 +234,7 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { ScheduledMessages, ScheduleSendMenu } from "./ScheduleSend";
+import { ScheduleSend } from "./ScheduleSend";
 import { formatDue } from "../../bundled/reminders/model";
 import { ScheduleUnconfirmed } from "../relay/scheduled-sends";
 
@@ -5241,37 +5241,32 @@ function Composer({
                   />
                 )}
               {scheduler && (
-                <>
-                  <ScheduledMessages
-                    scheduled={scheduler}
-                    channelId={channelId}
-                    {...(threadRootId
-                      ? { rootId: sourceRootId ?? threadRootId }
-                      : {})}
-                    notify={(title) => notify(title, "success")}
-                  />
-                  <ScheduleSendMenu
-                    scheduled={scheduler}
-                    disabled={
-                      disabled ||
-                      replyHeld ||
-                      (stickyPicks && (pickReadPending || pickReadFailed)) ||
-                      untagged ||
-                      compacting ||
-                      !!accepted ||
-                      conflict ||
-                      sendPending ||
-                      admitting ||
-                      sending ||
-                      attachments.blocked ||
-                      (!draft.trim() &&
-                        !chatCards?.length &&
-                        !attachments.items.length &&
-                        !gifs?.length)
-                    }
-                    onSchedule={(at) => void send(true, at)}
-                  />
-                </>
+                <ScheduleSend
+                  scheduled={scheduler}
+                  channelId={channelId}
+                  {...(threadRootId
+                    ? { rootId: sourceRootId ?? threadRootId }
+                    : {})}
+                  notify={(title) => notify(title, "success")}
+                  disabled={
+                    disabled ||
+                    replyHeld ||
+                    (stickyPicks && (pickReadPending || pickReadFailed)) ||
+                    untagged ||
+                    compacting ||
+                    !!accepted ||
+                    conflict ||
+                    sendPending ||
+                    admitting ||
+                    sending ||
+                    attachments.blocked ||
+                    (!draft.trim() &&
+                      !chatCards?.length &&
+                      !attachments.items.length &&
+                      !gifs?.length)
+                  }
+                  onSchedule={(at) => void send(true, at)}
+                />
               )}
               <IconButton
                 variant={

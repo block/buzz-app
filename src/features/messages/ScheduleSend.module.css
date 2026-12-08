@@ -19,10 +19,45 @@
   list-style: none;
 }
 
+.list > * + * {
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--border-standard);
+}
+
+/* Message and time, with its actions menu at the trailing edge. */
 .row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
+  align-items: start;
+}
+
+.row > :not(.more) {
+  grid-column: 1;
+}
+
+.more {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.status {
+  margin: 0;
+}
+
+/* The schedule count sits on the clock's top-right corner. */
+.trigger {
+  position: relative;
+  display: inline-flex;
+}
+
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector targets the shared CountBadge. */
+.trigger :global(.buzz-count-badge) {
+  position: absolute;
+  inset-block-start: calc(var(--space-1) * -1);
+  inset-inline-end: calc(var(--space-1) * -1);
+  pointer-events: none;
 }
 
 .preview {

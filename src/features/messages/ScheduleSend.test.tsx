@@ -15,7 +15,43 @@ import type {
   ScheduledSends,
   ScheduledSendsState,
 } from "../relay/scheduled-sends";
-import { ScheduledMessages, ScheduleSendMenu } from "./ScheduleSend";
+import { ScheduleSend } from "./ScheduleSend";
+
+type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
+  scheduled: ScheduledSends;
+};
+const Schedule = (props: Props) => (
+  <ScheduleSend
+    channelId="c1"
+    disabled={false}
+    onSchedule={() => {}}
+    notify={() => {}}
+    {...props}
+  />
+);
+
+async function openList(
+  user: ReturnType<typeof userEvent.setup>,
+  count: number,
+) {
+  await user.click(screen.getByRole("button", { name: `${count} scheduled` }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: /^Scheduled messages/ }),
+  );
+}
+
+async function rowAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  index = 0,
+) {
+  const trigger = screen.getAllByRole("button", { name: "Message actions" })[
+    index
+  ];
+  if (!trigger) throw new Error("Expected a Message actions button");
+  await user.click(trigger);
+  await user.click(await screen.findByRole("menuitem", { name }));
+}
 
 afterEach(() => {
   cleanup();
@@ -78,13 +114,7 @@ const row = (partial: Partial<ScheduledSend>): ScheduledSend => ({
 it("schedules from a custom local time chosen with the keyboard", async () => {
   const user = userEvent.setup();
   const onSchedule = vi.fn();
-  render(
-    <ScheduleSendMenu
-      scheduled={scheduler()}
-      disabled={false}
-      onSchedule={onSchedule}
-    />,
-  );
+  render(<Schedule scheduled={scheduler()} onSchedule={onSchedule} />);
   screen.getByRole("button", { name: "Schedule message" }).focus();
   await user.keyboard("{Enter}");
   await user.click(
@@ -119,13 +149,7 @@ it("schedules from a custom local time chosen with the keyboard", async () => {
 
 it("refuses a time beyond the community's limit", async () => {
   const user = userEvent.setup();
-  render(
-    <ScheduleSendMenu
-      scheduled={scheduler()}
-      disabled={false}
-      onSchedule={() => {}}
-    />,
-  );
+  render(<Schedule scheduled={scheduler()} />);
   await user.click(screen.getByRole("button", { name: "Schedule message" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Custom time…" }),
@@ -140,23 +164,25 @@ it("refuses a time beyond the community's limit", async () => {
 it("is unavailable while the community is not accepting schedules, while cancel stays available", async () => {
   const user = userEvent.setup();
   const s = scheduler([row({})], { limits: { ...limits, accepting: false } });
-  render(
-    <>
-      <ScheduleSendMenu scheduled={s} disabled={false} onSchedule={() => {}} />
-      <ScheduledMessages scheduled={s} channelId="c1" notify={() => {}} />
-    </>,
-  );
-  expect(
-    screen.getByRole("button", { name: "Schedule message" }),
-  ).toHaveAttribute("aria-disabled", "true");
+  render(<Schedule scheduled={s} />);
   await user.click(screen.getByRole("button", { name: "1 scheduled" }));
   expect(
-    screen.queryByRole("button", { name: "Edit" }),
+    await screen.findByRole("menuitem", { name: "Custom time…" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(
+    screen.getByRole("menuitem", { name: /^Scheduled messages/ }),
+  );
+  await user.click(screen.getByRole("button", { name: "Message actions" }));
+  await screen.findByRole("menuitem", { name: "Cancel scheduled message" });
+  expect(
+    screen.queryByRole("menuitem", { name: "Edit" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Send now" }),
+    screen.queryByRole("menuitem", { name: "Send now" }),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Cancel message" }));
+  await user.click(
+    screen.getByRole("menuitem", { name: "Cancel scheduled message" }),
+  );
   expect(s.cancel).toHaveBeenCalledWith("a".repeat(32));
 });
 
@@ -171,23 +197,18 @@ it("hides cancel when the relay stops serving the send-later descriptor while ke
     limits: { ...limits, accepting: false },
     snapshot: () => unavailableState,
   });
-  render(
-    <>
-      <ScheduleSendMenu scheduled={s} disabled={false} onSchedule={() => {}} />
-      <ScheduledMessages scheduled={s} channelId="c1" notify={() => {}} />
-    </>,
-  );
+  render(<Schedule scheduled={s} />);
+  await openList(user, 1);
+  await user.click(screen.getByRole("button", { name: "Message actions" }));
   expect(
-    screen.getByRole("button", { name: "Schedule message" }),
-  ).toHaveAttribute("aria-disabled", "true");
-  await user.click(screen.getByRole("button", { name: "1 scheduled" }));
+    await screen.findByRole("menuitem", { name: "Copy text" }),
+  ).toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Cancel message" }),
+    screen.queryByRole("menuitem", { name: "Cancel scheduled message" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
 });
 
-it("edits, cancels, and recovers failed rows with in-button copy feedback", async () => {
+it("edits, copies, and recovers failed rows from their actions menus", async () => {
   const user = userEvent.setup();
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", {
@@ -209,15 +230,16 @@ it("edits, cancels, and recovers failed rows with in-button copy feedback", asyn
     },
   });
   const s = scheduler([pendingRow, failedRow]);
-  render(<ScheduledMessages scheduled={s} channelId="c1" notify={() => {}} />);
+  const notify = vi.fn();
+  render(<Schedule scheduled={s} notify={notify} />);
 
-  await user.click(screen.getByRole("button", { name: "2 scheduled" }));
+  await openList(user, 2);
   expect(
     screen.getByText("Not sent. The conversation was archived."),
   ).toBeInTheDocument();
 
   // Edit plain text on pending row.
-  await user.click(screen.getByRole("button", { name: "Edit" }));
+  await rowAction(user, "Edit");
   const box = screen.getByLabelText("Message");
   await user.clear(box);
   await user.type(box, "see you Tuesday");
@@ -226,16 +248,12 @@ it("edits, cancels, and recovers failed rows with in-button copy feedback", asyn
     expect(s.edit).toHaveBeenCalledWith("a".repeat(32), "see you Tuesday"),
   );
 
-  // Copy text shows in-button "Copied" feedback without a toast.
-  await user.click(screen.getByRole("button", { name: "Copy text" }));
+  await rowAction(user, "Copy text", 1);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("archived note"));
-  expect(screen.getAllByText("Copied").length).toBeGreaterThan(0);
+  expect(notify).toHaveBeenCalledWith("Copied");
 
-  // Send now on failed row triggers scheduleAgain.
-  const sendNowButtons = screen.getAllByRole("button", { name: "Send now" });
-  const failedSendNow = sendNowButtons[1];
-  if (!failedSendNow) throw new Error("Expected failed row Send now button");
-  await user.click(failedSendNow);
+  // Send now on the failed row schedules it again for now.
+  await rowAction(user, "Send now", 1);
   await waitFor(() =>
     expect(s.scheduleAgain).toHaveBeenCalledWith(
       "b".repeat(32),
@@ -249,22 +267,22 @@ it("refreshes through the release window without re-renders postponing the timer
   vi.setSystemTime(1_800_000_000_000);
   const due = 1_800_000_000 + 30;
   const s = scheduler([row({ sendAt: due })]);
-  const { rerender } = render(
-    <ScheduledMessages scheduled={s} channelId="c1" notify={() => {}} />,
-  );
+  const { rerender } = render(<Schedule scheduled={s} />);
   expect(s.refresh).toHaveBeenCalledTimes(1);
 
   await act(async () => {
     vi.advanceTimersByTime(50_000);
   });
-  rerender(
-    <ScheduledMessages scheduled={s} channelId="c1" notify={() => {}} />,
-  );
+  rerender(<Schedule scheduled={s} />);
   await act(async () => {
     vi.advanceTimersByTime(45_000);
   });
   expect(s.refresh).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole("button", { name: "1 scheduled" }));
+  await act(async () => {});
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: /^Scheduled messages/ }),
+  );
   expect(s.refresh).toHaveBeenCalledTimes(3);
 });
 
@@ -276,12 +294,12 @@ it("labels past-due pending rows as sending now and adjusts the edit confirmatio
     sendAt: Math.floor(Date.now() / 1000) - 90,
   });
   const s = scheduler([pastDue]);
-  render(<ScheduledMessages scheduled={s} channelId="c1" notify={notify} />);
+  render(<Schedule scheduled={s} notify={notify} />);
 
-  await user.click(screen.getByRole("button", { name: "1 scheduled" }));
+  await openList(user, 1);
   expect(screen.getByText("Sending now…")).toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "Edit" }));
+  await rowAction(user, "Edit");
   const box = screen.getByLabelText("Message");
   await user.clear(box);
   await user.type(box, "edited past due");
@@ -293,27 +311,19 @@ it("labels past-due pending rows as sending now and adjusts the edit confirmatio
 
 it("re-checks limits on channel switch and window focus only while not accepting", () => {
   const paused = scheduler([], { limits: { ...limits, accepting: false } });
-  const { rerender } = render(
-    <ScheduledMessages scheduled={paused} channelId="c1" notify={() => {}} />,
-  );
+  const { rerender } = render(<Schedule scheduled={paused} channelId="c1" />);
   expect(paused.refresh).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <ScheduledMessages scheduled={paused} channelId="c2" notify={() => {}} />,
-  );
+  rerender(<Schedule scheduled={paused} channelId="c2" />);
   expect(paused.refresh).toHaveBeenCalledTimes(2);
 
   fireEvent(window, new Event("focus"));
   expect(paused.refresh).toHaveBeenCalledTimes(3);
 
   const active = scheduler([], { limits: { ...limits, accepting: true } });
-  const activeView = render(
-    <ScheduledMessages scheduled={active} channelId="c1" notify={() => {}} />,
-  );
+  const activeView = render(<Schedule scheduled={active} channelId="c1" />);
   expect(active.refresh).toHaveBeenCalledTimes(1);
-  activeView.rerender(
-    <ScheduledMessages scheduled={active} channelId="c2" notify={() => {}} />,
-  );
+  activeView.rerender(<Schedule scheduled={active} channelId="c2" />);
   fireEvent(window, new Event("focus"));
   expect(active.refresh).toHaveBeenCalledTimes(1);
 });

@@ -61,7 +61,6 @@ it("keeps the matching mark stable across reactivation and falls back after refu
     title: "Task",
     matches: () => true,
     badge: SubtaskIcon,
-    preview: ({ message }) => <p>Extra details for {message.content}</p>,
     open,
     ...value,
   });
@@ -75,7 +74,6 @@ it("keeps the matching mark stable across reactivation and falls back after refu
     mark("zeta", {
       open: losingOpen,
       title: "Other kind",
-      preview: () => <p>Wrong preview</p>,
     }),
     winner,
   ];
@@ -113,14 +111,13 @@ it("keeps the matching mark stable across reactivation and falls back after refu
     });
     const user = userEvent.setup();
     await user.hover(button);
-    expect(
-      await screen.findByText("Extra details for Plan the launch"),
-    ).toBeVisible();
-    expect(screen.queryByText("Wrong preview")).toBeNull();
     await user.click(
-      screen.getByRole("button", { name: "Open thread: Plan the launch" }),
+      await screen.findByRole("button", {
+        name: "Open thread: Plan the launch by Avery",
+      }),
     );
     expect(fallback).toHaveBeenCalledWith(row.id, row.id);
+    expect(open).not.toHaveBeenCalled();
     fallback.mockClear();
     fireEvent.click(button, { metaKey: true });
     expect(open).toHaveBeenCalledWith(row);

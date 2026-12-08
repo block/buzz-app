@@ -413,9 +413,8 @@ export type GutterMark = Readonly<{
   id: string;
   title: string;
   matches(message: ChannelMessage): boolean;
-  /** The host draws the kind badge at 13px, on single marks only. */
+  /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  preview?: ComponentType<{ message: ChannelMessage }>;
   /** Command/Control-click on a single mark. False falls back to its thread. */
   open?(message: ChannelMessage): boolean;
 }>;

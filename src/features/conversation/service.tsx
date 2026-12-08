@@ -589,11 +589,10 @@ export class ConversationService extends Service implements Conversation {
       !value.title.trim() ||
       typeof value.matches !== "function" ||
       !gutterComponent(value.badge) ||
-      (value.preview !== undefined && !gutterComponent(value.preview)) ||
       (value.open !== undefined && typeof value.open !== "function")
     )
       throw new Error(
-        "A gutter mark needs an id, title, matcher and badge, with optional preview and open handler",
+        "A gutter mark needs an id, title, matcher and badge, with an optional open handler",
       );
     this.gutterMarkEntries.register(this.ctx, value);
   }

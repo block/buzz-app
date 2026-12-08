@@ -36,21 +36,3 @@ export function GutterMarkBadge({ mark }: { mark: Mark }) {
     </ContributionBoundary>
   );
 }
-
-export function GutterMarkPreview({
-  mark,
-  message,
-}: {
-  mark: Mark;
-  message: ChannelMessage;
-}) {
-  if (!mark?.preview) return null;
-  return (
-    <ContributionBoundary
-      key={`${contributionKey(mark)}:${message.id}`}
-      fallback={null}
-    >
-      <mark.preview message={message} />
-    </ContributionBoundary>
-  );
-}

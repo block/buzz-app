@@ -669,7 +669,6 @@ it.each(["accessories", "gutterMarks"] as const)(
           title: "Task",
           matches: () => true,
           badge: Badge,
-          preview: Component,
           open: () => false,
         });
       } else

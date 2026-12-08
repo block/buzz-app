@@ -261,6 +261,30 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
     expect(dotLayout.dot.right).toBeLessThan(dotLayout.row.right);
     expect(dotLayout.dot.top).toBeGreaterThanOrEqual(dotLayout.row.top);
     expect(dotLayout.dot.bottom).toBeLessThanOrEqual(dotLayout.row.bottom);
+    // A narrow list stacks the source under the sender whatever their length,
+    // and a wide one keeps them on one line. Wrapping the source only when it
+    // overflowed let WebKit size a row for one header line and lay out two,
+    // clipping the sender and preview.
+    const header = await opener.evaluate((button) => {
+      const box = (selector) =>
+        button.querySelector(selector).getBoundingClientRect().toJSON();
+      return {
+        row: button.getBoundingClientRect().toJSON(),
+        sender: box("strong"),
+        source: box("[data-inbox-source]"),
+        time: box("[data-inbox-date]"),
+        preview: box(".navigation-item-label [id]"),
+      };
+    });
+    for (const part of ["sender", "source", "time", "preview"]) {
+      expect(header[part].top).toBeGreaterThanOrEqual(header.row.top);
+      expect(header[part].bottom).toBeLessThanOrEqual(header.row.bottom);
+    }
+    expect(header.time.top).toBeLessThan(header.sender.bottom);
+    if (width === 390)
+      expect(header.source.top).toBeGreaterThanOrEqual(header.sender.bottom);
+    if (width === 1280)
+      expect(header.source.top).toBeLessThan(header.sender.bottom);
     await expect(
       inbox.getByText("Unread reply 1", { exact: true }),
     ).toBeVisible();

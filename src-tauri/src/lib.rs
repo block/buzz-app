@@ -1040,6 +1040,10 @@ fn register_spellcheck_default() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // One process-wide TLS provider before any client exists. Otherwise the
+    // updater installs ring on its first check, and reqwest clients and
+    // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     credential_service::drop_inherited();
     #[cfg(target_os = "macos")]
     register_spellcheck_default();

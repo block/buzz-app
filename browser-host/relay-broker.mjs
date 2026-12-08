@@ -2657,7 +2657,6 @@ export function relayBrokerPlugin({
               liveSetupTimeoutMs,
               undefined,
               liveRandom,
-              undefined,
               liveLag,
             );
             principal.streams++;

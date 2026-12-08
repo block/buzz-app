@@ -535,7 +535,7 @@ function FeatureSwitch({
       {marker &&
         selfReview &&
         !former &&
-        (checked || selfReview.status(agent).written) && (
+        (checked || selfReview.status(agent).held) && (
           <SelfReviewStatus
             host={selfReview}
             agent={agent}

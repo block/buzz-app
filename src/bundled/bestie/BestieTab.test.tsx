@@ -722,7 +722,7 @@ it("offers no switch while the agent's instructions can't be read here", () => {
  * Remove. */
 function reviewHost(
   unavailable?: string,
-  options: { enabled?: boolean; written?: boolean } = {},
+  options: { enabled?: boolean; written?: boolean; held?: boolean } = {},
 ) {
   let on = options.enabled ?? false;
   const listeners = new Set<() => void>();
@@ -749,6 +749,7 @@ function reviewHost(
       blocked: undefined,
       next: 1_796_700_000,
       written: options.written ?? true,
+      held: options.held ?? options.written ?? true,
       lessons: 2,
     }),
     enabled: () => on,
@@ -867,6 +868,50 @@ it("shows Self-review under Check-ins, after Nightly review, and turns it on as 
   expect(review.remove).toHaveBeenCalledTimes(1);
   // Protected, Self-review can't reach its memory: Remove isn't offered,
   // and the row says why.
+  rerender(
+    <Tab
+      agent={
+        {
+          ...agent,
+          protection: { provider: "example", policy: {} },
+        } as unknown as Agent
+      }
+    />,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Remove lessons note" }),
+  ).toBeNull();
+  expect(
+    screen.getByText(new RegExp(PROTECTED_REMOVE.replace(/[.]/g, "\\."))),
+  ).toBeVisible();
+});
+
+it("offers Remove for a lessons note whose save wasn't confirmed, while Off and for a protected agent too", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents } = host();
+  const review = reviewHost(undefined, { written: false, held: true });
+  const Tab = bestieTab(
+    relay,
+    agents,
+    navigation,
+    settingsCards,
+    review.fake,
+  ).component;
+  const agent = {
+    ...ada,
+    config: { instructions: withFeature("Be brief.", memory, true) },
+    configBase: { instructions: "head-1" },
+    attentionEnabled: true,
+  } as Agent;
+  const { rerender } = render(<Tab agent={agent} />);
+  expect(screen.getByRole("switch", { name: "Self-review" })).not.toBeChecked();
+  expect(
+    screen.getByText(/A save of the lessons note wasn't confirmed\./),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Remove lessons note" }));
+  expect(review.remove).toHaveBeenCalledTimes(1);
+  // Protected, it says why Remove isn't offered.
   rerender(
     <Tab
       agent={

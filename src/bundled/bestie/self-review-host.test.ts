@@ -474,10 +474,10 @@ it("takes back with its receipt a save the review never sent and couldn't take b
   expect(readRecord(base, BOT).writing).toBeUndefined();
 });
 
-it("keeps out the lessons of a save it never saw confirmed when the agent deletes its lessons note", async () => {
+it("offers Remove for a save it never saw confirmed, and keeps out its lessons when the agent deletes its lessons note", async () => {
   const later = "When a check fails, read its output before running it again.";
   for (const first of [true, false]) {
-    const { store, h } = await unlocked();
+    const { store, h, review } = await unlocked();
     const before = readRecord(store, BOT);
     const { cursor: _, ...record } = before;
     // The save sent, its result lost: a first note, or one more lesson.
@@ -492,6 +492,11 @@ it("keeps out the lessons of a save it never saw confirmed when the agent delete
         ],
       },
     });
+    // The note may be the one it sent: the tab keeps Remove for it.
+    expect(review.status(bestie())).toMatchObject({
+      written: !first,
+      held: true,
+    });
     h.forget();
     await vi.waitFor(() =>
       expect(readRecord(store, BOT).generation).toBe(before.generation + 1),
@@ -502,6 +507,7 @@ it("keeps out the lessons of a save it never saw confirmed when the agent delete
       declined: first ? [later] : [LESSON, later],
     });
     expect(readRecord(store, BOT).writing).toBeUndefined();
+    expect(review.status(bestie()).held).toBe(false);
   }
 });
 

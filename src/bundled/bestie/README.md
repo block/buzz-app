@@ -218,7 +218,7 @@ are there.
   read that succeeds shows the note gone. Before each save it records what it
   is about to save, so a note that reads as exactly that after a save whose
   answer was lost, or whose record then failed to save, is still Self-review's,
-  with those lessons. A stop, or a note the owner saves, while that record
+  with those lessons, and the lessons you took out before it stay out. A stop, or a note the owner saves, while that record
   saves sends nothing and takes that record back, trying again if the device
   refuses and then with the run's receipt; the agent deleting the note while
   a save is unconfirmed keeps those lessons out too.
@@ -237,7 +237,9 @@ are there.
   carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn
   time; nothing is written into `core`. **Remove lessons note** on the Bestie
   tab deletes `mem/lessons`, its suggestion and the line, also when a review is
-  under way, and stays while Self-review is off and the note is kept. Bestie
+  under way, and stays while Self-review is off and the note is kept. It is
+  also offered while a save is unconfirmed, and then deletes the note only if
+  it reads as exactly what that save sent; a note you saved since stays. Bestie
   deleting the note with its own memory tools does the same, and its lessons
   then count as ones the owner took out.
 

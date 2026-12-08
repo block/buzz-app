@@ -778,7 +778,7 @@ it("keeps the last confirmed record when a deletion it can't confirm is followed
       // finds the note gone takes the deletion as done.
       expect(await loadRecord(t.store, agent.key)).toEqual({
         ...before,
-        writing: { digest: null, lessons: [] },
+        writing: { digest: null, lessons: [], declined: [] },
       });
     }
   }
@@ -1119,6 +1119,109 @@ it("sends nothing over a note the owner saves while it records what it is about 
     expect(r.lessons()).not.toContain("read its output");
     expect(r.lessons()).toBe(edited);
     expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+  }
+});
+
+it("keeps a lesson the owner took out declined through a save whose result was lost, or whose record didn't save", async () => {
+  const second = "When a check fails, read its output before running it again.";
+  const third = "When a deploy is slow, wait for it before starting another.";
+  for (const lost of ["result", "record"] as const) {
+    const r = relay(twoMistakes());
+    let lessons = [
+      { text: LESSON, incidents: ["m1", "m2"] },
+      { text: second, incidents: ["m3", "m4"] },
+    ];
+    const t = deps(r, () => answer({ lessons, watch: [], suggestion: null }));
+    await runSelfReview(t.deps);
+    // The owner takes the first lesson out, and the same night's review
+    // adds another, but the save's result is lost, or its record doesn't
+    // save after it.
+    r.edit((r.lessons() ?? "").replace(`- ${LESSON}\n`, ""));
+    lessons = [
+      { text: second, incidents: ["m3", "m4"] },
+      { text: third, incidents: ["m1", "m2"] },
+    ];
+    const read = r.access.lessons;
+    let sent = false;
+    r.write.mockImplementationOnce(async (body) => {
+      r.edit(body);
+      sent = true;
+      if (lost === "result") throw new Error("Lost");
+    });
+    r.access.lessons = async (signal) => {
+      if (sent && lost === "result") throw new Error("Unreadable");
+      return read(signal);
+    };
+    const set = t.store.set.bind(t.store);
+    const spy = vi
+      .spyOn(t.store, "set")
+      .mockImplementation(async (...args: Parameters<typeof set>) => {
+        if (sent && lost === "record") throw new Error("Full");
+        return set(...args);
+      });
+    await freshWindow(t.store);
+    await expect(runSelfReview(t.deps)).rejects.toThrow();
+    expect(r.lessons()).toContain(`- ${third}`);
+    expect((await loadRecord(t.store, agent.key)).written).toBe(true);
+    spy.mockRestore();
+    r.access.lessons = read;
+    // The next review takes that save as its own, and the lesson the owner
+    // took out stays out, offered again or not.
+    lessons = [
+      { text: LESSON, incidents: ["m1", "m2"] },
+      { text: second, incidents: ["m3", "m4"] },
+      { text: third, incidents: ["m1", "m2"] },
+    ];
+    await freshWindow(t.store);
+    await runSelfReview(t.deps);
+    expect(r.lessons()).not.toContain(`- ${LESSON}`);
+    expect(r.lessons()).toContain(`- ${third}`);
+    const record = await loadRecord(t.store, agent.key);
+    expect(record.declined).toEqual([LESSON]);
+    expect(record.lessons.map(({ text }) => text)).toEqual([second, third]);
+  }
+});
+
+it("removes a note its unconfirmed first save made, and leaves one the owner saved after it", async () => {
+  for (const note of ["its own", "the owner's"] as const) {
+    const reply = () =>
+      answer({
+        lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+        watch: [],
+        suggestion: null,
+      });
+    const r = relay(twoMistakes());
+    const t = deps(r, reply);
+    r.write.mockImplementationOnce(async (body) => {
+      r.edit(body);
+      throw new Error("Lost");
+    });
+    const read = r.access.lessons;
+    let reads = 0;
+    r.access.lessons = async (signal) => {
+      if (r.write.mock.calls.length && !reads++) throw new Error("Unreadable");
+      return read(signal);
+    };
+    await expect(runSelfReview(t.deps)).rejects.toThrow("Lost");
+    r.access.lessons = read;
+    const record = await loadRecord(t.store, agent.key);
+    expect(record.written).toBe(false);
+    expect(record.writing).toBeDefined();
+    const theirs = "My own lessons.\n";
+    if (note === "the owner's") r.edit(theirs);
+    await removeLessons(
+      t.store,
+      agent.key,
+      r.access,
+      AbortSignal.timeout(1_000),
+    );
+    expect(r.lessons()).toBe(note === "its own" ? null : theirs);
+    expect(await loadRecord(t.store, agent.key)).toMatchObject({
+      written: false,
+      writing: undefined,
+      lessons: [],
+      generation: record.generation + 1,
+    });
   }
 });
 

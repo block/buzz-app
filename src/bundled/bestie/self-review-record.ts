@@ -85,13 +85,16 @@ export type SelfReviewRecord = Readonly<{
   /** Whether `mem/lessons` was written by Self-review and not removed. */
   written: boolean;
   /** What a review was about to save as `mem/lessons`, kept before it is
-   * sent: the digest of the body, or null to delete it, and the lessons it
-   * holds. A note read as exactly that after a save whose result was lost is
-   * Self-review's, with those lessons. */
+   * sent: the digest of the body, or null to delete it, the lessons it
+   * holds and the ones declined by then. A note read as exactly that after a
+   * save whose result was lost is Self-review's, with those lessons, and
+   * the lessons the owner took out before it stay out. One saved by an
+   * earlier build has no `declined`. */
   writing?:
     | Readonly<{
         digest: string | null;
         lessons: readonly RecordedLesson[];
+        declined?: readonly string[];
       }>
     | undefined;
   proposal?: Proposal | undefined;
@@ -168,7 +171,9 @@ function parse(raw: string | null): SelfReviewRecord {
         typeof value.writing === "object" &&
         (value.writing.digest === null ||
           typeof value.writing.digest === "string") &&
-        Array.isArray(value.writing.lessons)
+        Array.isArray(value.writing.lessons) &&
+        (value.writing.declined === undefined ||
+          Array.isArray(value.writing.declined))
           ? value.writing
           : undefined,
       receipts: Array.isArray(value.receipts) ? value.receipts : [],

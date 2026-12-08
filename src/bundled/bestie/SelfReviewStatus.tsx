@@ -45,7 +45,12 @@ export function SelfReviewStatus({
         : (status.blocked ?? "");
   // Its memory isn't open to Self-review while it is protected: Remove
   // can't work, so it isn't offered, and the row says why.
-  const locked = status.written && Boolean(agent.protection);
+  const locked = status.held && Boolean(agent.protection);
+  const kept = status.written
+    ? `${status.lessons} ${status.lessons === 1 ? "lesson" : "lessons"} kept.`
+    : status.held
+      ? "A save of the lessons note wasn't confirmed."
+      : "No lessons kept.";
   const remove = async () => {
     setSaving(true);
     setError(undefined);
@@ -60,7 +65,7 @@ export function SelfReviewStatus({
   return (
     <PreferenceRow
       title="Self-review lessons"
-      subtitle={`${status.written ? `${status.lessons} ${status.lessons === 1 ? "lesson" : "lessons"} kept.` : "No lessons kept."} ${last} ${next}${locked ? ` ${PROTECTED_REMOVE}` : ""}`}
+      subtitle={`${kept} ${last} ${next}${locked ? ` ${PROTECTED_REMOVE}` : ""}`}
       feedback={
         error ? (
           <p role="alert" className="buzz-field-error">
@@ -69,7 +74,7 @@ export function SelfReviewStatus({
         ) : undefined
       }
       trailing={
-        status.written && !locked
+        status.held && !locked
           ? (label) => (
               <Button
                 variant="outline"

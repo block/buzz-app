@@ -786,6 +786,9 @@ export function startSelfReview(
           : (record.nextDue ??
             nextHour(selfReview.marker?.atHour ?? 4, new Date())),
         written: record.written,
+        // A save whose result isn't known yet may have made the note: Remove
+        // stays for it.
+        held: record.written || record.writing !== undefined,
         lessons: record.lessons.length,
       };
     },

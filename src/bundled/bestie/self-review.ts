@@ -557,7 +557,8 @@ export async function digest(text: string) {
 
 /** `record` with a save of `mem/lessons` whose result was lost taken as
  * done, when `note` reads as exactly what it was about to save: the note is
- * Self-review's, with the lessons it holds. */
+ * Self-review's, with the lessons it holds, and the ones declined before it
+ * stay declined. */
 export async function adopt(
   record: SelfReviewRecord,
   note: Readonly<{ body: string }> | null | undefined,
@@ -571,6 +572,9 @@ export async function adopt(
     ...record,
     written: body !== null,
     lessons: writing.lessons,
+    declined: [
+      ...new Set([...record.declined, ...(writing.declined ?? [])]),
+    ].slice(-MAX_DECLINED),
     writing: undefined,
   };
 }
@@ -701,6 +705,7 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       const intent = {
         digest: body === null ? null : await digest(body),
         lessons: kept,
+        declined: now.declined,
       };
       await saveRecord(store, key, { ...record, writing: intent });
       // Leaving before it sends, it takes that back: only a save it sent
@@ -829,7 +834,9 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
 
 /** Removes `mem/lessons` and everything Self-review keeps with it, as the
  * owner asks in the tab. A review under way can't put it back: removal
- * bumps the generation inside the same lock its commit takes. */
+ * bumps the generation inside the same lock its commit takes. A note that
+ * isn't Self-review's, as one the owner saved after a save whose result was
+ * lost, stays: only what Self-review kept about it goes. */
 export function removeLessons(
   store: AgentStore,
   key: string,
@@ -838,8 +845,9 @@ export function removeLessons(
 ) {
   return exclusive(key, async () => {
     const current = await access.lessons(signal);
-    if (current) await access.writeLessons(null, current.createdAt);
-    const record = await loadRecord(store, key);
+    const record = await adopt(await loadRecord(store, key), current);
+    if (current && record.written)
+      await access.writeLessons(null, current.createdAt);
     await saveRecord(store, key, {
       ...record,
       generation: record.generation + 1,

@@ -231,23 +231,19 @@ export function pluginUpdateSource(
     (p) => p.manifest.id === id,
   );
   const saved = plugin?.updateSource;
-  // A folder install is checked against its folder, which needs no manifest
-  // opt-in: reading a local folder sends nothing over the network.
-  if (
-    plugin?.source === "external" &&
-    saved &&
-    "root" in saved &&
-    !managedBy(configuration.managed, id)
-  )
-    return { root: saved.root, path: saved.path };
+  // Folder and Git installs follow the same opt-in and per-plugin switch.
   if (
     plugin?.source !== "external" ||
     !plugin.manifest.updates ||
     !(plugin.updateChecks ?? plugin.manifest.updates.defaultEnabled) ||
     !saved ||
-    !("repository" in saved)
+    "url" in saved
   )
     return;
+  if ("root" in saved)
+    return managedBy(configuration.managed, id)
+      ? undefined
+      : { root: saved.root, path: saved.path };
   const managed = managedBy(configuration.managed, id)?.entry;
   if (managed && "url" in managed) return;
   return managed

@@ -138,8 +138,8 @@ mod terminal;
 mod test_executable;
 use buzzodz_plugins::{
     imports::{
-        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, FolderUpload,
-        Candidate, PreparedImport, Preview,
+        check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, Candidate,
+        FolderUpload, PreparedImport, Preview,
     },
     Catalog, InstallationResult, Manager,
 };

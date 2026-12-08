@@ -674,6 +674,35 @@ it("checks saved folders under the background owner and offers their updates", a
   updates.dispose();
 });
 
+it.each(["no manifest opt-in", "checks turned off"])(
+  "does not check saved folders with %s, like Git installs",
+  async (kind) => {
+    const f = fixture();
+    f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+    if (kind === "checks turned off") f.plugin.updateChecks = false;
+    else {
+      const { updates: _updates, ...manifest } = f.plugin.manifest;
+      f.plugin.manifest = manifest;
+    }
+    const checkFolder = vi.fn(async () => ({
+      ...f.candidate,
+      revision: "new",
+    }));
+    Object.assign(f.imports, { checkFolder });
+    const updates = createPluginUpdates(f.manager, f.authorize);
+    try {
+      await updates.capability.refresh();
+      expect(checkFolder).not.toHaveBeenCalled();
+      expect(updates.capability.getSnapshot()).toMatchObject({
+        status: "disabled",
+        candidates: [],
+      });
+    } finally {
+      updates.dispose();
+    }
+  },
+);
+
 it("answers refresh with folder results and completes folder-only checks offline", async () => {
   const f = fixture();
   f.plugin.updateSource = { root: "/plugins/notes", path: "." };

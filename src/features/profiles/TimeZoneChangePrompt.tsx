@@ -78,9 +78,15 @@ export function TimeZoneChangePrompt({
       // Still kept, it no longer matches the device, so it quiets nothing.
     }
   }, [scope, answered, device]);
+  // A window out of sight leaves the question to one in use.
+  const away =
+    useSyncExternalStore(
+      subscribeDevice,
+      () => document.visibilityState === "hidden",
+    ) || hidden;
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    if (!asking || hidden) return;
+    if (!asking || away) return;
     const controller = new AbortController();
     if (navigator.locks)
       navigator.locks
@@ -98,11 +104,11 @@ export function TimeZoneChangePrompt({
       controller.abort();
       setHeld(false);
     };
-  }, [asking, hidden]);
+  }, [asking, away]);
   const [updating, setUpdating] = useState(false);
   const [failed, setFailed] = useState<string>();
   const notify = useToastNotification();
-  if (!asking || !held || !zone || !device || hidden) return null;
+  if (!asking || !held || !zone || !device || away) return null;
   return (
     <ToastNotice
       key={device}

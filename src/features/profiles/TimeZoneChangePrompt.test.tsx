@@ -293,6 +293,29 @@ it("stays out of sight behind Settings and leaves the question to another window
   expect(prompts()).toHaveLength(1);
 });
 
+it("a window out of sight leaves the question to one in use", async () => {
+  const store = profileStore("Pacific/Honolulu");
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("hidden");
+  render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  await act(async () => {});
+  expect(prompts()).toHaveLength(0);
+
+  visibility.mockReturnValue("visible");
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(
+    await screen.findByRole("dialog", question("America/New York")),
+  ).toBeVisible();
+  visibility.mockRestore();
+});
+
 it("asks nothing once the question is turned off, in every window", async () => {
   render(
     <ToastProvider>

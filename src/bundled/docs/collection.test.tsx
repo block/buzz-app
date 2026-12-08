@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { advance, workspaceFixture, gate } from "./ui-testing";
 import { useDocBodyMatches, useDocsCollection } from "./collection";
-import { DOC_KIND, docKey, docTemplate, docUrl } from "./model";
+import { DOC_KIND, DOC_PAGE, docKey, docTemplate, docUrl } from "./model";
 import { signed } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
 
@@ -286,6 +286,52 @@ it("keeps checked body matches visible and searches only new cards when Browse r
       new Set([docKey(first), docKey(second)]),
     );
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("resumes body search after the collection changes without publishing partial results", async () => {
+  const f = await workspaceFixture({ artifactReadMode: "compact" });
+  f.seed("Checklist", "Bring a radio");
+  const {
+    docs: [card],
+  } = await f.workspace.list();
+  if (!card) throw new Error("Missing fixture card");
+  const entries = Array.from({ length: DOC_PAGE + 1 }, (_, index) => ({
+    ...card,
+    id: String(index),
+    revision: String(index),
+  }));
+  const interruptedBatch = gate();
+  const matchBodies = vi
+    .fn<NonNullable<typeof f.workspace.matchBodies>>()
+    .mockImplementation(async (batch) =>
+      entries.filter((doc) => batch.some((address) => address.id === doc.id)),
+    )
+    .mockImplementationOnce(async () => entries.slice(0, DOC_PAGE))
+    .mockImplementationOnce(async () => {
+      await interruptedBatch.promise;
+      return entries.slice(DOC_PAGE);
+    });
+  const workspace = { ...f.workspace, matchBodies };
+  vi.useFakeTimers();
+  try {
+    const view = renderHook(
+      ({ docs }) => useDocBodyMatches(workspace, docs, "radio", true),
+      { initialProps: { docs: entries } },
+    );
+    await advance(201);
+    expect(matchBodies).toHaveBeenCalledTimes(2);
+    expect(view.result.current.keys.size).toBe(0);
+    expect(view.result.current.loading).toBe(true);
+
+    view.rerender({ docs: entries.slice(0, DOC_PAGE) });
+    expect(view.result.current.keys.size).toBe(DOC_PAGE);
+    expect(view.result.current.loading).toBe(false);
+    await advance(201);
+    expect(matchBodies).toHaveBeenCalledTimes(2);
+  } finally {
+    interruptedBatch.release();
     vi.useRealTimers();
   }
 });

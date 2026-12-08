@@ -304,16 +304,19 @@ export function useDocBodyMatches(
       checked.set(doc.revision, known);
       return false;
     });
-    if (!candidates.length) return;
-    const publish = (error?: Result["error"]) => {
+    if (!candidates.length) {
+      if (previousChecks) setResult(previous);
+      return;
+    }
+    const remember = (error?: Result["error"]) => {
       const next = {
         workspace,
         query,
-        checked: new Map(checked),
+        checked,
         ...(error ? { error } : {}),
       };
       latest.current = next;
-      setResult(next);
+      return next;
     };
     const controller = new AbortController();
     const { signal } = controller;
@@ -330,17 +333,21 @@ export function useDocBodyMatches(
           const keys = new Set(matches.map(docKey));
           for (const doc of batch)
             checked.set(doc.revision, keys.has(docKey(doc)));
+          // A live update can restart the effect before the whole query settles.
+          remember();
         }
-        publish();
+        setResult(latest.current);
       } catch (error) {
         if (!signal.aborted)
-          publish({
-            entries,
-            message:
-              error instanceof Error
-                ? error.message
-                : "Docs could not be searched.",
-          });
+          setResult(
+            remember({
+              entries,
+              message:
+                error instanceof Error
+                  ? error.message
+                  : "Docs could not be searched.",
+            }),
+          );
       }
     }, 200);
     return () => {

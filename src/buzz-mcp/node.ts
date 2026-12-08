@@ -307,12 +307,17 @@ export function nodeClient(
     return event;
   }
 
-  async function publishArtifact(event: BuzzEvent) {
-    if (
-      new TextEncoder().encode(event.content).length >
-      ARTIFACT_RELAY_CONTENT_BYTES
-    )
-      throw new Error("The artifact event is too large to publish.");
+  let cachedArtifactLimit: { bytes: number; expiresAt: number } | undefined;
+  let artifactLimitRequest: Promise<number> | undefined;
+  function artifactLimit() {
+    if (cachedArtifactLimit && Date.now() < cachedArtifactLimit.expiresAt)
+      return Promise.resolve(cachedArtifactLimit.bytes);
+    artifactLimitRequest ??= fetchArtifactLimit().finally(() => {
+      artifactLimitRequest = undefined;
+    });
+    return artifactLimitRequest;
+  }
+  async function fetchArtifactLimit() {
     const response = await fetch(base, {
       headers: { Accept: "application/nostr+json" },
       redirect: "error",
@@ -325,7 +330,18 @@ export function nodeClient(
     const info: unknown = JSON.parse(
       await readBoundedText(response, NIP11_MAX_BYTES),
     );
-    if (!artifactFrameFits(event, artifactFrameLimit(info)))
+    const bytes = artifactFrameLimit(info);
+    cachedArtifactLimit = { bytes, expiresAt: Date.now() + 60_000 };
+    return bytes;
+  }
+
+  async function publishArtifact(event: BuzzEvent) {
+    if (
+      new TextEncoder().encode(event.content).length >
+      ARTIFACT_RELAY_CONTENT_BYTES
+    )
+      throw new Error("The artifact event is too large to publish.");
+    if (!artifactFrameFits(event, await artifactLimit()))
       throw new Error("The artifact event is too large to publish.");
     return post(event);
   }

@@ -150,7 +150,11 @@ export function DocsPage({
   const sharedGroups: { label: string; docs: DocCard[]; icon?: ReactNode }[] = [
     {
       label: "Shared directly with you",
-      icon: <UsersIcon size={16} />,
+      icon: (
+        <span className="grid size-5 place-items-center">
+          <UsersIcon size={16} />
+        </span>
+      ),
       docs: visible.filter(
         (doc) => !doc.deleted && shareGroup(doc) === "direct",
       ),
@@ -158,7 +162,7 @@ export function DocsPage({
     {
       label: "Shared with the community",
       icon: communityBrand && (
-        <span className="inline-flex size-4">
+        <span className="inline-flex size-5">
           <Avatar
             src={communityBrand.src}
             fallback={communityBrand.name}

@@ -379,6 +379,7 @@ export function DocDocument({
     setRestoreFrom(undefined);
     setAwaitingReceipt(false);
     setSaveError("");
+    setRestoreError(undefined);
     callbacks.current.onChange(next);
   }, []);
   const hideDocument = useCallback(() => {

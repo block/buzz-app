@@ -676,6 +676,10 @@ it("keeps the size error visible when restoring a revision is rejected", async (
   fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
   await waitFor(() => expect(preview).not.toBeInTheDocument());
   expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+  const reopened = await previewOriginal();
+  expect(within(reopened).queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(reopened).not.toBeInTheDocument());
   vi.useFakeTimers();
   f.change("Still editing");
   await advance(1500);
@@ -799,7 +803,7 @@ it("keeps a deleted doc hidden and restores a selected revision after a failed w
   expect(f.save.mock.calls[0]?.[1].restoreFrom?.revision).toBe(f.doc.revision);
 });
 
-it("reports a rejected Trash restore without showing an autosave pause", async () => {
+it("shows a Trash restore error until the Doc is restored elsewhere", async () => {
   const f = await historyFixture(true);
   f.save.mockRejectedValueOnce(new ArtifactFrameTooLarge());
   fireEvent.click(screen.getByRole("button", { name: /^Restore$/ }));
@@ -808,6 +812,23 @@ it("reports a rejected Trash restore without showing an autosave pause", async (
   );
   expect(screen.getByText("This doc is in Trash.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+
+  const restored = await f.realSave(
+    f.current,
+    { title: f.doc.title, markdown: f.doc.markdown, restoreFrom: f.doc },
+    "restore",
+  );
+  await act(async () => f.echo(restored.event));
+  await waitFor(() =>
+    expect(screen.queryByText("This doc is in Trash.")).not.toBeInTheDocument(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Move to Trash" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Move to Trash" }));
+  await screen.findByText("This doc is in Trash.");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("shows the retained title to a reader and keeps the body in revision history", async () => {

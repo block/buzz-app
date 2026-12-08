@@ -48,6 +48,7 @@ import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
   newestRow,
+  latestConversationMessage,
   publicMessageNeighbor,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
@@ -903,14 +904,17 @@ function Timeline({
       : undefined);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // The working cue skips membership notes: one landing mid-turn, such as an
+  // agent's addition to a new chat, must not show the same work twice.
+  const cueMessageId = latestConversationMessage(rows)?.id;
   // The composer's working status follows the same latest message as the cue.
-  useLatestMessageName(queries, channelId, undefined, lastPublicMessage?.id);
+  useLatestMessageName(queries, channelId, undefined, cueMessageId);
   const liveAgents = useLiveConversationAgents(
     queries,
     channelId,
     undefined,
     false,
-    lastPublicMessage?.id,
+    cueMessageId,
   );
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
@@ -2997,7 +3001,7 @@ function Timeline({
           inFlow
           session={queries}
           channelId={channelId}
-          latestMessageId={lastPublicMessage?.id}
+          latestMessageId={cueMessageId}
           previousAuthor={
             lastPublicMessage && !lastPublicMessage.membership
               ? lastPublicMessage.authorId

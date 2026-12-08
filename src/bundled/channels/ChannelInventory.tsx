@@ -3010,6 +3010,7 @@ export function ChannelInventory({
                           )
                         }
                         channelCount={section.allRows.length}
+                        unreadRows={section.allRows}
                         onRemove={
                           preferences.removeSectionWritable &&
                           section.key.startsWith("group:")

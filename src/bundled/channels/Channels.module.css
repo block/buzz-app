@@ -970,6 +970,9 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   border-radius: 50%;
   background: var(--affordance-prominent-mark);
 }
+.headingUnreadDot {
+  margin-inline: var(--space-1);
+}
 .activityStale {
   margin: 0;
   padding: var(--space-1h) var(--space-3);

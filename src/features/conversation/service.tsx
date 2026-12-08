@@ -1,5 +1,11 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
-import type { ComponentType, ReactNode } from "react";
+import type {
+  ComponentType,
+  ForwardRefExoticComponent,
+  ReactNode,
+} from "react";
+import { SubtaskIcon } from "../../shared/design-system/icons";
+import type { IconProps } from "../../shared/design-system/icons/createDecorativeIcon";
 import {
   EmbeddedConversation,
   EmbeddedThread,
@@ -145,6 +151,8 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
+    /** Decorative task badge; absent on hosts from before gutter contributions. */
+    readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
@@ -423,6 +431,7 @@ export class ConversationService extends Service implements Conversation {
       return Provided ? <Provided {...props} /> : null;
     };
     this.ui = {
+      SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,

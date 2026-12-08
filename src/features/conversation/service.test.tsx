@@ -56,6 +56,7 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
       expect(conversation.ui.MembersDialog).toBe(ChannelMembersDialog);
       expect(conversation.ui.GeneralAccess).toBe(ChannelGeneralAccess);
       expect(conversation.ui.DocumentEditor).toBe(DocumentEditor);
+      expect(conversation.ui.SubtaskIcon).toBe(SubtaskIcon);
       expect(conversation.ui.Composer).toBe(conversation.ui.Composer);
       expect(conversation.ui.Message).toBe(conversation.ui.Message);
       expect(conversation.ui.Thread).toBe(conversation.ui.Thread);
@@ -660,16 +661,18 @@ it.each(["accessories", "gutterMarks"] as const)(
   "owns %s through disable, replacement and failed activation",
   async (registry) => {
     const register = (ctx: Context) => {
-      if (registry === "gutterMarks")
+      if (registry === "gutterMarks") {
+        const Badge = ctx.conversation.ui.SubtaskIcon;
+        if (!Badge) throw new Error("The host must provide its subtask icon");
         ctx.conversation.registerGutterMark({
           id: "task",
           title: "Task",
           matches: () => true,
-          badge: SubtaskIcon,
+          badge: Badge,
           preview: Component,
           open: () => false,
         });
-      else
+      } else
         ctx.conversation.registerAccessory({
           id: "status",
           title: "Status",

@@ -92,6 +92,13 @@ export function apply(ctx: Context) {
     memberActions: { canAdd: true, pending: false, async change(change: MemberChange, signal: AbortSignal) { void [change.expectedRole, signal.aborted]; } },
     accessSettings: createElement(ctx.conversation.ui.GeneralAccess, general), shareLink: "buzz://plugin?id=example.plugin" };
   createElement(ctx.conversation.ui.MembersDialog, picker);
+  // @ts-expect-error Older hosts lack this icon; callers must check it first.
+  createElement(ctx.conversation.ui.SubtaskIcon, { size: 13 });
+  const SubtaskIcon = ctx.conversation.ui.SubtaskIcon;
+  if (SubtaskIcon) {
+    createElement(SubtaskIcon, { size: 13, "aria-hidden": true });
+    ctx.conversation.registerGutterMark?.({ id: "task", title: "Task", matches: () => true, badge: SubtaskIcon });
+  }
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
   const detailsPolicy: DetailsPolicy = { id: "solo", title: "Solo", opensByDefault: (_message, context: DetailsPolicyContext) => { const kind: ConversationKind | undefined = context.conversationKind; return kind === "solo" && !context.isLatest ? true : undefined; } };

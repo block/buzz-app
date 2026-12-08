@@ -313,6 +313,9 @@ host thread instead. Preview sections supplement the host's author, title,
 time and reply summary. Tray rows still open their threads. Without a matching
 contribution, the host uses its thread badge and thread destination.
 
+The optional `ctx.conversation.ui.SubtaskIcon` supplies the host's decorative
+subtask badge; check it before use on older hosts.
+
 ### Route a message link to your page
 
 A versioned page route can define `route.resolveMessageLink(link, signal)`.

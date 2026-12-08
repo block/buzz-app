@@ -460,7 +460,9 @@ it("requires the managed commit and removes a candidate when its source changes"
   expect(f.imports.install).not.toHaveBeenCalled();
   f.preview.commit = "b".repeat(40);
   await updates.check(true);
-  expect(updates.snapshot()[0]?.source.commit).toBe("b".repeat(40));
+  expect(updates.snapshot()[0]?.source).toMatchObject({
+    commit: "b".repeat(40),
+  });
   f.set({
     ...config,
     catalog: {
@@ -526,7 +528,9 @@ it.each(["commit", "repository", "reference", "path"] as const)(
       ];
       await updates.check(true);
       expect(updates.snapshot()[0]?.candidate?.revision).toBe("next");
-      expect(updates.snapshot()[0]?.source[field]).toBe(changed[field]);
+      expect(updates.snapshot()[0]?.source).toMatchObject({
+        [field]: changed[field],
+      });
     } finally {
       updates.dispose();
     }
@@ -564,7 +568,7 @@ it("checks a saved Git source after its recommendation is removed", async () => 
   const updates = createPluginUpdates(f.manager, f.authorize);
   await updates.check();
   expect(updates.snapshot()[0]?.candidate?.revision).toBe("new");
-  expect(updates.snapshot()[0]?.source.commit).toBeUndefined();
+  expect(updates.snapshot()[0]?.source).not.toHaveProperty("commit");
   updates.dispose();
 });
 
@@ -634,10 +638,14 @@ it("publishes the same discovered Git update to background notices and the plugi
   }
 });
 
-it("checks saved folders under the background owner and retains their list result", async () => {
+it("checks saved folders under the background owner and offers their updates", async () => {
   const f = fixture();
   f.plugin.updateSource = { root: "/plugins/notes", path: "." };
-  const checkFolder = vi.fn(async () => ({ revision: "new" }));
+  const checkFolder = vi.fn(async () => ({
+    ...f.candidate,
+    path: ".",
+    revision: "new",
+  }));
   Object.assign(f.imports, { checkFolder });
   const updates = createPluginUpdates(f.manager, f.authorize);
   const checks = sharedPluginUpdateChecks(f.manager.imports);
@@ -648,6 +656,19 @@ it("checks saved folders under the background owner and retains their list resul
   );
   expect(f.checkGit).not.toHaveBeenCalled();
   expect(f.imports.git).not.toHaveBeenCalled();
+  // Plugins see the folder update and can queue it for the owner's review.
+  await vi.waitFor(() =>
+    expect(updates.capability.getSnapshot().candidates).toMatchObject([
+      { id: f.plugin.manifest.id, candidateRevision: "new" },
+    ]),
+  );
+  expect(updates.snapshot()[0]?.source).toEqual({
+    root: "/plugins/notes",
+    path: ".",
+  });
+  const token = updates.capability.getSnapshot().candidates[0]?.token;
+  if (!token) throw new Error("Expected a folder update token");
+  expect(updates.capability.queueUpdates([token])?.status).toBe("queued");
   await updates.check();
   expect(checkFolder).toHaveBeenCalledOnce();
   updates.dispose();
@@ -2777,17 +2798,11 @@ it("inserts a shared result that supersedes the first automatic check", async ()
   }
 });
 
-it.each(["opt-out", "folder", "url"])(
+it.each(["opt-out", "url"])(
   "does not create background records from ineligible %s shared results",
   async (kind) => {
     const f = fixture();
     if (kind === "opt-out") f.plugin.updateChecks = false;
-    if (kind === "folder") {
-      f.plugin.updateSource = { root: "/plugins", path: "." };
-      Object.assign(f.imports, {
-        checkFolder: vi.fn(async () => ({ revision: f.plugin.revision })),
-      });
-    }
     if (kind === "url")
       f.plugin.updateSource = {
         url: "https://plugins.example.org/plugin.json",

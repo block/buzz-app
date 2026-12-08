@@ -200,7 +200,7 @@ function managedFixture() {
   const imports = {
     ...f.imports,
     checkFolder: vi.fn(async () => ({ revision: "new" })),
-    previewFolder: vi.fn(async () => null),
+    previewFolder: vi.fn(async (): Promise<ImportPreview | null> => null),
     folder: vi.fn(async () => null),
     checkPath: vi.fn(async () => null),
     files: vi.fn(async () => null),
@@ -285,6 +285,47 @@ it("leaves an update queued during an unrelated manager edit, then opens a usabl
   } finally {
     finish?.(f.state().configuration as StorageResult);
     await mutation;
+    view.unmount();
+    await f.dispose();
+  }
+});
+
+it("reviews and installs a queued folder update from its saved folder", async () => {
+  const f = managedFixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  f.imports.checkFolder.mockImplementation(async () => f.candidate);
+  f.imports.previewFolder.mockImplementation(async () => ({
+    token: "folder-preview",
+    source: "/plugins/notes",
+    commit: null,
+    candidates: [f.candidate],
+    warnings: [],
+  }));
+  const view = f.mount();
+  try {
+    await screen.findByRole("button", {
+      name: "Update Notes. You confirm before it installs.",
+    });
+    const capability = f.installRequests.updates;
+    const token = capability?.getSnapshot().candidates[0]?.token;
+    if (!capability || !token) throw new Error("Expected a folder candidate");
+    act(() => {
+      capability.queueUpdates([token]);
+    });
+    const review = await screen.findByRole("dialog", { name: "Update Notes" });
+    const update = await within(review).findByRole("button", {
+      name: "Update",
+    });
+    expect(f.imports.previewFolder).toHaveBeenCalledExactlyOnceWith(
+      f.plugin.manifest.id,
+    );
+    await act(async () => {
+      fireEvent.click(update);
+    });
+    expect(f.imports.install).toHaveBeenCalledWith("folder-preview", ".");
+    expect(f.imports.checkGit).not.toHaveBeenCalled();
+    expect(f.imports.git).not.toHaveBeenCalled();
+  } finally {
     view.unmount();
     await f.dispose();
   }

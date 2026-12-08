@@ -16,9 +16,12 @@ export type GitUpdateSource = {
   path: string;
   commit?: string;
 };
+/** A folder install updates from the folder it was installed from. */
+export type FolderUpdateSource = { root: string; path: string };
+export type PluginUpdateSource = GitUpdateSource | FolderUpdateSource;
 export type PluginUpdate = {
   id: string;
-  source: GitUpdateSource;
+  source: PluginUpdateSource;
   installedRevision: string;
   installedPublisher: string | null;
   installedEnabled: boolean;
@@ -41,6 +44,7 @@ export function updateFailure({
   error = "",
   source,
 }: Pick<PluginUpdate, "error" | "source">): string | undefined {
+  if ("root" in source) return;
   if (
     /repository not found|repository '[^']*' not found|does not appear to be a git repository/i.test(
       error,
@@ -217,13 +221,25 @@ type ActiveUpdateReview = {
   update: PluginUpdate;
 };
 
-export function pluginUpdateSource(plugins: PluginManager, id: string) {
+export function pluginUpdateSource(
+  plugins: PluginManager,
+  id: string,
+): PluginUpdateSource | undefined {
   const { configuration } = plugins.snapshot();
   if (configuration.status !== "ready") return;
   const plugin = configuration.catalog.plugins.find(
     (p) => p.manifest.id === id,
   );
   const saved = plugin?.updateSource;
+  // A folder install is checked against its folder, which needs no manifest
+  // opt-in: reading a local folder sends nothing over the network.
+  if (
+    plugin?.source === "external" &&
+    saved &&
+    "root" in saved &&
+    !managedBy(configuration.managed, id)
+  )
+    return { root: saved.root, path: saved.path };
   if (
     plugin?.source !== "external" ||
     !plugin.manifest.updates ||
@@ -248,13 +264,15 @@ export function pluginUpdateSource(plugins: PluginManager, id: string) {
       };
 }
 
-export const updateSourceKey = (source: GitUpdateSource) =>
-  JSON.stringify([
-    source.repository,
-    source.reference,
-    source.path,
-    source.commit,
-  ]);
+export const updateSourceKey = (source: PluginUpdateSource) =>
+  JSON.stringify(
+    "root" in source
+      ? ["folder", source.root, source.path]
+      : [source.repository, source.reference, source.path, source.commit],
+  );
+
+const gitSource = (source: PluginUpdateSource | undefined) =>
+  source && "repository" in source ? source : undefined;
 
 const MAX_RETAINED_UPDATE_QUEUES = 50;
 const MAX_RETAINED_UPDATE_REQUESTS = 1024;
@@ -606,13 +624,9 @@ export function createPluginUpdates(
         checked.delete(id);
     for (const plugin of configuration.catalog.plugins) {
       const id = plugin.manifest.id;
-      const folder =
-        plugin.source === "external" &&
-        plugin.updateSource &&
-        "root" in plugin.updateSource &&
-        !managedBy(configuration.managed, id);
-      if (!folder) {
-        if (!pluginUpdateSource(plugins, id)) checked.delete(id);
+      const source = pluginUpdateSource(plugins, id);
+      if (!source || !("root" in source)) {
+        if (!source) checked.delete(id);
         continue;
       }
       const identity = JSON.stringify([
@@ -657,8 +671,9 @@ export function createPluginUpdates(
       return;
     lastSources = sources;
     const checks = updateChecks();
+    // checkFolders reads folder installs; this batch fetches Git sources.
     const batch = configuration.catalog.plugins.flatMap((plugin) => {
-      const source = pluginUpdateSource(plugins, plugin.manifest.id);
+      const source = gitSource(pluginUpdateSource(plugins, plugin.manifest.id));
       return source ? [{ plugin, source }] : [];
     });
     checking = true;
@@ -680,7 +695,7 @@ export function createPluginUpdates(
               if (updateSourceKey(queuedSource) !== key) return [];
               const id = plugin.manifest.id;
               const live = installed(id);
-              const liveSource = pluginUpdateSource(plugins, id);
+              const liveSource = gitSource(pluginUpdateSource(plugins, id));
               if (
                 !live ||
                 !samePluginRelease(live, plugin) ||
@@ -698,9 +713,8 @@ export function createPluginUpdates(
                 !closed &&
                 live.status === "ready" &&
                 live.catalog.plugins.some((plugin) => {
-                  const current = pluginUpdateSource(
-                    plugins,
-                    plugin.manifest.id,
+                  const current = gitSource(
+                    pluginUpdateSource(plugins, plugin.manifest.id),
                   );
                   return (
                     current?.repository === source.repository &&
@@ -1095,7 +1109,8 @@ export function createPluginUpdates(
       ...[...checked]
         .filter(
           ([id]) =>
-            (!localOnly && online()) || !pluginUpdateSource(plugins, id),
+            (!localOnly && online()) ||
+            !gitSource(pluginUpdateSource(plugins, id)),
         )
         .map(([, value]) => value.at),
     );

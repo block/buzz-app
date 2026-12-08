@@ -307,11 +307,7 @@ export function DocsPage({
                         (!grouped || docs.length > 0) && (
                           <div key={label} className={styles.docGroup}>
                             {grouped && (
-                              <InlineHeader
-                                level={2}
-                                title={label}
-                                icon={icon}
-                              />
+                              <InlineHeader title={label} icon={icon} />
                             )}
                             <ul className={styles.docGrid} aria-label={label}>
                               {!trash && !resultsQuery && !showShared && (

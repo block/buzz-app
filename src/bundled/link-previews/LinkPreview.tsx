@@ -81,9 +81,16 @@ export function LinkPreview({
       lease.release();
     };
   }, [loader, url]);
-  // Before paint, so a card the host hides never flashes.
+  // Before paint, so a card the host hides never flashes. A page with only a
+  // title, as sign-in walls give, adds nothing the link doesn't say.
   useLayoutEffect(() => {
-    report?.(page === undefined ? "loading" : page ? "found" : "empty");
+    report?.(
+      page === undefined
+        ? "loading"
+        : page?.description || page?.image
+          ? "found"
+          : "empty",
+    );
   }, [report, page]);
   const domain = domainOf(url);
   const siteName =

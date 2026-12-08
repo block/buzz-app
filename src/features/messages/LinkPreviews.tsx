@@ -243,7 +243,7 @@ export function LinkPreviews({
     const content = status === "ready" ? contents.get(id) : undefined;
     return [{ id, content: content ?? "found" }];
   });
-  // Links with nothing to read keep one card between them, and none beside a
+  // Links with nothing to show keep one card between them, and none beside a
   // card that found something. A card still loading hides nothing.
   const found = shown.some(({ content }) => content === "found");
   const firstEmpty = shown.find(({ content }) => content === "empty");

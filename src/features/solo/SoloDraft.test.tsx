@@ -5122,7 +5122,7 @@ it("drops a confirmation held behind Settings when a different visit opens", asy
 });
 
 function linkedSourceDraft(
-  access: "member" | "grantable" | "blocked",
+  access: "member" | "grantable" | "blocked" | "unreadable",
   savedText?: string,
 ) {
   const test = setup();
@@ -5134,7 +5134,10 @@ function linkedSourceDraft(
     revision: "1",
     label: "this doc",
     matches: () => true,
-    access: vi.fn(async () => access),
+    access: vi.fn(async () => {
+      if (access === "unreadable") throw new Error("Relay unreachable");
+      return access;
+    }),
     share,
   };
   const providers = [provider];
@@ -5207,7 +5210,7 @@ it("sends a linked draft without sharing while its switch is off, and keeps the 
   await user.click(screen.getByRole("button", { name: "Send message" }));
   expect(
     await screen.findByText(
-      "Member agent couldn't be given access to this doc. Your draft is kept.",
+      "Couldn't confirm that Member agent can open this doc. Check the Share button on it before trying again. Your draft is kept.",
     ),
   ).toBeInTheDocument();
   expect(test.channelWrites.start).not.toHaveBeenCalled();
@@ -5239,12 +5242,31 @@ it.each(["member", "blocked"] as const)(
   },
 );
 
-it("drops the notice and shares nothing once the draft no longer holds the link", async () => {
-  const test = linkedSourceDraft("grantable", "Just this question"),
-    user = userEvent.setup();
-  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+it.each([
+  ["has no link", "Just this question"],
+  ["holds the URL only as code", "`buzz://channel/design` is the doc"],
+  [
+    "holds the URL only as another link's label",
+    "[buzz://channel/design](buzz://channel/other)",
+  ],
+])(
+  "drops the notice and shares nothing once the draft %s",
+  async (_label, text) => {
+    const test = linkedSourceDraft("grantable", text),
+      user = userEvent.setup();
+    await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+    expect(screen.queryByRole("switch")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
+    expect(test.share).not.toHaveBeenCalled();
+  },
+);
+
+it("says it couldn't check an agent's access, offering no share, when the read fails", async () => {
+  linkedSourceDraft("unreadable");
+  expect(await screen.findByText(/Couldn't check whether/)).toHaveTextContent(
+    "Couldn't check whether Member agent can open this doc.",
+  );
   expect(screen.queryByRole("switch")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(test.onStarted).toHaveBeenCalledOnce());
-  expect(test.share).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Ask its owner/)).toBeNull();
 });

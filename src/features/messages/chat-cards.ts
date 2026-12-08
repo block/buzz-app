@@ -173,11 +173,10 @@ export function separateChatCards(
   };
 }
 
-/** Find Solo destinations in sent Markdown without treating link labels as URLs. */
-export function chatLinkIds(
-  content: string,
-  channels: readonly ReferenceChannel[],
-): string[] {
+/** The buzz: link destinations in Markdown: link targets, used reference
+ * definitions and bare URLs in text, never link labels, code, quotes or
+ * images. */
+export function buzzLinkDestinations(content: string): string[] {
   if (
     content.length > MAX_MARKDOWN_LENGTH ||
     !/buzz:/i.test(content) ||
@@ -186,20 +185,9 @@ export function chatLinkIds(
     return [];
   const scan = scanMarkdown(content);
   if (scan.tooDeep) return [];
-  const ids = new Set<string>();
+  const urls: string[] = [];
   const add = (url: string | undefined) => {
-    const target = url && parseBuzzLink(url);
-    if (
-      target &&
-      target.format === "legacy" &&
-      !target.messageId &&
-      !target.threadRootId &&
-      channels.some(
-        ({ id, channelType }) =>
-          id === target.channelId && channelType === "solo",
-      )
-    )
-      ids.add(target.channelId);
+    if (url) urls.push(url);
   };
   const visit = (node: typeof scan.tree) => {
     switch (node.type) {
@@ -230,5 +218,28 @@ export function chatLinkIds(
     }
   };
   visit(scan.tree);
+  return urls;
+}
+
+/** Find Solo destinations in sent Markdown without treating link labels as URLs. */
+export function chatLinkIds(
+  content: string,
+  channels: readonly ReferenceChannel[],
+): string[] {
+  const ids = new Set<string>();
+  for (const url of buzzLinkDestinations(content)) {
+    const target = parseBuzzLink(url);
+    if (
+      target &&
+      target.format === "legacy" &&
+      !target.messageId &&
+      !target.threadRootId &&
+      channels.some(
+        ({ id, channelType }) =>
+          id === target.channelId && channelType === "solo",
+      )
+    )
+      ids.add(target.channelId);
+  }
   return [...ids];
 }

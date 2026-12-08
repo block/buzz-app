@@ -151,8 +151,8 @@ export type Conversation = {
   composerDefaults: ContributionReader<ComposerDefault>;
   /** Names who a top-level composer starts addressed to; see `ComposerDefault`. */
   registerComposerDefault(value: ComposerDefault): void;
-  /** Lets a plugin share its linked sources when a Solo chat starts; see
-   * `LinkedSource`. */
+  /** Bundled plugins only: shares a linked source when a Solo chat starts;
+   * see `LinkedSource`. */
   registerLinkedSource(source: LinkedSource): void;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
@@ -596,6 +596,11 @@ export class ConversationService extends Service implements Conversation {
       throw new Error(
         "A linked source needs an id, label, matcher, access and share",
       );
+    // Only sources the app itself saves reach a draft, and those belong to
+    // bundled plugins: none other may answer for them.
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      throw new Error("Only bundled plugins may register linked sources");
     this.linkedSourceEntries.register(this.ctx, value);
   }
   publish(session: RelaySession, message: OutgoingMessage) {

@@ -10,6 +10,7 @@ import {
 import { memoryStorage } from "../../features/agents/test-fakes";
 import { addedKey, sessionTools } from "../../buzz-mcp/session-tools";
 import { apply, inject } from ".";
+import { bundledOwner } from "../../plugins/provenance";
 import { provideNavigation } from "../../features/navigation/service";
 import { PanelsService } from "../../features/panels/service";
 import { PagesService } from "../../features/pages/service";
@@ -49,7 +50,7 @@ it("owns only channel-backed doc routes, tools and panels while preserving separ
     expect(builtins.includes("note")).toBe(false);
     scope = ctx
       .extend({
-        pluginOwner: { id: "buzz.docs", revision: "bundled" },
+        pluginOwner: bundledOwner({ id: "buzz.docs", revision: "bundled" }),
       })
       .plugin({ inject, apply });
     await scope;

@@ -200,9 +200,6 @@ export type {
   DetailsPolicyContext,
   OutgoingMessage,
   SendGate,
-  LinkedSource,
-  LinkedSourceAccess,
-  LinkedSourceRef,
   TargetOpener,
 } from "../features/conversation/contracts";
 export type { RelayData, RelaySnapshot } from "../features/relay/service";

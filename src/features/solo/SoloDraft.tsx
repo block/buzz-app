@@ -1,7 +1,12 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
-import { LinkedSourceNotice } from "./LinkedSourceNotice";
+import {
+  LinkedSourceNotice,
+  linkedSourceIdentity,
+  linksTo,
+  type LinkedShares,
+} from "./LinkedSourceNotice";
 import type { LinkedSource } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import {
@@ -420,7 +425,7 @@ function SoloDraftEditor({
       })
     : undefined;
   // The agents switched on to share the linked source with when this starts.
-  const linkedShares = useRef<readonly string[]>([]);
+  const linkedShares = useRef<LinkedShares | undefined>(undefined);
   const submitting = useRef(false);
   const admitted = useRef(false);
   // A workspace's defaults load as soon as it is picked, so starting a chat
@@ -493,6 +498,10 @@ function SoloDraftEditor({
     // Agents the start shared the linked source with: it stays shared if the
     // start then fails, and the error says so.
     const shared: string[] = [];
+    const keptAccess = () =>
+      shared.length
+        ? ` ${shared.map(agentName).join(", ")} can already open ${linkedProvider?.label}.`
+        : "";
     const agentName = (key: string) =>
       session.agentChoices
         .snapshot()
@@ -599,13 +608,20 @@ function SoloDraftEditor({
       if (canStart?.() === false) return;
       // Before the chat exists, so its agents can open the source when its
       // first message reaches them; a refused share keeps the draft.
+      const identity =
+        linkedProvider && source
+          ? linkedSourceIdentity(linkedProvider, source)
+          : undefined;
+      const agreed = () =>
+        identity && linkedShares.current?.identity === identity
+          ? linkedShares.current.agents
+          : [];
       const sharing =
-        linkedProvider && source && text.includes(source.link)
-          ? recipients.filter((key) => linkedShares.current.includes(key))
+        linkedProvider && source && linksTo(text, source)
+          ? recipients.filter((key) => agreed().includes(key))
           : [];
       for (const key of sharing) {
-        const still = () =>
-          mounted.current && linkedShares.current.includes(key);
+        const still = () => mounted.current && agreed().includes(key);
         try {
           await linkedProvider?.share(
             session,
@@ -615,7 +631,7 @@ function SoloDraftEditor({
           );
         } catch (reason) {
           throw new Error(
-            `${agentName(key)} couldn't be given access to ${linkedProvider?.label}. Your draft is kept.${shared.length ? ` ${shared.map(agentName).join(", ")} can already open it.` : ""}`,
+            `Couldn't confirm that ${agentName(key)} can open ${linkedProvider?.label}. Check the Share button on it before trying again. Your draft is kept.`,
             { cause: reason },
           );
         }
@@ -967,7 +983,7 @@ function SoloDraftEditor({
               restored = true;
               onFailed?.(
                 channelId,
-                `Couldn't start "${name}": ${why} ${outcome}`,
+                `Couldn't start "${name}": ${why} ${outcome}${keptAccess()}`,
               );
             });
           } catch {
@@ -976,7 +992,7 @@ function SoloDraftEditor({
               : "Window ownership or saved choices are unavailable.";
             onFailed?.(
               channelId,
-              `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.`,
+              `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.${keptAccess()}`,
               restore,
             );
           } finally {
@@ -987,12 +1003,7 @@ function SoloDraftEditor({
       });
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
-      if (mounted.current)
-        setError(
-          shared.length && !message.includes("can already open it")
-            ? `${message} ${shared.map(agentName).join(", ")} can already open ${linkedProvider?.label}.`
-            : message,
-        );
+      if (mounted.current) setError(`${message}${keptAccess()}`);
     } finally {
       submitting.current = false;
       if (mounted.current && !(holdAfterStart && admitted.current))
@@ -1036,6 +1047,7 @@ function SoloDraftEditor({
           linkedProvider && source
             ? (addressed, text) => (
                 <LinkedSourceNotice
+                  key={linkedSourceIdentity(linkedProvider, source)}
                   session={session}
                   source={source}
                   provider={linkedProvider}

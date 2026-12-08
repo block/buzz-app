@@ -3,6 +3,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+import { bundledOwner } from "../../plugins/provenance";
 import { SettingsCardsService } from "../settings/service";
 import { PanelsService } from "../panels/service";
 import { ChannelMembersDialog } from "../../bundled/channels/ChannelMembersDialog";
@@ -848,4 +849,32 @@ it("reports which plugin Settings cards a link preview setup card can open", asy
   expect(service.settings.has("tracker/gated")).toBe(false);
   stop();
   await root.fiber.dispose();
+});
+
+it("lets only bundled plugins answer for linked sources", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const service = new ConversationService(root);
+  cleanups.push(() => root.fiber.dispose());
+  const source = {
+    id: "doc",
+    label: "this doc",
+    matches: () => true,
+    access: async () => "member" as const,
+    share: async () => {},
+  };
+  const external = root
+    .extend({ pluginOwner: { id: "example", revision: "one" } })
+    .plugin((ctx) => ctx.conversation.registerLinkedSource(source));
+  await expect(external.await()).rejects.toThrow(/bundled/);
+  const bundled = root
+    .extend({ pluginOwner: bundledOwner({ id: "docs", revision: "one" }) })
+    .plugin((ctx) => ctx.conversation.registerLinkedSource(source));
+  await bundled.await();
+  expect(service.linkedSources.snapshot().map(({ key }) => key)).toEqual([
+    "docs/doc",
+  ]);
 });

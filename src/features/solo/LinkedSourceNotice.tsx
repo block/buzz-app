@@ -1,6 +1,8 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
@@ -10,12 +12,43 @@ import type {
   LinkedSource,
   LinkedSourceAccess,
 } from "../conversation/contracts";
+import { buzzLinkDestinations } from "../messages/chat-cards";
 import type { MentionRecipient } from "../messages/mention-draft";
 import type { RelaySession } from "../relay/session";
+import type { Contribution } from "../../plugins/contributions";
 import type { LinkedChat } from "./linked-chat";
-import { LockIcon, NoteIcon } from "../../shared/design-system/icons";
+import {
+  LockIcon,
+  NoteIcon,
+  WarningCircleIcon,
+} from "../../shared/design-system/icons";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import styles from "../messages/OutsideMentions.module.css";
+
+/** Which provider revision and source a choice was made for: a choice made
+ * for one never carries to another. */
+export const linkedSourceIdentity = (
+  provider: Contribution<LinkedSource>,
+  source: LinkedChat,
+) =>
+  JSON.stringify([
+    provider.key,
+    provider.revision,
+    source.channelId,
+    source.link,
+  ]);
+
+/** Whether the draft still links to the source: a link destination, not
+ * a label, code or quote that happens to hold its URL. */
+export const linksTo = (text: string, source: LinkedChat) =>
+  buzzLinkDestinations(text).includes(source.link);
+
+/** The agents switched on to share with, for the provider revision and
+ * source they were chosen under. */
+export type LinkedShares = Readonly<{
+  identity: string;
+  agents: readonly string[];
+}>;
 
 const refuseEnter = (event: KeyboardEvent) => {
   if (event.key === "Enter") event.preventDefault();
@@ -25,8 +58,8 @@ const refuseEnter = (event: KeyboardEvent) => {
  * Above a linked Solo draft: the agents it addresses that can't open its
  * source. Each one the viewer can share with has its own Share when I send
  * switch, off until switched on; `shares` holds those switched on for agents
- * still addressed, while the source link is in the text, for the start to
- * read. Others get the line alone.
+ * still addressed, while the draft links to the source, for the start to read.
+ * Others get the line alone. Render it keyed by `linkedSourceIdentity`.
  */
 export function LinkedSourceNotice({
   session,
@@ -39,18 +72,19 @@ export function LinkedSourceNotice({
 }: {
   session: RelaySession;
   source: LinkedChat;
-  provider: LinkedSource;
+  provider: Contribution<LinkedSource>;
   addressed: readonly MentionRecipient[];
   text: string;
   sending: boolean;
-  shares: RefObject<readonly string[]>;
+  shares: RefObject<LinkedShares | undefined>;
 }) {
   const id = useId();
+  const identity = linkedSourceIdentity(provider, source);
   const choices = useSyncExternalStore(
     session.agentChoices.subscribe,
     session.agentChoices.snapshot,
   );
-  const linked = text.includes(source.link);
+  const linked = linksTo(text, source);
   const agents = linked
     ? addressed.filter((person) =>
         choices.selectable.some((agent) => agent.pubkey === person.pubkey),
@@ -58,48 +92,70 @@ export function LinkedSourceNotice({
     : [];
   const keys = agents.map((person) => person.pubkey).join(",");
   // One read per agent for the draft's life; the start's write checks again.
+  // A failed read isn't kept: it's asked again when the agents change.
   const [access, setAccess] = useState<
-    Readonly<Record<string, LinkedSourceAccess>>
+    Readonly<Record<string, LinkedSourceAccess | "failed">>
   >({});
+  const requested = useRef(new Set<string>());
   const [on, setOn] = useState<readonly string[]>([]);
   useEffect(() => {
-    const unread = keys.split(",").filter((key) => key && !(key in access));
-    if (!unread.length) return;
+    const present = keys ? keys.split(",") : [];
+    setAccess((current) => {
+      const failed = Object.keys(current).filter(
+        (key) => current[key] === "failed" && present.includes(key),
+      );
+      if (!failed.length) return current;
+      const next = { ...current };
+      for (const key of failed) {
+        requested.current.delete(key);
+        delete next[key];
+      }
+      return next;
+    });
     const controller = new AbortController();
-    for (const key of unread)
+    for (const key of present) {
+      if (requested.current.has(key)) continue;
+      requested.current.add(key);
       void provider
         .access(session, source, key, controller.signal)
         .then(
-          (result) => result,
-          () => "blocked" as const,
+          (result): LinkedSourceAccess | "failed" => result,
+          (): "failed" => "failed",
         )
         .then((result) => {
-          if (!controller.signal.aborted)
-            setAccess((current) => ({ ...current, [key]: result }));
+          if (controller.signal.aborted) requested.current.delete(key);
+          else setAccess((current) => ({ ...current, [key]: result }));
         });
-    return () => controller.abort();
-  }, [keys, access, provider, session, source]);
-  // A choice covers an agent only while it stays addressed: dropped and
-  // tagged again, it asks again.
-  useEffect(() => {
-    const present = keys.split(",");
+    }
+    // A choice covers an agent only while it stays addressed: dropped and
+    // tagged again, it asks again.
     setOn((current) =>
       current.every((key) => present.includes(key))
         ? current
         : current.filter((key) => present.includes(key)),
     );
-  }, [keys]);
+    return () => controller.abort();
+  }, [keys, provider, session, source]);
   const missing = agents.filter(
     (person) =>
-      access[person.pubkey] === "grantable" ||
-      access[person.pubkey] === "blocked",
+      access[person.pubkey] !== undefined && access[person.pubkey] !== "member",
   );
-  shares.current = missing
+  const agreedKeys = missing
     .filter(
       (person) =>
         access[person.pubkey] === "grantable" && on.includes(person.pubkey),
     )
-    .map((person) => person.pubkey);
+    .map((person) => person.pubkey)
+    .join(",");
+  useLayoutEffect(() => {
+    shares.current = {
+      identity,
+      agents: agreedKeys ? agreedKeys.split(",") : [],
+    };
+    return () => {
+      if (shares.current?.identity === identity) shares.current = undefined;
+    };
+  }, [shares, identity, agreedKeys]);
   if (!missing.length) return null;
   return (
     <fieldset
@@ -108,7 +164,8 @@ export function LinkedSourceNotice({
       data-linked-source-notice=""
     >
       {missing.map((person) => {
-        const grantable = access[person.pubkey] === "grantable";
+        const state = access[person.pubkey];
+        const grantable = state === "grantable";
         const shared = grantable && on.includes(person.pubkey);
         const control = `${id}-${person.pubkey}`;
         return (
@@ -119,7 +176,13 @@ export function LinkedSourceNotice({
             data-on={shared || undefined}
           >
             <span className={styles.icon} aria-hidden="true">
-              {shared ? <NoteIcon size={16} /> : <LockIcon size={16} />}
+              {shared ? (
+                <NoteIcon size={16} />
+              ) : state === "failed" ? (
+                <WarningCircleIcon size={16} />
+              ) : (
+                <LockIcon size={16} />
+              )}
             </span>
             <span className={styles.text}>
               {shared ? (
@@ -131,6 +194,11 @@ export function LinkedSourceNotice({
                 <>
                   <strong>{person.name}</strong> can't open {provider.label}{" "}
                   yet.
+                </>
+              ) : state === "failed" ? (
+                <>
+                  Couldn't check whether <strong>{person.name}</strong> can open{" "}
+                  {provider.label}.
                 </>
               ) : (
                 <>

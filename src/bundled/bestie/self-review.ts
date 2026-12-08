@@ -706,6 +706,9 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
         digest: body === null ? null : await digest(body),
         lessons: kept,
         declined: now.declined,
+        replaced: current
+          ? { createdAt: current.createdAt, digest: await digest(current.body) }
+          : null,
       };
       await saveRecord(store, key, { ...record, writing: intent });
       // Leaving before it sends, it takes that back: only a save it sent
@@ -835,8 +838,9 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
 /** Removes `mem/lessons` and everything Self-review keeps with it, as the
  * owner asks in the tab. A review under way can't put it back: removal
  * bumps the generation inside the same lock its commit takes. A note that
- * isn't Self-review's, as one the owner saved after a save whose result was
- * lost, stays: only what Self-review kept about it goes. */
+ * isn't Self-review's stays: only what Self-review kept about it goes. With
+ * a save whose result was lost, that is any note other than what it sent
+ * and the one it replaced, as one the owner saved since. */
 export function removeLessons(
   store: AgentStore,
   key: string,
@@ -846,7 +850,15 @@ export function removeLessons(
   return exclusive(key, async () => {
     const current = await access.lessons(signal);
     const record = await adopt(await loadRecord(store, key), current);
-    if (current && record.written)
+    // Events can share a second: the bytes must match too.
+    const replaced = record.writing?.replaced;
+    const unchanged =
+      !record.writing ||
+      (!!current &&
+        !!replaced &&
+        current.createdAt === replaced.createdAt &&
+        (await digest(current.body)) === replaced.digest);
+    if (current && record.written && unchanged)
       await access.writeLessons(null, current.createdAt);
     await saveRecord(store, key, {
       ...record,

@@ -68,9 +68,11 @@ function relay(events: RelayEvent[] = []) {
     access,
     write,
     lessons: () => lessons?.body ?? null,
-    /** The owner edits the note. */
-    edit(body: string | null) {
-      lessons = body === null ? null : { body, createdAt: ++at };
+    /** The owner edits the note, in the same second as the last save when
+     * `sameSecond`. */
+    edit(body: string | null, sameSecond = false) {
+      lessons =
+        body === null ? null : { body, createdAt: sameSecond ? at : ++at };
     },
   };
 }
@@ -594,7 +596,7 @@ it("keeps a note the owner saved without a final line break that way as lessons 
   expect(r.lessons()).toBe(`${top}Mine.\n- ${other}`);
 });
 
-it("leaves a mem/lessons note it didn't write as it is, byte for byte, and never takes it over", async () => {
+it("leaves a mem/lessons note it didn't write as it is, byte for byte, and never takes it over, Remove too", async () => {
   for (const note of [
     "Check twice.",
     "# My lessons\n\nCheck twice.\n\nThen deploy.  \n\n",
@@ -617,6 +619,14 @@ it("leaves a mem/lessons note it didn't write as it is, byte for byte, and never
       expect(r.write).not.toHaveBeenCalled();
       expect(complete).not.toHaveBeenCalled();
       expect((await loadRecord(t.store, agent.key)).written).toBe(false);
+      // Remove takes away only what Self-review kept: the note stays.
+      await removeLessons(
+        t.store,
+        agent.key,
+        r.access,
+        AbortSignal.timeout(1_000),
+      );
+      expect(r.lessons()).toBe(note);
     }
   // A note someone else saves while the model answers is theirs too.
   {
@@ -778,7 +788,15 @@ it("keeps the last confirmed record when a deletion it can't confirm is followed
       // finds the note gone takes the deletion as done.
       expect(await loadRecord(t.store, agent.key)).toEqual({
         ...before,
-        writing: { digest: null, lessons: [], declined: [] },
+        writing: {
+          digest: null,
+          lessons: [],
+          declined: [],
+          replaced: {
+            createdAt: expect.any(Number),
+            digest: expect.any(String),
+          },
+        },
       });
     }
   }
@@ -1216,6 +1234,80 @@ it("removes a note its unconfirmed first save made, and leaves one the owner sav
       AbortSignal.timeout(1_000),
     );
     expect(r.lessons()).toBe(note === "its own" ? null : theirs);
+    expect(await loadRecord(t.store, agent.key)).toMatchObject({
+      written: false,
+      writing: undefined,
+      lessons: [],
+      generation: record.generation + 1,
+    });
+  }
+});
+
+it("removes its note after an unconfirmed update only when it reads as that update or as the note it replaced, and leaves one the owner saved since", async () => {
+  const later = "When a check fails, read its output before running it again.";
+  for (const after of [
+    "landed",
+    "never landed",
+    "owner replaced",
+    "same second",
+    "same bytes",
+    "earlier build",
+  ] as const) {
+    const r = relay(twoMistakes());
+    let lessons = [{ text: LESSON, incidents: ["m1", "m2"] }];
+    const t = deps(r, () => answer({ lessons, watch: [], suggestion: null }));
+    await runSelfReview(t.deps);
+    const confirmed = r.lessons();
+    // An update sent whose result and confirming read are lost: it landed,
+    // or it didn't.
+    lessons = [...lessons, { text: later, incidents: ["m3", "m4"] }];
+    const read = r.access.lessons;
+    let sent = false;
+    r.write.mockImplementationOnce(async (body) => {
+      if (!["never landed", "same second", "same bytes"].includes(after))
+        r.edit(body);
+      sent = true;
+      throw new Error("Lost");
+    });
+    r.access.lessons = async (signal) => {
+      if (sent) throw new Error("Unreadable");
+      return read(signal);
+    };
+    await freshWindow(t.store);
+    await expect(runSelfReview(t.deps)).rejects.toThrow("Lost");
+    r.access.lessons = read;
+    const record = await loadRecord(t.store, agent.key);
+    expect(record).toMatchObject({ written: true });
+    expect(record.writing).toBeDefined();
+    const theirs = "# My notes\n\nThis replaces the generated note.  \n";
+    if (after === "owner replaced") r.edit(theirs);
+    // Saved in the same second as the note the update replaced, which
+    // never landed: the bytes tell them apart.
+    if (after === "same second") {
+      expect(r.lessons()).toBe(confirmed);
+      r.edit(theirs, true);
+    }
+    // The owner saves the note it replaced again, byte for byte: theirs now.
+    if (after === "same bytes") r.edit(confirmed);
+    if (after === "earlier build") {
+      // Its intent saved without the note it replaced, then the note
+      // edited: it can't tell that note is still its own.
+      const { replaced: _, ...writing } = record.writing ?? {};
+      await saveRecord(t.store, agent.key, {
+        ...record,
+        writing: writing as typeof record.writing,
+      });
+      r.edit(`${confirmed}My own line.\n`);
+    }
+    const kept = after !== "landed" && after !== "never landed";
+    const before = r.lessons();
+    await removeLessons(
+      t.store,
+      agent.key,
+      r.access,
+      AbortSignal.timeout(1_000),
+    );
+    expect(r.lessons()).toBe(kept ? before : null);
     expect(await loadRecord(t.store, agent.key)).toMatchObject({
       written: false,
       writing: undefined,

@@ -88,13 +88,17 @@ export type SelfReviewRecord = Readonly<{
    * sent: the digest of the body, or null to delete it, the lessons it
    * holds and the ones declined by then. A note read as exactly that after a
    * save whose result was lost is Self-review's, with those lessons, and
-   * the lessons the owner took out before it stay out. One saved by an
-   * earlier build has no `declined`. */
+   * the lessons the owner took out before it stay out. `replaced` is the
+   * note it replaces, by `createdAt` and digest, or null for none: a note
+   * still read as both is the one the review read, and so still
+   * Self-review's when that one was. One saved by an earlier build has no
+   * `declined` or `replaced`. */
   writing?:
     | Readonly<{
         digest: string | null;
         lessons: readonly RecordedLesson[];
         declined?: readonly string[];
+        replaced?: Readonly<{ createdAt: number; digest: string }> | null;
       }>
     | undefined;
   proposal?: Proposal | undefined;
@@ -173,7 +177,12 @@ function parse(raw: string | null): SelfReviewRecord {
           typeof value.writing.digest === "string") &&
         Array.isArray(value.writing.lessons) &&
         (value.writing.declined === undefined ||
-          Array.isArray(value.writing.declined))
+          Array.isArray(value.writing.declined)) &&
+        (value.writing.replaced === undefined ||
+          value.writing.replaced === null ||
+          (typeof value.writing.replaced === "object" &&
+            typeof value.writing.replaced.createdAt === "number" &&
+            typeof value.writing.replaced.digest === "string"))
           ? value.writing
           : undefined,
       receipts: Array.isArray(value.receipts) ? value.receipts : [],

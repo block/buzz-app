@@ -239,7 +239,8 @@ are there.
   tab deletes `mem/lessons`, its suggestion and the line, also when a review is
   under way, and stays while Self-review is off and the note is kept. It is
   also offered while a save is unconfirmed, and then deletes the note only if
-  it reads as exactly what that save sent; a note you saved since stays. Bestie
+  it reads as exactly what that save sent, or is still the note that save
+  replaced; a note you saved since stays. Bestie
   deleting the note with its own memory tools does the same, and its lessons
   then count as ones the owner took out.
 

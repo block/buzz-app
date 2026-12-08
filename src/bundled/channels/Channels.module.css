@@ -442,20 +442,6 @@
   overflow: hidden;
   white-space: nowrap;
 }
-/* Collapsed headings stand in for their hidden rows: bold for backlog or for
-   anything that needs you. Muted destinations stay quiet. */
-.channelSection:has(
-    > .sectionContent
-      :is([data-channel-unread], [data-channel-needs-you]):not(
-        [data-channel-muted]
-      )
-  )
-  > :not(.sectionContent)
-  details:not([open])
-  .sectionTitle {
-  color: var(--text-navigation-unread);
-  font-weight: var(--type-weight-semibold);
-}
 .contributionFeedback {
   margin: 0;
   padding: var(--space-1) var(--space-2);
@@ -913,6 +899,9 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   height: 0.375rem;
   border-radius: 50%;
   background: var(--affordance-prominent-mark);
+}
+.headingUnreadDot {
+  margin-inline: var(--space-1);
 }
 .activityStale {
   margin: 0;

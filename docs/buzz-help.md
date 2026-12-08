@@ -329,10 +329,12 @@ if that desktop app is up and running.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
-- **Workspaces.** Drag conversations in, or use **Move to…**. A workspace can
-  set the folders and default agents for new chats started in it. Your own
-  agents running on this computer can create, rename and remove workspaces,
-  move conversations into them and reorder the sidebar's sections for you.
+- **Workspaces.** A dot beside a workspace name means it has unread
+  conversations, even when it’s collapsed. Drag conversations in, or use
+  **Move to…**. A workspace can set the folders and default agents for new chats
+  started in it. Your own agents running on this computer can create, rename
+  and remove workspaces, move conversations into them and reorder the sidebar's
+  sections for you.
 - **Sidebar actions.** Hover over a workspace or channel heading, or press Tab
   to reach its actions. On touch, tap **⋯**. In workspaces and Solo channels
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
@@ -846,10 +848,13 @@ Keyring.
 
 For the selected community, the Dock badge counts unread conversations in
 Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
-**Settings → Notifications → Show a dot for other unread messages**. An enabled
-plugin can replace the badge with its own number, and its description explains
-what the number counts. Buzz still owns badge permission.
+hides the number while Buzz is offline. When Activity has none, other unread
+messages show a dot; turn that off with **Settings → Notifications → Show a
+dot for other unread messages**. Look for unread cues in the sidebar. To catch
+up on the selected community, use **Mark all as read** in its menu or press
+**Shift+Esc**. An enabled plugin can replace the badge with its own number,
+and its description explains what the number counts. Buzz still owns badge
+permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a

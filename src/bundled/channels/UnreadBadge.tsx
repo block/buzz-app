@@ -115,6 +115,9 @@ export function UnreadBadge({
       : needsYouLabel(needs.count)
     : unreadLabel;
   const dot = labelUnread === "ordinary" && !preserveUnread;
+  // Mute hides the attention cue, not all unread. Make the unread that can
+  // keep the Dock dot on findable without restoring the Needs you marker.
+  const mutedDot = dot && muted && quietUnread && !ordinary;
   return (
     <>
       {label !== undefined && (
@@ -128,7 +131,7 @@ export function UnreadBadge({
       )}
       {(unread || needs.waiting) && (
         <span
-          className={styles.unreadState}
+          className={mutedDot ? styles.needsYouDot : styles.unreadState}
           data-channel-unread={unread || undefined}
           data-channel-muted={muted || undefined}
           role="img"

@@ -67,6 +67,7 @@ export type WorkspaceComposition = Readonly<{
     id: string;
     name: string;
     open: boolean;
+    unreadDescription: string;
     toggle(open: boolean): void;
     frame(children: ReactNode): ReactNode;
     header(
@@ -175,9 +176,11 @@ function renderWorkspaceHeading({
   onSelect,
   leading,
   disclosure,
+  unreadDescription,
 }: {
   id: string;
   title: string;
+  unreadDescription?: string | undefined;
   selected?: boolean | undefined;
   onSelect?: (() => void) | undefined;
   leading: SoloWorkspaceProps["headerLeading"];
@@ -188,6 +191,7 @@ function renderWorkspaceHeading({
       {leading && disclosure}
       <NavigationItem
         label={title}
+        aria-describedby={unreadDescription}
         icon={leading && <Cube3dSphereIcon size={14} aria-hidden="true" />}
         selected={!!selected}
         data-solo-workspace-id={id}
@@ -277,6 +281,7 @@ export function RegionWorkspace(props: SoloWorkspaceProps) {
   const primary = renderWorkspaceHeading({
     id: workspace.id,
     title,
+    unreadDescription: workspace.unreadDescription,
     selected: props.selected,
     onSelect: props.onSelect,
     leading,

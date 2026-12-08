@@ -723,14 +723,16 @@ it("lists filed and unfiled chats without workspace chrome while preserving fili
   }
 });
 
-it("marks a chat read from its row menu and reports a failed save", async () => {
+it("keeps a collapsed workspace's unread cue until the chat is successfully marked read", async () => {
   const h = fixture();
+  h.setSaved({ ...h.saved(), assignments: { chat: "work" } });
   const store = h.store();
   const user = userEvent.setup();
+  let afterRead = () => {};
   const markChannelRead = vi
     .fn()
     .mockRejectedValueOnce(new Error("Read state unavailable"))
-    .mockResolvedValue(undefined);
+    .mockImplementation(async () => afterRead());
   const snapshot = (channelId: string, observedCount: number) => ({
     target: { kind: "channel", channelId },
     observedCount,
@@ -739,8 +741,13 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
     coverage: "observed",
     freshness: "observed",
   });
-  const unreadChat = snapshot("chat", 3);
+  let unreadChat = snapshot("chat", 3);
   const readChat = snapshot("other", 0);
+  const listeners = new Set<() => void>();
+  afterRead = () => {
+    unreadChat = snapshot("chat", 0);
+    for (const listener of listeners) listener();
+  };
   const emptyInbox = {
     status: "ready" as const,
     items: [],
@@ -750,7 +757,10 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
     sync: () => ({ capability: "frontier-sync" }),
     snapshot: (target: { channelId: string }) =>
       target.channelId === "chat" ? unreadChat : readChat,
-    subscribe: () => () => {},
+    subscribe: (_: unknown, listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     markChannelRead,
     markUnreadLocal: vi.fn(),
     inbox: () => emptyInbox,
@@ -758,6 +768,16 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
   };
   render(h.view(store.queries, "viewer:community", unread));
   try {
+    const workspace = await screen.findByRole("button", { name: "Work" });
+    const cue = () =>
+      within(projectOf(workspace)).queryByRole("img", {
+        name: "Unread conversations",
+      });
+    await user.click(workspace);
+    expect(screen.queryByRole("button", { name: "Planning" })).toBeNull();
+    expect(cue()).toBeVisible();
+    expect(workspace).toHaveAccessibleDescription("Unread conversations");
+    await user.click(workspace);
     const actions = screen.getByRole("button", {
       name: "Actions for Planning",
     });
@@ -768,13 +788,14 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Read state unavailable",
     );
+    expect(cue()).toBeVisible();
     await user.click(actions);
     await user.click(
       await screen.findByRole("menuitem", { name: "Mark as read" }),
     );
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(markChannelRead).toHaveBeenNthCalledWith(2, "chat");
+    expect(cue()).toBeNull();
   } finally {
     store.dispose();
   }

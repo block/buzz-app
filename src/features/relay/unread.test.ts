@@ -3936,6 +3936,20 @@ it.each(["revoke", "grant"] as const)(
   },
 );
 
+it("mark all reads earlier activity that arrives after the sweep, but not newer messages", async () => {
+  const h = setup();
+  h.grant("room");
+  h.grant("other");
+  h.emit([message(h.alice, "other", "already observed", 13)]);
+  clock(20);
+  await h.session.unread.markAllChannelsRead();
+
+  h.emit([message(h.alice, "room", "late history", 15)]);
+  expect(h.snapshot().observedCount).toBe(0);
+  h.emit([message(h.alice, "room", "after the click", 21)]);
+  expect(h.snapshot().observedCount).toBe(1);
+});
+
 it.each([true, false])(
   "empty channel read saves a click cutoff only with frontier support (%s)",
   async (signer) => {

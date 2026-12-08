@@ -1362,7 +1362,7 @@ test.each(["sign", "publish"])(
   async (route) => {
     const h = await harness(success);
     try {
-      const oversized = Buffer.alloc(2 * 1024 * 1024, "x");
+      const oversized = Buffer.from("é".repeat(300 * 1024));
       expect(
         await postSplit(h, `/api/relay/${route}`, oversized, 1024),
       ).toEqual({

@@ -850,11 +850,16 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
       ):not(:has(:is([data-message-reactions], [data-media-timecode]):hover))
     )
     .mediaGroup:not([data-collapsed])
-    > .mediaDisclosure
+    > .mediaDisclosure:not([data-disclosure-unpositioned])
     > button {
     opacity: 1;
     pointer-events: auto;
   }
+}
+/* An offscreen gallery may enter before its first placement is measured. */
+.mediaDisclosure:where([data-disclosure-unpositioned]) > button {
+  opacity: 0;
+  pointer-events: none;
 }
 .imageList {
   display: flex;

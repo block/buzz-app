@@ -172,9 +172,11 @@ export function placeMediaDisclosure(
   if (reserved && !layout) return;
   const reserve = () => {
     if (!reserved) group.setAttribute("data-disclosure-row", "");
+    overlay.removeAttribute("data-disclosure-unpositioned");
   };
   const place = (candidate: Position) => {
     updatePosition(overlay, candidate);
+    overlay.removeAttribute("data-disclosure-unpositioned");
     if (reserved) group.removeAttribute("data-disclosure-row");
   };
 
@@ -203,18 +205,25 @@ export function placeMediaDisclosure(
     width: rect.width,
     height: rect.height,
   });
-  const preview = position(first.getBoundingClientRect(), first);
-  if (!preview.width || !preview.height) return;
   const visible = gridCard && position(clippingBounds(group));
-  // Keep the last placement until a gallery comes back into view. Its actual
-  // bounds include any reserved row, which still travels with the tiles.
-  if (visible && (!visible.width || !visible.height)) return;
-  if (visible && galleryRect && !overlaps(position(galleryRect), visible)) {
-    const clipTop = frame.top + visible.top;
-    retryInClip(
-      clipTop - (galleryRect.bottom - frame.top) + 1,
-      clipTop + visible.height - (galleryRect.top - frame.top) - 1,
-    );
+  const hasClip = !visible || (visible.width > 0 && visible.height > 0);
+  const retryGallery: [number, number] | undefined =
+    hasClip &&
+    visible &&
+    galleryRect &&
+    !overlaps(position(galleryRect), visible)
+      ? [
+          frame.top + visible.top - (galleryRect.bottom - frame.top) + 1,
+          frame.top +
+            visible.top +
+            visible.height -
+            (galleryRect.top - frame.top) -
+            1,
+        ]
+      : undefined;
+  const offscreen = !hasClip || !!retryGallery;
+  if (offscreen && (reserved || !layout)) {
+    if (retryGallery) retryInClip(...retryGallery);
     return;
   }
   const style = getComputedStyle(button);
@@ -241,6 +250,28 @@ export function placeMediaDisclosure(
       Number.parseFloat(style.paddingInlineEnd),
   );
   const height = button.getBoundingClientRect().height;
+  const cardBounds = gridCard && position(gridCard.getBoundingClientRect());
+  if (visible && cardBounds?.width) {
+    const available = offscreen
+      ? cardBounds.width
+      : Math.min(
+          visible.start + visible.width,
+          cardBounds.start + cardBounds.width,
+        ) - Math.max(visible.start, cardBounds.start);
+    // A label that cannot fit horizontally will need its row at every scroll
+    // position. Reserve it now so entering history cannot stop a wheel gesture.
+    if (width > available || (!offscreen && height > visible.height)) {
+      if (layout) reserve();
+      return;
+    }
+  }
+  if (offscreen) {
+    overlay.setAttribute("data-disclosure-unpositioned", "");
+    if (retryGallery) retryInClip(...retryGallery);
+    return;
+  }
+  const preview = position(first.getBoundingClientRect(), first);
+  if (!preview.width || !preview.height) return;
   const normal = {
     start: preview.start + inset,
     top: preview.top + inset,
@@ -250,20 +281,8 @@ export function placeMediaDisclosure(
     height,
   };
   const gallery = galleryRect && position(galleryRect, list);
-  const cardBounds = gridCard && position(gridCard.getBoundingClientRect());
   if (cardBounds) cardBounds.height -= reservedHeight;
   const history = gridCard?.closest("[data-message-scroller]");
-  if (visible && cardBounds) {
-    const available =
-      Math.min(
-        visible.start + visible.width,
-        cardBounds.start + cardBounds.width,
-      ) - Math.max(visible.start, cardBounds.start);
-    if (width > available || height > visible.height) {
-      if (layout) reserve();
-      return;
-    }
-  }
   const fitsInClip = (candidate: Position) => {
     if (!visible) return true;
     if (

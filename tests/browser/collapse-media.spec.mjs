@@ -654,6 +654,93 @@ function expectInside(inner, outer) {
   expect(inner.bottom).toBeLessThanOrEqual(outer.bottom + 1);
 }
 
+async function openGalleryThread(page, app, count) {
+  await page.setViewportSize({ width: 580, height: 800 });
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-font-scale.v1", "2"),
+  );
+  const { row, append } = await openMediaFixture(page, app);
+  const root = append("Gallery thread", []);
+  const history = page.getByRole("region", { name: "Thread messages" });
+  const galleries = Array.from(
+    { length: count },
+    (_, index) =>
+      forwardGallery(
+        (event) => row(event, history),
+        (content, tags) => append(content, tags, false, root.id),
+        `[Open the photo album](https://example.org/album) ${index}`,
+      ).card,
+  );
+  await hoverMessage(row(root));
+  await button(row(root), "Reply").click();
+  await expect(history.locator("[data-image-grid]")).toHaveCount(count);
+  await expect(history).toHaveAttribute("aria-busy", "false");
+  await settle(page, history);
+  return { history, galleries };
+}
+
+async function wheelToGallery(page, history, image) {
+  const clip = await box(history);
+  const grid = await box(
+    image.locator("xpath=ancestor::*[@data-image-grid][1]"),
+  );
+  let tile = await box(image);
+  expect(tile.top).toBeGreaterThan(clip.bottom);
+  await page.mouse.move(center(clip).x, clip.top + clip.height * 0.4);
+  const destination = clip.top + clip.height / 2 + (tile.top - grid.top);
+  const webkit = page.context().browser()?.browserType().name() === "webkit";
+  // Use a direct wheel first. If WebKit caps it, approach only while the tile
+  // is still offscreen, then use the first landing as-is.
+  for (let gesture = 0; tile.top >= clip.bottom && gesture < 24; gesture++) {
+    if (gesture === 1) await page.mouse.move(clip.left + 4, center(clip).y);
+    const remaining = Math.round(tile.top - destination);
+    const delta = gesture > 0 && webkit && remaining > 1000 ? 800 : remaining;
+    await wheel(page, delta, history);
+    tile = await box(image);
+  }
+  expectInside(tile, clip);
+  return center(tile);
+}
+
+test("opens a previously offscreen thread image on the first click after a wheel jump", async ({
+  page,
+  app,
+}, info) => {
+  const { history, galleries } = await openGalleryThread(page, app, 24);
+  const card = galleries[12];
+  const previews = card.locator(mediaPreview);
+  const point = await wheelToGallery(page, history, previews.first());
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.click(point.x, point.y);
+
+  const viewer = page.getByRole("dialog", { name: "Image viewer" });
+  await expect(viewer).toBeVisible();
+  await expect(viewer).not.toHaveAttribute("data-review-pending");
+  await expect(viewer).not.toHaveAttribute("data-review-opening");
+  await page.screenshot({ path: info.outputPath("thread-image-open.png") });
+  const close = button(viewer, "Close fullscreen viewer");
+  await pointerClick(page, close, center(await box(close)));
+  await expect(viewer).toHaveCount(0);
+  await expect(previews).toHaveCount(4);
+
+  const hide = button(card, "Hide 4 photos and videos");
+  const first = center(await box(previews.first()));
+  await page.mouse.move(first.x, first.y);
+  await expect.poll(() => opacity(hide)).toBe(1);
+  const geometry = await galleryGeometry(hide);
+  expect(geometry.partsReceiveInput).toBe(true);
+  expectInside(geometry.control, geometry.history);
+  await info.attach("thread gallery after closing the viewer", {
+    body: JSON.stringify({ point, geometry }),
+    contentType: "application/json",
+  });
+  await page.screenshot({
+    path: info.outputPath("thread-gallery-restored.png"),
+  });
+  await pointerClick(page, hide, center(geometry.control));
+  await expect(previews).toHaveCount(0);
+});
+
 test.describe("a forwarded gallery at the latest message", () => {
   test.use({ historyCounts: { alpha: 40, beta: 1 } });
 

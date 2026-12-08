@@ -71,10 +71,23 @@ export function CollapsibleMediaGroup({
       : null;
     const card = attachments?.parentElement;
     const history = card?.closest("[data-message-scroller]");
+    if (card) overlay.setAttribute("data-disclosure-unpositioned", "");
     let clipRetries: [min: number, max: number][] = [];
+    let galleryVisible = typeof IntersectionObserver === "undefined";
+    let trackingScroll = false;
     const placeOnScroll = () => {
       const top = container.getBoundingClientRect().top;
       if (clipRetries.some(([min, max]) => min <= top && top <= max)) place();
+    };
+    const trackScroll = () => {
+      // Re-entry is handled by the observer, including in long threads that
+      // keep every gallery mounted. Scroll only checks in-view retry ranges.
+      const track = galleryVisible && clipRetries.length > 0;
+      if (track === trackingScroll) return;
+      trackingScroll = track;
+      if (track)
+        history?.addEventListener("scroll", placeOnScroll, { passive: true });
+      else history?.removeEventListener("scroll", placeOnScroll);
     };
     let toolbar: HTMLElement | null = null;
     const place = (layout = true) => {
@@ -103,12 +116,8 @@ export function CollapsibleMediaGroup({
         (min, max) => nextRetries.push([min, max]),
       );
       if (layout || !container.hasAttribute("data-disclosure-row")) {
-        if (nextRetries.length && !clipRetries.length) {
-          history?.addEventListener("scroll", placeOnScroll, { passive: true });
-        } else if (!nextRetries.length && clipRetries.length) {
-          history?.removeEventListener("scroll", placeOnScroll);
-        }
         clipRetries = nextRetries;
+        trackScroll();
       }
     };
     const resize = new ResizeObserver((entries) =>
@@ -185,15 +194,30 @@ export function CollapsibleMediaGroup({
       typeof IntersectionObserver !== "undefined" &&
       new IntersectionObserver(
         (entries) => {
+          const wasVisible = galleryVisible;
+          let overlayClipped = false;
+          for (const entry of entries) {
+            if (entry.target === images) galleryVisible = entry.isIntersecting;
+            else overlayClipped = entry.intersectionRatio < 1;
+          }
+          // A jump can bring the gallery and the default overlay fully into
+          // view at once. The gallery must trigger placement independently.
           if (
-            !container.hasAttribute("data-disclosure-row") &&
-            entries.some(({ intersectionRatio }) => intersectionRatio < 1)
-          )
+            galleryVisible &&
+            (!wasVisible ||
+              (overlayClipped &&
+                !container.hasAttribute("data-disclosure-row")))
+          ) {
             place();
+          }
+          trackScroll();
         },
         { threshold: [0, 1] },
       );
-    if (clip) clip.observe(overlay);
+    if (clip) {
+      clip.observe(images);
+      clip.observe(overlay);
+    }
     // The floating action bar mounts on demand. Capture its toggle even
     // before the first toolbar element has been measured.
     row?.addEventListener("toggle", placeOverlay, true);
@@ -203,6 +227,7 @@ export function CollapsibleMediaGroup({
     fonts?.addEventListener("loadingdone", placeAfterFontLoad);
     refreshPreviews();
     return () => {
+      overlay.removeAttribute("data-disclosure-unpositioned");
       fonts?.removeEventListener("loadingdone", placeAfterFontLoad);
       resize.disconnect();
       mutations.disconnect();

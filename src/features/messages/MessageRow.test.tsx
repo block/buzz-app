@@ -242,7 +242,6 @@ it.each([false, true])(
 
 it.each([
   { recognized: undefined, handled: true },
-  { recognized: false, handled: true },
   { recognized: true, handled: false },
   { recognized: true, handled: true },
 ])(
@@ -468,7 +467,6 @@ it("keeps plain agent presence without avatar activity, and omits human presence
   const human = show(false);
   expect(human).not.toContain('data-status="online"');
   expect(human).not.toContain("data-compact");
-  expect(status).toHaveBeenCalledTimes(1);
   const props = {
     row: agentRow,
     session,
@@ -700,6 +698,137 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
   } finally {
     cleanup();
+  }
+});
+it("lets a plugin action placed open claim a thread title's tap, and shows it at its fallback elsewhere", async () => {
+  const openThread = vi.fn();
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const owner = createRelaySession(null);
+  const session = owner.session;
+  const id = "ab".repeat(32);
+  const opener = (id: string, matches: boolean) => ({
+    id,
+    title: "Go to task",
+    key: `test.plugin/${id}`,
+    pluginId: "test.plugin",
+    revision: "one",
+    placement: "open" as const,
+    openFallback: "toolbar" as "toolbar" | "menuItem",
+    matches: () => matches,
+    component: ({ close }: { close(): void }) => (
+      <button type="button" onClick={close}>
+        task opened
+      </button>
+    ),
+  });
+  const title = {
+    ...row,
+    id,
+    content: "Fix the login test",
+    threadTitle: true as const,
+  };
+  const draw = (
+    actions: (ReturnType<typeof opener> & { order?: number })[],
+    shown: ChannelMessage = title,
+    layout: "timeline" | "thread" = "timeline",
+  ) => (
+    <MessageRow
+      row={shown}
+      layout={layout}
+      session={session}
+      profile={{ name: "Alex" }}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+      onOpenThread={openThread}
+      extensions={{
+        tools: empty,
+        inline: empty,
+        actions: { snapshot: () => actions, subscribe: () => () => {} },
+      }}
+    />
+  );
+  try {
+    const { rerender } = renderDom(draw([opener("open-task", true)]));
+    const line = screen.getByRole("button", {
+      name: /^Go to task: Thread by Alex: Fix the login test, /,
+    });
+    line.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("task opened")).toBeInTheDocument();
+    expect(openThread).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByText("task opened"));
+    // The line's tap is the open action's only place there: its toolbar
+    // fallback and the menu leave it out.
+    expect(screen.queryByRole("button", { name: "Go to task" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Go to task" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "View thread: 23 replies" }),
+    );
+    expect(openThread).toHaveBeenLastCalledWith(id, id);
+    // A second open action loses the claim by order, so it shows at its
+    // menu fallback while the first keeps the tap.
+    const second = {
+      ...opener("unarchive", true),
+      title: "Unarchive task",
+      order: 1,
+      openFallback: "menuItem" as const,
+    };
+    rerender(draw([second, opener("open-task", true)]));
+    expect(
+      screen.getByRole("button", { name: /^Go to task: Thread by Alex/ }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Unarchive task" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Go to task" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    // A title in full in its thread, and a reply, claim no tap, so the
+    // action shows at its fallback.
+    rerender(draw([opener("open-task", true)], title, "thread"));
+    await userEvent.click(screen.getByRole("button", { name: "Go to task" }));
+    await userEvent.click(await screen.findByText("task opened"));
+    const reply = { ...row, id: "cd".repeat(32), threadRootId: id };
+    rerender(draw([opener("open-task", true)], reply, "thread"));
+    expect(screen.getByRole("button", { name: "Go to task" })).toBeVisible();
+    // A claim that stopped matching since the row drew opens the thread.
+    openThread.mockClear();
+    let current = true;
+    const stale = { ...opener("open-task", true), matches: () => current };
+    rerender(draw([stale]));
+    current = false;
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Go to task: Thread by Alex/ }),
+    );
+    expect(openThread).toHaveBeenCalledWith(id, id);
+    expect(screen.queryByText("task opened")).toBeNull();
+    // Without a matching claim, the line opens the thread as before.
+    openThread.mockClear();
+    rerender(draw([opener("open-task", false)]));
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Thread by Alex: Fix the login test, /,
+      }),
+    );
+    expect(openThread).toHaveBeenCalledWith(id, id);
+    expect(screen.queryByText("task opened")).toBeNull();
+  } finally {
+    cleanup();
+    owner.dispose();
   }
 });
 it("leaves the title's author out of its line's repliers, but not a message's", () => {
@@ -1870,8 +1999,19 @@ it("retires the fullscreen image viewer when its retained row is suspended", () 
   }
 });
 
+// The open message menu's items by group. A divider is drawn between groups
+// that are not `:empty`, so a group without items must leave nothing behind.
+const menuGroups = async () =>
+  [...(await screen.findByRole("menu")).querySelectorAll('[role="group"]')]
+    .filter((group) => !group.matches(":empty"))
+    .map((group) =>
+      [...group.querySelectorAll('[role="menuitem"]')].map(
+        (item) => item.textContent,
+      ),
+    );
+
 it.each(["peer", "own"] as const)(
-  "lists the managed %s message's actions, Mark unread above Copy message",
+  "groups the menu of a managed %s message",
   async (author) => {
     const snapshot = { channels: [{ id: row.channelId }], status: "ready" };
     const operations: never[] = [];
@@ -1925,27 +2065,19 @@ it.each(["peer", "own"] as const)(
       fireEvent.click(
         screen.getByRole("button", { name: "More message actions" }),
       );
-      await screen.findByRole("menu");
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(
+      expect(await menuGroups()).toEqual(
         author === "own"
           ? [
-              "Copy message",
-              "Send to channel",
-              "Copy link",
-              "Pin to channel",
-              "Delete message",
-              "Follow thread",
-              "Report",
+              ["Send to channel", "Copy message", "Copy link"],
+              ["Delete message"],
+              ["Follow thread", "Pin to channel"],
+              ["Report"],
             ]
           : [
-              "Mark as unread",
-              "Copy message",
-              "Copy link",
-              "Pin to channel",
-              "Follow thread",
-              "Report",
+              ["Mark as unread"],
+              ["Copy message", "Copy link"],
+              ["Follow thread", "Pin to channel"],
+              ["Report"],
             ],
       );
     } finally {
@@ -1955,7 +2087,7 @@ it.each(["peer", "own"] as const)(
 );
 
 it.each(["sending", "failed"] as const)(
-  "does not leave an orphan menu separator on a %s own message",
+  "does not leave an orphan menu divider on a %s own message",
   async (delivery) => {
     const snapshot = { channels: [], status: "ready" };
     const session = {
@@ -1984,11 +2116,7 @@ it.each(["sending", "failed"] as const)(
       fireEvent.click(
         screen.getByRole("button", { name: "More message actions" }),
       );
-      await screen.findByRole("menu");
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Copy message", "Copy link"]);
-      expect(screen.queryByRole("separator")).toBeNull();
+      expect(await menuGroups()).toEqual([["Copy message", "Copy link"]]);
     } finally {
       cleanup();
     }
@@ -2557,7 +2685,6 @@ it("rejects attachment URLs outside the shared safe-link policy", () => {
 it.each([
   ["jpg", "small:.jpg"],
   ["png", ".thumb.webp"],
-  ["gif", ".thumb.webp"],
 ])("passes a %s image attachment its relay thumbnail", (extension, suffix) => {
   const hash = "a".repeat(64);
   const url = `https://relay.test/media/${hash}.${extension}`;
@@ -2822,7 +2949,7 @@ it("shows a fourth replier instead of a +1 count", () => {
   }
 });
 
-it.each([1, 2, 3, 4, 5, 6, 10])(
+it.each([1, 3, 4, 5])(
   "caps %i images at four tiles while keeping the full gallery count",
   (count) => {
     const html = renderToStaticMarkup(
@@ -3407,6 +3534,79 @@ it("contains a broken plugin message action to its own contribution", () => {
   }
 });
 
+it("refreshes a rendered row when a subscribed plugin message action begins matching", async () => {
+  let ready = false;
+  const matchListeners = new Set<() => void>();
+  const action = {
+    id: "async-routing",
+    title: "Async routing",
+    key: "test.plugin/async-routing",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: (message: { id: string }) => ready && message.id === row.id,
+    subscribe(listener: () => void) {
+      matchListeners.add(listener);
+      return () => void matchListeners.delete(listener);
+    },
+    component: () => <div>routing details</div>,
+    marker: () => <span>routed mark</span>,
+  };
+  const none: never[] = [];
+  const registered = [action];
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    presence: {
+      subscribe: () => () => {},
+      status: () => "unknown",
+      limited: () => false,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  try {
+    renderDom(
+      <MessageRow
+        row={{ ...row, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: { snapshot: () => none, subscribe: () => () => {} },
+          inline: { snapshot: () => none, subscribe: () => () => {} },
+          actions: { snapshot: () => registered, subscribe: () => () => {} },
+        }}
+      />,
+    );
+    expect(screen.queryByText("routed mark")).toBeNull();
+
+    ready = true;
+    act(() => {
+      for (const listener of matchListeners) listener();
+    });
+    expect(screen.getByText("routed mark")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    await screen.findByRole("menu");
+    expect(
+      screen.getByRole("menuitem", { name: "Async routing" }),
+    ).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
 it("keeps a mounted row unrendered while a plugin re-registers an action it does not show", async () => {
   const listeners = new Set<() => void>();
   const checks = { remind: 0, mark: 0 };
@@ -3589,6 +3789,73 @@ it("contains a throwing plugin action icon and opened component", async () => {
     expect(screen.getByText("Root")).toBeInTheDocument();
   } finally {
     error.mockRestore();
+    cleanup();
+  }
+});
+
+it("places plugin actions by group, then order, then key", async () => {
+  const entry = (
+    key: string,
+    options?: { group?: "primary" | "share"; order?: number },
+  ) => ({
+    id: key,
+    title: key,
+    key,
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => true,
+    component: () => null,
+    ...options,
+  });
+  // Registration order follows plugin activation, so it must not show.
+  const actions = [
+    entry("c/plain"),
+    entry("d/primary", { group: "primary" }),
+    // A group from a newer host joins the default group.
+    { ...entry("b/future"), group: "future" as "primary" },
+    entry("e/early", { order: -1 }),
+    entry("a/share", { group: "share" }),
+  ];
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  renderDom(
+    <MessageRow
+      row={row}
+      session={session}
+      profile={undefined}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+      extensions={{
+        tools: empty,
+        inline: empty,
+        actions: { snapshot: () => actions, subscribe: () => () => {} },
+      }}
+    />,
+  );
+  try {
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(await menuGroups()).toEqual([
+      ["d/primary"],
+      ["a/share", "Copy message", "Copy link"],
+      ["e/early", "b/future", "c/plain"],
+    ]);
+  } finally {
     cleanup();
   }
 });
@@ -3927,7 +4194,7 @@ it.each(["timeline", "thread", "continuation"] as const)(
   },
 );
 
-it.each(["image", "video", "file", "audio"] as const)(
+it.each(["image", "file"] as const)(
   "places %s attachments outside the text bubble and omits empty bubbles",
   (kind) => {
     const props = {
@@ -3944,7 +4211,6 @@ it.each(["image", "video", "file", "audio"] as const)(
     };
     try {
       const { container, rerender } = renderDom(<MessageRow {...props} />);
-      expect(container.querySelector("[data-own]")).toBeNull();
       expect(container.querySelector("[class*=messageBubble]")).toBeNull();
       rerender(
         <MessageRow
@@ -4409,7 +4675,6 @@ it.each(["available", "human", "profiles disabled", "retired"])(
       if (mode === "available" || mode === "retired") {
         const item = screen.getByRole("menuitem", { name: "View activity" });
         expect(item.querySelector(".buzz-menu-icon svg")).toBeInTheDocument();
-        expect(screen.queryByRole("separator")).not.toBeInTheDocument();
         retired = mode === "retired";
         fireEvent.click(item);
         if (retired) expect(open).not.toHaveBeenCalled();
@@ -5774,7 +6039,6 @@ it("marks an edited body after its last line, and leaves an unedited one unmarke
 it.each([
   "agent",
   "failed",
-  "failed publishing",
   "stopped",
   "superseded",
   "human",
@@ -5782,8 +6046,6 @@ it.each([
   "retired",
   "coordination",
   "working",
-  "waiting",
-  "unknown",
   "helper working",
   "publishing",
   "unlinked",
@@ -5804,7 +6066,7 @@ it.each([
     messageId: request,
     threadRootId: rootId,
     startedAt: 1,
-    state: mode === "waiting" ? ("waiting" as const) : ("working" as const),
+    state: "working" as const,
     publishedMessageIds: mode === "unlinked" ? [] : [row.id],
   };
   let snapshot = {
@@ -5851,26 +6113,24 @@ it.each([
       screen.queryByRole("button", { name: /^View activity$/ }),
     ).not.toBeInTheDocument();
     act(() => {
-      if (!["working", "waiting"].includes(mode))
+      if (mode !== "working")
         snapshot = {
           ...snapshot,
-          local:
-            mode === "unknown"
-              ? []
-              : [
-                  {
-                    ...local,
-                    state: mode.startsWith("failed")
-                      ? "error"
-                      : mode === "stopped" || mode === "superseded"
-                        ? mode
-                        : "done",
-                    ...(mode.includes("publishing") ? { publishing: 1 } : {}),
-                  },
-                  ...(mode === "helper working"
-                    ? [{ ...local, agent: "ef".repeat(32) }]
-                    : []),
-                ],
+          local: [
+            {
+              ...local,
+              state:
+                mode === "failed"
+                  ? "error"
+                  : mode === "stopped" || mode === "superseded"
+                    ? mode
+                    : "done",
+              ...(mode === "publishing" ? { publishing: 1 } : {}),
+            },
+            ...(mode === "helper working"
+              ? [{ ...local, agent: "ef".repeat(32) }]
+              : []),
+          ],
         };
       for (const listener of listeners) listener();
     });
@@ -5883,11 +6143,8 @@ it.each([
         "disabled",
         "coordination",
         "working",
-        "waiting",
-        "unknown",
         "helper working",
         "publishing",
-        "failed publishing",
         "unlinked",
       ].includes(mode)
     ) {

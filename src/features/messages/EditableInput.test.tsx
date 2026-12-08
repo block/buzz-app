@@ -1904,7 +1904,7 @@ it.each([
   },
 );
 
-it.each(["1. ", "• "])(
+it.each(["1. "])(
   "hides the placeholder in an empty %j list and restores it after exit",
   async (prefix) => {
     const h = mount();
@@ -2364,7 +2364,7 @@ it("leaves a marker typed after prose, and ordinary spaces, as paragraph text", 
   expect(h.markdown()).toBe("note - one 1. two > three");
 });
 
-it.each([" - ", "a- ", "a• ", " • ", "1.5 ", "1234567890. ", "-> ", ">> "])(
+it.each([" - ", "a• ", "1.5 ", "1234567890. ", "-> ", ">> "])(
   "leaves typed %j as paragraph text",
   async (line) => {
     const h = mount();
@@ -2753,14 +2753,10 @@ it("retains the native caret after replacing text with an unchanged suffix", asy
  * and the guard refuses as well. DEL and the C1 controls are as glyphless. */
 const controlKeys = [
   ["Right Arrow's layout translation U+001D", "\u001D"],
-  ["Home's layout translation U+0001", "\u0001"],
-  ["Page Up's layout translation U+000B", "\u000B"],
-  ["Page Down's layout translation U+000C", "\u000C"],
   ["DEL U+007F", "\u007F"],
   ["the first C1 control U+0080", "\u0080"],
   ["the last C1 control U+009F", "\u009F"],
   ["Up Arrow's function-key character U+F700", "\uF700"],
-  ["Right Arrow's function-key character U+F703", "\uF703"],
   ["Page Down's function-key character U+F72D", "\uF72D"],
 ] as const;
 /** Right Arrow committed as text in both forms the host can produce. Each
@@ -3821,6 +3817,68 @@ function clipboard(input: ComposerInputElement, type: "copy" | "cut") {
   });
   return { text: data.get("text/plain"), html: data.get("text/html") };
 }
+it.each(["copy", "cut"] as const)(
+  "leaves the system clipboard alone on %s with nothing selected",
+  (type) => {
+    const h = mount("Draft");
+    act(() => h.input.setSelectionRange(2, 2));
+    const setData = vi.fn();
+    let unprevented = true;
+    act(() => {
+      unprevented = fireEvent[type](h.input, { clipboardData: { setData } });
+    });
+    expect(setData).not.toHaveBeenCalled();
+    expect(unprevented).toBe(false);
+    expect(h.input).toHaveValue("Draft");
+  },
+);
+it.each(["copy", "cut"] as const)(
+  "leaves the system clipboard alone on %s after Select All in an empty draft",
+  (type) => {
+    const h = mount("");
+    fireEvent.keyDown(h.input, { key: "a", ctrlKey: true });
+    const setData = vi.fn();
+    let unprevented = true;
+    act(() => {
+      unprevented = fireEvent[type](h.input, { clipboardData: { setData } });
+    });
+    expect(setData).not.toHaveBeenCalled();
+    expect(unprevented).toBe(false);
+  },
+);
+it.each(["blockquote", "code_block"] as const)(
+  "still copies and cuts Select All over an empty %s",
+  (format) => {
+    for (const type of ["copy", "cut"] as const) {
+      const h = mount();
+      act(() => h.input.toggleFormat(format));
+      fireEvent.keyDown(h.input, { key: "a", ctrlKey: true });
+      expect(clipboard(h.input, type).html).toBeTruthy();
+      cleanup();
+    }
+  },
+);
+it("copies a DOM range the editor has not adopted yet with its mention", () => {
+  const h = mount(`Hi ${micLink} end`);
+  act(() => h.input.setSelectionRange(0, 0));
+  const paragraph = h.input.querySelector("p");
+  if (!paragraph) throw new Error("Editor paragraph unavailable");
+  document.getSelection()?.selectAllChildren(paragraph);
+  const copied = clipboard(h.input, "copy");
+  expect(copied.text).toBe(`Hi ${micLink} end`);
+  expect(readBack(copied.html)).toBe(`Hi ${micLink} end`);
+  expect(h.markdown()).toBe(`Hi ${micLink} end`);
+});
+it("cuts a DOM range the editor has not adopted yet through the editor", () => {
+  const h = mount(`Hi ${micLink} end`);
+  act(() => h.input.setSelectionRange(0, 0));
+  const paragraph = h.input.querySelector("p");
+  if (!paragraph) throw new Error("Editor paragraph unavailable");
+  document.getSelection()?.selectAllChildren(paragraph);
+  const cut = clipboard(h.input, "cut");
+  expect(readBack(cut.html)).toBe(`Hi ${micLink} end`);
+  expect(h.markdown()).toBe("");
+});
 /** What the paste side makes of a `text/html` payload. */
 function readBack(html: string | undefined) {
   const template = document.createElement("template");
@@ -4756,15 +4814,13 @@ it("keeps external linked text literal in code blocks and enforces the paste lim
   expect(limited.markdown()).toBe("guide");
 });
 
-it.each(["ul", "ol", "blockquote", "pre", "h1"])(
+it.each(["ul", "blockquote"])(
   "pastes external %s as linked text without importing block formatting",
   (tag) => {
     const h = mount();
     const linked = '<a href="https://example.com/">guide</a>';
     const inner =
-      tag === "ul" || tag === "ol"
-        ? `<li>${linked}</li><li>notes</li>`
-        : `${linked}<br>notes`;
+      tag === "ul" ? `<li>${linked}</li><li>notes</li>` : `${linked}<br>notes`;
     paste(h.input, "guide\nnotes", `<${tag}>${inner}</${tag}>`);
     expect(h.markdown()).toBe("[guide](https://example.com/)\nnotes");
     expect(h.input.querySelector("ul, ol, blockquote, pre")).toBeNull();

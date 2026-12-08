@@ -42,8 +42,10 @@ export const historySize = 640;
 export const test = base.extend({
   productionBroker: [false, { option: true }],
   openingAdminSetup: [false, { option: true }],
+  newChatCreation: [false, { option: true }],
   enabledPlugins: [[], { option: true }],
   builderlab: [{}, { option: true }],
+  relayPolicy: [undefined, { option: true, scope: "worker" }],
   /** The production broker's live setup deadline. It runs in Node, so the
    * page clock cannot hold it; a test that keeps EOSE pending sets it longer. */
   liveSetupTimeoutMs: [undefined, { option: true }],
@@ -59,6 +61,9 @@ export const test = base.extend({
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
   sidebarTour: [false, { option: true }],
+  // Headless browsers deny notifications, so any alert would raise the missed
+  // alert reminder over the page; journeys skip it unless they opt in.
+  missedAlertReminder: [false, { option: true }],
   profilePicture: ["", { option: true }],
   // The viewer profile's `tz`. The empty opt-out keeps launch from sharing the
   // browser's zone into it; null leaves the key out so launch shares one.
@@ -81,6 +86,7 @@ export const test = base.extend({
   channelWriteKinds: [null, { option: true }],
   sidebarUnread: [false, { option: true }],
   savedSidebar: [false, { option: true }],
+  savedSidebarAssignments: [{}, { option: true }],
   ownSoloChannels: [[], { option: true }],
   soloAgentNames: [[], { option: true }],
   soloOutsideAgentNames: [[], { option: true }],
@@ -164,8 +170,10 @@ export const test = base.extend({
       browser,
       productionBroker,
       openingAdminSetup,
+      newChatCreation,
       enabledPlugins,
       builderlab,
+      relayPolicy,
       liveSetupTimeoutMs,
       liveDraw,
       actionProfile,
@@ -173,6 +181,7 @@ export const test = base.extend({
       threadPlacement,
       threadIntro,
       sidebarTour,
+      missedAlertReminder,
       profilePicture,
       profileTimeZone,
       readState,
@@ -191,6 +200,7 @@ export const test = base.extend({
       channelWriteKinds,
       sidebarUnread,
       savedSidebar,
+      savedSidebarAssignments,
       ownSoloChannels,
       soloAgentNames,
       soloOutsideAgentNames,
@@ -470,7 +480,7 @@ export const test = base.extend({
                     ]
                   : []),
               ],
-              assignments: { beta: "work" },
+              assignments: { beta: "work", ...savedSidebarAssignments },
             },
           ],
           [
@@ -1159,7 +1169,10 @@ export const test = base.extend({
         .map((entry) => entry.event);
     };
     const answer = (community, filter) => {
-      if (openingAdminSetup && (filter.ids || filter.kinds?.includes(9007)))
+      if (
+        (openingAdminSetup || newChatCreation) &&
+        (filter.ids || filter.kinds?.includes(9007))
+      )
         return [
           report.setupCreation,
           ...report.publications.map((item) => item.event),
@@ -2254,6 +2267,7 @@ export const test = base.extend({
           searchProfiles,
           report,
           pending,
+          newChatCreation,
           olderPageDelayMs,
           holdThreadPages,
           // The production broker advertises read-state writes for every session,
@@ -2266,6 +2280,41 @@ export const test = base.extend({
                 acceptPublication: (community, event) => {
                   expect(verifyEvent(event)).toBe(true);
                   expect(event.pubkey).toBe(viewer);
+                  if (newChatCreation && event.kind === 9007) {
+                    const id = event.tags.find(([key]) => key === "h")[1];
+                    const name = event.tags.find(([key]) => key === "name")[1];
+                    rosterIds.push(id);
+                    histories.set(`${community}/${id}`, []);
+                    servedMembers.set(
+                      id,
+                      event.tags
+                        .filter(([key]) => key === "p")
+                        .map(([, key]) => key),
+                    );
+                    soloDetails.set(
+                      `${community}/${id}`,
+                      sign(
+                        39000,
+                        [
+                          ["d", id],
+                          ["name", name],
+                          ["t", "stream"],
+                          ["t", "buzz.solo"],
+                          ["private"],
+                          ["P", viewer],
+                        ],
+                        "",
+                        relayKey,
+                        ++lifecycleTime,
+                      ),
+                    );
+                    report.publications.push({ community, event });
+                    return;
+                  }
+                  if (newChatCreation && event.kind === 9000) {
+                    report.publications.push({ community, event });
+                    return;
+                  }
                   if (memberRoleChanges && event.kind === 9050) {
                     report.publications.push({ community, event });
                     return;
@@ -2277,7 +2326,11 @@ export const test = base.extend({
                     return acceptReadPublication(community, event);
                   if (event.kind === 30078 || event.kind === 20002)
                     return acceptReadPublication(community, event);
-                  if (openingAdminSetup && [9000, 9].includes(event.kind)) {
+                  if (
+                    openingAdminSetup &&
+                    !newChatCreation &&
+                    [9000, 9].includes(event.kind)
+                  ) {
                     // This receiver's clock is independently controlled by the journey.
                     expect(
                       Math.abs(report.setupReceiverTime - event.created_at),
@@ -2316,12 +2369,16 @@ export const test = base.extend({
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
-            ...(openingAdminSetup ? { supported_nips: [29] } : {}),
+            ...(openingAdminSetup || newChatCreation
+              ? { supported_nips: [29] }
+              : {}),
             // Solo details publications below retain label changes as well as names.
-            ...(ownSoloChannels.length || memberRoleChanges
+            ...(ownSoloChannels.length || memberRoleChanges || newChatCreation
               ? {
                   supported_extensions: [
-                    ...(ownSoloChannels.length ? ["nip-cl"] : []),
+                    ...(ownSoloChannels.length || newChatCreation
+                      ? ["nip-cl"]
+                      : []),
                     ...(memberRoleChanges ? ["buzz-solo-member-role"] : []),
                   ],
                 }
@@ -2669,6 +2726,7 @@ export const test = base.extend({
                 });
                 const broker = relayBrokerPlugin({
                   builderlab,
+                  relayPolicy,
                   archiveFile: ":memory:",
                   relayUrl: fixtureRelayUrl,
                   communityAliases: fixtureAliases,
@@ -2781,6 +2839,14 @@ export const test = base.extend({
             "1",
           );
         }, viewer);
+      if (!missedAlertReminder)
+        await page.addInitScript(() => {
+          // Shown in the far future, so even a journey's moved clock is within its week.
+          localStorage.setItem(
+            "buzz-notification-reminder.v1",
+            "8640000000000000",
+          );
+        });
       // The sidebar tour and grip tip stay away unless a journey opts in, so
       // test viewers see the new sidebar as a new account does. Only the
       // fixture's page: journeys that open their own check untouched storage.
@@ -3091,11 +3157,6 @@ export const test = base.extend({
           const guests = channelGuests.get(id) ?? new Set();
           guests.add(pubkey);
           channelGuests.set(id, guests);
-          lifecycleTime++;
-        },
-        renameChannel(id, name) {
-          expect(rosterIds).toContain(id);
-          renamedChannels.set(id, name);
           lifecycleTime++;
         },
         hideChannel(id) {

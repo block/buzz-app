@@ -1,4 +1,4 @@
-import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { describe, expect, it } from "vitest";
 import type { EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "../relay/events";
@@ -31,6 +31,7 @@ async function setup(
   const read: SnapshotRead = async () => (relay.head ? [relay.head] : []);
   const store = new AgentConfigStore(memoryStorage());
   const writer = createConfigWriter({
+    owner: getPublicKey(key),
     read,
     store,
     maxEventBytes: 512 * 1024,
@@ -63,6 +64,33 @@ describe("online config writes", () => {
     expect(second).toMatchObject({ status: "saved", head: f.relay.head });
     expect(f.store.state(f.side.subject).head?.id).toBe(f.relay.head?.id);
     expect(f.store.hadVersion(f.side.subject)).toBe(true);
+  });
+
+  it("drops the head's transport tags and keeps its other tags", async () => {
+    const f = await setup();
+    await f.save("one", null);
+    const head = f.relay.head;
+    if (!head) throw new Error("fixture");
+    const transport = [
+      ["auth", "agent attestation"],
+      ["ms", "123"],
+      ["client-id", "agent"],
+    ];
+    f.relay.head = finalizeEvent(
+      {
+        kind: head.kind,
+        created_at: head.created_at,
+        content: head.content,
+        tags: [...head.tags, ...transport, ["client", "kept"]],
+      },
+      generateSecretKey(),
+    ) as RelayEvent;
+    expect(await f.save("two", f.relay.head.id)).toMatchObject({
+      status: "saved",
+    });
+    const names = f.relay.head.tags.map(([name]) => name);
+    expect(names).toContain("client");
+    for (const [name] of transport) expect(names).not.toContain(name);
   });
 
   it("refuses offline before reading or sending, and when the connection drops before dispatch", async () => {
@@ -102,13 +130,48 @@ describe("online config writes", () => {
     expect(f.relay.sent).toBe(0);
   });
 
+  it("tells a caller the revision it signed before sending it, and sends nothing when the caller refuses", async () => {
+    const f = await setup();
+    const heard: { revision: string; sent: number }[] = [];
+    const saved = await f.writer.save(
+      f.side,
+      { version: 1, text: "one" },
+      null,
+      undefined,
+      async (revision) => {
+        heard.push({ revision, sent: f.relay.sent });
+      },
+    );
+    // Heard before the send, with the id the relay then keeps.
+    expect(heard).toEqual([{ revision: f.relay.head?.id, sent: 0 }]);
+    expect(saved).toMatchObject({ status: "saved", head: f.relay.head });
+    const refused = await f.writer.save(
+      f.side,
+      { version: 1, text: "two" },
+      f.relay.head?.id ?? null,
+      undefined,
+      async () => {
+        throw new Error("The DM changed");
+      },
+    );
+    expect(refused).toEqual({
+      status: "refused",
+      refusal: "unknown",
+      message: "The DM changed",
+    });
+    expect(f.relay.sent).toBe(1);
+  });
+
   it("reports a send with no answer as unknown, once, with no resend", async () => {
     const f = await setup({
       publish: () => Promise.reject(new Error("timed out")),
     });
-    expect(await f.save("x", null)).toEqual({
+    const unknown = await f.save("x", null);
+    // It names the revision it sent, which a later read can settle.
+    expect(unknown).toEqual({
       status: "unknown",
       message: "timed out",
+      sent: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(f.relay.sent).toBe(1);
   });

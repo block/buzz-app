@@ -4,6 +4,7 @@ import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { VoiceRecording } from "../relay/voice-media";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import type { PageNavigation } from "../navigation/service";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
 import type { Panels } from "../panels/service";
@@ -56,11 +57,18 @@ export type ComposerToolProps = Readonly<{
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
    * Prose never resolves to identities. Membership is checked by session delivery.
-   * Like insertText, this command is revoked with the tool/destination lifetime. */
-  insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
+   * Like insertText, this command is revoked with the tool/destination lifetime.
+   * `agent` says the chooser offered the recipient as an agent. */
+  insertMention(
+    recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
+  ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
-    recipients: readonly Readonly<{ pubkey: string; name: string }>[],
+    recipients: readonly Readonly<{
+      pubkey: string;
+      name: string;
+      agent?: true;
+    }>[],
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */
@@ -313,16 +321,48 @@ export type MessageRenderer = Readonly<{
     attachment: ChannelMessage["attachments"][number],
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
+  /** True when the component is the whole message and draws its own surface:
+   * the host leaves out the message bubble's padding and fill, as it does for
+   * a diff. The bubble returns if the component fails and the text shows. */
+  ownsSurface?: boolean;
 }>;
+/** The message menu groups a message action can join. */
+export type MessageActionGroup = "primary" | "share" | "more";
 /** A message action. The host owns placement, focus and row lifetime. */
 export type MessageAction = Readonly<{
   id: string;
   title: string;
   icon?: ComponentType;
   matches(message: ChannelMessage, session: RelaySession): boolean;
+  /** Notifies rendered rows when `matches` may give a different answer for an
+   * already visible message, such as after an asynchronous check settles. */
+  subscribe?: (listener: () => void) => () => void;
   /** `menu` mounts inside the menu. `toolbar` uses a host icon button.
+   * `open` takes over the tap on a message row that opens its thread, such as
+   * a one-line thread title: the host mounts the component instead of
+   * opening the thread, and keeps Reply and the reply count opening the
+   * thread. The first matching `open` action by `order`, then contribution
+   * key, wins; it shows in no menu or toolbar there. Elsewhere it shows only
+   * at `openFallback`. Hosts that support it set
+   * `conversation.messageOpenActions`; older hosts list it in the menu.
    * Without a placement, the host adds a menu entry that opens the component. */
-  placement?: "menu" | "toolbar";
+  placement?: "menu" | "toolbar" | "open";
+  /** Where an `open` action shows on rows whose tap it does not claim, such
+   * as a title shown in full in its thread, a reply, or a title row another
+   * `open` action claims. `toolbar` uses a host icon button; `menuItem` adds
+   * a menu entry that opens the component, as an action without a placement
+   * does. Without it, the action shows nowhere on those rows. */
+  openFallback?: "toolbar" | "menuItem";
+  /** Where the action sits in the message menu, beside the host's items:
+   * `primary`, the first and most prominent group (mark as unread), `share`
+   * (reply, forward, copy) or `more` (follow thread, pin, view activity),
+   * shown in that order, with the host's edit and delete items between
+   * `share` and `more`. Defaults to `more`, as does a group the host does
+   * not know. */
+  group?: MessageActionGroup;
+  /** Sorts the action among the other plugin actions of its group, and among
+   * toolbar actions; lower first, then by contribution key. Defaults to 0. */
+  order?: number;
   /** Mounted on activation, or inside the menu for `menu`; call close() to dismiss. */
   component: ComponentType<
     TargetOpener & {
@@ -540,6 +580,20 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Typed keys that accept this provider's exact match (`spaceId`), as `:`
+   * closes `:tada:`. Each is Space or one punctuation or symbol character, as
+   * `KeyboardEvent.key` reports it; the host ignores any other entry. Absent,
+   * Space alone; empty, none, so only Enter, Tab or a click picks a row. Shift
+   * may type any of them; Alt (Option) may too when one is outside ASCII, as
+   * curly quotes are. A supplement's end keys are ignored.
+   *
+   * What becomes of the key depends on the picked row's edit. After a
+   * `mention` it takes the place of the space that follows the name, so
+   * `@Ann,` keeps its comma. A `text` or `mentions` edit replaces the query,
+   * followed by a space, and the key is dropped; when `:` picks a `text`
+   * edit, it is typed before the swap so Undo brings back what was typed.
+   * Inside Markdown code nothing is picked and the key is typed as usual. */
+  endKeys?: readonly string[];
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit
@@ -580,6 +634,16 @@ export type WorkspaceSlots = Readonly<{
   trailing?: true;
   aside?: true;
   replyHold?: true;
+}>;
+/** The ordinary Solo New chat editor in a plugin-owned page. */
+export type NewChatProps = Readonly<{
+  visit: PageNavigation;
+  initialWorkspaceId?: string | undefined;
+  initialAgentPubkey?: string | undefined;
+  onCreated(result: {
+    channelId: string;
+    requestedWorkspaceId?: string | undefined;
+  }): void;
 }>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
@@ -664,4 +728,9 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** The page's visit. While given, the tab in view, a chat or thread the
+   * viewer can read, is published as `conversationFocus` until the visit
+   * ends or another page, Settings for one, covers it. Without it the tabs
+   * publish nothing, as the host can't tell when the page leaves view. */
+  navigation?: PageNavigation | undefined;
 };

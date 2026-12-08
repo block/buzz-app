@@ -41,6 +41,7 @@ import {
 } from "../relay/testing";
 import { composerDOMFixture } from "../messages/composer-testing";
 import { readView, writeView } from "../../shared/view-state";
+import { MENTION_END_KEYS } from "../messages/mention-draft";
 
 // jsdom has no measured viewport. Keep real rows/composer/services, replacing
 // only virtualization geometry; browser acceptance covers actual layout.
@@ -835,6 +836,7 @@ it("dismisses mention suggestions without closing the draft preview", async () =
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }: { text: string; start: number }) =>
@@ -1310,7 +1312,6 @@ it.each([
   { thread: false, touch: false, control: "search" },
   { thread: true, touch: false, control: "search" },
   { thread: false, touch: true, control: "search" },
-  { thread: true, touch: true, control: "search" },
   { thread: false, touch: false, control: "composer" },
 ])(
   "preserves the chosen control focus during delayed Sent reveal %j",

@@ -54,7 +54,11 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
 import { usePresenceStatus } from "../presence/react";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
-import { useMessageDensity } from "../../shared/theme/message-density";
+import {
+  MESSAGE_AVATAR,
+  useMessageAvatarSize,
+  useMessageDensity,
+} from "../../shared/theme/message-density";
 import { useLocalDay } from "../../shared/use-local-day";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -89,6 +93,8 @@ import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
 import type {
   ConversationExtensions,
+  MessageAction,
+  MessageActionGroup,
   MessageRenderer,
   MessageSummaryActivity,
 } from "../conversation/contracts";
@@ -134,7 +140,6 @@ import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
   MenuIcon,
   MenuItem,
-  MenuSeparator,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -199,9 +204,14 @@ export type MessageRowProps = {
   startsThreads?: boolean;
   threadOpen?: boolean | undefined;
   quickControls?: ReactNode;
+  /** Replaces the message management items: pin, edit, delete and follow. */
   overflowItems?: ReactNode;
   layout?: "timeline" | "thread" | "continuation";
+  /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
   compactAvatar?: boolean;
+  /** The small avatar in every density, for rows beside other content such
+   * as media comments. */
+  smallAvatar?: boolean;
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
@@ -242,11 +252,18 @@ type MessageContentProps = MessageRowProps & {
        * Mount them inside the element given `rowRef`, which owns hover. */
       toolbar: ReactNode;
       rowRef: RefObject<HTMLDivElement | null>;
+      /** The plugin action that claims this row's open tap, with `opensRow`.
+       * Activate it instead of opening the thread; false when it no longer
+       * can, so the row opens the thread after all. */
+      open: Readonly<{ title: string; activate(): boolean }> | undefined;
     }>,
   ) => ReactElement;
   /** A rendered message gets the row's toolbar in its parts: Reply,
    * reactions and actions, as a full message has them. */
   withToolbar?: boolean;
+  /** The row's tap opens its thread, so a plugin action placed `open` may
+   * claim it. */
+  opensRow?: boolean;
 };
 
 /** A reply is not completion evidence. Read the exact request's lifecycle. */
@@ -301,6 +318,7 @@ function MessageRowContent({
   withoutReactions = false,
   summaryWithoutAuthor = false,
   withToolbar = false,
+  opensRow = false,
   renderMessage,
   getThreadRoot,
   session,
@@ -328,6 +346,7 @@ function MessageRowContent({
   participantProfiles,
   layout = "timeline",
   compactAvatar = false,
+  smallAvatar = false,
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext = false,
@@ -347,6 +366,7 @@ function MessageRowContent({
   const [avatarFocused, setAvatarFocused] = useState(false);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
+  const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const directory = useReferenceDirectory(references, participantProfiles);
   const reactions = row.reactions;
@@ -671,6 +691,12 @@ function MessageRowContent({
   useEffect(() => {
     if (openAction && !opened) setOpenAction(undefined);
   }, [openAction, opened]);
+  const [rowOpener] = useRowActions(
+    opensRow && active ? extensions?.actions : undefined,
+    row,
+    session,
+    (action) => action.placement === "open",
+  );
   // Media events from attachment players, plugin ones included, reach the
   // attachment list through React, but only players inside its DOM count: a
   // plugin player portalled elsewhere never pins the row. load() and src swaps
@@ -725,47 +751,55 @@ function MessageRowContent({
       ? session?.messages.report
       : undefined;
   const reportItem = openReport && report && (
-    <>
-      <MenuSeparator />
-      <MenuItem
-        onClick={() =>
-          openReport({
-            report: (type, note) => report(row.id, type, note),
-            finalFocus: menuTrigger,
-          })
-        }
-      >
-        <MenuIcon>
-          <FlagIcon />
-        </MenuIcon>
-        Report
-      </MenuItem>
-    </>
+    <MenuItem
+      onClick={() =>
+        openReport({
+          report: (type, note) => report(row.id, type, note),
+          finalFocus: menuTrigger,
+        })
+      }
+    >
+      <MenuIcon>
+        <FlagIcon />
+      </MenuIcon>
+      Report
+    </MenuItem>
   );
+  /** False when the action is gone or no longer matches this row. */
   const activateAction = (action: RowAction) => {
     if (
       !session ||
       !active ||
       !extensions?.actions?.snapshot().includes(action)
     )
-      return;
+      return false;
     try {
-      if (action.matches(row, session))
-        setOpenAction({ action, session, messageId: row.id });
+      if (!action.matches(row, session)) return false;
     } catch {
-      // A failed matcher makes this action unavailable.
+      return false; // A failed matcher makes this action unavailable.
     }
+    setOpenAction({ action, session, messageId: row.id });
+    return true;
   };
   // Each part that shows actions reads them itself, so a plugin that
   // re-registers an action renders only the parts that show it.
-  const actionItems = (contextMenu: boolean) => (
+  const actionItems = (group: MessageActionGroup, contextMenu: boolean) => (
     <RowActions
       registry={extensions?.actions}
       row={row}
       session={session}
-      select={(action) => action.placement !== "toolbar" || contextMenu}
+      select={(action) => {
+        const placement = shownPlacement(action, rowOpener);
+        return (
+          actionGroup(action) === group &&
+          placement !== null &&
+          (placement !== "toolbar" || contextMenu)
+        );
+      }}
       render={(action) =>
-        action.placement === "menu" && session && extensions?.actions ? (
+        shownPlacement(action, rowOpener) === "menu" &&
+        session &&
+        extensions?.actions ? (
           <ContributionBoundary key={contributionKey(action)} fallback={null}>
             {/* A list's shared menu renders this outside the row's provider. */}
             <TargetOpenerProvider canOpen={canOpenLink} open={openLink}>
@@ -818,6 +852,13 @@ function MessageRowContent({
     !!displayRow.content.trim() &&
     (!messageRenderer || messageRenderer === failedRenderer);
   const editedInBody = markdownBody && !row.forward;
+  // A renderer that draws the whole message owns its surface, like a diff;
+  // its fallback text goes back in the bubble.
+  const unboxed =
+    !!row.diff ||
+    (bodyShown &&
+      !!messageRenderer?.ownsSurface &&
+      messageRenderer !== failedRenderer);
   const linkPreviewRegistry = extensions?.linkPreviews;
   const previewed = useMemo(
     () =>
@@ -1004,7 +1045,10 @@ function MessageRowContent({
         />
       </LinkDismissalScope>
     ));
-  const avatarSize = compactAvatar && !flat ? "small" : "default";
+  // Nested thread replies keep a smaller avatar; every other row follows the
+  // profile picture size from Appearance.
+  const nestedAvatar = smallAvatar || (compactAvatar && !flat);
+  const avatarSize = nestedAvatar ? "small" : MESSAGE_AVATAR[pictureSize];
   const authorName = (
     <>
       {/* Inside the name, so the byline keeps the text baseline. */}
@@ -1039,7 +1083,13 @@ function MessageRowContent({
       onFocusChange={setAvatarFocused}
       trigger={
         <IconButton
-          size="sm"
+          size={
+            avatarSize === "xlarge"
+              ? "lg"
+              : avatarSize === "large"
+                ? "md"
+                : "sm"
+          }
           shape="round"
           aria-label={`View ${name} profile`}
           aria-describedby={presence !== "unknown" ? presenceId : undefined}
@@ -1081,6 +1131,10 @@ function MessageRowContent({
       />
     </span>
   );
+  const managementItems = (group: "more" | "edit") =>
+    session && overflowItems === undefined ? (
+      <MessageManagementItems row={row} session={session} group={group} />
+    ) : undefined;
   const messageActions = (target?: ReactElement, withToolbar?: boolean) => (
     <MessageActionBar
       withToolbar={withToolbar}
@@ -1125,7 +1179,7 @@ function MessageRowContent({
           registry={extensions?.actions}
           row={row}
           session={session}
-          select={(action) => action.placement === "toolbar"}
+          select={(action) => shownPlacement(action, rowOpener) === "toolbar"}
           render={(action) => (
             <IconButton
               key={contributionKey(action)}
@@ -1181,22 +1235,25 @@ function MessageRowContent({
             ) : undefined)}
         </>
       }
-      leadingItems={
-        session ? (
-          <MessageReadStateItem row={row} session={session} />
-        ) : undefined
-      }
-      overflowItems={
-        <>
-          {overflowItems ??
-            (session ? (
-              <MessageManagementItems row={row} session={session} />
-            ) : undefined)}
-          {actionItems(!!target)}
-          {activityItem}
-          {reportItem}
-        </>
-      }
+      menuItems={{
+        primary: (
+          <>
+            {session && <MessageReadStateItem row={row} session={session} />}
+            {actionItems("primary", !!target)}
+          </>
+        ),
+        share: actionItems("share", !!target),
+        edit: managementItems("edit"),
+        more: (
+          <>
+            {managementItems("more")}
+            {overflowItems}
+            {activityItem}
+            {actionItems("more", !!target)}
+          </>
+        ),
+        report: reportItem,
+      }}
     >
       {target}
     </MessageActionBar>
@@ -1475,6 +1532,7 @@ function MessageRowContent({
         data-thread-open={threadOpen || undefined}
         data-layout={layout}
         data-full-width={fullWidth || undefined}
+        data-nested-avatar={nestedAvatar || undefined}
         data-stack-previous={stackPrevious || undefined}
         data-stack-next={stackNext || undefined}
         data-viewer-message={
@@ -1679,7 +1737,7 @@ function MessageRowContent({
                   }
                   data-message-action-anchor
                   data-emoji-only={emojiOnly || undefined}
-                  data-diff-only={!!row.diff || undefined}
+                  data-unboxed={unboxed || undefined}
                   data-own={ownBubble || undefined}
                 >
                   {timeReply && (
@@ -1769,6 +1827,10 @@ function MessageRowContent({
           reactions: withoutReactions ? null : reactionContent,
           toolbar: withToolbar ? messageActions() : null,
           rowRef,
+          open: rowOpener && {
+            title: rowOpener.title,
+            activate: () => activateAction(rowOpener),
+          },
         }),
         withToolbar,
       )}
@@ -2354,7 +2416,8 @@ const titleLine = (
 /** A top-level message whose signer marked it as only its thread's title
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
- * full; the message menu keeps its usual actions. */
+ * full, unless a plugin action placed `open` claims it; Reply and the summary
+ * still open the thread. The message menu keeps its usual actions. */
 function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
@@ -2372,6 +2435,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       {...props}
       shownRow={row}
       withToolbar
+      opensRow
       summaryWithoutAuthor
       alignViewer={false}
       day={false}
@@ -2381,7 +2445,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       renderMessage={(
         _message,
         trigger,
-        { summary, response, reactions, toolbar, rowRef },
+        { summary, response, reactions, toolbar, rowRef, open },
       ) => (
         <div
           className={styles.relayedRow}
@@ -2403,10 +2467,10 @@ function ThreadTitleRow(props: MessageRowProps) {
                 type="button"
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
-                aria-label={`Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
-                  onOpenThread?.(row.id, row.id);
+                  if (!open?.activate()) onOpenThread?.(row.id, row.id);
                 }}
               />
               <span className={styles.relayedAvatar} aria-hidden="true">
@@ -2508,7 +2572,9 @@ type RowAction = ReturnType<
 >[number];
 /** The registered actions that `select` keeps and that match the row, read on
  * every render as before. A registry change that leaves them as they were
- * returns the same array, so it renders nothing. */
+ * returns the same array, so it renders nothing. An action with `subscribe`
+ * says when `matches` may answer differently for this row, such as when an
+ * asynchronous check settles, and the row matches again. */
 function useRowActions(
   registry: ConversationExtensions["actions"] | undefined,
   row: ChannelMessage,
@@ -2516,24 +2582,36 @@ function useRowActions(
   select: (action: RowAction) => boolean,
 ) {
   const shown = useRef<readonly RowAction[]>(none);
+  // Counts the notices of actions' own subscriptions, which leave the
+  // registry snapshot as it was.
+  const changes = useRef(0);
   // React reads the snapshot during render and again after commit. Reads of
   // one registry snapshot by this render's closure share one matcher pass;
   // the next render matches again with its own row and session.
   let matched: readonly RowAction[] | undefined;
+  let matchedChanges = -1;
   const read = () => {
     const all = registry && session ? registry.snapshot() : none;
-    if (all === matched) return shown.current;
+    if (all === matched && changes.current === matchedChanges)
+      return shown.current;
     matched = all;
+    matchedChanges = changes.current;
     const next =
       all !== none && session
-        ? all.filter((action) => {
-            if (!select(action)) return false;
-            try {
-              return action.matches(row, session);
-            } catch {
-              return false; // A broken optional action leaves the menu usable.
-            }
-          })
+        ? all
+            .filter((action) => {
+              if (!select(action)) return false;
+              try {
+                return action.matches(row, session);
+              } catch {
+                return false; // A broken optional action leaves the menu usable.
+              }
+            })
+            .sort(
+              (a, b) =>
+                actionOrder(a) - actionOrder(b) ||
+                (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+            )
         : none;
     const last = shown.current;
     if (
@@ -2544,8 +2622,51 @@ function useRowActions(
     shown.current = next;
     return next;
   };
-  return useSyncExternalStore(registry?.subscribe ?? noSubscribe, read, read);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!registry) return noStop;
+      let stops: (() => void)[] = [];
+      const stopActions = () => {
+        for (const stop of stops) {
+          try {
+            stop();
+          } catch {
+            // Ignore teardown failures from optional actions.
+          }
+        }
+        stops = [];
+      };
+      const changed = () => {
+        changes.current++;
+        listener();
+      };
+      const follow = () => {
+        stopActions();
+        for (const action of registry.snapshot()) {
+          if (!action.subscribe) continue;
+          try {
+            const stop = action.subscribe(changed);
+            if (typeof stop === "function") stops.push(stop);
+          } catch {
+            // A broken optional action leaves the row usable.
+          }
+        }
+      };
+      follow();
+      const stopRegistry = registry.subscribe(() => {
+        follow();
+        listener();
+      });
+      return () => {
+        stopRegistry();
+        stopActions();
+      };
+    },
+    [registry],
+  );
+  return useSyncExternalStore(subscribe, read, read);
 }
+const noStop = () => {};
 function RowActions({
   registry,
   row,
@@ -2561,6 +2682,23 @@ function RowActions({
 }) {
   return useRowActions(registry, row, session, select).map(render);
 }
+/** Where a row shows an action: an `open` action at its fallback, except on
+ * the row whose tap it claims. Null leaves it out of the menus and toolbar. */
+function shownPlacement(
+  action: MessageAction,
+  claimed: MessageAction | undefined,
+): "menu" | "toolbar" | undefined | null {
+  if (action.placement !== "open") return action.placement;
+  if (action === claimed) return null;
+  if (action.openFallback === "toolbar") return "toolbar";
+  if (action.openFallback === "menuItem") return undefined;
+  return null;
+}
+const actionOrder = (action: MessageAction) =>
+  Number.isFinite(action.order) ? (action.order ?? 0) : 0;
+// A group this host does not know, from a newer plugin, joins the default.
+const actionGroup = ({ group }: MessageAction): MessageActionGroup =>
+  group === "primary" || group === "share" ? group : "more";
 const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>

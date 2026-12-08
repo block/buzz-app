@@ -48,7 +48,11 @@ import {
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
-import { workStop, type WorkStopAgents } from "../../features/agents/work-stop";
+import {
+  requestStopRoot,
+  workStop,
+  type WorkStopAgents,
+} from "../../features/agents/work-stop";
 import { useWorkStops } from "../../features/agents/use-work-stops";
 import {
   requestWork,
@@ -471,7 +475,12 @@ function ActivityBubble({
           {
             channelId: props.channelId,
             messageId: message.id,
-            threadRootId: message.threadRootId ?? message.id,
+            threadRootId: requestStopRoot(
+              entry,
+              entry.records,
+              props.channelId,
+              message.threadRootId ?? message.id,
+            ),
           },
           props.session.agentActivity,
           agents,
@@ -981,7 +990,8 @@ function TypingReplacement({
   agent: string;
   requestId?: string | undefined;
   /** Only the live bubble shares its registration. It shows the agent working,
-   * so the conversation shows no second cue (presence). */
+   * so the conversation shows no second cue (presence) while this message is
+   * its latest. */
   shared?: boolean;
 }) {
   // A thread's root row has no thread root of its own, but its bubble shows in
@@ -997,6 +1007,7 @@ function TypingReplacement({
       presence: shared,
       requestId,
       liveBubble: true,
+      messageId: message?.id,
     },
     shared,
   );

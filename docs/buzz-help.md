@@ -13,7 +13,9 @@ this device and clears any update ready from the previous channel. Select
 **Check for updates** to find the selected channel's current release. Buzz
 offers **Install older version** when it can confirm that an older release will
 keep your Attention history. Otherwise, Buzz shows the version and offers
-**Check again**. Choose an install action to install and restart. Automatic
+**Check again**. Choose an install action to install and restart. If a newer
+release shipped since the download, Buzz downloads it first, then offers it;
+choose the action again to install that version. Automatic
 checks offer only newer releases. The channel picker is unavailable during
 download or installation. Builds with one fixed feed have no channel choice.
 
@@ -49,7 +51,9 @@ if that desktop app is up and running.
     converted to a regular channel.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A read one-to-one DM with an archived member leaves the sidebar; search
-    still finds it, and a new unread message brings it back.
+    still finds it, and a new unread message brings it back. A DM an agent
+    opens with its built-in DM tool includes the agent's owner, and that tool
+    can't open DMs with other agents.
 - **Agents** are identities run by a **harness** (the software: Claude, Codex,
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run
@@ -68,19 +72,31 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
+- **Sidebar cards**: when a card has more conversations than it can show,
+  choose **See all** to browse them in the sidebar. Opening a conversation keeps
+  that card's list open. Use **Back** or press **Escape** in the list to return
+  to the main sidebar.
 - **Threads and tabs**: threads, profiles and link panels open by default as a
   sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right.
+  side pane, not as a sheet, and a sheet already open stays. A link in a
+  conversation to a thread in another channel opens that thread over the
+  conversation you are in. The channel's name at the top of a thread shown
+  outside its channel goes to that channel at the thread's first message,
+  with the thread closed. Calls, canvases and apps always open as tabs on the
+  right.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
   Your agent’s latest message** to **Collapsed**.
+- **Profile pictures beside messages**: to make them easier to recognize, or
+  smaller, move **Settings → Appearance → Profile picture size** between
+  **Small** (default), **Medium** and **Large**. Interface size scales them with
+  the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,
@@ -116,6 +132,16 @@ if that desktop app is up and running.
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.
+    Builderlab's **Connections** lists the apps your agents use for you, tells
+    you when one expires and reconnects it in your browser.
+- **Time zone**: **Settings → Profile** shows your local time on your profile
+  in a time zone you choose. When this computer is in another time zone,
+  Buzz updates the zone in the community you have open and tells you.
+  **When this computer’s time zone differs from my profile** there chooses
+  what happens on this computer: **Always update**, **Ask** or **Never**.
+  With **Ask**, Buzz asks once: **Update** saves the computer’s zone, and
+  **Not now** keeps yours until the computer moves again. Choosing a zone in
+  Settings also settles it.
 
 ## Getting started
 
@@ -139,6 +165,21 @@ if that desktop app is up and running.
   computer, Buzz asks whether to keep this computer's identity or switch to
   your account's. Switching restarts Buzz, and communities tied to this
   computer's identity stop showing until you bring its private key back.
+- **Invited before signing in.** An invite link opened before you have an
+  identity opens Buzz on that community when your Builderlab hosts it, and on
+  **Connect to your community** when it doesn't. The invite asks **I’m new to
+  Buzz** or **I’ve used Buzz before**, or **Sign in** or **Create account** when
+  Buzz still has your Builderlab sign-in saved; **Not now** leaves it. The link
+  never joins by itself; you join after signing in. **Use a different account**
+  and **Back** after a sign-in that didn't work keep the invite. If a sign-in
+  saved a key here before setup stopped, **Continue without signing in** opens
+  Buzz and the invite's join dialog.
+- **While the browser is open.** Buzz shows **Continue in your browser** and
+  carries on by itself when you finish there; **Let’s find your account** waits
+  on its own page instead. **Open browser** opens the page again, and the back
+  arrow returns to where you started. If Buzz stops waiting it shows **Finish
+  in your browser**: finish there, then choose **Continue**. Pages that lead to
+  the join name the community you were invited to.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost
@@ -155,7 +196,10 @@ if that desktop app is up and running.
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Your own agents join a channel when you mention them, with Undo.
   Anyone else who isn't in the channel shows a row above the composer: they
-  won't be notified unless you switch on **Add when I send**.
+  won't be notified unless you switch on **Add when I send**. In a DM, agents
+  can be added in place the same way, but people can't. An agent you add sees
+  the DM's full history. A DM adds no people, and neither does a Solo chat:
+  someone outside it is named but not notified, and the composer says so.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
@@ -167,7 +211,9 @@ if that desktop app is up and running.
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link
-  written as `<https://…>` gets no preview. A preview plugin can offer a × that
+  written as `<https://…>` gets no preview. **Link previews** draws a card for
+  each linked web page; your Buzz reads the page, so the site sees your IP.
+  Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
   Previews that support drafts appear above the message box once you pause
@@ -214,6 +260,10 @@ if that desktop app is up and running.
   another replaces it.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
+- **Review a PR’s files.** In the GitHub panel’s **Changes** tab, use a file’s
+  chevron to collapse or expand it. **Viewed** saves your review progress to
+  GitHub and collapses the file. If a push changes the file, it opens for
+  review again.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
@@ -241,6 +291,10 @@ if that desktop app is up and running.
   only the community's results, newest first.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
+- **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
+  (Shift+Ctrl+J) or the mic beside Search listens through your speech
+  provider and opens the plugin page or conversation you name, listing the
+  likeliest as you talk.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
@@ -299,9 +353,60 @@ if that desktop app is up and running.
   progress, so every local agent's next message starts it with the saved list.
   A device-list `ANTHROPIC_API_KEY` doesn't replace your own Claude setup.
   On Windows, the Anthropic key is saved only as `ANTHROPIC_API_KEY`.
+- **Settings → Agent details → MCP servers** gives a local Claude Code, Codex,
+  Goose, Pi or generic ACP agent its own MCP servers: a command it runs, or an HTTP URL.
+  The list syncs with the agent's settings to your other devices, except a Pi
+  agent's, which stays on this device and isn't in History; the values of
+  its environment variables and headers stay in this computer's credential
+  store, and a server whose value isn't saved here says so. A device starts
+  the list only when you, the agent's owner, made the last change to the
+  agent's settings, so another member of its config channel, the agent
+  included, can't add a command to it. If someone else changed them last,
+  the agent's MCP servers pause until you reset them or go back to your
+  revision in History.
+  Protected agents and security reviews run no MCP servers but Buzz's own.
+- The servers in a harness's own config, such as `~/.codex/config.toml`,
+  Claude Code's `~/.claude.json` (its own servers and those it keeps for a
+  folder) and the servers of the plugins your own settings enable, or goose's
+  extensions, are listed with a switch. A project's `.mcp.json` isn't listed. They're off for an agent until you switch them on. Claude Code
+  starts only the ones you switched on, copied from its config into a file
+  only you can read. If Buzz can't read Claude Code's plugin files, it lists
+  no plugin servers, and none start. An organization's managed Claude Code
+  config controls its MCP servers itself. goose
+  always runs its developer tools and never offers its Extension Manager. A
+  goose agent whose own command server has environment variables starts
+  goose's extensions with the session and then removes the ones that are off.
+  If a server you add has the same name as one listed there, or as one
+  Codex's config turns off, Buzz asks you to rename yours.
+- Claude Code and goose read their own config when a process starts. If you
+  change it while an agent is running, the MCP servers section says so when
+  you open it and offers **Restart agent**. Codex picks up changes to its own
+  config on its next message.
+- If one of the agent's servers fails to start, its row says **Failed to
+  start** and why, and the agent is told, so it can say which tools are
+  missing. A generic ACP agent reports this only when its harness answers
+  with goose-style `_meta.extensionResults`.
+- Editing a server keeps its switch as it was. A blank value keeps the saved
+  one. If a list can't be used, **Reset MCP servers** clears it.
+- A goose agent starts a new session when its MCP servers, their values or
+  the goose extensions switched on for it change, since goose keeps a session's servers as it
+  started them. A change to only a goose extension's working folder doesn't
+  start a new session.
 - Each harness reads its own variable names: Codex uses its own sign-in, not
   `OPENAI_API_KEY`, and a credential under a different name can still outrank
   the one an agent's list sets.
+- **Cyber access.** A Goose agent on an OpenAI key enrolled in Daybreak sets
+  `OPENAI_DAYBREAK=true` in its environment variables, then uses **Restart
+  agent**. Goose picks the right access program from the model. Models the
+  picker doesn't list, such as `gpt-6-cyber`, go in **Custom model**. **Test
+  connection** runs without the agent's own variables, so it doesn't check
+  Daybreak. Anthropic's Cyber Verification Program needs no variable: access
+  goes with the account or workspace (OAuth sign-in, or a credential from a
+  workspace with access). Goose agents on a direct Anthropic API key will need
+  Goose support for short-lived credentials after 2026-12-15.
+- If Codex downloads but its setup test finds an expired or rejected sign-in,
+  choose **Sign in** in the setup dialog. Buzz signs in with the downloaded
+  copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
@@ -322,6 +427,11 @@ if that desktop app is up and running.
   model, and a model chosen beside Send still wins.
 - **While it works**, the agent shows typing dots, and you can stop it. If it
   can't finish, it says why and offers **Retry**.
+- **Stop from another device.** Stop also works for your agent running on
+  another of your devices, while that device's desktop app is open. When only
+  its typing dots reach this device, Stop shows in threads, not in Solo chats
+  or DMs. If it doesn't answer within a few seconds, Buzz says so; the device
+  may be offline, or it or the community may need an update.
 - **If the model provider refuses a Codex agent's request**, for example with
   `invalid_request_error`, the next mention starts a fresh Codex session. The
   agent still gets the Buzz conversation but loses Codex's memory of earlier
@@ -332,7 +442,8 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
-  for them.
+  for them. Its owner's watches hear their messages the same whether or not
+  they mention it, and treat them only as the Interest says.
 
 ## Huddles
 
@@ -340,10 +451,16 @@ Huddles need the desktop app. The headphone button in a channel or DM header
 starts or joins one. Codex agents have voice, and Goose agents can too. Your
 running agent joins when it's a member of the huddle: starting a huddle in its
 DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
+in the huddle's room. An agent answers a typed mention in the huddle's chat in
+that message's thread: select the reply count under the message to read it in
+the chat panel. Each Codex agent's **Huddle voice** setting picks its
 voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
+
+On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
+the huddle like the mute button, and both play the system's mute sounds. The
+stem works when the huddle uses the system's default microphone.
 
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the
@@ -372,7 +489,8 @@ you or your agents own.
 
 **Settings → Plugins → Manage plugins** shows which plugins are on, turns them
 on and off, adds them from a Git repository or a local folder, and updates
-them. Don't assume an
+them. When a repository or folder contains multiple plugins, you can select
+several (or choose **Select all**) to review and install them together. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
 
@@ -392,7 +510,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -461,6 +579,22 @@ pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
+## Smart routing
+
+Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
+Plugins → Manage plugins**. It routes only while a decisions provider is set up
+under **Settings → Buzz → Decisions API** (such as Builderlab with decisions or
+a TypeSafe key); **Settings → Plugins → Smart routing** shows whether it is
+routing or waiting for a provider.
+
+When you send an untagged message in a channel, Smart routing can pick one of
+your running local agents in that channel and deliver your message to it
+without editing what you sent, marked by an arrow and the agent's avatar beside
+the timestamp. For top-level messages (tagged or untagged), it also decides
+whether the reply goes at the top level or in a thread; replies inside a thread
+stay in that thread. Open **⋯ → Smart routing** on a routed message to inspect
+the decision; agents can read recent decisions with `smart_routing_log`.
+
 ## Connecting other tools
 
 - **The `buzz` CLI** comes with the desktop app. `buzz auth desktop pair` asks
@@ -502,6 +636,9 @@ computer running Buzz, then select **Retry upload**.
 
 - **Buzz couldn't open** or **Buzz stopped working**: **Reload** or **Restart
   Buzz**. Messages and settings are safe.
+- **Buzz needs a newer version of macOS**: the Mac's web engine is older than
+  Safari 17.4. Install every update in Software Update, including Safari on
+  macOS 12 or 13, then reopen Buzz.
 - **Having trouble connecting**: Buzz keeps retrying, and saved conversations
   stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,
@@ -531,20 +668,24 @@ Keyring.
 
 ### Notifications aren't appearing (macOS)
 
-An enabled plugin can supply a number for the Dock badge. The plugin's
-description explains what the number counts. When no plugin supplies a positive
-count, the Dock shows a dot if you have unread activity. Buzz still owns badge
-permission.
+For the selected community, the Dock badge counts unread conversations in
+Activity: mentions, direct messages and replies in threads you follow. It
+hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
+**Settings → Notifications → Show a dot for other unread messages**. An enabled
+plugin can replace the badge with its own number, and its description explains
+what the number counts. Buzz still owns badge permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a
 Mac. Alerts that arrive while the prompt is up appear if you allow within a
 minute. If that prompt is declined, or left unanswered for a minute, those
 alerts are dropped, macOS reports notifications as off and Buzz cannot ask
-again: turn them on in macOS **System Settings → Notifications → Buzz**. In
-Buzz, **Settings → Notifications → Allow notifications** works only while
-macOS has never been asked. Windows and Linux have no permission prompt, and a
-browser asks only from Settings.
+again: in **Settings → Notifications**, choose **Open System Settings** and
+turn on Buzz's notifications there. Buzz rechecks when you return to it.
+**Allow notifications** works only while macOS has never been asked. When an
+alert can't be shown because notifications are off, Buzz reminds you, at most
+once a week, with a link to the settings that turn them back on. Windows and
+Linux have no permission prompt, and a browser asks only from Settings.
 
 ### Huddle voice isn't working
 
@@ -557,8 +698,8 @@ and a member of the huddle.
 ### Buzz is using a lot of memory
 
 Each Claude agent runs a separate process for each active conversation, and
-each process starts its own copies of the MCP servers in your Claude Code
-setup. A conversation's process stops after 15 minutes idle. To lower the
+each process starts its own copies of the MCP servers you switched on for
+the agent. A conversation's process stops after 15 minutes idle. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

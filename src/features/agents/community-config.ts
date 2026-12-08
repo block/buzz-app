@@ -1,5 +1,6 @@
 // Wires config channels into one bound community: the relay's support check,
 // then for each agent its config channel, live sync, and online saves.
+import { listOf } from "./mcp-servers";
 import { notesOf } from "./plugin-notes";
 import { onRecommended, PRESET } from "./recommended";
 import type { RelayEvent } from "../relay/events";
@@ -11,6 +12,7 @@ import {
   type Subject,
 } from "./agent-config";
 import {
+  ARTIFACT_KIND,
   type ArtifactType,
   artifactD,
   artifactOp,
@@ -106,16 +108,39 @@ export function fields(
     ...(pluginNotes && {
       pluginNotes: Object.keys(pluginNotes).length ? pluginNotes : undefined,
     }),
+    // The MCP server list; left out, the head's stays. An empty one is
+    // published as none (undefined drops the head's), so a Reset over
+    // another member's revision always publishes.
+    ...("mcpServers" in config && {
+      mcpServers: emptyList((config as { mcpServers?: unknown }).mcpServers)
+        ? undefined
+        : (config as { mcpServers?: unknown }).mcpServers,
+    }),
   };
 }
 
-/** Whether saving `config` would change the side's head. */
+const emptyList = (value: unknown) => {
+  const list = listOf(value);
+  return !!list && !list.servers.length && !list.enabledInherited.length;
+};
+
+/** Whether saving `config` would change the side's head. An MCP list saved
+ * over a revision `owner` didn't sign always does: only the owner's own
+ * revision starts the list, even one with the same content. */
 export function changes(
   side: Side,
   agent: ConfigAgent,
   config: object,
-  head?: RelayEvent,
+  head: RelayEvent | undefined,
+  owner: string,
 ) {
+  if (
+    side === "settings" &&
+    (config as { mcpServers?: unknown }).mcpServers !== undefined &&
+    head &&
+    head.pubkey !== owner
+  )
+    return true;
   const next = fields(side, agent, config, head);
   return JSON.stringify({ ...headFields(head), ...next }) !== head?.content;
 }
@@ -170,7 +195,7 @@ export function sessionFeed(
 export async function communityConfig(
   input: CommunityConfigInput,
   signal: AbortSignal,
-) {
+): Promise<CommunityConfig | null> {
   const { session, owner, community, store } = input;
   const writer = session.configArtifactWriter;
   const read = session.snapshotRead;
@@ -194,6 +219,7 @@ export async function communityConfig(
     channels: createConfigChannels(session, owner, feed),
     sync,
     writer: createConfigWriter({
+      owner,
       read: feed.read,
       writer,
       store,
@@ -436,7 +462,12 @@ export function agentConfigs(
     ).catch(() => undefined);
     if (disposed || !head || "problem" in checkedHead(head, source.expected))
       return;
-    await writer.save(local, JSON.parse(head.content), null);
+    const body = JSON.parse(head.content) as Record<string, unknown>;
+    await writer.save(
+      local,
+      head.pubkey === owner ? body : { ...body, mcpServers: undefined },
+      null,
+    );
   }
 
   /** Moves a side's local config into its empty channel as the first
@@ -652,7 +683,13 @@ export function agentConfigs(
     /** Saves each synced side the edit changed, as the next revision of the
      * head its editor opened. Sides are independent: one can save while the
      * other fails, and each reports its own result. */
-    async save(agent: ConfigAgent, config: object, base: ConfigBase) {
+    /** `beforeSend` hears each side's revision id before it is sent. */
+    async save(
+      agent: ConfigAgent,
+      config: object,
+      base: ConfigBase,
+      beforeSend?: (side: Side, revision: string) => Promise<void>,
+    ) {
       const results: Partial<Record<Side, Saved>> = {};
       for (const side of SIDES) {
         if (bindings.get(agent.pubkey)?.[side]?.mode !== "synced") continue;
@@ -660,15 +697,52 @@ export function agentConfigs(
         const opened = side in base ? (base[side] ?? null) : undefined;
         if (opened === undefined) continue;
         const head = store.state(local.subject).head;
-        if (head?.id === opened && !changes(side, agent, config, head))
+        if (head?.id === opened && !changes(side, agent, config, head, owner))
           continue;
-        results[side] = await writer.save(
-          local,
-          fields(side, agent, config, head),
-          opened,
-        );
+        const content = fields(side, agent, config, head);
+        results[side] = await (beforeSend
+          ? writer.save(local, content, opened, undefined, (revision) =>
+              beforeSend(side, revision),
+            )
+          : writer.save(local, content, opened));
       }
       return results;
+    },
+    /** What the relay shows of the agent's instructions revision
+     * `revision`: `current`, the head; `superseded`, a later revision whose
+     * `prev` is it, in the head or its history; otherwise `unknown`, which
+     * proves nothing either way. That a revision is in the history shows
+     * only that it was accepted, not that one came after it. */
+    async instructionsRevision(pubkey: string, revision: string) {
+      const local = sidesOf.get(pubkey)?.get("instructions");
+      if (!local) return "unknown" as const;
+      const { channel, d } = local.expected;
+      const after = (event: RelayEvent) =>
+        event.tags.some(
+          ([name, value]) => name === "prev" && value === revision,
+        );
+      const head = await readHead(input.read, channel, d, signal).catch(
+        () => undefined,
+      );
+      if (head?.id === revision) return "current" as const;
+      if (head && after(head)) return "superseded" as const;
+      const history = await input
+        .read(
+          [
+            {
+              kinds: [ARTIFACT_KIND],
+              "#h": [channel],
+              "#d": [d],
+              artifact: "history",
+              limit: 100,
+            },
+          ],
+          { signal },
+        )
+        .catch(() => []);
+      return history.some(after)
+        ? ("superseded" as const)
+        : ("unknown" as const);
     },
     /** Another device's agent's synced instructions, read without creating
      * or binding anything; undefined when there are none to read. */

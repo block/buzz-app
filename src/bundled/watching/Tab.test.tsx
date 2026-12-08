@@ -1141,6 +1141,24 @@ it.each([false, true])(
       changed();
     });
     expect(screen.queryByText(/can't run message filters/)).toBeNull();
+    // While relay attention is still being read nothing runs, and says why.
+    const reading = "Reading this agent's attention from its community";
+    act(() => {
+      snapshot = {
+        ...snapshot,
+        running: snapshot.running.map((agent) => ({
+          ...agent,
+          attentionEnabled: false,
+          attentionProblem: reading,
+        })),
+      };
+      changed();
+    });
+    expect(
+      screen.getByRole("button", { name: "Watch status for Release checks" })
+        .textContent,
+    ).toBe("Paused");
+    expect(screen.getByText(reading)).toBeTruthy();
   },
 );
 
@@ -1762,6 +1780,78 @@ it("shows an Interest's title and summary, and no summary when it has none", () 
   );
   const untitled = screen.getByRole("region", { name: "Interest builds" });
   expect(untitled.querySelector(".attention-interest-summary")).toBeNull();
+});
+
+it("shows when the app itself runs an Interest with no watches, in place of the empty state, and follows it as it changes", () => {
+  const agent = {
+    key: "membership-a",
+    pubkey: "a".repeat(64),
+    owner: viewer,
+    relay: origin,
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {},
+    attention: {
+      "interest/review": {
+        slug: "interest/review",
+        value: { type: "interest", instructions: "Review your own work." },
+      },
+      "interest/builds": {
+        slug: "interest/builds",
+        value: { type: "interest", instructions: "Follow builds." },
+      },
+    },
+  };
+  const snapshot = { status: "ready", running: [agent] };
+  const list = { channels: [] };
+  const connection = {
+    status: "ready",
+    ...community,
+    session: {
+      channels: {
+        ensureList() {},
+        subscribeList: () => () => {},
+        list: () => list,
+      },
+    },
+  };
+  const listeners = new Set<() => void>();
+  let next = "Run by Buzz, not a timer. Next run Tue 4:00 AM.";
+  const ctx = {
+    agents: {
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      hostSchedule: (key: string, id: string) =>
+        key === agent.key && id === "review" ? next : undefined,
+      subscribeHostSchedules: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    },
+    relay: { snapshot: () => connection, subscribe: () => () => {} },
+  } as unknown as Context;
+  render(
+    React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
+  );
+  const review = screen.getByRole("region", { name: "Interest review" });
+  expect(within(review).getByText(next)).toBeTruthy();
+  expect(
+    within(review).queryByText(
+      "No watches yet, so nothing wakes this interest.",
+    ),
+  ).toBeNull();
+  // An ordinary Interest with no watches still says nothing wakes it.
+  expect(
+    within(screen.getByRole("region", { name: "Interest builds" })).getByText(
+      "No watches yet, so nothing wakes this interest.",
+    ),
+  ).toBeTruthy();
+  // After a run, or Resume, the row shows the next one without reopening.
+  next = "Run by Buzz, not a timer. Paused in Attention.";
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(within(review).getByText(next)).toBeTruthy();
 });
 
 it("does not repeat consecutive sonar messages across sweeps", () => {

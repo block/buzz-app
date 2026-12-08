@@ -11,11 +11,14 @@ import type {
   HostProcessOptions,
 } from "../../host/service";
 import { optionState } from "./options";
+import { mcpFailureNote } from "../../agents/mcp-servers";
 import { AcpSession, type ConfigOptions } from "./session";
 import { allow, errorMessage, HintedError } from "./steps";
 import type {
+  AcpMcp,
   AcpHooks,
   Choice,
+  InheritedServer,
   McpServer,
   PlatformTools,
   ServeMcp,
@@ -23,6 +26,9 @@ import type {
   ToolServer,
 } from "./types";
 
+/** `prompt`, then what the agent is told of its failed MCP servers. */
+const withNote = (prompt: string, note: string) =>
+  prompt && note ? `${prompt}\n\n${note}` : prompt;
 /** The Buzz tools that answer where people see it. A read, or a send that
  * failed, still leaves the harness's text to post. */
 const ANSWERS = new Set<string>([...MESSAGE_TOOLS, "edit", "react"]);
@@ -56,8 +62,8 @@ export const PROTECTED_ENV: Readonly<Record<string, null>> = {
   BUZZ_RELAY_URL: null,
 };
 
-/** Exit codes for a program that cannot be found or run, as `env` reports
- * them. */
+/** Exit codes for a program that cannot be found or run, as a launcher
+ * script's shell or `env` reports them. */
 const MISSING_CODES = new Set([126, 127]);
 
 type Wire = {
@@ -99,6 +105,7 @@ type AcpLaunch = Readonly<{
   /** Opens without the harness deadline, for a caller that bounds the
    * wait itself: one that runs late would stop the process. */
   untimed?: boolean;
+  mcp?: AcpMcp;
 }>;
 
 export class AcpProcess {
@@ -202,7 +209,9 @@ export class AcpProcess {
         else if (hooks.diagnoseStartup) earlyErrors.push(data);
       },
     }).catch((error: unknown) => {
-      throw /os error 2|no such file|not found/i.test(errorMessage(error))
+      throw /os error [23]\b|no such file|not found|cannot find the path/i.test(
+        errorMessage(error),
+      )
         ? missingError(hooks)
         : error;
     });
@@ -263,7 +272,8 @@ export class AcpProcess {
       // Rejects once it has exited or the time limit has passed; a caller
       // that must keep one still running takes it through `onProcess`.
       await acp.stop(STOP_TIMEOUT_MS);
-      // A program `env` cannot find or run exits before it answers.
+      // A launcher whose program can't be found or run exits before it
+      // answers.
       if (hooks.diagnoseStartup && MISSING_CODES.has(acp.code ?? 0))
         throw missingError(hooks);
       throw error;
@@ -377,6 +387,47 @@ export class AcpProcess {
         void this.close(session);
       }
     });
+    // The harness's own servers win a name: the agent's of it is skipped.
+    // Without a server or one turned on, none is needed.
+    let inherited: readonly InheritedServer[];
+    try {
+      inherited =
+        launch.mcp &&
+        !launch.mcp.strict &&
+        (launch.mcp.servers.length || launch.mcp.enabledInherited.length) &&
+        hooks.inheritedServers
+          ? await hooks.inheritedServers(this, launch.untimed)
+          : [];
+    } catch (error) {
+      void server?.close();
+      throw error;
+    }
+    const names = new Set(inherited.map((i) => i.name));
+    // Names compare as the harness keys them, whatever their case.
+    const taken = new Set([...names, TOOL_SERVER].map((n) => n.toLowerCase()));
+    const own =
+      launch.mcp && !launch.mcp.strict
+        ? launch.mcp.servers.filter((s) => !taken.has(s.name.toLowerCase()))
+        : [];
+    // The agent's servers it sent: a failure of any other name is the harness's.
+    const sent = new Set(own.map((s) => s.name));
+    const mcpServers = [...own, ...(buzz ? [buzz] : [])];
+    const on = launch.mcp?.strict
+      ? []
+      : inherited.filter((i) => launch.mcp?.enabledInherited.includes(i.name));
+    // goose says which servers failed as it opens the session.
+    const failures = (opened: unknown) => {
+      const results = (opened as { _meta?: { extensionResults?: unknown } })
+        ?._meta?.extensionResults;
+      const failed = Array.isArray(results)
+        ? Object.fromEntries(
+            results
+              .filter((r) => r?.success === false && sent.has(r.name))
+              .map((r) => [r.name, String(r.error ?? "unknown error")]),
+          )
+        : {};
+      return mcpFailureNote(launch.mcp?.onFailures?.(failed) ?? {});
+    };
     if (resume && reopen) {
       session = new AcpSession(this, resume, server, launch.choice, {
         provider,
@@ -393,10 +444,13 @@ export class AcpProcess {
           {
             sessionId: resume,
             cwd: launch.cwd,
-            mcpServers: buzz ? [buzz] : [],
+            mcpServers,
           },
           REQUEST_TIMEOUT_MS,
         )) as { configOptions?: unknown } | undefined;
+        session.mcpNote = failures(result);
+        // Without a system prompt to carry it, the next prompt leads with it.
+        if (!hooks.systemPrompt) session.preamble = session.mcpNote;
         session.replaying = false;
         session.reopening = false;
         // An answer without options keeps what reopening reported.
@@ -419,7 +473,7 @@ export class AcpProcess {
         // ACP's load answer may be `null`: it offers no settings.
         opened = ((await this.request(
           "session/load",
-          { sessionId, cwd: launch.cwd, mcpServers: buzz ? [buzz] : [] },
+          { sessionId, cwd: launch.cwd, mcpServers },
           timeout,
         )) ?? {}) as ConfigOptions;
       } else
@@ -427,7 +481,7 @@ export class AcpProcess {
           "session/new",
           {
             cwd: launch.cwd,
-            mcpServers: buzz ? [buzz] : [],
+            mcpServers,
             ...(standard && {
               systemPrompt: {
                 mode: "append",
@@ -440,6 +494,10 @@ export class AcpProcess {
                 provider,
                 ...(launch.platform ? { platform: launch.platform } : {}),
                 ...(launch.tags ? { tags: launch.tags } : {}),
+                // Without a list, as before lists: only the Buzz tools.
+                ...(!launch.mcp || launch.mcp.strict
+                  ? { strict: true }
+                  : { servers: own, inherited: on }),
               }),
             }),
           },
@@ -449,6 +507,7 @@ export class AcpProcess {
       void server?.close();
       throw error;
     }
+    const mcpNote = failures(opened);
     session = new AcpSession(
       this,
       sessionId,
@@ -458,8 +517,13 @@ export class AcpProcess {
       // keeps its saved provider), so its first turn puts it on the choice.
       load === undefined ? { provider, model: "" } : { ...SAVED },
       // A resumed conversation already opens with it.
-      prompting && !standard && load === undefined ? systemPrompt : "",
+      prompting && load === undefined
+        ? standard
+          ? mcpNote
+          : withNote(systemPrompt, mcpNote)
+        : "",
     );
+    session.mcpNote = mcpNote;
     session.offer(opened);
     session.named = named;
     session.state = optionState(opened.configOptions);
@@ -475,8 +539,20 @@ export class AcpProcess {
         await hooks.systemPrompt(
           this,
           sessionId,
-          systemPrompt,
+          withNote(systemPrompt, mcpNote),
           launch.replacePrompt,
+          launch.untimed,
+        );
+      // A loaded session kept the ones it turned off when it was new.
+      if (load === undefined && launch.mcp && !launch.mcp.strict)
+        await hooks.disableInherited?.(
+          this,
+          sessionId,
+          {
+            inherited: [...names],
+            on,
+            servers: own,
+          },
           launch.untimed,
         );
     } catch (error) {
@@ -496,7 +572,7 @@ export class AcpProcess {
     await this.hooks.systemPrompt?.(
       this,
       session.id,
-      systemPrompt,
+      withNote(systemPrompt, session.mcpNote),
       undefined,
       untimed,
     );

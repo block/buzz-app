@@ -13,8 +13,12 @@ export type {
   HostResponse,
   HostByteRequest,
   HostByteResponse,
+  HostBytePostRequest,
+  HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
+  WebhookGatewayError,
+  WebhookGatewayHost,
   McpHandler,
 } from "../features/host/service";
 export type {
@@ -44,16 +48,62 @@ export type {
 } from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
+export type {
+  DeviceSettings,
+  SettingSchema,
+  SettingState,
+  SettingValue,
+} from "../shared/device-settings";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
+  PluginAccordionItem,
+  PluginAccordionProps,
+  PluginAlertDialogProps,
+  PluginAvatarProps,
+  PluginAvatarStackProps,
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginCheckboxProps,
+  PluginCountBadgeProps,
   PluginDialogProps,
+  PluginEmptyStateProps,
   PluginFieldProps,
+  PluginIconButtonProps,
+  PluginIdentityRowProps,
   PluginInputProps,
+  PluginKeyboardShortcutProps,
+  PluginLoadingRegionProps,
+  PluginMenuAction,
+  PluginMenuCheckbox,
+  PluginMenuGroup,
   PluginMenuItem,
+  PluginMenuNote,
   PluginMenuProps,
+  PluginMenuRadioGroup,
+  PluginMenuSeparator,
+  PluginMenuSubmenu,
+  PluginMessageListRowProps,
+  PluginNavigationItemProps,
+  PluginPanelHeaderProps,
+  PluginPopoverProps,
+  PluginPreferenceRowProps,
+  PluginPreviewCardProps,
+  PluginRadioGroupProps,
+  PluginRelativeTimeProps,
+  PluginSearchFieldProps,
+  PluginSelectOption,
+  PluginSelectProps,
+  PluginSettingsGroupExpandProps,
+  PluginSettingsGroupProps,
+  PluginSplitButtonProps,
+  PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
+  PluginTab,
+  PluginTabsProps,
+  PluginTooltipProps,
   PluginUi,
+  PluginUserStatusProps,
+  PluginValueChipProps,
 } from "../features/plugin-ui/contract";
 export type {
   SidebarRow,
@@ -107,6 +157,7 @@ export type {
   DocumentEditorSelection,
 } from "../features/messages/DocumentEditor";
 export type {
+  NewChatProps,
   ConversationWorkspaceProps,
   WorkspaceSlots,
   WorkspaceAsideWidth,

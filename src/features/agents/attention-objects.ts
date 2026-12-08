@@ -141,7 +141,7 @@ export function objectAt(
   return timerObject(record, parsed.id, value, now);
 }
 
-function canonical(value: unknown): unknown {
+export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -312,7 +312,10 @@ export async function checkedWrite(
     );
   const prior = record.attention[slug]?.value;
   checkScope(record, slug, value, interest);
-  if ((await token(objectAt(record, slug, now))) !== expected)
+  const current = objectAt(record, slug, now);
+  // Removing what is already gone is done, whatever token it carries: a
+  // retried remove whose first call succeeded must not report a conflict.
+  if (!(value === null && !current) && (await token(current)) !== expected)
     throw new AttentionError(
       "conflict",
       prior

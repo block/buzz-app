@@ -10527,6 +10527,18 @@ function lookupWelcome() {
   return { answers, connect, identity, view, user: userEvent.setup() };
 }
 
+it("ignores a hosted-server answer that arrives after Cancel", async () => {
+  const { answers, connect, identity, user } = lookupWelcome();
+  await screen.findByRole("button", { name: SIGN_IN });
+  await user.type(urlField(), "design.communities.buzz.xyz{Enter}");
+  await waitFor(() => expect(answers).toHaveLength(1));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await act(async () => answers[0]?.resolve(await publicServers()));
+  expect(connect).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: SIGN_IN })).toBeEnabled();
+  identity.dispose();
+});
+
 it("ignores a lookup for an earlier address once another address is looked up", async () => {
   const { answers, connect, identity, user } = lookupWelcome();
   await screen.findByRole("button", { name: SIGN_IN });

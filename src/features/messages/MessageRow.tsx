@@ -695,7 +695,7 @@ function MessageRowContent({
     opensRow && active ? extensions?.actions : undefined,
     row,
     session,
-    isOpenAction,
+    (action) => action.placement === "open",
   );
   // Media events from attachment players, plugin ones included, reach the
   // attachment list through React, but only players inside its DOM count: a
@@ -788,13 +788,18 @@ function MessageRowContent({
       registry={extensions?.actions}
       row={row}
       session={session}
-      select={(action) =>
-        actionGroup(action) === group &&
-        !isOpenAction(action) &&
-        (action.placement !== "toolbar" || contextMenu)
-      }
+      select={(action) => {
+        const placement = shownPlacement(action, rowOpener);
+        return (
+          actionGroup(action) === group &&
+          placement !== null &&
+          (placement !== "toolbar" || contextMenu)
+        );
+      }}
       render={(action) =>
-        action.placement === "menu" && session && extensions?.actions ? (
+        shownPlacement(action, rowOpener) === "menu" &&
+        session &&
+        extensions?.actions ? (
           <ContributionBoundary key={contributionKey(action)} fallback={null}>
             {/* A list's shared menu renders this outside the row's provider. */}
             <TargetOpenerProvider canOpen={canOpenLink} open={openLink}>
@@ -1167,7 +1172,7 @@ function MessageRowContent({
           registry={extensions?.actions}
           row={row}
           session={session}
-          select={(action) => action.placement === "toolbar"}
+          select={(action) => shownPlacement(action, rowOpener) === "toolbar"}
           render={(action) => (
             <IconButton
               key={contributionKey(action)}
@@ -2670,7 +2675,18 @@ function RowActions({
 }) {
   return useRowActions(registry, row, session, select).map(render);
 }
-const isOpenAction = (action: MessageAction) => action.placement === "open";
+/** Where a row shows an action: an `open` action at its fallback, except on
+ * the row whose tap it claims. Null leaves it out of the menus and toolbar. */
+function shownPlacement(
+  action: MessageAction,
+  claimed: MessageAction | undefined,
+): "menu" | "toolbar" | undefined | null {
+  if (action.placement !== "open") return action.placement;
+  if (action === claimed) return null;
+  if (action.openFallback === "toolbar") return "toolbar";
+  if (action.openFallback === "menuItem") return undefined;
+  return null;
+}
 const actionOrder = (action: MessageAction) =>
   Number.isFinite(action.order) ? (action.order ?? 0) : 0;
 // A group this host does not know, from a newer plugin, joins the default.

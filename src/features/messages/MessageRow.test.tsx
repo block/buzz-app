@@ -702,7 +702,7 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     cleanup();
   }
 });
-it("lets a plugin action placed open claim a thread title's tap, but not its summary", async () => {
+it("lets a plugin action placed open claim a thread title's tap, and shows it at its fallback elsewhere", async () => {
   const openThread = vi.fn();
   const none: never[] = [];
   const empty = { snapshot: () => none, subscribe: () => () => {} };
@@ -716,6 +716,7 @@ it("lets a plugin action placed open claim a thread title's tap, but not its sum
     pluginId: "test.plugin",
     revision: "one",
     placement: "open" as const,
+    openFallback: "toolbar" as const,
     matches: () => matches,
     component: ({ close }: { close(): void }) => (
       <button type="button" onClick={close}>
@@ -723,9 +724,20 @@ it("lets a plugin action placed open claim a thread title's tap, but not its sum
       </button>
     ),
   });
-  const draw = (actions: ReturnType<typeof opener>[]) => (
+  const title = {
+    ...row,
+    id,
+    content: "Fix the login test",
+    threadTitle: true as const,
+  };
+  const draw = (
+    actions: ReturnType<typeof opener>[],
+    shown: ChannelMessage = title,
+    layout: "timeline" | "thread" = "timeline",
+  ) => (
     <MessageRow
-      row={{ ...row, id, content: "Fix the login test", threadTitle: true }}
+      row={shown}
+      layout={layout}
       session={session}
       profile={{ name: "Alex" }}
       media={() => undefined}
@@ -750,7 +762,8 @@ it("lets a plugin action placed open claim a thread title's tap, but not its sum
     expect(await screen.findByText("task opened")).toBeInTheDocument();
     expect(openThread).not.toHaveBeenCalled();
     await userEvent.click(screen.getByText("task opened"));
-    // The open action is the line's tap alone: no toolbar button or menu item.
+    // The line's tap is the open action's only place there: its toolbar
+    // fallback and the menu leave it out.
     expect(screen.queryByRole("button", { name: "Go to task" })).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "More message actions" }),
@@ -764,6 +777,14 @@ it("lets a plugin action placed open claim a thread title's tap, but not its sum
       screen.getByRole("button", { name: "View thread: 23 replies" }),
     );
     expect(openThread).toHaveBeenLastCalledWith(id, id);
+    // A title in full in its thread, and a reply, claim no tap, so the
+    // action shows at its fallback.
+    rerender(draw([opener("open-task", true)], title, "thread"));
+    await userEvent.click(screen.getByRole("button", { name: "Go to task" }));
+    await userEvent.click(await screen.findByText("task opened"));
+    const reply = { ...row, id: "cd".repeat(32), threadRootId: id };
+    rerender(draw([opener("open-task", true)], reply, "thread"));
+    expect(screen.getByRole("button", { name: "Go to task" })).toBeVisible();
     // A claim that stopped matching since the row drew opens the thread.
     openThread.mockClear();
     let current = true;

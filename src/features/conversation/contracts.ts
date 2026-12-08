@@ -338,10 +338,17 @@ export type MessageAction = Readonly<{
    * a one-line thread title: the host mounts the component instead of
    * opening the thread, and keeps Reply and the reply count opening the
    * thread. The first matching `open` action by `order`, then contribution
-   * key, wins; it shows in no menu or toolbar. Hosts that support it set
+   * key, wins; it shows in no menu or toolbar there. Elsewhere it shows only
+   * at `openFallback`. Hosts that support it set
    * `conversation.messageOpenActions`; older hosts list it in the menu.
    * Without a placement, the host adds a menu entry that opens the component. */
   placement?: "menu" | "toolbar" | "open";
+  /** Where an `open` action shows on rows whose tap it does not claim, such
+   * as a title shown in full in its thread, a reply, or a title row another
+   * `open` action claims. `toolbar` uses a host icon button; `menuItem` adds
+   * a menu entry that opens the component, as an action without a placement
+   * does. Without it, the action shows nowhere on those rows. */
+  openFallback?: "toolbar" | "menuItem";
   /** Where the action sits in the message menu, beside the host's items:
    * `primary`, the first and most prominent group (mark as unread), `share`
    * (reply, forward, copy) or `more` (follow thread, pin, view activity),

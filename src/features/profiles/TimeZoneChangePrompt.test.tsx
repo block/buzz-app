@@ -221,6 +221,7 @@ it.each([
   ["a new name for the device zone", "Europe/Kyiv", "Europe/Kiev"],
   ["a link to the device zone", "US/Pacific", "America/Los_Angeles"],
   ["another name for UTC", "Etc/GMT", "UTC"],
+  ["a link engines disagree on", "EST5EDT", "America/New_York"],
   ["no zone", undefined, "America/New_York"],
   ["the opt-out", "", "America/New_York"],
 ])("asks nothing when the profile saved %s", async (_case, saved, zone) => {

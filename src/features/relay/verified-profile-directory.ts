@@ -1,4 +1,9 @@
-import { ByteLru, PROFILE_CACHE_BASE, PROFILE_ENTRY_BYTES } from "./budget";
+import {
+  ByteLru,
+  cachedByteSize,
+  PROFILE_CACHE_BASE,
+  PROFILE_ENTRY_BYTES,
+} from "./budget";
 import { newer, type RelayEvent } from "./events";
 import {
   VERIFIED_PROFILE_BATCH,
@@ -140,13 +145,22 @@ export function createVerifiedProfileDirectory(
   }
 
   /** Returns whether the head changed; the caller owns notification. */
-  function accept(event: RelayEvent) {
+  function accept(event: RelayEvent, fromDisk = false) {
     if (!authority || !enabled) return false;
     const subject = verifiedProfileSubject(event, authority);
     if (!subject || !wanted.has(subject)) return false;
     const old = heads.peek(subject);
     if (newer(old, event) === old) return false;
-    heads.set(subject, event);
+    if (fromDisk) {
+      const { entries, bytes } = heads.stats();
+      const size = cachedByteSize(event);
+      if (
+        (!old && entries >= heads.maxEntries) ||
+        bytes - (old ? cachedByteSize(old) : 0) + size > heads.maxBytes
+      )
+        return false;
+      heads.set(subject, event, size);
+    } else heads.set(subject, event);
     accepted.add(subject);
     return true;
   }
@@ -311,12 +325,12 @@ export function createVerifiedProfileDirectory(
   }
   /** Drops unobserved identities first, then the least recently ensured if
    * subscribed identities alone exceed the hard limit. */
-  function trim() {
+  function trim(protectObserved = true) {
     const gone = new Set<string>();
     for (const spare of [true, false])
       for (const oldest of wanted) {
         if (wanted.size - gone.size <= limit) break;
-        if (spare && keep?.(oldest)) continue;
+        if (spare && protectObserved && keep?.(oldest)) continue;
         gone.add(oldest);
       }
     forget(gone);
@@ -404,11 +418,12 @@ export function createVerifiedProfileDirectory(
         wanted.delete(subject);
         wanted.add(subject);
       }
-      // Trim first: past the limit, the restored subjects go, and a restored
-      // head can never push out a head a sync already answered.
-      trim();
+      // Restored subjects only fill spare room, even if a view observes them.
+      // Entry trimming drops new disk subjects first, and byte admission below
+      // likewise cannot evict a head already in memory.
+      trim(false);
       let shown = false;
-      for (const { event } of restored) shown = accept(event) || shown;
+      for (const { event } of restored) shown = accept(event, true) || shown;
       schedule();
       if (shown) changed();
     },

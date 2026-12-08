@@ -175,6 +175,7 @@ it("accepts a Relay-signed optional full name and validates it with the same nam
 function harness(
   refresh?: (signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>,
   initial: VerifiedProfileAuthority | undefined = authority,
+  keep?: (subject: string) => boolean,
 ) {
   const subscriptions: {
     subjects: readonly string[];
@@ -201,6 +202,7 @@ function harness(
     },
     changed,
     refresh,
+    keep,
   );
   return { directory, subscriptions, changed };
 }
@@ -1751,30 +1753,50 @@ it("restores nothing while discovery has no authority", async () => {
   }
 });
 
-it("restores only into room the limit leaves, never over a checked head", async () => {
-  const h = harness();
-  try {
-    h.directory.resize(3);
-    h.directory.ensure([alice.pubkey, bob.pubkey]);
-    await Promise.resolve();
-    const sink = h.subscriptions[0]?.sink;
-    assert(sink);
-    sink.event(projection(10));
-    sink.event(projection(10, bob.pubkey, [], "Bob"));
-    sink.eose();
+it.each(["entry", "byte"] as const)(
+  "restores only into spare %s budget, even for an observed subject",
+  async (budget) => {
     const [carol, dave] = [keypair(), keypair()];
-    h.directory.restore([
-      projection(10, carol.pubkey, [], "Carol"),
-      projection(10, dave.pubkey, [], "Dave"),
-    ]);
-    const shown = h.directory.snapshot();
-    expect(shown.get(alice.pubkey)?.status).toBe("checked");
-    expect(shown.get(bob.pubkey)?.status).toBe("checked");
-    expect(shown.size).toBe(3);
-  } finally {
-    h.directory.dispose();
-  }
-});
+    const h = harness(
+      undefined,
+      authority,
+      (id) => id === carol.pubkey || id === dave.pubkey,
+    );
+    try {
+      h.directory.resize(3);
+      h.directory.ensure([alice.pubkey, bob.pubkey]);
+      await Promise.resolve();
+      const sink = h.subscriptions[0]?.sink;
+      assert(sink);
+      sink.event(projection(10));
+      sink.event(projection(10, bob.pubkey, [], "Bob"));
+      sink.eose();
+      // Under entry pressure, the new subjects compete for the last slot.
+      // Under byte pressure, there is a free slot but Carol would evict a live head.
+      h.directory.restore(
+        budget === "entry"
+          ? [
+              projection(10, carol.pubkey, [], "Carol"),
+              projection(10, dave.pubkey, [], "Dave"),
+            ]
+          : [
+              projection(
+                10,
+                carol.pubkey,
+                [["extra", "x".repeat(5000)]],
+                "Carol",
+              ),
+            ],
+      );
+      const shown = h.directory.snapshot();
+      expect(shown.get(alice.pubkey)?.status).toBe("checked");
+      expect(shown.get(bob.pubkey)?.status).toBe("checked");
+      expect(shown.size).toBe(budget === "entry" ? 3 : 2);
+    } finally {
+      h.directory.dispose();
+    }
+  },
+);
 
 async function archivedNamesakes(archiveRead: () => Promise<unknown[]>) {
   const { createProfileDirectory } = await import("./profile-directory");

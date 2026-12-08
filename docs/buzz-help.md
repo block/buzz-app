@@ -234,7 +234,7 @@ if that desktop app is up and running.
   Click a preview row to open its thread, or press Escape to dismiss the card.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
-  Command- or Control-click a single mark to open its thread directly.
+  Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a

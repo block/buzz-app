@@ -190,6 +190,7 @@ export type {
   InlineRange,
   InlineRenderer,
   LinkRenderer,
+  GutterMark,
   MessageRenderer,
   MessageAction,
   IdentityMark,

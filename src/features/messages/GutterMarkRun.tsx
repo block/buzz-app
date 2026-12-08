@@ -1,3 +1,9 @@
+import type { ConversationExtensions } from "../conversation/contracts";
+import {
+  useGutterMarks,
+  matchingGutterMark,
+  GutterMarkBadge,
+} from "../conversation/GutterMark";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import {
   useId,
@@ -12,7 +18,6 @@ import type { RelaySession } from "../relay/session";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
-import { ThreadIcon } from "../../shared/design-system/icons";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatTime } from "../../shared/datetime";
 import { useMessageDensity } from "../../shared/theme/message-density";
@@ -69,9 +74,11 @@ export function GutterMarkRun({
   previousId,
   nextId,
   onReveal,
+  gutterMarks,
 }: {
   /** Place the mark and report whether its virtual neighbors have measured. */
   onReveal?(target: HTMLElement): boolean;
+  gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
   rows: readonly ChannelMessage[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -84,6 +91,7 @@ export function GutterMarkRun({
   previousId?: string | undefined;
   nextId?: string | undefined;
 }) {
+  const contributions = useGutterMarks(gutterMarks);
   const density = useMessageDensity();
   const compact = density === "compact";
   const resolveName = useChannelIdentityNames(session, rows[0]?.channelId);
@@ -403,6 +411,7 @@ export function GutterMarkRun({
       {groups.map(({ side, rows: items }) => {
         const item = items[0];
         if (!item) return null;
+        const contribution = matchingGutterMark(contributions, item);
         return (
           <PreviewCard
             key={side}
@@ -439,14 +448,24 @@ export function GutterMarkRun({
                 aria-controls={expanded ? trayId : undefined}
                 aria-label={
                   items.length === 1
-                    ? `${name(item)} thread: ${title(item)}`
+                    ? `${name(item)} ${contribution?.title ?? "thread"}: ${title(item)}`
                     : `${items.length} updates`
                 }
                 onClick={(event) => {
                   opener.current = event.currentTarget;
                   if ((event.metaKey || event.ctrlKey) && items.length === 1) {
                     setPreview(undefined);
-                    onOpenThread?.(item.id, item.id);
+                    let opened = false;
+                    try {
+                      opened =
+                        matchingGutterMark(
+                          gutterMarks?.snapshot() ?? contributions,
+                          item,
+                        )?.open?.(item) === true;
+                    } catch {
+                      /* A failed optional destination leaves the host thread. */
+                    }
+                    if (!opened) onOpenThread?.(item.id, item.id);
                     return;
                   }
                   if (expanded) {
@@ -466,7 +485,7 @@ export function GutterMarkRun({
                 </span>
                 {items.length === 1 && (
                   <span className={styles.badge} aria-hidden="true">
-                    <ThreadIcon />
+                    <GutterMarkBadge mark={contribution} />
                   </span>
                 )}
                 {items.length > 2 && (
@@ -497,7 +516,9 @@ export function GutterMarkRun({
               >
                 {avatar(row, "tiny")}
                 <span className={styles.previewBadge} aria-hidden="true">
-                  <ThreadIcon />
+                  <GutterMarkBadge
+                    mark={matchingGutterMark(contributions, row)}
+                  />
                 </span>
                 <span className={styles.previewTitle}>{title(row)}</span>
                 <span className={styles.previewTime}>

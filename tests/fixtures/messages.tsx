@@ -244,7 +244,6 @@ function createClipboardGate() {
 }
 
 const report = {
-  pages: [] as string[],
   filters: [] as ReadFilter[],
   signings: [] as string[],
   publications: [] as RelayEvent[],
@@ -338,9 +337,8 @@ const owner = createRelaySession({
                 ),
             );
           if (filter.thread_window) {
-            const rootId = filter["#e"]?.[0];
-            if (!rootId) throw new Error("Missing fixture thread root");
-            report.pages.push(rootId);
+            if (!filter["#e"]?.[0])
+              throw new Error("Missing fixture thread root");
             report.filters.push(filter);
             if (holdOlderPage && filter.until !== undefined) {
               await new Promise<void>((resolve) => {
@@ -499,7 +497,6 @@ Object.assign(window, {
       events.push(event);
       incoming([event]);
     },
-    styles,
   },
 });
 function PortraitVideoFixture() {

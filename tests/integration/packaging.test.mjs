@@ -80,6 +80,17 @@ function selected(
   )({ ref, repository }, inputs, format, needs, () => false);
 }
 
+// Evaluates a step condition, `${{ }}`-wrapped or not, with these contexts.
+function evaluate(expression, context) {
+  const names = Object.keys(context);
+  return new Function(
+    ...names,
+    `return (${expression.replace(/^\s*\$\{\{([\s\S]*)\}\}\s*$/, "$1")})`,
+  )(...names.map((name) => context[name]));
+}
+// A job output is its `${{ }}` expression's value as a string.
+const output = (template, context) => String(evaluate(template, context) ?? "");
+
 test("previews build main every two hours and after each stable release, with one version per run", () => {
   const caller = parse(read(".github/workflows/release.yml"));
   // Every two hours, with Sunday's 09:37 run on its own cron so only it
@@ -141,23 +152,41 @@ test("previews build main every two hours and after each stable release, with on
   assert.equal(checkout.with["fetch-depth"], 0);
   assert.equal(checkout.with["fetch-tags"], true);
   assert.equal(derive.run, "node scripts/preview-version.mjs HEAD");
-  // Only ordinary scheduled runs may skip an unchanged main.
-  assert.equal(
-    served.if,
-    `github.event_name == 'schedule' && github.event.schedule != '${sunday}'`,
-  );
-  assert.equal(
-    source.outputs.unchanged,
-    `\${{ steps.${served.id}.outputs.unchanged }}`,
-  );
-  for (const unchanged of ["true", "", undefined])
-    assert.equal(
-      selected(desktop, {}, undefined, undefined, {
-        source: { result: "success", outputs: { unchanged } },
-        purge_caches: { result: "skipped" },
-      }),
-      unchanged !== "true",
-    );
+  // Only ordinary scheduled runs may skip an unchanged main: the check runs
+  // for them alone, and its answer reaches the desktop job's guard.
+  const events = [
+    ...crons
+      .filter((cron) => cron !== sunday)
+      .map((schedule) => ["schedule", { schedule }, true]),
+    ["schedule", { schedule: sunday }, false],
+    ["workflow_dispatch", { inputs: {} }, false],
+    [
+      "workflow_run",
+      { workflow_run: { conclusion: "success", head_branch: "v1.0.2" } },
+      false,
+    ],
+  ];
+  for (const [event_name, event, skippable] of events) {
+    const github = { event_name, event, ref: "refs/heads/main" };
+    const ran = Boolean(evaluate(served.if, { github }));
+    assert.equal(ran, skippable, `${event_name} ${event.schedule ?? ""}`);
+    for (const unchanged of ["true", "", undefined]) {
+      const steps = { [served.id]: { outputs: ran ? { unchanged } : {} } };
+      assert.equal(
+        selected(desktop, {}, undefined, undefined, {
+          source: {
+            result: "success",
+            outputs: {
+              unchanged: output(source.outputs.unchanged, { github, steps }),
+            },
+          },
+          purge_caches: { result: "skipped" },
+        }),
+        !(skippable && unchanged === "true"),
+        `${event_name} ${event.schedule ?? ""} unchanged=${unchanged}`,
+      );
+    }
+  }
   // Sunday's purge runs before both rebuilds, which still run if it fails.
   const { purge_caches, refresh_ci } = caller.jobs;
   assert.ok(purge_caches.if.includes(`github.event.schedule == '${sunday}'`));

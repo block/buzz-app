@@ -110,9 +110,9 @@ export type Conversation = {
   registerAttachment(renderer: AttachmentRenderer): void;
   messages: ContributionReader<MessageRenderer>;
   registerMessage(renderer: MessageRenderer): void;
-  gutterMarks: ContributionReader<GutterMark>;
+  gutterMarks?: ContributionReader<GutterMark>;
   /** Optional on older hosts: plugins feature-detect before registering. */
-  registerGutterMark(mark: GutterMark): void;
+  registerGutterMark?(mark: GutterMark): void;
   accessories: ContributionReader<ComposerAccessory>;
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;

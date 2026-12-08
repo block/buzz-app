@@ -97,6 +97,8 @@ export function apply(ctx: Context) {
   const SubtaskIcon = ctx.conversation.ui.SubtaskIcon;
   if (SubtaskIcon) {
     createElement(SubtaskIcon, { size: 13, "aria-hidden": true });
+    // @ts-expect-error Older hosts may not support gutter contributions.
+    ctx.conversation.registerGutterMark({ id: "task", title: "Task", matches: () => true, badge: SubtaskIcon });
     ctx.conversation.registerGutterMark?.({ id: "task", title: "Task", matches: () => true, badge: SubtaskIcon });
   }
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };

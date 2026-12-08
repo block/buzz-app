@@ -664,7 +664,7 @@ it.each(["accessories", "gutterMarks"] as const)(
       if (registry === "gutterMarks") {
         const Badge = ctx.conversation.ui.SubtaskIcon;
         if (!Badge) throw new Error("The host must provide its subtask icon");
-        ctx.conversation.registerGutterMark({
+        ctx.conversation.registerGutterMark?.({
           id: "task",
           title: "Task",
           matches: () => true,

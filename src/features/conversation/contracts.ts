@@ -415,7 +415,7 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks and in hover rows. */
   badge: ComponentType<{ className?: string }>;
-  /** Command/Control-click on a single mark. False falls back to its thread. */
+  /** Command/Control-click on a single mark. Return true after opening the destination. */
   open?(message: ChannelMessage): boolean;
 }>;
 

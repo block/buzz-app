@@ -308,9 +308,10 @@ Among active matching contributions, the lowest contribution key
 (`pluginId/id`) wins, regardless of activation order. The viewer must choose
 **Gutter marks** in the channel menu; contributions do not make other messages eligible.
 Single marks and each hover row show the kind badge. `open` only runs on a
-modified click on a single mark. Return `false` to open the host thread instead.
-Clicking a hover row opens its thread. Without a matching contribution, the
-host uses its thread badge and thread destination.
+modified click on a single mark. Return `true` after opening the destination.
+Other results fall back to the host thread. Clicking a hover row opens its
+thread. Without a matching contribution, the host uses its thread badge and
+thread destination.
 
 The optional `ctx.conversation.ui.SubtaskIcon` supplies the host's decorative
 subtask badge; check it before use on older hosts.

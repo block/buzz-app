@@ -213,8 +213,8 @@ export async function updateTimeZone({
 }
 
 const answerEvent = "buzz-time-zone-change-answered";
-const answerKey = (scope: string) =>
-  `buzz-time-zone-change-answered.v1:${scope}`;
+const answerPrefix = "buzz-time-zone-change-answered.v1:";
+const answerKey = (scope: string) => `${answerPrefix}${scope}`;
 // Answers this window could not save; they hold until it closes.
 const unsavedAnswers = new Map<string, string>();
 
@@ -248,6 +248,15 @@ export function forgetTimeZoneAnswer(scope: string) {
   unsavedAnswers.delete(scope);
   localStorage.removeItem(answerKey(scope));
   globalThis.window?.dispatchEvent(new Event(answerEvent));
+}
+
+/** Forgets every profile's answer on this device. Throws when storage
+ * refuses. */
+export function forgetTimeZoneAnswers() {
+  unsavedAnswers.clear();
+  for (const key of Object.keys(localStorage))
+    if (key.startsWith(answerPrefix)) localStorage.removeItem(key);
+  window.dispatchEvent(new Event(answerEvent));
 }
 
 export function subscribeTimeZoneAnswer(scope: string, listener: () => void) {

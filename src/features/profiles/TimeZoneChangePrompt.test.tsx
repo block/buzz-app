@@ -7,6 +7,7 @@ import { profileFromEvent } from "../communities/api";
 import type { Communities, PersonalProfile } from "../communities/service";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { TimeZoneChangePrompt } from "./TimeZoneChangePrompt";
+import { answerTimeZone, forgetTimeZoneAnswers } from "./share-time-zone";
 import { setTimeZonePromptPreference } from "./time-zone-prompt-preference";
 
 const device = vi.hoisted(() => ({ zone: "America/New_York" }));
@@ -55,6 +56,10 @@ function profileStore(tz: string | undefined) {
   );
   return {
     publish,
+    /** Another save of the profile's zone, as from Settings. */
+    share(zone: string) {
+      content = { ...content, tz: zone };
+    },
     inspect: async () => profileFromEvent({ content: JSON.stringify(content) }),
     saved: () =>
       typeof content.tz === "string" && content.tz ? content.tz : undefined,
@@ -65,14 +70,17 @@ function Prompt({
   store,
   saved = store.saved(),
   hidden = false,
+  app = communities,
 }: {
   store: ReturnType<typeof profileStore>;
   saved?: string | undefined;
   hidden?: boolean;
+  /** Each window has its own communities, so its own record of writes. */
+  app?: Communities;
 }) {
   return (
     <TimeZoneChangePrompt
-      communities={communities}
+      communities={app}
       scope="https://community.example.org:viewer"
       saved={saved}
       hidden={hidden}
@@ -92,10 +100,13 @@ async function moveDevice(zone: string) {
 
 beforeEach(() => {
   device.zone = "America/New_York";
+  setTimeZonePromptPreference("ask");
   vi.stubGlobal("navigator", { ...navigator, locks: sharedLocks() });
 });
 afterEach(() => {
   cleanup();
+  // Forgets failed updates too.
+  setTimeZonePromptPreference("ask");
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -344,8 +355,8 @@ it("asks about a move between zones that keep the same clock", async () => {
   ).toBeVisible();
 });
 
-it("set to always update, updates the profile without asking, once in one window", async () => {
-  setTimeZonePromptPreference("always");
+it("updates the profile without asking unless chosen otherwise, once in one window", async () => {
+  localStorage.clear();
   const store = profileStore("Pacific/Honolulu");
   render(
     <ToastProvider>
@@ -380,4 +391,104 @@ it("set to always update, asks once when the update is not saved", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Update" }));
   expect(await screen.findByText("Time zone updated")).toBeVisible();
   expect(store.saved()).toBe("America/New_York");
+});
+
+it("keeps an update under way to one window when its window goes out of sight", async () => {
+  setTimeZonePromptPreference("always");
+  const store = profileStore("Pacific/Honolulu");
+  let finish = () => {};
+  const write = store.publish.getMockImplementation();
+  store.publish.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await write?.(...args);
+  });
+  const first = render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  render(
+    <ToastProvider>
+      <Prompt store={store} app={{} as Communities} />
+    </ToastProvider>,
+  );
+  await vi.waitFor(() => expect(store.publish).toHaveBeenCalledOnce());
+
+  // Settings opens over the window that is updating.
+  first.rerender(
+    <ToastProvider>
+      <Prompt store={store} hidden />
+    </ToastProvider>,
+  );
+  await act(async () => {});
+  expect(store.publish).toHaveBeenCalledOnce();
+
+  await act(async () => finish());
+  await vi.waitFor(() => expect(store.saved()).toBe("America/New_York"));
+  await act(async () => {});
+  expect(store.publish).toHaveBeenCalledOnce();
+});
+
+it("choosing always update again updates a zone settled earlier", async () => {
+  setTimeZonePromptPreference("always");
+  const store = profileStore("Pacific/Honolulu");
+  const view = render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  await vi.waitFor(() => expect(store.saved()).toBe("America/New_York"));
+
+  // Settings saves another zone, which settles New York, then Ask.
+  store.share("Pacific/Honolulu");
+  act(() => {
+    answerTimeZone("https://community.example.org:viewer", "America/New_York");
+    setTimeZonePromptPreference("ask");
+  });
+  view.rerender(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  await act(async () => {});
+  expect(store.saved()).toBe("Pacific/Honolulu");
+
+  act(() => {
+    forgetTimeZoneAnswers();
+    setTimeZonePromptPreference("always");
+  });
+  await vi.waitFor(() => expect(store.saved()).toBe("America/New_York"));
+  expect(store.publish).toHaveBeenCalledTimes(2);
+});
+
+it("set to always update, a failed zone is not tried again when the prompt returns", async () => {
+  setTimeZonePromptPreference("always");
+  const store = profileStore("Pacific/Honolulu");
+  store.publish.mockRejectedValue(new Error("Relay refused"));
+  const view = render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText(/Your profile couldn’t be updated/),
+  ).toBeVisible();
+
+  // A reconnect or a community switch mounts the prompt again.
+  view.unmount();
+  render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText(/Your profile couldn’t be updated/),
+  ).toBeVisible();
+  expect(store.publish).toHaveBeenCalledOnce();
+
+  // Choosing it again tries again.
+  act(() => setTimeZonePromptPreference("always"));
+  await vi.waitFor(() => expect(store.publish).toHaveBeenCalledTimes(2));
 });

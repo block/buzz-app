@@ -189,6 +189,9 @@ test.describe("time zone change prompt", () => {
     const question = {
       name: "This computer’s time zone is America/New York",
     };
+    await context.addInitScript(() =>
+      localStorage.setItem("buzz-time-zone-change-prompt.v1", "ask"),
+    );
     await page.goto(app.origin);
     const prompt = page.getByRole("dialog", question);
     await expect(prompt).toBeVisible();
@@ -232,38 +235,22 @@ test.describe("time zone change prompt", () => {
     await expect(other.getByRole("dialog", question)).toHaveCount(0);
   });
 
-  test("set to always update, publishes the browser's time zone unasked", async ({
+  test("publishes the browser's time zone unasked unless chosen otherwise", async ({
     page,
     app,
   }) => {
     await page.goto(app.origin);
-    await expect(
-      page.getByRole("dialog", {
-        name: "This computer’s time zone is America/New York",
-      }),
-    ).toBeVisible();
-    await page
-      .getByRole("button", { name: "Your profile", exact: true })
-      .click();
-    await page
-      .locator("[data-profile-menu]")
-      .getByRole("menuitem", { name: /, edit profile$/ })
-      .click();
-    await settingsDialog(page)
-      .getByRole("combobox", {
-        name: "When this computer’s time zone differs from my profile",
-      })
-      .click();
-    await page
-      .getByRole("option", { name: "Always update", exact: true })
-      .click();
-    await closeSettings(page);
     await expect
       .poll(() => app.ownProfile("primary").tz)
       .toBe("America/New_York");
     await expect(
       page.getByText("Time zone updated to America/New York"),
     ).toBeVisible();
+    await expect(
+      page.getByRole("dialog", {
+        name: "This computer’s time zone is America/New York",
+      }),
+    ).toHaveCount(0);
   });
 
   // WebKit keeps a link such as US/Eastern where V8 resolves it.

@@ -47,7 +47,7 @@ import {
 } from "../features/profiles/time-zone-prompt-preference";
 import {
   answerTimeZone,
-  forgetTimeZoneAnswer,
+  forgetTimeZoneAnswers,
   deviceTimeZone,
   withDeviceTimeZone,
 } from "../features/profiles/share-time-zone";
@@ -572,8 +572,8 @@ export function ProfileSettings({
                           {
                             label: "Time zone",
                             options: [
-                              { value: "ask", label: "Ask" },
                               { value: "always", label: "Always update" },
+                              { value: "ask", label: "Ask" },
                               { value: "never", label: "Never" },
                             ],
                           },
@@ -586,10 +586,9 @@ export function ProfileSettings({
                           )
                             return;
                           // An earlier Not now does not hold back Always update.
-                          const { scope } = communities.relay.snapshot();
-                          if (value === "always" && scope)
+                          if (value === "always")
                             try {
-                              forgetTimeZoneAnswer(scope);
+                              forgetTimeZoneAnswers();
                             } catch {
                               // Kept: the next move to another zone updates.
                             }

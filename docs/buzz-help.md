@@ -134,12 +134,12 @@ if that desktop app is up and running.
     **Delete on the web**.
 - **Time zone**: **Settings → Profile** shows your local time on your profile
   in a time zone you choose. When this computer is in another time zone,
-  Buzz asks once whether to update it: **Update** saves the computer’s zone to
-  the community you have open, and **Not now** keeps yours until the computer
-  moves again. Choosing a zone in Settings also settles it. **When this
-  computer’s time zone differs from my profile** there chooses what happens on
-  this computer: **Ask**, **Always update** (updates without asking), or
-  **Never**.
+  Buzz updates the zone in the community you have open and tells you.
+  **When this computer’s time zone differs from my profile** there chooses
+  what happens on this computer: **Always update**, **Ask** or **Never**.
+  With **Ask**, Buzz asks once: **Update** saves the computer’s zone, and
+  **Not now** keeps yours until the computer moves again. Choosing a zone in
+  Settings also settles it.
 
 ## Getting started
 

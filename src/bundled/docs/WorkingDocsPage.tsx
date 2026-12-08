@@ -302,6 +302,8 @@ export function WorkingDocsCommunity({
         revisions: bodyMatches.revisions,
       });
   }, [bodyMatches.revisions, collectionScope, query, searchPending, selected]);
+  const [headerActionsTarget, setHeaderActionsTarget] =
+    useState<HTMLDivElement | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const reveal = useCallback((address: DocAddress) => {
@@ -406,6 +408,7 @@ export function WorkingDocsCommunity({
       }}
       {...{
         selected,
+        headerActionsRef: setHeaderActionsTarget,
         title,
         query,
         resultsQuery: shownQuery,
@@ -464,6 +467,7 @@ export function WorkingDocsCommunity({
                   created={newDocHandoffs.current.get(key)}
                   workspace={workspace}
                   active={selected === key}
+                  headerActionsTarget={headerActionsTarget}
                   view={
                     selected === key &&
                     destination?.view === "doc" &&

@@ -87,6 +87,7 @@ import {
   checkedWrite,
   AttentionError,
   interestIds,
+  objectAt,
   show,
   watchSummaries,
   type ClassifierAvailability,
@@ -851,6 +852,8 @@ export type RunnerHost = {
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
   /** The agent wrote this memory through its handle. */
   remembered(key: AgentKey, slug: string, body: string | null): void;
+  /** A mention was admitted as a turn of the agent: queued to run. */
+  admitted?(key: AgentKey, event: RelayEvent): void;
   woke?(
     key: AgentKey,
     object: AttentionObject,
@@ -3396,6 +3399,8 @@ export class AgentRunners {
     rate.admitted++;
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
+    if (job.trigger.type === "mention" && !job.trigger.resumed)
+      this.host.admitted?.(runner.key, job.trigger.event);
     void this.drain(runner);
     return true;
   }
@@ -4917,11 +4922,13 @@ export class AgentRunners {
         ) => {
           // The token is checked against the newest saved record, in turn
           // with the other changes to it, so no change lands between.
+          let existed = false;
           const after = await this.host.change(
             key,
             async (before) => {
               lifetime.throwIfAborted();
               check?.();
+              existed = objectAt(before, slug, seconds()) !== null;
               const next = await checkedWrite(
                 before,
                 slug,
@@ -4986,7 +4993,7 @@ export class AgentRunners {
             },
             true,
           );
-          return show(after, slug, seconds());
+          return { ...(await show(after, slug, seconds())), existed };
         },
       },
       () => lifetime.throwIfAborted(),

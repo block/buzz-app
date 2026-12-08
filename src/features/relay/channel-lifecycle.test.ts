@@ -2293,7 +2293,6 @@ describe("auto-join switch", () => {
 
 describe("caller publication guard", () => {
   it("publishes no archive once the caller's guard turns false during signing", async () => {
-    const action = "archive";
     const h = harness();
     let eligible = true;
     const active = vi.fn(() => eligible);
@@ -2305,14 +2304,14 @@ describe("caller publication guard", () => {
     });
     try {
       const error = await h.owner.capability
-        .run(action, id, undefined, active)
+        .run("archive", id, undefined, active)
         .catch((error: unknown) => error);
       expect(error).toMatchObject({ name: "AbortError" });
       expect(error).not.toBeInstanceOf(ChannelLifecycleUnconfirmed);
       expect(active).toHaveBeenCalled();
       expect(h.publish).not.toHaveBeenCalled();
       // Nothing reached the relay, so a later eligible run is not blocked.
-      await h.owner.capability.run(action, id);
+      await h.owner.capability.run("archive", id);
       expect(h.publish).toHaveBeenCalledOnce();
     } finally {
       h.owner.dispose();

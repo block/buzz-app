@@ -264,22 +264,21 @@ it("messages at or before the retention floor count as read", () => {
 });
 
 it("counts unread in a channel named after an Object.prototype member, not NaN", async () => {
-  const channelId = "constructor";
   const h = setup();
-  h.grant(channelId);
-  const one = message(h.alice, channelId, "one", 11);
-  h.emit([one, message(h.alice, channelId, "two", 12)]);
-  const target = { kind: "channel" as const, channelId };
+  h.grant("constructor");
+  const one = message(h.alice, "constructor", "one", 11);
+  h.emit([one, message(h.alice, "constructor", "two", 12)]);
+  const target = { kind: "channel" as const, channelId: "constructor" };
   expect(h.session.unread.snapshot(target)).toMatchObject({
     observedCount: 2,
   });
-  const reading = h.session.unread.reading(channelId);
+  const reading = h.session.unread.reading("constructor");
   await reading.observe([one.id]);
   reading.dispose();
   expect(h.session.unread.snapshot(target)).toMatchObject({
     observedCount: 1,
   });
-  const result = await h.session.unread.markChannelRead(channelId);
+  const result = await h.session.unread.markChannelRead("constructor");
   expect(h.session.unread.snapshot(target)).toMatchObject({
     observedCount: 0,
   });

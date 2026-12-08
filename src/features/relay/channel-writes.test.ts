@@ -1153,6 +1153,73 @@ describe("system channel membership", () => {
     expect(test.listListeners.size).toBe(0);
   });
 });
+it.each(["idle", "loading", "error"] as const)(
+  "waits for the full discovery instead of a roster read while the list carrying the channel is %s",
+  async (status) => {
+    const { id, member, before, after } = listedChannel();
+    const test = setup(true, {
+      ...before,
+      status,
+      ...(status === "error" ? { error: "offline" } : {}),
+    });
+    let settled = false;
+    const refreshing = test.service
+      .refresh(id, { member }, false)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(test.refreshList).toHaveBeenCalledOnce());
+    // Either exact read would commit a ready list over a list that is not.
+    expect(test.refreshRoster).not.toHaveBeenCalled();
+    expect(test.resolve).not.toHaveBeenCalled();
+    await flush();
+    expect(settled).toBe(false);
+    test.setList(after);
+    await expect(refreshing).resolves.toBeUndefined();
+    expect(test.refreshRoster).not.toHaveBeenCalled();
+    expect(test.listListeners.size).toBe(0);
+  },
+);
+it.each([
+  ["without the member", async () => {}],
+  [
+    "as stale",
+    async () => {
+      throw new DOMException("Stale roster refresh", "AbortError");
+    },
+  ],
+])(
+  "falls back to the full discovery when the roster read returns %s",
+  async (_outcome, lookup) => {
+    const { id, member, before, after } = listedChannel();
+    const test = setup(true, before);
+    test.refreshRoster.mockImplementation(async () => {
+      await lookup();
+      return true;
+    });
+    let settled = false;
+    const refreshing = test.service
+      .refresh(id, { member }, false)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(test.refreshList).toHaveBeenCalledOnce());
+    expect(test.refreshRoster).toHaveBeenCalledExactlyOnceWith(id, {
+      signal: expect.any(AbortSignal),
+      consistency: "strong",
+    });
+    expect(test.refreshRoster.mock.invocationCallOrder[0]).toBeLessThan(
+      test.refreshList.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(test.resolve).not.toHaveBeenCalled();
+    await flush();
+    expect(settled).toBe(false);
+    test.setList(after);
+    await expect(refreshing).resolves.toBeUndefined();
+    expect(test.refreshList).toHaveBeenCalledOnce();
+    expect(test.listListeners.size).toBe(0);
+  },
+);
 it.each([true, false])(
   "gives up 15 seconds after refresh starts when the exact lookup never answers (solo: %s)",
   async (soloOnly) => {

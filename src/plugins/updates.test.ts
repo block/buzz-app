@@ -766,6 +766,12 @@ it("keeps a folder-only catalog fresh across hourly checks", async () => {
     await updates.folderReads();
     expect(checkFolder).toHaveBeenCalledTimes(2);
     expect(updates.capability.getSnapshot().status).toBe("fresh");
+    // Expiry still notifies when no later check runs.
+    const changed = vi.fn();
+    updates.capability.subscribe(changed);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(changed).toHaveBeenCalled();
+    expect(updates.capability.getSnapshot().status).toBe("stale");
   } finally {
     updates.dispose();
   }

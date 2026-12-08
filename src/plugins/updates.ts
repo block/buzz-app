@@ -675,8 +675,10 @@ export function createPluginUpdates(
         .finally(() => {
           folderReads.delete(read);
           // With no Git sources, the folder reads are the whole check.
-          if (!folderReads.size && !hasGitSources()) lastCheck = Date.now();
-          publish();
+          if (!folderReads.size && !hasGitSources()) {
+            lastCheck = Date.now();
+            settleCheck();
+          } else publish();
         });
       folderReads.add(read);
       started = true;
@@ -844,18 +846,20 @@ export function createPluginUpdates(
       }
     } finally {
       checking = false;
-      clearTimeout(freshnessTimer);
-      if (!closed) {
-        // Notify observers at expiry even when the hidden host does not run discovery.
-        const at = freshnessAt();
-        if (at !== undefined)
-          freshnessTimer = setTimeout(
-            () => publish(),
-            Math.max(0, at + 3_600_000 - Date.now()),
-          );
-        publish();
-      }
+      settleCheck();
     }
+  }
+  function settleCheck() {
+    clearTimeout(freshnessTimer);
+    if (closed) return;
+    // Notify observers at expiry even when the hidden host does not run discovery.
+    const at = freshnessAt();
+    if (at !== undefined)
+      freshnessTimer = setTimeout(
+        () => publish(),
+        Math.max(0, at + 3_600_000 - Date.now()),
+      );
+    publish();
   }
 
   const resolveCandidate = (token: PluginUpdateToken) => {

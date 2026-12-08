@@ -400,6 +400,10 @@ export function useTrashTitles(
   const [titles, setTitles] = useState(
     () => new Map<string, string | undefined>(),
   );
+  const latest = useRef<
+    | { workspace: DocsWorkspace; titles: Map<string, string | undefined> }
+    | undefined
+  >(undefined);
   const pending = useMemo(
     () =>
       enabled
@@ -418,9 +422,13 @@ export function useTrashTitles(
     if (!pending.length) return;
     const controller = new AbortController();
     const read = async () => {
-      const next = new Map(titles);
-      for (let offset = 0; offset < pending.length; offset += DOC_BODY_PAGE) {
-        const batch = pending.slice(offset, offset + DOC_BODY_PAGE);
+      const cached = latest.current;
+      const next = new Map(
+        cached?.workspace === workspace ? cached.titles : titles,
+      );
+      const remaining = pending.filter(({ doc }) => !next.has(doc.revision));
+      for (let offset = 0; offset < remaining.length; offset += DOC_BODY_PAGE) {
+        const batch = remaining.slice(offset, offset + DOC_BODY_PAGE);
         const events = await workspace.read(
           [
             {
@@ -432,6 +440,7 @@ export function useTrashTitles(
           ],
           controller.signal,
         );
+        controller.signal.throwIfAborted();
         const byId = new Map(events.map((event) => [event.id, event]));
         for (const { doc, parent } of batch) {
           const event = byId.get(parent);
@@ -443,6 +452,8 @@ export function useTrashTitles(
               : undefined,
           );
         }
+        // Keep completed reads for restarts while publishing the titles together.
+        latest.current = { workspace, titles: next };
       }
       controller.signal.throwIfAborted();
       setTitles(next);

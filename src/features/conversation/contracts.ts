@@ -442,9 +442,8 @@ export type { OutgoingMessage };
 export type ConversationKind = "solo" | "dm" | "channel";
 /** Where a details message shows, for a `DetailsPolicy`. */
 export type DetailsPolicyContext = Readonly<{
-  /** A Solo chat, a DM or any other channel. Undefined where a message shows
-   * outside a conversation, such as in search results or activity. */
-  conversationKind: ConversationKind | undefined;
+  /** A Solo chat, a DM or any other channel. */
+  conversationKind: ConversationKind;
   /** Whether it is the last public message in this view, a channel's or a
    * thread's. In a thread without replies, that is the root. It is not the
    * latest details message. */
@@ -455,9 +454,10 @@ export type DetailsPolicyContext = Readonly<{
  * including a throw, leaves it to the host and to other policies, and any one
  * policy that answers true opens it. Policies can only open: once one opens a
  * message, it stays open as newer messages arrive, until the reader folds it,
- * and the reader's own Show more or Show less always wins. Asked on every
- * render of a details message in a conversation's timeline or thread, so
- * answer at once. */
+ * and the reader's own Show more or Show less always wins. Asked only in a
+ * conversation's timeline or thread, never elsewhere a message shows, and on
+ * renders until one opens it, so answer at once. The message is a frozen
+ * copy. */
 export type DetailsPolicy = Readonly<{
   id: string;
   title: string;

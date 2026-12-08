@@ -1,10 +1,12 @@
 import {
   type ReactNode,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import type { Contribution } from "../../plugins/contributions";
 import type {
   ContributionReader,
   ConversationKind,
@@ -16,9 +18,16 @@ import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
 
 const HEADING = /^H[1-6]$/;
-const NO_POLICIES: readonly DetailsPolicy[] = [];
+const NO_POLICIES: readonly Contribution<DetailsPolicy>[] = [];
 const noPolicies = () => NO_POLICIES;
 const unsubscribed = () => () => {};
+const warned = new Set<string>();
+
+const freeze = <T extends object>(item: T): T => {
+  for (const nested of Object.values(item))
+    if (nested && typeof nested === "object") freeze(nested);
+  return Object.freeze(item);
+};
 
 /** The lines of the brief, from the style sheet. */
 const briefLines = (clip: HTMLElement) =>
@@ -61,7 +70,6 @@ function holdsBack(clip: HTMLElement) {
 export type DetailsState = {
   toggled?: boolean | undefined;
   wasLatest: boolean;
-  /** A plugin's details policy opened it. */
   policyOpened?: true | undefined;
 };
 
@@ -94,13 +102,11 @@ export function DetailsMessage({
   kept?: Map<string, DetailsState> | undefined;
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
-  /** The message, for details policies. */
   message?: ChannelMessage | undefined;
-  /** Plugin policies that may open it; hosts without plugins pass none. */
   policies?: ContributionReader<DetailsPolicy> | undefined;
-  /** Where it shows, for details policies. */
+  /** Unset outside a conversation, where no policy is asked. */
   conversationKind?: ConversationKind | undefined;
-  /** The last public message in this view, for details policies. */
+  /** The last public message in this view. */
   latest?: boolean | undefined;
 }) {
   const opens = useDetailsDisplayPreference().display === "open";
@@ -116,23 +122,34 @@ export function DetailsMessage({
     policies?.snapshot ?? noPolicies,
     policies?.snapshot ?? noPolicies,
   );
+  const [policyOpened, setPolicyOpened] = useState(!!saved?.policyOpened);
+  // Policies are asked only in a conversation, and not once one has opened it.
+  const asks =
+    !policyOpened && conversationKind !== undefined && active.length > 0;
+  const shared = useMemo(
+    () => (asks && message ? freeze(structuredClone(message)) : undefined),
+    [asks, message],
+  );
   const policyOpens =
-    !!message &&
+    !!shared &&
+    conversationKind !== undefined &&
     active.some((policy) => {
       try {
         return (
-          policy.opensByDefault(message, {
+          policy.opensByDefault(shared, {
             conversationKind,
             isLatest: latest,
           }) === true
         );
-      } catch {
+      } catch (error) {
+        if (!warned.has(policy.key)) {
+          warned.add(policy.key);
+          console.warn(`Details policy ${policy.key} failed`, error);
+        }
         return false;
       }
     });
-  // Once a policy opens it, it stays open, as the latest does.
-  const [policyOpened, setPolicyOpened] = useState(!!saved?.policyOpened);
-  if (policyOpens && !policyOpened) setPolicyOpened(true);
+  if (policyOpens) setPolicyOpened(true);
   // Until it is folded or expanded, it follows the setting.
   const [toggled, setToggled] = useState(saved?.toggled);
   const expanded = toggled ?? ((opens && wasLatest) || policyOpened);

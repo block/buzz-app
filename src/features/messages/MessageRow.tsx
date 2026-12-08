@@ -199,10 +199,10 @@ export type MessageRowProps = {
    * expanded. */
   detailsState?: Map<string, DetailsState> | undefined;
   /** The conversation's latest public message, which opens whole when it is a
-   * details message from one of the viewer's agents. */
+   * details message from one of the viewer's agents. Details policies get it
+   * as `isLatest`. */
   latest?: boolean | undefined;
-  /** The kind of conversation the row shows in, for details policies;
-   * undefined outside a conversation. */
+  /** Unset outside a conversation, where no details policy is asked. */
   conversationKind?: ConversationKind | undefined;
   onOpenThread?:
     | ((messageId: string, threadRootId: string, intent?: "reply") => void)

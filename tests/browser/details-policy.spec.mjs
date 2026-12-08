@@ -1,7 +1,9 @@
 import { test, expect } from "./fixture.mjs";
+import { hoverMessage } from "./message-actions.mjs";
 import { anchor, end, expectAnchor, open, settle, wheel } from "./timeline.mjs";
 
-// fixture.details-policy opens details messages that start "Policy brief".
+// fixture.details-policy opens details messages that start "Policy brief" in
+// a channel, "Solo policy brief" in a Solo chat and "DM policy brief" in a DM.
 test.use({
   productionBroker: true,
   readState: true,
@@ -205,4 +207,99 @@ test("an older details message a policy opens does not take the latest's placeme
   await expect(
     row(page, latest).getByText("Latest ending"),
   ).not.toBeInViewport();
+});
+
+test("in a thread, an older reply a policy opens does not take the latest's placement", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  // The viewer's own messages, so the viewer can edit them.
+  const own = (content, root) =>
+    app.append(
+      "primary",
+      "alpha",
+      content,
+      true,
+      true,
+      root?.id,
+      undefined,
+      root ? [["audience", "details"]] : [],
+      ++clock,
+    );
+  const root = own("Thread for policy briefs");
+  await hoverMessage(row(page, root));
+  await row(page, root)
+    .getByRole("button", { name: "Reply", exact: true })
+    .click();
+  const older = own(`Plain brief\n\n${filler}`, root);
+  const latest = own(`Policy brief latest\n\n${filler}`, root);
+  const thread = page.locator("[data-thread-rows]");
+  const reply = (event) => thread.locator(`[data-message-id="${event.id}"]`);
+  await expect(
+    reply(latest).getByRole("button", { name: "Show less", exact: true }),
+  ).toBeVisible();
+  app.edit("primary", "alpha", older, `Policy brief older\n\n${filler}`);
+  await expect(
+    reply(older).getByRole("button", { name: "Show less", exact: true }),
+  ).toHaveCount(1);
+  app.edit(
+    "primary",
+    "alpha",
+    latest,
+    `Policy brief latest\n\n${`${filler}\n\n`.repeat(24)}Latest ending`,
+  );
+  clock += 1;
+  await expect(reply(latest).getByText("Latest ending")).toHaveCount(1);
+  await settle(page);
+  await expect(
+    reply(latest).getByText("Policy brief latest", { exact: true }),
+  ).toBeInViewport();
+  await expect(reply(latest).getByText("Latest ending")).not.toBeInViewport();
+});
+
+test.describe("in a Solo chat and a DM", () => {
+  const solo = "66666666-6666-4666-8666-666666666666";
+  const dm = "dm-policy";
+  test.use({
+    channelIds: ["alpha", solo],
+    channelNames: { [solo]: "Solo notes" },
+    soloChannels: [solo],
+    ownSoloChannels: [solo],
+    dmMembers: { [dm]: [0] },
+    historyCounts: { alpha: 1, [solo]: 1, [dm]: 1 },
+  });
+
+  test("a plugin policy is told which kind of conversation a message shows in", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const say = (channel, content) =>
+      app.append(
+        "primary",
+        channel,
+        `${content}\n\n${filler}`,
+        true,
+        false,
+        undefined,
+        undefined,
+        [["audience", "details"]],
+        ++clock,
+      );
+    const shows = (event, name) =>
+      expect(
+        row(page, event).getByRole("button", { name, exact: true }),
+      ).toBeVisible();
+    for (const [channel, opens, folds] of [
+      [solo, "Solo policy brief", ["DM policy brief", "Policy brief"]],
+      [dm, "DM policy brief", ["Solo policy brief", "Policy brief"]],
+    ]) {
+      await page.locator(`[data-channel-id="${channel}"]`).first().click();
+      const folded = folds.map((content) => say(channel, content));
+      const opened = say(channel, opens);
+      await shows(opened, "Show less");
+      for (const event of folded) await shows(event, "Show more");
+    }
+  });
 });

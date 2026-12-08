@@ -67,6 +67,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
@@ -1153,6 +1154,7 @@ function ThreadMessages({
   const openedDetails = useCallback((id: string) => {
     if (id === latestId.current) autoOpened.current = id;
   }, []);
+  const [detailsState] = useState(() => new Map<string, DetailsState>());
   /** Follows the end. Details that opened on their own taller than the view
    * show from their start instead, and the reader stops following there, as
    * if they had been expanded there. */
@@ -2410,6 +2412,7 @@ function ThreadMessages({
             retry={session.messages.retry}
             onExpandDetails={expandDetails}
             onAutoOpenDetails={openedDetails}
+            detailsState={detailsState}
             latest={!inside && row.id === lastMessage?.id}
             conversationKind={conversationKind}
             {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
@@ -2955,6 +2958,7 @@ function ThreadMessages({
                     conversationKind={conversationKind}
                     onExpandDetails={expandDetails}
                     onAutoOpenDetails={openedDetails}
+                    detailsState={detailsState}
                     representedAgents={stableActivity.agents(
                       snapshot.root.id,
                       rootPresentation.representedAgents.get(snapshot.root.id),

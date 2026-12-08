@@ -248,13 +248,18 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     module: {
       inject: ["conversation"],
       apply(ctx) {
-        // Opens only messages written for it, so other journeys are unchanged.
+        // Opens only messages written for it, so other journeys are unchanged:
+        // each kind of conversation opens its own prefix.
+        const prefixes = {
+          channel: "Policy brief",
+          solo: "Solo policy brief",
+          dm: "DM policy brief",
+        };
         ctx.conversation.registerDetailsPolicy({
           id: "policy-brief",
           title: "Policy briefs",
           opensByDefault: (message, { conversationKind }) =>
-            conversationKind === "channel" &&
-            message.content.startsWith("Policy brief")
+            message.content.startsWith(prefixes[conversationKind])
               ? true
               : undefined,
         });

@@ -400,7 +400,7 @@ const policyRow = (
 const shown = () =>
   screen.getByRole("button", { name: /^Show (more|less)$/ }).textContent;
 
-it("opens a details row a plugin policy opens, with what the row knows", () => {
+it("opens a details row a plugin policy opens, with a frozen copy of the row", () => {
   const opensByDefault = vi.fn(solo.opensByDefault);
   render(policyRow(policies(policy(opensByDefault)), "solo"));
   expect(shown()).toBe("Show less");
@@ -408,26 +408,38 @@ it("opens a details row a plugin policy opens, with what the row knows", () => {
     expect.objectContaining({ id: "root", audience: "details" }),
     { conversationKind: "solo", isLatest: false },
   );
+  const [message] = opensByDefault.mock.calls[0] ?? [];
+  expect(Object.isFrozen(message)).toBe(true);
+  expect(Object.isFrozen(message?.attachments)).toBe(true);
   cleanup();
   render(policyRow(policies(solo), "channel"));
   expect(shown()).toBe("Show more");
   cleanup();
-  // Outside a conversation, and in hosts without plugins, nothing changes.
-  render(policyRow(policies(solo), undefined));
+  // Outside a conversation, such as media review, no policy is asked.
+  const always = vi.fn(() => true as const);
+  render(policyRow(policies(policy(always)), undefined));
   expect(shown()).toBe("Show more");
+  expect(always).not.toHaveBeenCalled();
   cleanup();
   render(policyRow(undefined, "solo"));
   expect(shown()).toBe("Show more");
 });
 
-it("opens a details row when any policy says to, and ignores other answers and throws", () => {
+it("opens a details row when any policy says to, and warns once for a policy that throws", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const broken = policy(() => {
     throw new Error("broken");
   }, "broken");
   const other = policy(() => false as never, "other");
   const registry = policies(broken, other);
-  render(policyRow(registry, "solo"));
+  const view = render(policyRow(registry, "solo"));
+  view.rerender(policyRow(registry, "solo", true));
   expect(shown()).toBe("Show more");
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(
+    "Details policy broken failed",
+    expect.any(Error),
+  );
   act(() => registry.set(broken, other, solo));
   expect(shown()).toBe("Show less");
 });

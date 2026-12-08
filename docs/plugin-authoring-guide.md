@@ -487,13 +487,15 @@ brief with Show more. Conversation contributions are in the **Expect
 breakage** tier (see [Plugins](plugins.md)), so this contract may change.
 
 - `opensByDefault(message, { conversationKind, isLatest })` answers `true` to
-  open the message. Any other answer, or a throw, leaves it to Buzz. A policy
-  can't collapse a message.
+  open the message. Any other answer leaves it to Buzz, and so does a throw,
+  which Buzz logs once per policy. A policy can't collapse a message.
+  `message` is a frozen copy.
 - Any one policy that answers `true` opens it, whatever the order plugins
   activated in.
 - Once opened, it stays open as newer messages arrive, also after the list
   scrolls it away and back. The reader's own Show more or Show less always
-  wins.
+  wins. Disabling the plugin doesn't fold messages it already opened; they
+  stay open until the reader folds them or the list unmounts them.
 - `conversationKind` is `"solo"`, `"dm"` or `"channel"`, known from a
   conversation's first render. `isLatest` is the last public message in the
   view, a channel's or a thread's (in a thread without replies, the root), not
@@ -502,7 +504,8 @@ breakage** tier (see [Plugins](plugins.md)), so this contract may change.
   doesn't ask where a message shows outside a conversation, such as search
   results, activity, huddles or media review, so details messages there keep
   their brief.
-- Buzz asks on every render, so answer at once.
+- Buzz asks on each render until a policy opens the message, so answer at
+  once.
 - There is no plugin storage API. To let people turn your policy on or off,
   keep the choice in `localStorage` and offer it on a `settingsCards` card.
 

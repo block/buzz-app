@@ -2883,7 +2883,7 @@ it("shows channel actions with artwork and help below details for the row that s
     within(await screen.findByRole("menu"))
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["New task", "View channel details"]);
+  ).toEqual(["New task", "View channel details", "Open in new window"]);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
@@ -2894,7 +2894,12 @@ it("shows channel actions with artwork and help below details for the row that s
   const menu = within(await screen.findByRole("menu"));
   const action = menu.getByRole("menuitem", { name: "Inspect catalog" });
   expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
-    ["New task", "View channel details", "Inspect catalog"],
+    [
+      "New task",
+      "View channel details",
+      "Open in new window",
+      "Inspect catalog",
+    ],
   );
   expect(within(action).getByTestId("catalog-icon")).toBeVisible();
   await user.click(action);
@@ -3321,6 +3326,7 @@ it("channel groups share a 3,000-record roster and retain the complete native me
       .map((item) => item.textContent),
   ).toEqual([
     "View channel details",
+    "Open in new window",
     ...offered,
     "Channel actions unavailable on this connection",
   ]);

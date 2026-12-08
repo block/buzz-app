@@ -30,6 +30,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
+import { OpenInWindowItem } from "./OpenInWindow";
 
 /** Entry points only: editors and the sidebar retain dialog and mutation ownership. */
 export function ChannelHeaderMenu({
@@ -122,6 +123,12 @@ export function ChannelHeaderMenu({
         </MenuIcon>
         View channel details
       </MenuItem>
+      {channel && (
+        <OpenInWindowItem
+          target={{ channelId: channel.id }}
+          label={channel.name || "Conversation"}
+        />
+      )}
       {afterDetails?.(surface.close)}
       {menuPanels?.map((panel) => (
         <MenuItem key={panel.key} onClick={() => openMenuPanel?.(panel)}>

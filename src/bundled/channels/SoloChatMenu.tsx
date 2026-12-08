@@ -26,6 +26,7 @@ import { useChannelNavigation } from "../../features/channel-navigation/ChannelN
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
+import { OpenInWindowItem } from "./OpenInWindow";
 
 /** The one action list for a Solo chat. Its hosts own the dialogs it opens. */
 export function SoloChatMenuItems({
@@ -115,6 +116,10 @@ export function SoloChatMenuItems({
         </MenuIcon>
         Chat settings
       </MenuItem>
+      <OpenInWindowItem
+        target={{ channelId: channel.id }}
+        label={channel.name || "Solo chat"}
+      />
       {active &&
         !regions.managed.has(channel.id) &&
         onMove &&

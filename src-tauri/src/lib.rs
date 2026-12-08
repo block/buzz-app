@@ -33,6 +33,7 @@ mod deep_links;
 mod dock;
 mod draft_diagnostics;
 mod huddle_window;
+mod popout_window;
 use huddle_window::{
     huddle_window_action, huddle_window_open, huddle_window_reset_incoming, huddle_window_update,
     huddle_window_watch, HuddleWindow,
@@ -1127,6 +1128,10 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
+            let main = app.config().app.windows.iter().find(|window| window.label == "main").cloned();
+            if let Some(config) = main {
+                popout_window::build_main(app.handle(), &config)?;
+            }
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::GtkSettingsExt;

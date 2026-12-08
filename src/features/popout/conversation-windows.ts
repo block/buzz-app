@@ -1,0 +1,138 @@
+/** Conversations shown in their own windows. The main page opens a blank
+ * window and renders into it, so a window is another view of this app: its
+ * relay, identity, plugins and agents stay here. A window ends with this page. */
+export type WindowTarget = Readonly<{ channelId: string; threadId?: string }>;
+export type ConversationWindow = Readonly<{
+  key: string;
+  target: WindowTarget;
+  label: string;
+  view: Window;
+  /** The element the conversation renders into. */
+  root: HTMLElement;
+}>;
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let windows: readonly ConversationWindow[] = [];
+
+const keyOf = (target: WindowTarget) =>
+  `${target.channelId}:${target.threadId ?? ""}`;
+
+function publish(next: readonly ConversationWindow[]) {
+  windows = next;
+  for (const listener of listeners) listener();
+}
+
+export const conversationWindows = {
+  snapshot: () => windows,
+  subscribe(listener: Listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+};
+
+/** Copies the page's styles and root attributes, and keeps them in step, so
+ * the window matches the theme, density and text size the main window shows. */
+function mirror(source: Document, view: Window) {
+  const target = view.document;
+  const copies = new Map<Node, Node>();
+  const styled = (node: Node): node is HTMLStyleElement | HTMLLinkElement =>
+    node instanceof HTMLStyleElement ||
+    (node instanceof HTMLLinkElement && node.rel === "stylesheet");
+  const add = (node: Node) => {
+    if (!styled(node) || copies.has(node)) return;
+    const copy = node.cloneNode(true) as HTMLElement;
+    if (node instanceof HTMLLinkElement) copy.setAttribute("href", node.href);
+    target.head.append(copy);
+    copies.set(node, copy);
+  };
+  const attributes = (from: Element, to: Element) => {
+    for (const { name } of [...to.attributes])
+      if (!from.hasAttribute(name)) to.removeAttribute(name);
+    for (const { name, value } of [...from.attributes])
+      to.setAttribute(name, value);
+  };
+  for (const node of source.head.childNodes) add(node);
+  attributes(source.documentElement, target.documentElement);
+  attributes(source.body, target.body);
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "attributes") {
+        if (record.target === source.documentElement)
+          attributes(source.documentElement, target.documentElement);
+        else if (record.target === source.body)
+          attributes(source.body, target.body);
+        continue;
+      }
+      for (const node of record.addedNodes) add(node);
+      for (const node of record.removedNodes) {
+        (copies.get(node) as ChildNode | undefined)?.remove();
+        copies.delete(node);
+      }
+      // A style rewritten in place (as development reloads do).
+      const style = record.target.parentNode ?? record.target;
+      const copy = copies.get(style);
+      if (record.type === "characterData" && copy)
+        copy.textContent = style.textContent;
+    }
+  });
+  observer.observe(source.head, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  observer.observe(source.documentElement, { attributes: true });
+  observer.observe(source.body, { attributes: true });
+  return () => observer.disconnect();
+}
+
+/**
+ * Opens `target` in its own window, or brings its open window forward.
+ * Call it from the click that asks for it, with that click's window: a window
+ * opens only on a gesture, and a gesture counts only in its own window.
+ * Returns false when the window couldn't open.
+ */
+export function openConversationWindow(
+  target: WindowTarget,
+  label: string,
+  /** The window the click was in: only it holds the gesture. */
+  from: Window = window,
+): boolean {
+  const key = keyOf(target);
+  const open = windows.find((entry) => entry.key === key);
+  if (open && !open.view.closed) {
+    open.view.focus();
+    return true;
+  }
+  const view = from.open("", "", "width=560,height=760");
+  if (!view) return false;
+  view.document.title = label;
+  const root = view.document.createElement("div");
+  root.dataset.conversationWindow = "";
+  root.style.cssText =
+    "position:fixed;inset:0;display:flex;flex-direction:column;min-height:0;background:var(--surface-panel)";
+  view.document.body.append(root);
+  const stopMirror = mirror(document, view);
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    stopMirror();
+    clearInterval(watch);
+    window.removeEventListener("pagehide", closeWithPage);
+    publish(windows.filter((entry) => entry.view !== view));
+  };
+  const closeWithPage = () => {
+    end();
+    view.close();
+  };
+  // Closing a native window doesn't always run the page's unload handlers.
+  const watch = setInterval(() => view.closed && end(), 1000);
+  view.addEventListener("pagehide", end);
+  window.addEventListener("pagehide", closeWithPage);
+  publish([
+    ...windows.filter((entry) => entry.key !== key),
+    { key, target, label, view, root },
+  ]);
+  return true;
+}

@@ -18,6 +18,7 @@ import {
   HELPFUL_HINT_REST_MS,
 } from "./hoverIntent";
 import { anchor, node, oneOf, pluginProps } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 /** DESIGN.md "Hover timing": how long a hint waits for a resting pointer. */
 export type HintTiming = "helpful" | "familiar" | "dock";
@@ -128,6 +129,7 @@ export function Tooltip({
   // and exiting hints keep popover="manual" and collisionBoundary through fade.
   const trigger = portalMounted ? triggerRef.current : null;
   const [, syncInitialOpen] = useState(0);
+  const portalContainer = usePortalContainer();
   useLayoutEffect(() => {
     if (portalMounted && !trigger && triggerRef.current)
       syncInitialOpen((n) => n + 1);
@@ -167,7 +169,7 @@ export function Tooltip({
         render={cloneElement(children, { "aria-describedby": describedBy })}
       />
       {portalMounted && (
-        <BaseTooltip.Portal>
+        <BaseTooltip.Portal container={portalContainer}>
           <BaseTooltip.Positioner
             popover={topLayer ? "manual" : undefined}
             ref={topLayer ? promote : undefined}

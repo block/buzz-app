@@ -520,7 +520,7 @@ it("measures a first older window that has no root yet", () => {
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.unmount();
 });
-it("resumes a failed Jump to start from Try again, back at the original", () => {
+it("resumes a failed Jump to start from its retry, back at the original", () => {
   const h = messagesHarness();
   h.snapshot.direction = "older";
   h.snapshot.canLoadMore = true;
@@ -550,7 +550,9 @@ it("resumes a failed Jump to start from Try again, back at the original", () => 
   h.snapshot.error = "Older page failed";
   h.render();
   h.scroll(1200);
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry older replies" }),
+  );
   expect(h.element.scrollTop).toBe(0);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
   h.unmount();

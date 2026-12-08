@@ -849,8 +849,8 @@ test("a failed reconnect repair settles a Jump to start queued behind it", async
     await jump.click();
     await expect(jump).toBeDisabled();
     await page.evaluate(() => window.messagesFixture.releaseReconnectRepair());
-    await expect(history.getByRole("alert")).toHaveText(
-      "This thread didn’t load.",
+    await expect(history.getByRole("alert")).toContainText(
+      "Retained range repair failed",
     );
     await expect(jump).toBeEnabled();
   } finally {

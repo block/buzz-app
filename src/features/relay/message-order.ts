@@ -24,8 +24,7 @@ export function eventMs(event: Pick<EventData, "created_at" | "tags">) {
   return ms;
 }
 
-/** Event id order. Ids are lowercase hex, where code-unit order matches the
- * relay's query order and default collation, without a collator per call. */
+/** Code-unit order for lowercase hex event IDs, matching the relay's query order. */
 export const compareIds = (a: string, b: string) =>
   a < b ? -1 : a > b ? 1 : 0;
 

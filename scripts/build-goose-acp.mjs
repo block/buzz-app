@@ -1,5 +1,6 @@
 // Stage the pinned upstream executable for development and packaged builds.
-// Both use identical release bytes unless a --dev run sets GOOSE_ACP_BIN.
+// Both use identical release bytes unless a --dev run sets GOOSE_ACP_BIN or a
+// distribution build sets BUZZ_GOOSE_ACP_BINARY.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -79,11 +80,12 @@ function installGoose(bytes, triple, destination, temporary, label) {
   }
 }
 
-// A local goose-acp build for development rigs. Packaged builds always stage
-// the pinned release bytes, and the next run without the override restores them.
-export function stageLocalGoose(root, bin, triple) {
+// A goose-acp built elsewhere: GOOSE_ACP_BIN for development rigs, or
+// BUZZ_GOOSE_ACP_BINARY for distributions that build it offline from source.
+// The next run without either restores the pinned release bytes.
+export function stageLocalGoose(root, bin, triple, variable = "GOOSE_ACP_BIN") {
   if (!isAbsolute(bin) || !statSync(bin).isFile())
-    throw new Error(`GOOSE_ACP_BIN must be an absolute path to a file: ${bin}`);
+    throw new Error(`${variable} must be an absolute path to a file: ${bin}`);
   const bytes = readFileSync(bin);
   const destination = join(root, "src-tauri/resources/bin");
   const cache = join(root, "target/goose-acp-download");
@@ -92,7 +94,7 @@ export function stageLocalGoose(root, bin, triple) {
   const temporary = mkdtempSync(join(cache, "stage-"));
   try {
     console.warn(
-      `GOOSE_ACP_BIN: staging local goose-acp ${bin} (sha256 ${hash(bytes)}), not the pinned release`,
+      `${variable}: staging local goose-acp ${bin} (sha256 ${hash(bytes)}), not the pinned release`,
     );
     installGoose(bytes, triple, destination, temporary, "local");
   } finally {
@@ -156,7 +158,10 @@ if (import.meta.main) {
     throw new Error(
       "GOOSE_ACP_BIN is for development only; unset it to build a package",
     );
+  const packaged = process.env.BUZZ_GOOSE_ACP_BINARY;
   if (bin) stageLocalGoose(root, bin, triple);
+  else if (packaged)
+    stageLocalGoose(root, packaged, triple, "BUZZ_GOOSE_ACP_BINARY");
   else {
     const pin = JSON.parse(
       readFileSync(join(root, "runtime/goose-acp.json"), "utf8"),

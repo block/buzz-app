@@ -1982,6 +1982,17 @@ export function EditableInput({
         remove: () => commit(text),
       };
     };
+    // Edit → Copy stays enabled, so WebKit fires copy and cut with only a
+    // caret. Cancelling without data leaves the system clipboard as it was
+    // (WebKit and Chromium only write a cancelled event's data when it has
+    // some) and skips WebKit's no-selection beep. A DOM range ProseMirror
+    // hasn't read yet copies natively.
+    const nothingToCopy = (event: ClipboardEvent) => {
+      if (!editor.state.selection.empty) return false;
+      if (editor.dom.ownerDocument.getSelection()?.isCollapsed !== false)
+        event.preventDefault();
+      return true;
+    };
     const copySelection = (event: ClipboardEvent) => {
       const { from, to } = editor.state.selection;
       const content = editor.state.doc.slice(from, to, true).content;
@@ -2948,11 +2959,13 @@ export function EditableInput({
           },
           copy(_view, event) {
             if (copyTableText(event)) return true;
+            if (nothingToCopy(event)) return true;
             copySelection(event);
             return true;
           },
           cut(_view, event) {
             if (copyTableText(event)) return true;
+            if (nothingToCopy(event)) return true;
             flushTokens();
             copySelection(event);
             if (editable())

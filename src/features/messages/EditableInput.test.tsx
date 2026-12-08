@@ -3821,6 +3821,21 @@ function clipboard(input: ComposerInputElement, type: "copy" | "cut") {
   });
   return { text: data.get("text/plain"), html: data.get("text/html") };
 }
+it.each(["copy", "cut"] as const)(
+  "leaves the system clipboard alone on %s with nothing selected",
+  (type) => {
+    const h = mount("Draft");
+    act(() => h.input.setSelectionRange(2, 2));
+    const setData = vi.fn();
+    let unprevented = true;
+    act(() => {
+      unprevented = fireEvent[type](h.input, { clipboardData: { setData } });
+    });
+    expect(setData).not.toHaveBeenCalled();
+    expect(unprevented).toBe(false);
+    expect(h.input).toHaveValue("Draft");
+  },
+);
 /** What the paste side makes of a `text/html` payload. */
 function readBack(html: string | undefined) {
   const template = document.createElement("template");

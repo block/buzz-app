@@ -45,6 +45,7 @@ function surroundingTargets(
   toolbar: HTMLElement | null,
   position: (rect: DOMRect, element?: Element) => Position,
   bounds: Position,
+  includePointerDisabled: boolean,
 ) {
   const clips = new Map<Element, Position>();
   const clipFor = (element: Element): Position => {
@@ -86,7 +87,14 @@ function surroundingTargets(
     )
       return [];
     const { visibility, pointerEvents } = getComputedStyle(element);
-    if (visibility !== "visible" || pointerEvents === "none") return [];
+    // History can briefly suppress pointer input while rows move. A visible
+    // caption control must keep its space when that suppression clears.
+    if (
+      visibility !== "visible" ||
+      (!includePointerDisabled && pointerEvents === "none")
+    ) {
+      return [];
+    }
 
     // Inline links can leave holes between their wrapped fragments. Clip each
     // fragment separately so folded caption text doesn't reserve invisible space.
@@ -217,14 +225,7 @@ export function placeMediaDisclosure(
       inset +
       Number.parseFloat(style.paddingInlineEnd),
   );
-  const height = reserved
-    ? Math.max(
-        minimum,
-        Math.max(Number.parseFloat(style.lineHeight), iconBounds.height) +
-          Number.parseFloat(style.paddingBlockStart) +
-          Number.parseFloat(style.paddingBlockEnd),
-      )
-    : button.getBoundingClientRect().height;
+  const height = button.getBoundingClientRect().height;
   const normal = {
     start: preview.start + inset,
     top: preview.top + inset,
@@ -249,32 +250,12 @@ export function placeMediaDisclosure(
       return;
     }
   }
-  const scroll = history?.scrollTop ?? 0;
-  const remaining = history
-    ? Math.max(
-        0,
-        history.scrollHeight - reservedHeight - history.clientHeight - scroll,
-      )
-    : 0;
-  const reachable = (candidate: Position) => {
-    if (!visible || !gallery) return true;
-    // The gallery and control need to share the scrollport. Work in gallery
-    // coordinates so scrolling a row past the edge cannot reflow the history.
-    // For a gallery taller than history, use its first preview as the anchor.
-    const anchor = gallery.height <= visible.height ? gallery : preview;
-    const top = Math.min(candidate.top, anchor.top);
-    const bottom = Math.max(
-      candidate.top + candidate.height,
-      anchor.top + anchor.height,
-    );
-    return (
-      candidate.start >= visible.start &&
+  const fitsInClip = (candidate: Position) =>
+    !visible ||
+    (candidate.start >= visible.start &&
       candidate.start + candidate.width <= visible.start + visible.width &&
-      bottom - top <= visible.height &&
-      top + scroll >= visible.top &&
-      bottom - remaining <= visible.top + visible.height
-    );
-  };
+      candidate.top >= visible.top &&
+      candidate.top + candidate.height <= visible.top + visible.height);
 
   const previewsInRow = new Set([
     ...previews,
@@ -307,7 +288,7 @@ export function placeMediaDisclosure(
     candidate.start + candidate.width <= preview.start + preview.width &&
     candidate.top >= preview.top &&
     candidate.top + candidate.height <= preview.top + preview.height;
-  if (!clears(normal) || !fitsOnPreview(normal) || !reachable(normal)) {
+  if (!clears(normal) || !fitsOnPreview(normal) || !fitsInClip(normal)) {
     const surface = card ?? row ?? group;
     const bounds = cardBounds ?? position(surface.getBoundingClientRect());
     if (!bounds.width) return;
@@ -317,6 +298,7 @@ export function placeMediaDisclosure(
       toolbar,
       position,
       bounds,
+      !!gridCard,
     );
     const clearsNearby = (candidate: Position) =>
       clears(candidate) && !nearby.some((item) => overlaps(candidate, item));
@@ -327,7 +309,7 @@ export function placeMediaDisclosure(
     const fits = (candidate: Position) =>
       candidate.start >= bounds.start &&
       candidate.start + candidate.width <= bounds.start + bounds.width &&
-      reachable(candidate) &&
+      fitsInClip(candidate) &&
       (!card ||
         (candidate.top >= bounds.top &&
           candidate.top + candidate.height <= bounds.top + bounds.height));
@@ -389,7 +371,12 @@ export function placeMediaDisclosure(
       const above = {
         ...beside,
         start,
-        top: preview.top - height - inset,
+        top:
+          preview.top -
+          height -
+          (gridCard
+            ? Number.parseFloat(getComputedStyle(overlay).marginBlockEnd)
+            : inset),
         width: aboveWidth,
       };
       // An above-preview label can cover the caption that reveals the toolbar.
@@ -403,7 +390,7 @@ export function placeMediaDisclosure(
         };
         if (
           fitsOnPreview(corner) &&
-          reachable(corner) &&
+          fitsInClip(corner) &&
           clearsNearby(corner)
         ) {
           place(corner);
@@ -411,13 +398,17 @@ export function placeMediaDisclosure(
         }
       }
       const obstructions = [...media, ...controls, ...nearby];
-      const tops = [
-        above.top,
-        ...obstructions
-          .filter((item) => item.top < above.top + height)
-          .map((item) => item.top - height - inset),
-      ];
-      if (card) tops.push(bounds.top);
+      // Keep a forwarded gallery's overlay adjacent to its previews. A slot
+      // higher in the caption can scroll away while every tile stays visible.
+      const tops = [above.top];
+      if (!gridCard) {
+        tops.push(
+          ...obstructions
+            .filter((item) => item.top < above.top + height)
+            .map((item) => item.top - height - inset),
+        );
+        if (card) tops.push(bounds.top);
+      }
       const availableTops = Array.from(new Set(tops))
         .filter((top) => !card || (top >= bounds.top && top <= above.top))
         .sort((a, b) => b - a);

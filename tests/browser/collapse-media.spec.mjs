@@ -584,40 +584,58 @@ async function scrollFromLatest(page, history, offset) {
   await settle(page, history);
 }
 
-async function galleryGeometry(target, card, history, control) {
-  return {
-    message: await box(target),
-    card: await box(card),
-    history: await box(history),
-    ...(await control.evaluate((element) => {
-      const rect = (node) => node.getBoundingClientRect().toJSON();
-      const group = element.closest("[data-forwarded-attachments]");
-      const label = element.querySelector("[data-disclosure-label]");
-      const text = document.createRange();
-      text.selectNodeContents(label);
-      const caret = rect(element.querySelector("svg"));
-      const lines = [...text.getClientRects()].map((line) => line.toJSON());
-      return {
-        scroll: group.closest("[data-message-scroller]").scrollTop,
-        attachments: rect(group),
-        tiles: [...group.querySelectorAll("[data-media-preview]")].map(rect),
-        control: rect(element),
-        caret,
-        label: rect(label),
-        fontSize: getComputedStyle(label).fontSize,
-        lines,
-        rowReserved: element.closest("[data-disclosure-row]") !== null,
-        partsReceiveInput: [caret, ...lines].every(
-          ({ left, right, top, bottom }) =>
-            [left + 1, right - 1].every((x) =>
-              element.contains(
-                document.elementFromPoint(x, (top + bottom) / 2),
-              ),
+async function galleryGeometry(control) {
+  return control.evaluate(
+    (element) =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => {
+          const rect = (node) => node.getBoundingClientRect().toJSON();
+          const group = element.closest("[data-forwarded-attachments]");
+          const card = group.parentElement;
+          const scroller = card.closest("[data-message-scroller]");
+          const caption = card.querySelector(":scope > button[aria-expanded]");
+          const captionRect = caption && rect(caption);
+          const label = element.querySelector("[data-disclosure-label]");
+          const text = document.createRange();
+          text.selectNodeContents(label);
+          const caret = rect(element.querySelector("svg"));
+          const lines = [...text.getClientRects()].map((line) => line.toJSON());
+          resolve({
+            message: rect(card.closest("[data-message-id]")),
+            card: rect(card),
+            history: rect(scroller),
+            scroll: scroller.scrollTop,
+            attachments: rect(group),
+            tiles: [...group.querySelectorAll("[data-media-preview]")].map(
+              rect,
             ),
-        ),
-      };
-    })),
-  };
+            control: rect(element),
+            caret,
+            label: rect(label),
+            fontSize: getComputedStyle(label).fontSize,
+            lines,
+            captionControl: captionRect,
+            captionReceivesInput:
+              captionRect &&
+              caption.contains(
+                document.elementFromPoint(
+                  (captionRect.left + captionRect.right) / 2,
+                  (captionRect.top + captionRect.bottom) / 2,
+                ),
+              ),
+            rowReserved: element.closest("[data-disclosure-row]") !== null,
+            partsReceiveInput: [caret, ...lines].every(
+              ({ left, right, top, bottom }) =>
+                [left + 1, right - 1].every((x) =>
+                  element.contains(
+                    document.elementFromPoint(x, (top + bottom) / 2),
+                  ),
+                ),
+            ),
+          });
+        }),
+      ),
+  );
 }
 
 function expectInside(inner, outer) {
@@ -628,12 +646,101 @@ function expectInside(inner, outer) {
   expect(inner.bottom).toBeLessThanOrEqual(outer.bottom + 1);
 }
 
+test("keeps Hide reachable after scrolling a forwarded gallery with a short caption", async ({
+  page,
+  app,
+}, info) => {
+  await page.setViewportSize({ width: 580, height: 800 });
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-font-scale.v1", "2"),
+  );
+  const { history, row, append } = await openMediaFixture(page, app);
+  const { card } = forwardGallery(
+    row,
+    append,
+    "[Open the photo album](https://example.org/gallery)",
+    true,
+  );
+  const previews = card.locator(mediaPreview);
+  const hide = button(card, "Hide 4 images");
+  const show = button(card, "4 images");
+  for (const content of ["A later message", "One more message"]) {
+    await expect(row(append(content, [], false))).toContainText(content);
+  }
+  await expect(previews).toHaveCount(4);
+  await previews.first().evaluate((tile) => {
+    const scroller = tile.closest("[data-message-scroller]");
+    const pane = scroller.getBoundingClientRect();
+    // Start with the first tile halfway down the pane and all four in view.
+    scroller.scrollTop +=
+      tile.getBoundingClientRect().top - (pane.top + pane.bottom) / 2;
+  });
+  await settle(page, history);
+  await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
+  const initialScroll = await history.evaluate((node) => node.scrollTop);
+  let initialControl;
+  for (const offset of [0, 60, 110, 161]) {
+    await page.mouse.move(10, 65);
+    await history.evaluate((node, scroll) => {
+      node.scrollTop = scroll;
+    }, initialScroll + offset);
+    await settle(page, history);
+    await expect.poll(() => opacity(hide)).toBe(0);
+    const before = await galleryGeometry(hide);
+    const point = center(before.tiles[0]);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => opacity(hide)).toBe(1);
+    const after = await galleryGeometry(hide);
+    initialControl ??= after.control;
+    await info.attach(`scroll ${offset} geometry`, {
+      body: JSON.stringify({ before, after }),
+      contentType: "application/json",
+    });
+    await page.screenshot({ path: info.outputPath(`scroll-${offset}.png`) });
+    expect(after.scroll).toBe(initialScroll + offset);
+    expect(after.tiles).toEqual(before.tiles);
+    expect(after.control).toEqual(before.control);
+    for (const tile of after.tiles) expectInside(tile, after.history);
+    if (offset === 161) {
+      // The row travels with the gallery when it reaches the edge of history.
+      expect(
+        Math.abs(after.control.top - initialControl.top + offset),
+      ).toBeLessThan(1);
+      continue;
+    }
+    expectInside(after.control, after.history);
+    expectInside(after.caret, after.control);
+    for (const line of after.lines) expectInside(line, after.control);
+    expect(after.partsReceiveInput).toBe(true);
+    if (offset === 110) {
+      const hidePoint = center(after.control);
+      await pointerClick(page, hide, hidePoint);
+      await expect(previews).toHaveCount(0);
+      await expect(show).toHaveAttribute("aria-expanded", "false");
+      await settle(page, history);
+      const folded = await galleryGeometry(show);
+      const showPoint = center(folded.control);
+      await pointerClick(page, show, showPoint);
+      await expect(previews).toHaveCount(4);
+      await info.attach("scroll 110 clicks", {
+        body: JSON.stringify({
+          hidePoint,
+          folded,
+          showPoint,
+          restored: await previews.count(),
+        }),
+        contentType: "application/json",
+      });
+    }
+  }
+});
+
 for (const imagesOnly of [true, false]) {
   test(`keeps a crowded forward reachable at 200% with ${imagesOnly ? "four images" : "a sidebar and video"}`, async ({
     page,
     app,
   }, info) => {
-    const { history, card, target, previews } = await openCrowdedForward(
+    const { history, card, previews } = await openCrowdedForward(
       page,
       app,
       imagesOnly,
@@ -679,14 +786,14 @@ for (const imagesOnly of [true, false]) {
           await settle(page, history);
         }
       }
-      const before = await galleryGeometry(target, card, history, hide);
+      const before = await galleryGeometry(hide);
       await page.screenshot({
         path: info.outputPath(`${width}-pointer-off.png`),
       });
       const first = center(before.tiles[0]);
       await page.mouse.move(first.x, first.y);
       await expect.poll(() => opacity(hide)).toBe(1);
-      const after = await galleryGeometry(target, card, history, hide);
+      const after = await galleryGeometry(hide);
       await info.attach(`${width} geometry`, {
         body: JSON.stringify({ sidebar, before, after }),
         contentType: "application/json",
@@ -706,14 +813,48 @@ for (const imagesOnly of [true, false]) {
       for (const line of after.lines) expectInside(line, after.control);
       expect(after.partsReceiveInput).toBe(true);
       expect(after.control.bottom).toBeLessThanOrEqual(after.tiles[0].top);
-      expect(overlaps(after.control, await box(less))).toBe(false);
+      expect(overlaps(after.control, after.captionControl)).toBe(false);
 
-      const hidePoint = center(after.control);
+      let hideGeometry = after;
+      if (imagesOnly) {
+        // Exercise both controls in the same layout where the caption button
+        // used to be covered. The keyboard only restores the expanded fixture.
+        expect(after.captionReceivesInput).toBe(true);
+        const lessPoint = center(after.captionControl);
+        await pointerClick(page, less, lessPoint);
+        await expect(expand).toHaveAttribute("aria-expanded", "false");
+        await expect(previews).toHaveCount(4);
+        await expand.focus();
+        await page.keyboard.press("Enter");
+        await expect(less).toHaveAttribute("aria-expanded", "true");
+        await page.mouse.move(10, 65);
+        await settle(page, history);
+        await history.evaluate((node, scroll) => {
+          node.scrollTop = scroll;
+        }, after.scroll);
+        await settle(page, history);
+        const first = center(await box(previews.first()));
+        await page.mouse.move(first.x, first.y);
+        await expect.poll(() => opacity(hide)).toBe(1);
+        hideGeometry = await galleryGeometry(hide);
+        await info.attach("580 caption click and restored layout", {
+          body: JSON.stringify({ lessPoint, hideGeometry }),
+          contentType: "application/json",
+        });
+        expect(hideGeometry.scroll).toBe(after.scroll);
+        expect(hideGeometry.tiles).toEqual(after.tiles);
+        expect(
+          overlaps(hideGeometry.control, hideGeometry.captionControl),
+        ).toBe(false);
+        expect(hideGeometry.partsReceiveInput).toBe(true);
+      }
+
+      const hidePoint = center(hideGeometry.control);
       await pointerClick(page, hide, hidePoint);
       await expect(previews).toHaveCount(0);
       await expect(show).toHaveAttribute("aria-expanded", "false");
       await alignForPointer(page, history, show);
-      const folded = await galleryGeometry(target, card, history, show);
+      const folded = await galleryGeometry(show);
       expectInside(folded.control, folded.history);
       expectInside(folded.caret, folded.control);
       expect(folded.partsReceiveInput).toBe(true);

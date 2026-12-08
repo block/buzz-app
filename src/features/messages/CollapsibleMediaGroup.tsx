@@ -109,26 +109,73 @@ export function CollapsibleMediaGroup({
       ? container.closest("[data-forwarded-attachments]")
       : null;
     const card = attachments?.parentElement;
+    let captionChildren: Element[] = [];
+    const observeCaption = () => {
+      if (!card) return;
+      const next = Array.from(card.children).filter(
+        (child) => child !== attachments,
+      );
+      for (const child of captionChildren) {
+        if (!next.includes(child)) resize.unobserve(child);
+      }
+      for (const child of next) {
+        if (!captionChildren.includes(child)) resize.observe(child);
+      }
+      captionChildren = next;
+    };
     if (card) {
       const history = card.closest("[data-message-scroller]");
       if (history) resize.observe(history);
-      for (const child of card.children) {
-        if (child !== attachments) resize.observe(child);
-      }
+      resize.observe(card);
+      observeCaption();
     }
     const mutations = new MutationObserver((records) => {
       if (records.some(({ target }) => target === images)) refreshPreviews();
-      else if (records.some(({ target }) => target === card)) place();
       else if (records.some(({ target }) => overlay.contains(target))) place();
       else placeOverlay();
     });
     mutations.observe(images, { childList: true, subtree: true });
-    if (card) mutations.observe(card, { childList: true });
     mutations.observe(overlay, {
       childList: true,
       characterData: true,
       subtree: true,
     });
+    const captionChanges =
+      card &&
+      new MutationObserver((records) => {
+        if (!records.some(({ target }) => !attachments?.contains(target)))
+          return;
+        // The forwarded caption can replace its toggle or move a hit target
+        // without changing the total height of the message.
+        observeCaption();
+        place();
+      });
+    if (card) {
+      captionChanges?.observe(card, {
+        childList: true,
+        attributes: true,
+        attributeFilter: ["aria-expanded", "data-expanded", "data-overflows"],
+        subtree: true,
+      });
+    }
+    const clip =
+      card &&
+      typeof IntersectionObserver !== "undefined" &&
+      new IntersectionObserver(
+        ([entry]) => {
+          if (
+            entry &&
+            entry.intersectionRatio < 1 &&
+            !container.hasAttribute("data-disclosure-row")
+          ) {
+            place();
+          }
+        },
+        { threshold: 1 },
+      );
+    // Only forwarded overlays need to reconsider placement when they cross a
+    // clipping edge. A reserved disclosure scrolls with the rest of its row.
+    if (clip) clip.observe(overlay);
     // The floating action bar mounts on demand. Capture its toggle even
     // before the first toolbar element has been measured.
     row?.addEventListener("toggle", placeOverlay, true);
@@ -141,6 +188,8 @@ export function CollapsibleMediaGroup({
       fonts?.removeEventListener("loadingdone", placeAfterFontLoad);
       resize.disconnect();
       mutations.disconnect();
+      captionChanges?.disconnect();
+      if (clip) clip.disconnect();
       actionPosition.disconnect();
       row?.removeEventListener("toggle", placeOverlay, true);
       row?.removeEventListener("animationend", placeOverlay);

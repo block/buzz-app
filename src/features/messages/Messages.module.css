@@ -785,9 +785,11 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .mediaDisclosure > button {
   pointer-events: auto;
 }
+.mediaGroup:not([data-collapsed]) > .mediaDisclosure {
+  margin-block-end: var(--space-1);
+}
 .mediaGroup[data-disclosure-row]:not([data-collapsed]) > .mediaDisclosure {
   margin-block-start: calc(-1 * var(--space-2));
-  margin-block-end: var(--space-1);
 }
 /* Give the disclosure its own row. In a very narrow card, use the message's
    padding too, so the text can wrap at word boundaries beside the caret.

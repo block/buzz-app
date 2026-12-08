@@ -23,7 +23,12 @@ import {
   exitCode,
 } from "prosemirror-commands";
 import type { Command } from "prosemirror-state";
-import type { ResolvedPos } from "prosemirror-model";
+import {
+  NodeRange,
+  type Node as EditorNode,
+  type NodeType,
+  type ResolvedPos,
+} from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import {
   composerSchema as schema,
@@ -178,6 +183,69 @@ export function apply(tr: Transaction, command: Command) {
   });
 }
 
+/** Wrap the selected blocks in a list or quote of `type`. A list or quote
+ * already among them joins the new one instead of nesting inside it, and a
+ * list of the other kind takes the requested kind, so every touched line ends
+ * up in one flat block. */
+function wrapJoining(tr: Transaction, type: NodeType): boolean {
+  const quote = type === schema.nodes.blockquote;
+  const kinds = quote
+    ? [schema.nodes.blockquote]
+    : [schema.nodes.bullet_list, schema.nodes.ordered_list];
+  const { $from, $to } = tr.selection;
+  const range = $from.blockRange($to);
+  if (!range) return false;
+  const children: { node: EditorNode; pos: number }[] = [];
+  for (let i = range.startIndex, pos = range.start; i < range.endIndex; i++) {
+    const node = range.parent.child(i);
+    children.push({ node, pos });
+    pos += node.nodeSize;
+  }
+  // Only paragraphs and lists can become list items. A range holding any
+  // other block keeps the native command's result, which wraps it or refuses
+  // it whole, never formatting some of the selection.
+  if (
+    !children.some(({ node }) => kinds.includes(node.type)) ||
+    (!quote &&
+      children.some(
+        ({ node }) =>
+          !kinds.includes(node.type) && node.type !== schema.nodes.paragraph,
+      ))
+  )
+    return apply(tr, quote ? wrapIn(type) : wrapInList(type));
+  const bookmark = tr.selection.getBookmark(),
+    steps = tr.steps.length;
+  // Last child first, so earlier children keep their positions.
+  for (const { node, pos } of children.reverse()) {
+    if (kinds.includes(node.type)) {
+      if (node.type !== type)
+        tr.setNodeMarkup(pos, type, { spread: node.attrs.spread });
+    } else if (quote || node.type === schema.nodes.paragraph)
+      // Wrapping keeps the positions inside, and so the selection, in place.
+      tr.wrap(
+        new NodeRange(
+          tr.doc.resolve(pos),
+          tr.doc.resolve(pos + node.nodeSize),
+          range.depth,
+        ),
+        quote ? [{ type }] : [{ type }, { type: schema.nodes.list_item }],
+      );
+  }
+  // Adjacent blocks of the requested kind join into one.
+  const start = tr.mapping.slice(steps).map(range.start, -1),
+    parent = tr.doc.resolve(start).parent,
+    joins: number[] = [];
+  for (let i = range.startIndex, pos = start; i < range.endIndex; i++) {
+    const node = parent.child(i);
+    if (i > range.startIndex && node.type === type)
+      if (parent.child(i - 1).type === type) joins.push(pos);
+    pos += node.nodeSize;
+  }
+  for (const pos of joins.reverse()) tr.join(pos);
+  tr.setSelection(bookmark.map(tr.mapping.slice(steps)).resolve(tr.doc));
+  return true;
+}
+
 export function toggleComposerBlock(
   state: EditorState,
   format: BlockFormat,
@@ -209,8 +277,11 @@ export function toggleComposerBlock(
     !apply(tr, liftListItem(schema.nodes.list_item))
   )
     return;
-  if (format === "blockquote" && active)
+  if (format === "blockquote" && active) {
+    // Only the touched lines of a multi-line quoted paragraph leave the quote.
+    isolate(tr);
     return apply(tr, lift) ? tr : undefined;
+  }
   if (format === "code_block" && active)
     return apply(tr, setBlockType(schema.nodes.paragraph))
       ? tr.setStoredMarks([])
@@ -238,10 +309,10 @@ export function toggleComposerBlock(
       tr.delete(pos, pos + 1);
       tr.split(pos);
     }
-    return apply(tr, wrapInList(schema.nodes[format])) ? tr : undefined;
+    return wrapJoining(tr, schema.nodes[format]) ? tr : undefined;
   }
   if (format === "blockquote")
-    return apply(tr, wrapIn(schema.nodes.blockquote)) ? tr : undefined;
+    return wrapJoining(tr, schema.nodes.blockquote) ? tr : undefined;
   // Expand all leaves in the affected textblocks, including a collapsed caret's
   // line, before applying the text-only schema. Explicit recipient intent stays.
   const leaves: { pos: number; node: import("prosemirror-model").Node }[] = [];

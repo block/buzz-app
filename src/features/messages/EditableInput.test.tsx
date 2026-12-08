@@ -1742,6 +1742,80 @@ it.each(
   expect(h.markdown()).toBe(text);
 });
 
+// A list or quote the selection reaches joins the new block instead of
+// nesting inside it, whichever end of the selection it is at.
+it.each([
+  ["bullet_list", [[8, "bullet_list"]], "- one\n- two\n- three"],
+  ["bullet_list", [[0, "bullet_list"]], "- one\n- two\n- three"],
+  ["bullet_list", [[8, "ordered_list"]], "- one\n- two\n- three"],
+  [
+    "ordered_list",
+    [
+      [0, "ordered_list"],
+      [8, "ordered_list"],
+    ],
+    "1. one\n2. two\n3. three",
+  ],
+  ["blockquote", [[8, "blockquote"]], "> one\n> two\n> three"],
+] as const)(
+  "joins existing blocks when toggling %s over %j",
+  (format, existing, joined) => {
+    const h = mount("one\ntwo\nthree");
+    for (const [caret, block] of existing)
+      act(() => {
+        h.input.setSelectionRange(caret, caret);
+        h.input.toggleFormat(block);
+      });
+    const before = h.markdown();
+    act(() => {
+      h.input.setSelectionRange(1, 10);
+      h.input.toggleFormat(format);
+    });
+    expect(h.markdown()).toBe(joined);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe(before);
+    act(() => {
+      h.input.undo(true);
+      h.input.toggleFormat(format);
+    });
+    expect(h.markdown()).toBe("one\ntwo\nthree");
+  },
+);
+
+it("never lists only part of a selection holding a quote", () => {
+  const h = mount("one\ntwo\nthree");
+  act(() => {
+    h.input.setSelectionRange(0, 0);
+    h.input.toggleFormat("bullet_list");
+    h.input.setSelectionRange(4, 4);
+    h.input.toggleFormat("blockquote");
+  });
+  const before = h.markdown();
+  act(() => {
+    h.input.setSelectionRange(0, 13);
+    h.input.toggleFormat("ordered_list");
+  });
+  expect(h.markdown()).toBe(before);
+});
+
+it("unquotes only the touched lines of a multi-line quote", () => {
+  const h = mount("one\ntwo\nthree");
+  act(() => {
+    h.input.setSelectionRange(0, 13);
+    h.input.toggleFormat("blockquote");
+    h.input.setSelectionRange(5, 6);
+    h.input.toggleFormat("blockquote");
+  });
+  expect(h.markdown()).toBe("> one\n\ntwo\n\n> three");
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe("> one\n> two\n> three");
+  act(() => {
+    h.input.setSelectionRange(0, 0);
+    h.input.toggleFormat("blockquote");
+  });
+  expect(h.markdown()).toBe("one\n\n> two\n> three");
+});
+
 it("quotes or lists a list item's whole line and lists typed lines whole", async () => {
   const h = mount("one\ntwo\nthree");
   act(() => {

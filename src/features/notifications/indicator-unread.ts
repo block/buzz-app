@@ -15,7 +15,7 @@ function observeCommunityActivity(
   gates?: IndicatorGates,
 ) {
   const changed = () => {
-    // Offline, the Activity tab hides its count, so the Dock never shows a stale one.
+    // While the live connection is down the count could be stale, so the Dock hides it.
     if (session.live.snapshot().status !== "connected") return publish(0);
     const preferences = session.sidebarPreferences.snapshot();
     const muted = new Set(

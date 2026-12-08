@@ -427,7 +427,7 @@ it("counts the conversations Activity counts, apart from ordinary unread", async
   arrive([message(h.peer, "room", "reply", 15, [["e", root.id, "", "reply"]])]);
   expect(activity).toHaveBeenLastCalledWith(2);
 
-  // Offline, the count could be stale, so it hides as the Activity tab's does.
+  // Offline, the count could be stale, so it hides.
   h.connection("retrying");
   expect(activity).toHaveBeenLastCalledWith(0);
   h.connection("connected");

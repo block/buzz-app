@@ -79,6 +79,7 @@
     "allow-webhook-gateway-discover",
     "allow-webhook-gateway-create-integration",
     "allow-webhook-gateway-put-integration",
+    "allow-webhook-gateway-put-integration-secret",
     "allow-webhook-gateway-delete-integration",
     "allow-webhook-gateway-list-integrations",
     "allow-relay-project-git",

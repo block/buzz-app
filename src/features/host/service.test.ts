@@ -1960,7 +1960,8 @@ it("calls the native webhook gateway with the plugin's identity and no URL", asy
     })
     .mockResolvedValueOnce({
       delivery_url: "https://hooks.example.com/webhooks/x",
-    });
+    })
+    .mockResolvedValueOnce({ has_secret: true, revision: 2 });
   expect(await gateway.discover("https://relay.example.com")).toBe(
     "https://hooks.example.com",
   );
@@ -1974,6 +1975,14 @@ it("calls the native webhook gateway with the plugin's identity and no URL", asy
   expect(
     await gateway.putIntegration("https://relay.example.com", "an-id", body),
   ).toEqual({ delivery_url: "https://hooks.example.com/webhooks/x" });
+  const secret = { operation_id: "op", revision: 2, secret: "s3cret" };
+  expect(
+    await gateway.putIntegrationSecret(
+      "https://relay.example.com",
+      "an-id",
+      secret,
+    ),
+  ).toEqual({ has_secret: true, revision: 2 });
   const grant = { id: "example.plugin", revision: "abc" };
   expect(invoke).toHaveBeenNthCalledWith(1, "webhook_gateway_discover", {
     ...grant,
@@ -1994,6 +2003,16 @@ it("calls the native webhook gateway with the plugin's identity and no URL", asy
     integrationId: "an-id",
     body,
   });
+  expect(invoke).toHaveBeenNthCalledWith(
+    4,
+    "webhook_gateway_put_integration_secret",
+    {
+      ...grant,
+      relay: "https://relay.example.com",
+      integrationId: "an-id",
+      body: secret,
+    },
+  );
 });
 
 it("rejects a webhook gateway failure with its status and error code", async () => {
@@ -2061,6 +2080,9 @@ it("refuses a relay that isn't one of the user's communities before any native c
     });
     await expect(
       gateway.putIntegration(relay, "an-id", {}),
+    ).rejects.toMatchObject({ status: null, code: null });
+    await expect(
+      gateway.putIntegrationSecret(relay, "an-id", { secret: "s3cret" }),
     ).rejects.toMatchObject({ status: null, code: null });
   }
   expect(invoke).not.toHaveBeenCalled();

@@ -231,6 +231,7 @@ export function apply(ctx: Context) {
   void host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }).catch((error: WebhookGatewayError) => {
     void [error.status, error.code];
   });
+  void host.webhookGateway?.putIntegrationSecret("https://example.com", "id", { operation_id: "op", revision: 2, secret: "x" });
   // @ts-expect-error The plugin never supplies a path or method.
   host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }, "PUT /v1/x");
   // @ts-expect-error Byte GET has no caller headers.

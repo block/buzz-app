@@ -159,6 +159,11 @@ async fn management_signs_the_exact_url_method_and_body() {
             Request::put_integration(ID, &body).unwrap(),
         ),
         (
+            "PUT",
+            format!("/v1/integrations/{ID}/secret"),
+            Request::put_integration_secret(ID, &body).unwrap(),
+        ),
+        (
             "GET",
             format!("/v1/integrations?after={ID}"),
             Request::list_integrations(Some(ID)).unwrap(),
@@ -189,7 +194,7 @@ async fn management_signs_the_exact_url_method_and_body() {
         let seen = &seen[index];
         assert_eq!(seen.request_line(), [*method, path.as_str()]);
         assert_eq!(seen.header("content-type").unwrap(), "application/json");
-        if index < 2 {
+        if index < 3 {
             assert_eq!(serde_json::from_slice::<Value>(&seen.body).unwrap(), body);
         } else {
             assert!(seen.body.is_empty());
@@ -309,6 +314,14 @@ fn a_put_builds_only_the_integration_route() {
         format!("https://gateway.example.com/v1/integrations/{ID}")
     );
     assert_eq!(put.body, br#"{"a":1}"#);
+    let secret = Request::put_integration_secret(&ID.to_uppercase(), &json!({ "a": 1 }))
+        .unwrap()
+        .build(&origin)
+        .unwrap();
+    assert_eq!(
+        secret.url.as_str(),
+        format!("https://gateway.example.com/v1/integrations/{ID}/secret")
+    );
 }
 
 #[test]
@@ -321,12 +334,21 @@ fn a_put_needs_a_uuid_and_a_bounded_json_object() {
         &format!("{ID}?x=1"),
     ] {
         assert!(Request::put_integration(id, &json!({})).is_err(), "{id}");
+        assert!(
+            Request::put_integration_secret(id, &json!({})).is_err(),
+            "{id}"
+        );
     }
     for body in [json!([]), json!("x"), json!(null), json!(1)] {
         assert!(Request::put_integration(ID, &body).is_err(), "{body}");
+        assert!(
+            Request::put_integration_secret(ID, &body).is_err(),
+            "{body}"
+        );
     }
     let large = json!({ "secret": "x".repeat(BODY_MAX) });
     assert!(Request::put_integration(ID, &large).is_err());
+    assert!(Request::put_integration_secret(ID, &large).is_err());
 }
 
 #[test]
@@ -429,7 +451,18 @@ async fn a_plugin_without_the_grant_is_refused_before_any_request() {
     .await
     .unwrap_err();
     let put = put(&installed, relay.origin.as_str()).await.unwrap_err();
-    for failure in [discovered, put] {
+    let secret = webhook_gateway_put_integration_secret(
+        installed.app.state(),
+        installed.app.state(),
+        "example.gateway".into(),
+        installed.revision.clone(),
+        relay.origin.to_string(),
+        ID.into(),
+        json!({ "secret": "s3cret" }),
+    )
+    .await
+    .unwrap_err();
+    for failure in [discovered, put, secret] {
         assert_eq!(failure.message, "The webhook gateway is not declared");
         assert_eq!(failure.status, None);
     }

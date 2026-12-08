@@ -170,6 +170,7 @@ fn main() {
             "webhook_gateway_discover",
             "webhook_gateway_create_integration",
             "webhook_gateway_put_integration",
+            "webhook_gateway_put_integration_secret",
             "webhook_gateway_delete_integration",
             "webhook_gateway_list_integrations",
             "relay_project_git",

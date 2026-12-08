@@ -78,6 +78,14 @@ impl Request {
         )
     }
 
+    fn put_integration_secret(id: &str, body: &Value) -> Result<Self, String> {
+        Self::json(
+            reqwest::Method::PUT,
+            format!("/v1/integrations/{}/secret", uuid(id)?),
+            body,
+        )
+    }
+
     fn json(method: reqwest::Method, path: String, body: &Value) -> Result<Self, String> {
         if !body.is_object() {
             return Err("Expected a JSON object".into());
@@ -182,6 +190,22 @@ pub(crate) async fn webhook_gateway_put_integration(
 ) -> Result<Value, Failure> {
     granted(manager, id, revision).await?;
     let request = Request::put_integration(&integration_id, &body).map_err(Failure::local)?;
+    call(host.inner(), &relay, &request).await
+}
+
+#[tauri::command]
+pub(crate) async fn webhook_gateway_put_integration_secret(
+    manager: tauri::State<'_, PluginManager>,
+    host: tauri::State<'_, IdentityHost>,
+    id: String,
+    revision: String,
+    relay: String,
+    integration_id: String,
+    body: Value,
+) -> Result<Value, Failure> {
+    granted(manager, id, revision).await?;
+    let request =
+        Request::put_integration_secret(&integration_id, &body).map_err(Failure::local)?;
     call(host.inner(), &relay, &request).await
 }
 

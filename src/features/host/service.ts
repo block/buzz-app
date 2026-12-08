@@ -298,6 +298,12 @@ export interface WebhookGatewayHost {
     integrationId: string,
     body: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
+  /** Set or rotate the provider signing secret of the integration at the given ID. */
+  putIntegrationSecret(
+    relay: string,
+    integrationId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
   listIntegrations(
     relay: string,
     after?: string,
@@ -622,6 +628,11 @@ export class HostService extends Service implements Host, HostFileWrites {
           integrationId,
           body,
         }),
+      putIntegrationSecret: (relay, integrationId, body) =>
+        call<Record<string, unknown>>(
+          "webhook_gateway_put_integration_secret",
+          { relay, integrationId, body },
+        ),
       listIntegrations: (relay, after) =>
         call<Record<string, unknown>>("webhook_gateway_list_integrations", {
           relay,

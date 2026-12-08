@@ -279,6 +279,106 @@ test("continues editing through creation and a background save", async ({
   await expect(done).not.toBeChecked();
 });
 
+test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
+  const paragraph =
+    "The survey crew records shoreline changes and access notes at each station. Bring the staff gauge and keep the transect markers in view.";
+  const overview = `## Survey overview\n\n${`${paragraph}\n\n`.repeat(1_890)}`;
+  const fieldNotes = "\n\n## Field notes";
+  const saveLimit = 256 * 1024;
+  const padding = "x".repeat(
+    saveLimit - 12 - overview.length - fieldNotes.length,
+  );
+  const markdown = overview + padding + fieldNotes;
+  await page.clock.install();
+  await page.goto("/tests/fixtures/bundled-docs.html");
+  const docLink = page.getByRole("link", {
+    name: "Connected docs plan",
+    exact: true,
+  });
+  await expect(docLink).toBeVisible();
+  const saved = await page.evaluate(
+    (markdown) =>
+      window.docsFixture.agentEdit(window.docsFixture.plan, markdown),
+    markdown,
+  );
+  await docLink.click();
+  const article = page.getByRole("article", { name: "Connected docs plan" });
+  const editor = article.getByRole("textbox", { name: "Doc body" });
+  const firstHeading = editor.getByRole("heading", { name: "Survey overview" });
+  await expect(firstHeading).toBeVisible();
+  await expect(
+    editor.getByRole("heading", { name: "Field notes" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Near size limit" }).click();
+  await expect(page.getByRole("meter", { name: "Doc size" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await pageAction(page, article, "Markdown source");
+  const source = article.getByRole("textbox", { name: "Markdown" });
+  const oversizedText = "x".repeat(saveLimit - markdown.length + 1);
+  await source.focus();
+  await source.evaluate((input) => {
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  await page.keyboard.insertText(oversizedText);
+  await expect(source).toHaveValue(markdown + oversizedText);
+  await expect(article.getByRole("status")).toHaveText("Save paused");
+  await page.getByRole("button", { name: "Save paused" }).click();
+  await expect(page.getByText(/exceeds the 256 KiB save limit/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  // Leave the draft oversized for at least one autosave interval.
+  await page.clock.runFor(1500);
+  expect(
+    await page.evaluate(
+      () => window.docsFixture.head(window.docsFixture.plan.id).revision,
+    ),
+  ).toBe(saved.revision);
+  await source.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(source).toHaveValue(markdown);
+  await pageAction(page, article, "Formatted text");
+
+  await firstHeading.click();
+  await firstHeading.evaluate((heading) => {
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.insertText(oversizedText);
+  await expect(article.getByRole("status")).toHaveText("Save paused");
+  await expect(editor.getByRole("heading").first()).toHaveText(
+    `Survey overview${oversizedText}`,
+  );
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(firstHeading).toHaveText("Survey overview");
+
+  await page.keyboard.insertText(" updated");
+  await expect(
+    editor.getByRole("heading", { name: "Survey overview updated" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.docsFixture.head(window.docsFixture.plan.id).revision,
+      ),
+    )
+    .not.toBe(saved.revision);
+  await expect(article.getByRole("status")).toHaveText(/^Saved /);
+  await article.getByRole("combobox", { name: "Doc mode" }).click();
+  await page.getByRole("option", { name: "Viewing", exact: true }).click();
+  const reader = article.getByRole("region", { name: "Doc contents" });
+  await expect(
+    reader.getByRole("heading", { name: "Survey overview updated" }),
+  ).toBeVisible();
+  await expect(
+    reader.getByRole("heading", { name: "Field notes" }),
+  ).toBeVisible();
+});
+
 test("opens a Trash-only list, searches by retained title, and exits from the search bar", async ({
   page,
 }) => {

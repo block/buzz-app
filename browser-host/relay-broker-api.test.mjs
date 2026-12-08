@@ -119,6 +119,7 @@ async function harness(
   return {
     base,
     server,
+    key,
     event,
     calls,
     publications: socket.publications,
@@ -214,7 +215,7 @@ test("saves the full Doc when only its signed preview exceeds the frame limit", 
     channel: "22222222-2222-4222-8222-222222222222",
   };
   const created_at = Math.floor(Date.now() / 1000);
-  const markdown = 'Preview text and "quoted" café. '.repeat(28);
+  const markdown = 'Preview text and "quoted" café. '.repeat(2200);
   const nearLimit = {
     ...docTemplate(address, { title: "Runbook", markdown }),
     created_at,
@@ -1245,6 +1246,24 @@ test.each([
       expect(await postSplit(h, path, padded(1), at)).toEqual({
         status: 413,
         body: { error: tooLarge },
+      });
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+test.each(["sign", "publish"])(
+  "%s rejects an oversized request before parsing JSON",
+  async (route) => {
+    const h = await harness(success);
+    try {
+      const oversized = Buffer.from("é".repeat(300 * 1024));
+      expect(
+        await postSplit(h, `/api/relay/${route}`, oversized, 1024),
+      ).toEqual({
+        status: 413,
+        body: { error: "Filter body too large" },
       });
     } finally {
       await h.close();
@@ -3733,6 +3752,60 @@ test("lifecycle uses dedicated shape-limited host routes, never the message writ
     expect(h.publications).toHaveLength(4);
   } finally {
     live?.dispose();
+    await h.close();
+  }
+});
+
+test("signs and publishes large artifacts within the advertised complete frame", async () => {
+  const h = await harness(success, {
+    artifactSupport: true,
+    artifactFrameBytes: 300 * 1024,
+  });
+  try {
+    await h.start();
+    const template = {
+      kind: 45010,
+      created_at: 1700000000,
+      content: "é".repeat(128 * 1024),
+      tags: [
+        ["ar", "1"],
+        ["d", "7c4f2b1e-3a9d-5e8f-9b6a-2d1c0e4f8a73"],
+        ["h", "a07a0c8a-cfef-43c3-91f7-69bf8d5e32d7"],
+        ["type", "example.doc"],
+        ["op", "create"],
+        ["title", "Fixture"],
+      ],
+    };
+    const signed = await h.post("sign", template);
+    expect(signed.status).toBe(200);
+    const event = await signed.json();
+    expect(verifyEvent(event)).toBe(true);
+    expect((await h.post("publish", event)).status).toBe(200);
+    expect(h.publications).toEqual([JSON.parse(JSON.stringify(event))]);
+
+    const aboveContent = await h.post("sign", {
+      ...template,
+      content: `${template.content}x`,
+    });
+    expect(aboveContent.status).toBe(400);
+
+    const aboveFrame = await h.post("sign", {
+      ...template,
+      content: '"'.repeat(160 * 1024),
+    });
+    expect(aboveFrame.status).toBe(400);
+    expect(await aboveFrame.json()).toMatchObject({ sent: false });
+    expect((await h.post("sign", { ...template, tags: null })).status).toBe(
+      400,
+    );
+    const message = { ...template, kind: 9, content: "é".repeat(40 * 1024) };
+    expect((await h.post("sign", message)).status).toBe(413);
+    for (const content of [`${template.content}x`, '"'.repeat(160 * 1024)]) {
+      const oversized = finalizeEvent({ ...template, content }, h.key);
+      expect((await h.post("publish", oversized)).status).toBe(400);
+    }
+    expect(h.publications).toHaveLength(1);
+  } finally {
     await h.close();
   }
 });

@@ -2498,6 +2498,80 @@ it.each(["remote", "local"] as const)(
   },
 );
 
+it("moves an agent's running work below its later message, into the conversation's cue", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  const ui = (followingAgents?: string[], cue = true) => (
+    <ActivityIndicatorPresentation>
+      <ActivityAccessory
+        {...props}
+        messageLayout="timeline"
+        followingAgents={followingAgents}
+      />
+      {cue && (
+        <TypingIndicator
+          session={session}
+          channelId="c"
+          audience="agents"
+          inFlow
+        />
+      )}
+    </ActivityIndicatorPresentation>
+  );
+  const view = render(ui());
+  try {
+    const work = local.begin({
+      scope: "test",
+      agent: A,
+      channelId: "c",
+      messageId: root,
+      threadRootId: root,
+    });
+    act(() => work.step("Read", "file.ts"));
+    f.send(B, "here", 1, "turn_started", { triggeringEventIds: [root] });
+    const bubble = () =>
+      screen.queryByRole("button", { name: /^View agent activity:/ });
+    const cue = () =>
+      screen.queryByRole("button", {
+        name: /^(Activity: .* working|Reading file\.ts)$/,
+      });
+    // Until an agent posts, the request's bubble is the one indicator.
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(cue()).toBeNull();
+    // Blossom posted since: its work is in the cue, below that message.
+    // Bubbles has not, so its work stays under the request.
+    view.rerender(ui([A]));
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Bubbles, working",
+    );
+    expect(cue()).toHaveAccessibleName("Reading file.ts");
+    // With no cue to show it, the work stays under the request.
+    view.rerender(ui([A], false));
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    view.rerender(ui([A, B]));
+    expect(bubble()).toBeNull();
+    expect(cue()).toBeVisible();
+    // Work that fails leaves the cue; its outcome stays on the request.
+    act(() => work.finish({ ok: false, error: "Provider unavailable" }));
+    expect(screen.getByText("Couldn’t finish")).toBeVisible();
+    expect(screen.queryByText("Reading file.ts")).toBeNull();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {
   const owner = createRelaySession(null);

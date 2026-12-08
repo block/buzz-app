@@ -1315,3 +1315,114 @@ test.describe("A membership note during a Solo chat turn", () => {
     await expect(end.getByRole("button", { name: /plan\.md/ })).toHaveCount(1);
   });
 });
+
+// The thread's rows, the bubble under a request and the thread's own cue are
+// three owners that must agree on one place for a working agent.
+for (const requestIs of ["a reply", "the thread root"])
+  test(`an agent's work shows below its replies in a thread when its request is ${requestIs}`, async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    await expect
+      .poll(() => page.evaluate(() => !!window.localAgentFixture))
+      .toBe(true);
+    const now = Math.floor(Date.now() / 1000);
+    const top =
+      requestIs === "a reply"
+        ? app.histories
+            .get("primary/alpha")
+            .find((row) => row.content.startsWith("Thread root"))
+        : app.sign({
+            kind: 9,
+            content: "Root request",
+            created_at: now,
+            tags: [
+              ["h", "alpha"],
+              ["p", localAgentKey],
+            ],
+          });
+    if (requestIs !== "a reply") {
+      app.histories.get("primary/alpha").push(top);
+      app.relay.publish("primary", top);
+    }
+    // Each message a second after the last, so the thread keeps their order.
+    let sent = 0;
+    const inThread = (content, mention) => ({
+      kind: 9,
+      content,
+      created_at: now + ++sent,
+      tags: [
+        ["h", "alpha"],
+        ["e", top.id, "", "root"],
+        ["e", top.id, "", "reply"],
+        ...(mention ? [["p", localAgentKey]] : []),
+      ],
+    });
+    const topRow = page.locator(
+      `[data-channel-timeline] [data-message-id="${top.id}"]`,
+    );
+    await topRow.hover();
+    await topRow.getByRole("button", { name: /^View thread:/ }).click();
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    await expect(
+      thread.getByRole("textbox", { name: "Reply to thread", exact: true }),
+    ).toBeVisible();
+    let request = top;
+    if (requestIs === "a reply") {
+      request = app.sign(inThread("Thread request", true));
+      app.relay.publish("primary", request);
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.localAgentFixture.pending().length),
+      )
+      .toBe(1);
+    await page.evaluate(
+      (id) => window.localAgentFixture.handover(id),
+      request.id,
+    );
+    // Every place the thread shows this agent working, top to bottom.
+    const cues = thread
+      .locator("[data-message-activity], [data-conversation-activity]")
+      .filter({ hasText: "Reading notes.txt" })
+      .filter({ visible: true });
+    const below = async (text) => {
+      const message = thread.getByText(text, { exact: true });
+      await expect(message).toBeVisible();
+      await expect(cues).toHaveCount(1);
+      await expect
+        .poll(async () => {
+          const [cue, row] = await Promise.all([
+            cues.boundingBox(),
+            message.boundingBox(),
+          ]);
+          return !!cue && !!row && cue.y >= row.y + row.height;
+        })
+        .toBe(true);
+    };
+    // Before any reply the request is the thread's last message.
+    await below(request.content);
+    const key = new Uint8Array(32);
+    key[31] = 1;
+    const agentSays = (content) =>
+      app.relay.publish(
+        "primary",
+        finalizeEvent(inThread(content, false), key),
+      );
+    agentSays("Checking that now");
+    await below("Checking that now");
+    agentSays("Still checking");
+    await below("Still checking");
+    // Someone else's message also goes above the work still running.
+    app.relay.publish("primary", app.sign(inThread("Any update?", false)));
+    await below("Any update?");
+    await page.evaluate(
+      (id) => window.localAgentFixture.finish(id, true),
+      request.id,
+    );
+    await expect(cues).toHaveCount(0);
+  });

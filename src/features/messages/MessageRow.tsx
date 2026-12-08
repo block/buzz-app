@@ -181,6 +181,7 @@ export type MessageRowProps = {
   recordedActivity?: ActivityRowPresentation | undefined;
   representedAgents?: readonly string[] | undefined;
   repliedAgents?: readonly string[] | undefined;
+  followingAgents?: readonly string[] | undefined;
   stoppedRequest?: ChannelMessage | undefined;
   staticMentions?: boolean | undefined;
   getThreadRoot?: (() => ChannelMessage | undefined) | undefined;
@@ -377,6 +378,7 @@ function MessageRowContent({
   stackNext = false,
   representedAgents,
   repliedAgents,
+  followingAgents,
   stoppedRequest,
   alignViewer = true,
 
@@ -1558,6 +1560,7 @@ function MessageRowContent({
         placement="response"
         representedAgents={representedAgents}
         repliedAgents={repliedAgents}
+        followingAgents={followingAgents}
         stoppedRequest={stoppedRequest}
         messageLayout={layout}
         session={session}

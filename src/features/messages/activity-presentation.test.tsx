@@ -299,7 +299,7 @@ it("only updates mounted activity rows in the channel that received a tool step"
   }
 });
 
-it("maps each request to its agents' latest public replies", () => {
+it("maps each request to its agents' latest public replies, and each message to the agents that posted after it", () => {
   const message = (
     id: string,
     authorId: string,
@@ -319,22 +319,38 @@ it("maps each request to its agents' latest public replies", () => {
       ...extra,
     }) as ChannelMessage;
   const human = "h".repeat(64);
-  const { repliedAgents, replyRequests } = activityPresentation(
-    [
-      message("request", human),
-      message("first", agent),
-      message("update", agent, { audience: "agents" }),
-      message("latest", agent),
-      message("later", human),
-    ],
-    undefined,
-    new Set([agent]),
-  );
+  const { repliedAgents, replyRequests, followingAgents } =
+    activityPresentation(
+      [
+        message("request", human),
+        message("first", agent),
+        message("update", agent, { audience: "agents" }),
+        message("latest", agent),
+        message("later", human),
+      ],
+      undefined,
+      new Set([agent]),
+    );
   expect(repliedAgents.get("request")).toEqual([agent]);
   expect(replyRequests.get("latest")).toBe("request");
   expect(replyRequests.has("first")).toBe(false);
   expect(replyRequests.has("update")).toBe(false);
   expect(repliedAgents.has("later")).toBe(false);
+  expect(followingAgents.get("request")).toEqual([agent]);
+  expect(followingAgents.has("later")).toBe(false);
+  // A thread reply links to the thread's root, whichever request it answers.
+  const thread = activityPresentation(
+    [
+      message("asked", human, { threadRootId: "root" }),
+      message("answer", agent, { threadRootId: "root", replyParentId: "root" }),
+    ],
+    undefined,
+    new Set([agent]),
+    "root",
+  );
+  expect(thread.repliedAgents.has("asked")).toBe(false);
+  expect(thread.followingAgents.get("asked")).toEqual([agent]);
+  expect(thread.followingAgents.get("root")).toEqual([agent]);
 });
 
 it("binds an agent update to the request it claims only when that is a loaded human request in its conversation", () => {

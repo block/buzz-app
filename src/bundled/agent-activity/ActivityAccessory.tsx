@@ -1,6 +1,9 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { activityTranscript } from "../../features/agents/activity-transcript";
-import { useRecordedActivityAgents } from "../../features/conversation/typing-presentation";
+import {
+  useEndCueAgents,
+  useRecordedActivityAgents,
+} from "../../features/conversation/typing-presentation";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useProfileGeneration } from "../../features/relay/react";
 import {
@@ -92,7 +95,9 @@ const settledOutcome = ({
   state === "stopped" ||
   ((state === "done" || state === "superseded") && !!notice);
 /** Activity belongs to the exact triggering message, not the composer. Once an
- * agent has publicly replied, its outcome follows that reply instead. */
+ * agent has publicly replied, its outcome follows that reply instead, and its
+ * work still running shows below its later messages, in the conversation's
+ * own cue. */
 export function ActivityAccessory(props: ActivityProps) {
   if (
     props.message?.notice === "execution-failure" &&
@@ -112,6 +117,7 @@ export function ActivityAccessory(props: ActivityProps) {
           threadRootId={request.threadRootId}
           representedAgents={undefined}
           repliedAgents={undefined}
+          followingAgents={undefined}
           stoppedRequest={undefined}
           stoppedAgent={author}
           // Visibility follows the request's scope, not the reply row's layout.
@@ -123,6 +129,18 @@ export function ActivityAccessory(props: ActivityProps) {
     </>
   );
 }
+/** The thread whose conversation shows this row's bubble. A thread's root row
+ * has no thread root of its own, but its bubble shows in that thread's
+ * conversation, so it owns that thread's indicator. */
+const shownInConversation = ({
+  threadRootId,
+  message,
+  messageLayout,
+}: {
+  threadRootId?: string | undefined;
+  message?: ActivityProps["message"] | undefined;
+  messageLayout?: ActivityProps["messageLayout"];
+}) => threadRootId ?? (messageLayout === "thread" ? message?.id : undefined);
 type MessageActivityProps = ActivityProps & {
   stoppedAgent?: string;
   threadScoped?: boolean;
@@ -171,6 +189,15 @@ function MessageWork(
   const { hasWork, subscribe, onIdle } = props;
   const messageId = message?.id;
   const recorded = useRecordedActivityAgents(session, channelId, messageId);
+  // An agent still working after a public message of its own shows below that
+  // message, in the cue at the end of the conversation, once that cue shows it.
+  const following = props.followingAgents;
+  const cued = useEndCueAgents(
+    session,
+    channelId,
+    shownInConversation(props),
+    hasWork && !!following?.length,
+  );
   const snapshot = useSyncExternalStore(
     hasWork ? subscribe : noSubscribe,
     hasWork ? () => session.agentActivity.snapshot(channelId) : noSnapshot,
@@ -226,6 +253,12 @@ function MessageWork(
   const visible = (entry: RequestWork) => {
     if (!canOpen(profileActivityViewTarget(entry.agent) ?? "")) return false;
     if (recorded.has(entry.agent)) return false;
+    if (
+      !settledOutcome(entry) &&
+      following?.includes(entry.agent) &&
+      cued.has(entry.agent)
+    )
+      return false;
     const threadScoped =
       props.threadScoped ??
       (props.messageLayout === "thread" || !!message?.threadRootId);
@@ -399,8 +432,12 @@ function MessageWork(
       >
         {shown.map((entry) => (
           <TypingReplacement
-            // A settled outcome is not working, so it leaves the cue alone.
-            shared={entry.working || entry.state === "waiting"}
+            // A settled outcome is not working, so it leaves the cue alone, as
+            // does work the cue is to show below the agent's later message.
+            shared={
+              (entry.working || entry.state === "waiting") &&
+              !following?.includes(entry.agent)
+            }
             requestId={
               entry.lifecycle ||
               entry.turns.some((turn) =>
@@ -1009,10 +1046,7 @@ function TypingReplacement({
    * its latest. */
   shared?: boolean;
 }) {
-  // A thread's root row has no thread root of its own, but its bubble shows in
-  // that thread's conversation, so it owns that thread's indicator.
-  const shownIn =
-    threadRootId ?? (messageLayout === "thread" ? message?.id : undefined);
+  const shownIn = shownInConversation({ threadRootId, message, messageLayout });
   useActivityTypingReplacement(
     {
       session,

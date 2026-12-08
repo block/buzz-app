@@ -2935,6 +2935,10 @@ function Timeline({
                     `replied:${row.id}`,
                     presentation.repliedAgents.get(row.id),
                   )}
+                  followingAgents={stableActivity.agents(
+                    `following:${row.id}`,
+                    presentation.followingAgents.get(row.id),
+                  )}
                   stoppedRequest={stoppedRequest(row.id)}
                   recordedActivity={stableActivity.activity(
                     row.id,

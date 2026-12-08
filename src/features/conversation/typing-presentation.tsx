@@ -34,6 +34,7 @@ type Conversation = Readonly<{
 function createPresentation() {
   const entries = new Map<symbol, Replacement>();
   const latest = new Map<symbol, Conversation & { messageId: string }>();
+  const endCues = new Map<symbol, Conversation & { agents: string }>();
   const listeners = new Set<() => void>();
   let snapshot: readonly Replacement[] = [];
   const publish = () => {
@@ -75,6 +76,22 @@ function createPresentation() {
       publish();
       return () => {
         if (latest.delete(token)) publish();
+      };
+    },
+    /** The agents a conversation's end cue shows, as a `:`-joined key. */
+    endCue: ({ session, channelId, threadRootId }: Conversation) =>
+      [...endCues.values()].find(
+        (entry) =>
+          entry.session === session &&
+          entry.channelId === channelId &&
+          entry.threadRootId === threadRootId,
+      )?.agents ?? "",
+    showEndCue(value: Conversation & { agents: string }) {
+      const token = Symbol();
+      endCues.set(token, value);
+      publish();
+      return () => {
+        if (endCues.delete(token)) publish();
       };
     },
   };
@@ -218,6 +235,41 @@ export function useNamedLatestMessage(
   const store = enabled ? context : undefined;
   const get = () => store?.latestMessage({ session, channelId, threadRootId });
   return useSyncExternalStore(store?.subscribe ?? noopSubscribe, get, get);
+}
+/** A timeline's cue at the end of its conversation names the agents it shows
+ * working, so a request's live bubble can leave an agent that has replied
+ * since to the cue below that reply. */
+export function useEndCue(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  agents: readonly string[],
+) {
+  const store = useContext(ActivityPresentation);
+  const key = agents.join(":");
+  useLayoutEffect(() => {
+    if (!store || !key) return;
+    return store.showEndCue({ session, channelId, threadRootId, agents: key });
+  }, [store, session, channelId, threadRootId, key]);
+}
+/** Agents the cue at the end of this conversation shows working. Off, it
+ * reads nothing and never re-renders on the store. */
+export function useEndCueAgents(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  enabled = true,
+) {
+  const context = useContext(ActivityPresentation);
+  const store = enabled ? context : undefined;
+  const getKey = () =>
+    store?.endCue({ session, channelId, threadRootId }) ?? "";
+  const key = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    getKey,
+    emptyKey,
+  );
+  return useMemo(() => keySet(key), [key]);
 }
 /** Agents whose step details a mounted row shows in this conversation. With
  * `latestMessageId`, a live bubble on any other message does not count. */

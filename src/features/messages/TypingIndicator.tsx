@@ -8,6 +8,7 @@ import { selectProfiles } from "../relay/profile-selection";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
 import {
+  useEndCue,
   useNamedLatestMessage,
   usePresentedAgents,
   usePresentedRequests,
@@ -433,6 +434,9 @@ export const TypingIndicator = memo(function TypingIndicator({
   };
   useSyncExternalStore(subscribeActivity, getLocal, getLocal);
   const agents = audience === "humans" ? [] : activeAgents;
+  // The cue in flow shows these agents working below the conversation's
+  // messages, so a request they have since replied to leaves them to it.
+  useEndCue(session, channelId, threadRootId, inFlow ? agents : noRows);
   const hostedAgents = useContext(AgentsContext);
   useAgentsSnapshot(hostedAgents);
   const controls = new Map(

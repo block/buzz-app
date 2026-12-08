@@ -419,7 +419,6 @@ const proposingSettings = new URLSearchParams(location.search).has(
   "proposeSettings",
 );
 const reviewing = new URLSearchParams(location.search).has("review");
-const changing = new URLSearchParams(location.search).has("change");
 const types = thinkingTypes[thinkingHarness ?? ""]
   ? [thinkingTypes[thinkingHarness ?? ""]]
   : harness
@@ -429,33 +428,15 @@ const types = thinkingTypes[thinkingHarness ?? ""]
           { ...type, title: "Alternative" },
           { ...other, title: "Claude Code", icon: ClaudeLogoIcon },
         ]
-      : changing
-        ? [type, other]
-        : [type];
-if (changing || proposingSettings) {
+      : [type];
+if (proposingSettings) {
   snapshot.agents = snapshot.agents.map((agent) => ({
     ...agent,
     relay: "wss://relay.example",
   }));
   snapshot.running = snapshot.agents;
 }
-let updates: readonly AgentUpdateRequest[] = changing
-  ? [
-      {
-        id: "change",
-        requester: "a".repeat(64),
-        requesterName: "Parent",
-        owner: "f".repeat(64),
-        community: "https://relay.example",
-        agent: "1".repeat(64),
-        agentName: "Ada",
-        agentType: type.key,
-        name: "Ada Reviewer",
-        type: other.key,
-        instructions: "Review pull requests before they merge.",
-      },
-    ]
-  : [];
+let updates: readonly AgentUpdateRequest[] = [];
 const changed: NewAgent[] = [];
 const failFirstApproval = new URLSearchParams(location.search).has("fail");
 let approvalAttempts = 0;
@@ -775,6 +756,6 @@ createRoot(root).render(
   <div className="h-screen">
     <AgentsPage agents={agents} relay={relay} />
     {reviewing && <CreationReview agents={agents} />}
-    {(changing || proposingSettings) && <UpdateReview agents={agents} />}
+    {proposingSettings && <UpdateReview agents={agents} />}
   </div>,
 );

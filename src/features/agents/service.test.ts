@@ -9992,6 +9992,26 @@ describe("overlapping list reads", () => {
     });
   });
 
+  it("keeps a superseded refresh waiting through a third that starts meanwhile", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const secondRead = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The first now waits on the second's read; a third replaces that.
+    const third = service.refresh();
+    await vi.waitFor(() => expect(reads.at(-1)).not.toBe(secondRead));
+    secondRead?.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    reads.at(-1)?.resolve([identity]);
+    await Promise.all([first, second, third]);
+    expect(service.local()).toMatchObject({ status: "ready" });
+  });
+
   it("gives every overlapping refresh the newest read's failure", async () => {
     const { service, reads } = start();
     const first = service.refresh();

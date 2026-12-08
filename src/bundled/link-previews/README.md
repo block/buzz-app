@@ -1,6 +1,6 @@
 # Link previews
 
-Shows a card below a message for each web page it links to, with the page's site, title, description and image. Clicking a card opens the link. On by default; turn it off in **Settings → Plugins**.
+Shows a card below a message for each web page it links to, with the page's title, site and image. Clicking a card opens the link. On by default; turn it off in **Settings → Plugins**.
 
 ## Getting started
 

@@ -2,27 +2,34 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type CSSProperties, useEffect, useState } from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
 import { GlobeIcon, XIcon } from "../../shared/design-system/icons";
+import { ContentCard } from "../../shared/design-system/ui/ContentCard";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { type Loader, type Page, THUMBNAIL_REM } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
-/** The card's fixed square. A globe holds it until the page's image is
- * ready, and stays when there is none, so a card never looks unfinished.
- * Keyed by `image`, so a cached image draws on the first frame. */
+/** The card's leading tile: the page's picture once it loads, and the site
+ * mark until then or when there is none, so the tile never appears or goes. */
 function Media({
   loader,
   image,
 }: {
   loader: Loader;
-  image: string | undefined;
+  image?: string | undefined;
 }) {
-  const [src, setSrc] = useState(() => image && loader.peekImage(image));
+  const [src, setSrc] = useState(() =>
+    image ? loader.peekImage(image) : null,
+  );
   const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (!image) return;
+    if (!image) {
+      setSrc(null);
+      return;
+    }
     let live = true;
+    setBroken(false);
+    setSrc(loader.peekImage(image));
     const lease = loader.image(image);
     void lease.src.then((blob) => live && setSrc(blob));
     return () => {
@@ -40,7 +47,7 @@ function Media({
           onError={() => setBroken(true)}
         />
       ) : (
-        <GlobeIcon size={24} aria-hidden />
+        <GlobeIcon size={20} aria-hidden="true" />
       )}
     </span>
   );
@@ -74,10 +81,8 @@ export function LinkPreview({
       ? page.siteName
       : undefined;
   return (
-    <span className={styles.frame}>
-      <a
-        className={styles.card}
-        style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
+    <span className={styles.frame} data-dismissible={dismiss ? "" : undefined}>
+      <ContentCard
         href={url}
         target="_blank"
         rel="noopener noreferrer"
@@ -99,37 +104,37 @@ export function LinkPreview({
             event.preventDefault();
         }}
       >
-        <span className={styles.body}>
-          <span className={styles.site}>
-            {siteName && (
-              <span className={styles.siteName}>
-                <bdi>{siteName}</bdi>
-                <span>{"\u00a0·\u00a0"}</span>
+        <span
+          className={styles.layout}
+          style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
+        >
+          <Media key={page?.image} loader={loader} image={page?.image} />
+          <span className={styles.body}>
+            {page ? (
+              <span className={styles.title}>{page.title}</span>
+            ) : (
+              <span className={`${styles.title} ${styles.fallback}`}>
+                {bareUrl(url)}
               </span>
             )}
-            <Domain domain={domain} />
-          </span>
-          {page ? (
-            <span className={styles.title}>{page.title}</span>
-          ) : (
-            <span className={`${styles.title} ${styles.fallback}`}>
-              {bareUrl(url)}
+            <span className={styles.site}>
+              {siteName && (
+                <span className={styles.siteName}>
+                  <bdi>{siteName}</bdi>
+                  <span>{"\u00a0·\u00a0"}</span>
+                </span>
+              )}
+              <Domain domain={domain} />
             </span>
-          )}
-          {page?.description ? (
-            <span className={styles.description}>{page.description}</span>
-          ) : (
-            page && <Path url={url} />
-          )}
+          </span>
         </span>
-        <Media key={page?.image} loader={loader} image={page?.image} />
-      </a>
+      </ContentCard>
       {dismiss && (
         <span className={styles.dismiss}>
           <IconButton
             size="xs"
             shape="round"
-            variant="media"
+            variant="glyph"
             type="button"
             aria-label={`Remove preview of ${domain}`}
             title="Remove preview"
@@ -154,25 +159,6 @@ export function LinkPreview({
 }
 
 const bareUrl = (url: string) => url.replace(/^https:\/\//i, "");
-
-/** Stands in for a missing description, so links to one site whose pages
- * share a title, as sign-in walls do, still tell apart. */
-function Path({ url }: { url: string }) {
-  let path: string;
-  try {
-    const { pathname, search } = new URL(url);
-    path = `${pathname}${search}`.replace(/^\/+|\/+$/g, "");
-    try {
-      path = decodeURI(path);
-    } catch {}
-  } catch {
-    return null;
-  }
-  if (!path) return null;
-  return (
-    <span className={`${styles.description} ${styles.fallback}`}>{path}</span>
-  );
-}
 
 function Domain({ domain }: { domain: string }) {
   const { subdomains, name, suffix } = splitHost(domain);

@@ -202,6 +202,17 @@ export function placeMediaDisclosure(
   });
   const preview = position(first.getBoundingClientRect(), first);
   if (!preview.width || !preview.height) return;
+  const visible = gridCard && position(clippingBounds(group));
+  // Keep the last placement until a gallery comes back into view. Its actual
+  // bounds include any reserved row, which still travels with the tiles.
+  if (
+    visible &&
+    galleryRect &&
+    (!visible.width ||
+      !visible.height ||
+      !overlaps(position(galleryRect), visible))
+  )
+    return;
   const style = getComputedStyle(button);
   // The inline Button's padding supplies the same spacing as the media inset.
   const inset = Number.parseFloat(style.paddingInlineStart);
@@ -234,7 +245,6 @@ export function placeMediaDisclosure(
       : Math.min(width, Math.max(minimum, preview.width - 2 * inset)),
     height,
   };
-  const visible = gridCard && position(clippingBounds(group));
   const gallery = galleryRect && position(galleryRect, list);
   const cardBounds = gridCard && position(gridCard.getBoundingClientRect());
   if (cardBounds) cardBounds.height -= reservedHeight;

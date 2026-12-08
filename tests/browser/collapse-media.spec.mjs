@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
-import { open, settle } from "./timeline.mjs";
+import { open, settle, wheel } from "./timeline.mjs";
 
 const mediaOrigin = "https://primary.example/media/";
 const clipUrl = `${mediaOrigin}sample.mp4`;
@@ -595,6 +595,9 @@ async function galleryGeometry(control) {
           const scroller = card.closest("[data-message-scroller]");
           const caption = card.querySelector(":scope > button[aria-expanded]");
           const captionRect = caption && rect(caption);
+          const tiles = [...group.querySelectorAll("[data-media-preview]")].map(
+            rect,
+          );
           const label = element.querySelector("[data-disclosure-label]");
           const text = document.createRange();
           text.selectNodeContents(label);
@@ -605,16 +608,21 @@ async function galleryGeometry(control) {
             card: rect(card),
             history: rect(scroller),
             scroll: scroller.scrollTop,
+            fromLatest:
+              scroller.scrollHeight -
+              scroller.clientHeight -
+              scroller.scrollTop,
             attachments: rect(group),
-            tiles: [...group.querySelectorAll("[data-media-preview]")].map(
-              rect,
-            ),
+            tiles,
             control: rect(element),
             caret,
             label: rect(label),
             fontSize: getComputedStyle(label).fontSize,
             lines,
             captionControl: captionRect,
+            captionGap: tiles[0]
+              ? tiles[0].top - rect(group.previousElementSibling).bottom
+              : null,
             captionReceivesInput:
               captionRect &&
               caption.contains(
@@ -645,6 +653,111 @@ function expectInside(inner, outer) {
   expect(inner.top).toBeGreaterThanOrEqual(outer.top - 1);
   expect(inner.bottom).toBeLessThanOrEqual(outer.bottom + 1);
 }
+
+test.describe("a forwarded gallery at the latest message", () => {
+  test.use({ historyCounts: { alpha: 40, beta: 1 } });
+
+  test("keeps tile spacing through two wheel round trips", async ({
+    page,
+    app,
+  }, info) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { history, row, append } = await openMediaFixture(page, app);
+    const { card } = forwardGallery(row, append, "Photo album", true);
+    const previews = card.locator(mediaPreview);
+    const hide = button(card, "Hide 4 images");
+    const show = button(card, "4 images");
+    await expect(previews).toHaveCount(4);
+    await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
+    await settle(page, history);
+
+    const initial = await galleryGeometry(hide);
+    const point = {
+      x: (initial.history.left + initial.card.left) / 2,
+      y: center(initial.history).y,
+    };
+    expect(
+      await history.evaluate((node, { x, y }) => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          node.contains(hit) && !hit.closest("[data-forwarded-attachments]")
+        );
+      }, point),
+    ).toBe(true);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => opacity(hide)).toBe(0);
+    expect(Math.abs(initial.fromLatest)).toBeLessThanOrEqual(1);
+    expectInset(initial.control, initial.tiles[0]);
+    await page.screenshot({ path: info.outputPath("before-wheel.png") });
+
+    const trips = [];
+    for (const trip of [1, 2]) {
+      const start = await galleryGeometry(hide);
+      await wheel(page, -560, history);
+      const away = await galleryGeometry(hide);
+      expect(Math.abs(start.scroll - away.scroll - 560)).toBeLessThanOrEqual(1);
+      expect(away.tiles[0].top).toBeGreaterThan(away.history.bottom);
+      await page.screenshot({ path: info.outputPath(`away-${trip}.png`) });
+
+      await wheel(page, 640, history);
+      const returned = await galleryGeometry(hide);
+      expect(returned.scroll).toBeGreaterThan(away.scroll);
+      expect(Math.abs(returned.fromLatest)).toBeLessThanOrEqual(1);
+      await expect.poll(() => opacity(hide)).toBe(0);
+      await page.screenshot({ path: info.outputPath(`returned-${trip}.png`) });
+      trips.push({ away, returned });
+    }
+
+    const tile = center(trips.at(-1).returned.tiles[0]);
+    await page.mouse.move(tile.x, tile.y);
+    await expect.poll(() => opacity(hide)).toBe(1);
+    const hovered = await galleryGeometry(hide);
+    await page.screenshot({ path: info.outputPath("hovered.png") });
+
+    const hidePoint = center(hovered.control);
+    await pointerClick(page, hide, hidePoint);
+    await expect(previews).toHaveCount(0);
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    await settle(page, history);
+    const showPoint = center(await box(show));
+    await page.screenshot({ path: info.outputPath("hidden.png") });
+    await pointerClick(page, show, showPoint);
+    await expect(previews).toHaveCount(4);
+    await expect(hide).toHaveAttribute("aria-expanded", "true");
+    await settle(page, history);
+    const restored = await galleryGeometry(hide);
+    await page.screenshot({ path: info.outputPath("shown.png") });
+    await info.attach("wheel geometry and pointer clicks", {
+      body: JSON.stringify({
+        initial,
+        trips,
+        hovered,
+        hidePoint,
+        showPoint,
+        restored,
+      }),
+      contentType: "application/json",
+    });
+
+    const tilePositions = ({ card, tiles }) =>
+      tiles.map(({ left, top, width, height }) => ({
+        left: left - card.left,
+        top: top - card.top,
+        width,
+        height,
+      }));
+    for (const { away, returned } of trips) {
+      for (const geometry of [away, returned]) {
+        expect.soft(geometry.card.height).toBe(initial.card.height);
+        expect.soft(geometry.captionGap).toBe(initial.captionGap);
+        expect.soft(tilePositions(geometry)).toEqual(tilePositions(initial));
+      }
+      expectInset(returned.control, returned.tiles[0]);
+    }
+    expect(hovered.tiles).toEqual(trips.at(-1).returned.tiles);
+    expectInset(hovered.control, hovered.tiles[0]);
+  });
+});
 
 test("keeps Hide reachable after scrolling a forwarded gallery with a short caption", async ({
   page,

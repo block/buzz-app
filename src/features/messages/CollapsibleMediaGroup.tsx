@@ -158,24 +158,37 @@ export function CollapsibleMediaGroup({
         subtree: true,
       });
     }
+    let galleryReentering = false;
     const clip =
       card &&
       typeof IntersectionObserver !== "undefined" &&
       new IntersectionObserver(
-        ([entry]) => {
-          if (
-            entry &&
-            entry.intersectionRatio < 1 &&
-            !container.hasAttribute("data-disclosure-row")
-          ) {
-            place();
+        (entries) => {
+          let recheck = false;
+          for (const { target, isIntersecting, intersectionRatio } of entries) {
+            if (target === images) {
+              // A gallery can return before its disclosure fits in the clip.
+              // Also reconsider when the gallery finishes entering history.
+              if (!isIntersecting) galleryReentering = true;
+              else if (galleryReentering) {
+                recheck = true;
+                galleryReentering = intersectionRatio < 1;
+              }
+            } else {
+              recheck ||=
+                intersectionRatio < 1 &&
+                !container.hasAttribute("data-disclosure-row");
+            }
           }
+          if (recheck) place();
         },
-        { threshold: 1 },
+        { threshold: [0, 1] },
       );
-    // Only forwarded overlays need to reconsider placement when they cross a
-    // clipping edge. A reserved disclosure scrolls with the rest of its row.
-    if (clip) clip.observe(overlay);
+    // Follow gallery visibility independently of the control's placement.
+    if (clip) {
+      clip.observe(images);
+      clip.observe(overlay);
+    }
     // The floating action bar mounts on demand. Capture its toggle even
     // before the first toolbar element has been measured.
     row?.addEventListener("toggle", placeOverlay, true);

@@ -366,6 +366,10 @@ export function createChannelStore(
         verifyStored?: ReadTransport["verifyStored"];
         /** Returns true when session post-subscribe catch-up owns this demand. */
         demand?(channelId: string): boolean;
+        /** Where the relay advertises a scheduled-send release window, how
+         * much later than its created_at it may store an event (the live
+         * replay overlap); a catch-up reads that far below its kept rows. */
+        liveLag?: number;
         rosterChanged?(strong?: boolean): void;
         /** The relay advertises NIP-CL; label lookups are refused without it. */
         channelIdentity?: true | undefined;
@@ -5438,6 +5442,45 @@ export function createChannelStore(
             throw new DOMException("Stale live catch-up", "AbortError");
           accept(page.events);
           contiguous = reached(page);
+        }
+        // A late event (a scheduled send released within its window) keeps an
+        // older created_at, so it can sit below the kept row reached, where no
+        // older page goes. Read on through the overlap below the newest kept
+        // row, within the kept rows; the window's cursor stays where it was.
+        // Continuity is already settled, so its own page bound only stops it.
+        const keptAt = retained.events
+          .filter((event) => kept.has(event.id))
+          .map((event) => event.created_at);
+        const lag = transport?.liveLag;
+        if (contiguous && keptAt.length && lag !== undefined) {
+          const floor = Math.max(
+            Math.max(...keptAt) - lag,
+            Math.min(...keptAt),
+          );
+          let gap: Page = page;
+          let oldest = Math.min(...gap.events.map((event) => event.created_at));
+          for (
+            let pages = 0;
+            gap.hasMore &&
+            gap.cursor &&
+            oldest > floor &&
+            pages < CATCH_UP_PAGES;
+            pages++
+          ) {
+            gap = (
+              await readPage(channelId, gap.cursor, {
+                signal: controller.signal,
+                priority,
+              })
+            ).page;
+            if (!valid())
+              throw new DOMException("Stale live catch-up", "AbortError");
+            accept(gap.events);
+            oldest = Math.min(
+              oldest,
+              ...gap.events.map((event) => event.created_at),
+            );
+          }
         }
         if (!valid())
           throw new DOMException("Stale live catch-up", "AbortError");

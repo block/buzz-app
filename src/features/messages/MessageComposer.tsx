@@ -234,6 +234,9 @@ import {
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
+import { ScheduledMessages, ScheduleSendMenu } from "./ScheduleSend";
+import { formatDue } from "../../bundled/reminders/model";
+import { ScheduleUnconfirmed } from "../relay/scheduled-sends";
 
 const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   status: "idle",
@@ -3407,7 +3410,7 @@ function Composer({
     }
     return { recipients, references };
   }
-  async function send(human = false) {
+  async function send(human = false, at?: number) {
     if (
       !permitted.current ||
       sendHeld.current ||
@@ -3700,6 +3703,7 @@ function Composer({
           !captured.recipients.some((item) => item.pubkey === person.pubkey),
       );
     const queueable =
+      at === undefined &&
       !!host &&
       ownSoloConversation &&
       !threadRootId &&
@@ -3983,6 +3987,48 @@ function Composer({
         uploaded: readonly UploadedAttachment[],
         sender: ComposerSession,
       ) {
+        if (at !== undefined) {
+          const main = fullSession(sender);
+          if (!main?.scheduledSends)
+            throw new Error("Schedule messages from the main window.");
+          const rootId = sourceRootId ?? threadRootId;
+          const template = rootId
+            ? main.messages.replyTemplate(
+                channelId,
+                rootId,
+                content,
+                recipients,
+                uploaded,
+                replyParentId,
+                references,
+                sentPicks,
+                mediaTargetUrl,
+              )
+            : main.messages.sendTemplate(
+                channelId,
+                content,
+                recipients,
+                uploaded,
+                references,
+                sentPicks,
+              );
+          // No row appears until it is sent, so there is no id to report.
+          return main.scheduledSends.schedule(template, at).then(
+            () => {
+              notify(`Message scheduled for ${formatDue(at)}`, "success");
+              return "";
+            },
+            (error: unknown) => {
+              // It may be scheduled: its row shows the check, so the draft
+              // goes rather than tempting a second copy.
+              // Unless no copy was kept: then the draft is the only one.
+              if (!(error instanceof ScheduleUnconfirmed) || !error.saved)
+                throw error;
+              notify(error.message, "info");
+              return "";
+            },
+          );
+        }
         if (sender.sendDraft && !threadRootId) {
           return sender
             .sendDraft({
@@ -4379,6 +4425,16 @@ function Composer({
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
     !attachments.items.length;
+  // Forum posts, forwards, edits and Solo chats are not scheduled.
+  const scheduler =
+    !editing.target &&
+    !submission &&
+    !ownSoloConversation &&
+    !value.forward &&
+    channels().find((channel) => channel.id === channelId)?.channelType !==
+      "forum"
+      ? fullSession(session)?.scheduledSends
+      : undefined;
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
   // An edit unmounts the section at once, so no exit completes during one.
@@ -5184,6 +5240,39 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
+              {scheduler && (
+                <>
+                  <ScheduledMessages
+                    scheduled={scheduler}
+                    channelId={channelId}
+                    {...(threadRootId
+                      ? { rootId: sourceRootId ?? threadRootId }
+                      : {})}
+                    notify={(title) => notify(title, "success")}
+                  />
+                  <ScheduleSendMenu
+                    scheduled={scheduler}
+                    disabled={
+                      disabled ||
+                      replyHeld ||
+                      (stickyPicks && (pickReadPending || pickReadFailed)) ||
+                      untagged ||
+                      compacting ||
+                      !!accepted ||
+                      conflict ||
+                      sendPending ||
+                      admitting ||
+                      sending ||
+                      attachments.blocked ||
+                      (!draft.trim() &&
+                        !chatCards?.length &&
+                        !attachments.items.length &&
+                        !gifs?.length)
+                    }
+                    onSchedule={(at) => void send(true, at)}
+                  />
+                </>
+              )}
               <IconButton
                 variant={
                   draft.trim() ||

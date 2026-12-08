@@ -189,7 +189,7 @@ export function createDocsWorkspace(session: RelaySession) {
     address: DocAddress,
     state: Awaited<ReturnType<typeof sharing>>,
   ) => independentDocStorage(address, state.metadata);
-  async function singleDoc(address: DocAddress, caller?: AbortSignal) {
+  async function soleDoc(address: DocAddress, caller?: AbortSignal) {
     const heads = await read(
       [
         {
@@ -202,7 +202,10 @@ export function createDocsWorkspace(session: RelaySession) {
       caller,
     );
     const [head] = heads;
-    if (heads.length !== 1 || !head || docTag(head, "d") !== address.id)
+    return heads.length === 1 && !!head && docTag(head, "d") === address.id;
+  }
+  async function singleDoc(address: DocAddress, caller?: AbortSignal) {
+    if (!(await soleDoc(address, caller)))
       throw new Error(
         "This storage contains other docs. Create a separate working copy before sharing this doc.",
       );
@@ -542,6 +545,12 @@ export function createDocsWorkspace(session: RelaySession) {
     generalAccess,
     drafts,
     setMember,
+    /** Whether `setMember` can share this doc: its storage is its own and
+     * holds no other doc. */
+    async canShareMembers(address: DocAddress, caller?: AbortSignal) {
+      const state = await sharing(address.channel, caller);
+      return independent(address, state) && (await soleDoc(address, caller));
+    },
     open: async (address: DocAddress, caller?: AbortSignal) => {
       await resolve(address, caller);
       return readDoc(read, address, caller);

@@ -1,17 +1,13 @@
 import { useState } from "react";
 import type { Navigation } from "../../features/navigation/controller";
-import { useAgentChoices } from "../../features/agents/use-choices";
-import {
-  useDefaultAgent,
-  useSavedAgentState,
-} from "../../features/solo/default-agent";
+import { useDefaultAgentState } from "../../features/solo/default-agent";
 import { openLinkedChat } from "../../features/solo/linked-chat";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import { docUrl, independentDocStorage, type Doc } from "./model";
+import { docUrl, type Doc } from "./model";
 import type { DocsWorkspace } from "./workspace";
 
 type Question = {
@@ -35,12 +31,9 @@ export function useDocStartChat({
   navigator: Navigation | undefined;
 }) {
   const { session } = workspace;
-  const saved = useSavedAgentState(session, session.scope);
-  const choices = useAgentChoices(session, true, true);
-  // The same pick Solo makes, so access is checked for the agent the chat
-  // actually starts with, never one still loading or archived.
-  const agent = useDefaultAgent(session, session.scope);
-  const ready = saved.read && choices.complete && !choices.pending;
+  // The same pick Solo makes, once it's final, so access is checked for the
+  // agent the chat actually starts with, never one still loading or archived.
+  const { agent, decided } = useDefaultAgentState(session, session.scope);
   const notify = useToastNotification();
   const [busy, setBusy] = useState(false);
   const [question, setQuestion] = useState<Question>();
@@ -77,14 +70,10 @@ export function useDocStartChat({
       if (navigator.snapshot().attempt.id !== owned) return;
       if (!state.private || state.authority.roles[agent.pubkey])
         return open(owned, agent.pubkey);
-      setQuestion({
-        agent: agent.pubkey,
-        name: agent.name,
-        canGrant:
-          state.authority.canManage &&
-          independentDocStorage(doc, state.metadata),
-        owned,
-      });
+      const canGrant =
+        state.authority.canManage && (await workspace.canShareMembers(doc));
+      if (navigator.snapshot().attempt.id !== owned) return;
+      setQuestion({ agent: agent.pubkey, name: agent.name, canGrant, owned });
     });
   };
   const answer = (access: "read" | "edit" | undefined) => {
@@ -92,6 +81,7 @@ export function useDocStartChat({
     setQuestion(undefined);
     if (!asked || !doc) return;
     void run(asked.owned, async () => {
+      if (navigator?.snapshot().attempt.id !== asked.owned) return;
       if (access)
         await workspace.setMember(doc, asked.agent, access, undefined, {
           expectedRole: "absent",
@@ -102,7 +92,7 @@ export function useDocStartChat({
 
   const menuItem =
     navigator && doc && !doc.deleted ? (
-      <MenuItem disabled={busy || !ready} onClick={start}>
+      <MenuItem disabled={busy || !decided} onClick={start}>
         <MenuIcon>
           <ChatCircleIcon size={16} aria-hidden="true" />
         </MenuIcon>

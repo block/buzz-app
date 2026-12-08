@@ -465,6 +465,16 @@ export function useDefaultAgent(
   scope: string,
   requested?: string,
 ): MentionRecipient | undefined {
+  return useDefaultAgentState(session, scope, requested).agent;
+}
+
+/** `useDefaultAgent`, with whether its answer is final: an agent, or none
+ * once the account's choice, the archives and the agent list are all read. */
+export function useDefaultAgentState(
+  session: RelaySession,
+  scope: string,
+  requested?: string,
+): { agent: MentionRecipient | undefined; decided: boolean } {
   const adoption = useAdopted(session, scope);
   const chosen = useChosenAgent(scope);
   // The same evidence the Berd composer's mention roster reads.
@@ -494,7 +504,12 @@ export function useDefaultAgent(
     if (replaces && fallback) setDefaultAgent(scope, fallback.pubkey);
   }, [replaces, fallback, scope]);
   const agent = picked ?? fallback;
-  return agent
-    ? { pubkey: agent.pubkey, name: agent.managedName ?? agent.name }
-    : undefined;
+  return {
+    agent: agent
+      ? { pubkey: agent.pubkey, name: agent.managedName ?? agent.name }
+      : undefined,
+    decided:
+      !choices.pending &&
+      (!!agent || (adoption.read && read && choices.complete)),
+  };
 }

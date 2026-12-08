@@ -136,9 +136,26 @@ it("tells a reader who can't share the doc that Bestie can't read it, and grants
   expect(opened().source?.link).toBe(docUrl(doc, f.origin));
 });
 
-it("offers no grant for a doc whose storage holds other docs", async () => {
+it.each([
+  ["is labelled for another doc", "label"],
+  ["holds another doc's head", "head"],
+])("offers no grant when the doc's storage %s", async (_label, shape) => {
   const { f, doc, user, start } = await setup(false);
-  f.channels.get(doc.channel)?.labels.push(`buzz.docs.${crypto.randomUUID()}`);
+  if (shape === "label")
+    f.channels
+      .get(doc.channel)
+      ?.labels.push(`buzz.docs.${crypto.randomUUID()}`);
+  else {
+    const other = f.seed("Other", "Unrelated", false);
+    const head = f.heads.get(other.id);
+    if (!head) throw new Error("Missing other head");
+    f.heads.set(other.id, {
+      ...head,
+      tags: head.tags.map((tag) =>
+        tag[0] === "h" ? ["h", doc.channel] : [...tag],
+      ),
+    });
+  }
   await start();
   const dialog = await screen.findByRole("alertdialog");
   expect(dialog).toHaveTextContent(/can’t read this doc yet/);

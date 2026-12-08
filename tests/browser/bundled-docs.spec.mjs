@@ -24,6 +24,12 @@ async function expectDocumentAtBottom(article) {
 }
 
 const recordedTest = test.extend({ video: "on" });
+// The nearest ancestor in an open Doc's breadcrumb returns to where it opened.
+const backCrumb = (page) =>
+  page
+    .getByRole("navigation", { name: "Breadcrumb" })
+    .getByRole("button")
+    .last();
 recordedTest(
   "can show a doc’s external images temporarily, then allow them in all Docs",
   async ({ page, browserName }) => {
@@ -108,7 +114,7 @@ recordedTest(
     await page.getByRole("option", { name: "Viewing", exact: true }).click();
     await expect(diagram).toBeVisible();
 
-    await page.getByRole("button", { name: "Back to docs" }).click();
+    await backCrumb(page).click();
     await page.getByRole("link", { name: "Connected docs plan" }).click();
     await expect(show).toBeVisible();
     await expect(diagram).toHaveCount(0);
@@ -154,7 +160,7 @@ recordedTest(
     await expect(timeline).toBeVisible();
     await expect(allow).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Back to docs" }).click();
+    await backCrumb(page).click();
     const researchLoaded = page.waitForResponse(`${source}/research.png`);
     await page.getByRole("link", { name: "Storage research" }).click();
     await researchLoaded;
@@ -168,7 +174,7 @@ recordedTest(
     await expect(preference).toBeChecked();
     await closeSettings.click();
     // Reload recreates the fixture's relay, including new Doc addresses.
-    await page.getByRole("button", { name: "Back to docs" }).click();
+    await backCrumb(page).click();
     await page.evaluate(async (origin) => {
       const fixture = window.docsFixture;
       await fixture.agentEdit(
@@ -272,23 +278,36 @@ test("continues editing through creation and a background save", async ({
     "Draft written with a save in flight.\n\n- [x] Ship ~~v1~~ v2\n- [ ] Test ~~old~~ **~~version~~**",
   );
   await expect(updated.getByRole("status")).toHaveText(/^Saved /);
-  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await backCrumb(page).click();
   await page.getByRole("link", { name: "Updated plan", exact: true }).click();
   await pageAction(page, updated, "Formatted text");
   await expect(ship).toBeChecked();
   await expect(done).not.toBeChecked();
 });
 
-test("opens a Trash-only list, searches by retained title, and exits from the search bar", async ({
+test("opens a Trash-only list, searches by retained title, and returns via the folder pill", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/bundled-docs.html");
   const title = "Connected docs plan";
   const activeLink = page.getByRole("link", { name: title, exact: true });
-  const filter = page.getByRole("button", { name: "Filter docs" });
-  const trashFilter = page.getByRole("menuitemcheckbox", {
-    name: "Show Trash",
-  });
+  const trashFolder = page.getByRole("button", { name: "Trash", exact: true });
+  await expect(activeLink).toBeVisible();
+  const sharedFolder = page.getByRole("button", { name: "Shared" });
+  await page
+    .getByRole("searchbox", { name: "Search docs", exact: true })
+    .fill("shar");
+  await expect(trashFolder).toHaveCount(0);
+  await sharedFolder.click();
+  const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
+  await expect(
+    breadcrumb.getByRole("heading", { name: "Shared", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("searchbox", { name: "Search shared docs" }),
+  ).toBeFocused();
+  await expect(activeLink).toHaveCount(0);
+  await breadcrumb.getByRole("button", { name: "Docs", exact: true }).click();
   await expect(activeLink).toBeVisible();
   await activeLink.click();
   await pageAction(
@@ -300,11 +319,24 @@ test("opens a Trash-only list, searches by retained title, and exits from the se
   await confirm.getByRole("button", { name: "Move to Trash" }).click();
   const deleted = page.getByRole("article", { name: `${title} (in Trash)` });
   await expect(deleted).toBeVisible();
-  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await backCrumb(page).click();
   const docs = page.getByRole("list", { name: "Docs" });
   await expect(activeLink).toHaveCount(0);
-  await filter.press("Enter");
-  await trashFilter.press("Enter");
+  const indexSearch = page.getByRole("searchbox", {
+    name: "Search docs",
+    exact: true,
+  });
+  await indexSearch.fill("Connected docs");
+  await expect(
+    page
+      .getByRole("list", { name: "Trash", exact: true })
+      .getByRole("link", { name: `${title} (in Trash)` }),
+  ).toBeVisible();
+  await indexSearch.fill("");
+  await trashFolder.press("Enter");
+  await expect(
+    breadcrumb.getByRole("heading", { name: "Trash", exact: true }),
+  ).toBeVisible();
   const search = page.getByRole("searchbox", { name: "Search Trash" });
   const trash = page.getByRole("list", { name: "Trash" });
   const trashedLink = trash.getByRole("link", { name: `${title} (in Trash)` });
@@ -327,9 +359,9 @@ test("opens a Trash-only list, searches by retained title, and exits from the se
   await expect(
     page.getByRole("article", { name: title, exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await backCrumb(page).click();
   await expect(page.getByText("Trash is empty")).toBeVisible();
-  await page.getByRole("button", { name: "Exit Trash" }).click();
+  await breadcrumb.getByRole("button", { name: "Docs", exact: true }).click();
   await expect(
     docs.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
@@ -361,6 +393,7 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
     name: "Shared research",
     exact: true,
   });
+  await page.getByRole("button", { name: "Shared", exact: true }).click();
   await shared.click();
   const sharedDoc = page.getByRole("article", {
     name: "Shared research",
@@ -379,7 +412,7 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
     .first()
     .hover();
   await expect(modeHint).toBeHidden();
-  await page.getByRole("button", { name: "Back to docs" }).focus();
+  await backCrumb(page).focus();
   await page.keyboard.press("Tab");
   await expect(
     sharedDoc.getByRole("group", { name: "Doc mode" }),
@@ -391,7 +424,10 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   await expect(shared).toBeVisible();
   await page.goForward();
   await expect(sharedDoc).toBeVisible();
-  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Breadcrumb" })
+    .getByRole("button", { name: "Docs", exact: true })
+    .click();
   await expect(search).toBeFocused();
   await page
     .getByRole("link", { name: "Connected docs plan", exact: true })
@@ -447,7 +483,7 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
     "https://example.org/",
   );
   await body.fill("A draft retained while browsing.");
-  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await backCrumb(page).click();
   await page
     .getByRole("link", { name: "Connected docs plan", exact: true })
     .click();
@@ -633,7 +669,7 @@ test("focuses the start of the document without changing its scroll position", a
   await expect(toolbar).toHaveCount(0);
   expect(await firstLineGap()).toBeCloseTo(editingGap, 0);
 
-  await page.getByRole("button", { name: "Back to docs" }).click();
+  await backCrumb(page).click();
   await expect(link).toBeVisible();
   await page.goBack();
   await expect(mode).toHaveText("Viewing");

@@ -149,6 +149,20 @@ const pages = new PagesService(ctx),
   panels = new PanelsService(ctx);
 const settings = new SettingsCardsService(ctx);
 ctx.provide("relay", relay);
+const communitySnapshot = {
+  status: "ready" as const,
+  relayAvailable: true,
+  viewer: f.viewer.pubkey,
+  selected: f.origin,
+  profile: { name: "", picture: "", about: "" },
+  memberships: [{ id: f.origin, name: "Docs fixture" }],
+  sync: { known: [], outbox: [] },
+};
+ctx.provide("communityReader", {
+  snapshot: () => communitySnapshot,
+  subscribe: () => () => {},
+  retained: () => undefined,
+});
 const tools = new Map<string, AddedTool>();
 ctx.provide("agents", {
   relay: () => relay,

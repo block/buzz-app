@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -329,8 +330,8 @@ export function useDocBodyMatches(
           const keys = new Set(matches.map(docKey));
           for (const doc of batch)
             checked.set(doc.revision, keys.has(docKey(doc)));
-          publish();
         }
+        publish();
       } catch (error) {
         if (!signal.aborted)
           publish({
@@ -353,17 +354,25 @@ export function useDocBodyMatches(
       : undefined;
   const error =
     current?.error?.entries === entries ? current.error.message : undefined;
-  const keys = new Set<string>();
-  let pending = false;
-  if (enabled)
-    for (const doc of entries) {
-      if (doc.deleted || doc.markdown !== undefined) continue;
-      const matched = current?.checked.get(doc.revision);
-      if (matched === undefined) pending = true;
-      else if (matched) keys.add(docKey(doc));
-    }
+  const { keys, revisions, pending } = useMemo(() => {
+    const keys = new Set<string>();
+    const revisions = new Set<string>();
+    let pending = false;
+    if (enabled)
+      for (const doc of entries) {
+        if (doc.deleted || doc.markdown !== undefined) continue;
+        const matched = current?.checked.get(doc.revision);
+        if (matched === undefined) pending = true;
+        else if (matched) {
+          keys.add(docKey(doc));
+          revisions.add(doc.revision);
+        }
+      }
+    return { keys, revisions, pending };
+  }, [current, enabled, entries]);
   return {
     keys,
+    revisions,
     error,
     loading: pending && !error,
     retry: () => {
@@ -384,13 +393,21 @@ export function useTrashTitles(
   const [titles, setTitles] = useState(
     () => new Map<string, string | undefined>(),
   );
+  const pending = useMemo(
+    () =>
+      enabled
+        ? entries.flatMap((doc) => {
+            const parent =
+              doc.deleted &&
+              !titles.has(doc.revision) &&
+              docTag(doc.event, "prev");
+            return parent ? [{ doc, parent }] : [];
+          })
+        : [],
+    [enabled, entries, titles],
+  );
+  const [failed, setFailed] = useState<typeof pending>();
   useEffect(() => {
-    if (!enabled) return;
-    const pending = entries.flatMap((doc) => {
-      const parent =
-        doc.deleted && !titles.has(doc.revision) && docTag(doc.event, "prev");
-      return parent ? [{ doc, parent }] : [];
-    });
     if (!pending.length) return;
     const controller = new AbortController();
     const read = async () => {
@@ -423,8 +440,10 @@ export function useTrashTitles(
       controller.signal.throwIfAborted();
       setTitles(next);
     };
-    void read().catch(() => {});
+    void read().catch(() => {
+      if (!controller.signal.aborted) setFailed(pending);
+    });
     return () => controller.abort();
-  }, [enabled, entries, titles, workspace]);
-  return titles;
+  }, [pending, titles, workspace]);
+  return { titles, loading: pending.length > 0 && failed !== pending };
 }

@@ -159,6 +159,9 @@
 .folder:is(:hover, :focus-visible) {
   background: var(--affordance-subtle-hover);
 }
+.docGroup > [class~="buzz-content-header"] {
+  gap: var(--space-2);
+}
 .docGroup + .docGroup {
   margin-block-start: var(--space-6);
 }

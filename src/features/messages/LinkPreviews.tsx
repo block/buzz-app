@@ -20,6 +20,7 @@ import type {
   LinkPreviewStatus,
 } from "../conversation/contracts";
 import { useTargetOpener } from "../conversation/opener";
+import { useDragScroll } from "../../shared/design-system/useDragScroll";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
@@ -240,6 +241,7 @@ export function LinkPreviews({
     });
     return () => observer.disconnect();
   });
+  const drag = useDragScroll();
   const focusLost = useRef(false);
   // A card that leaves while focused hands focus back here.
   const [guardFocus] = useState(() => (node: HTMLElement | null) => () => {
@@ -280,6 +282,7 @@ export function LinkPreviews({
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
       data-drawn={drawn ? "" : undefined}
+      {...drag}
     >
       {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);

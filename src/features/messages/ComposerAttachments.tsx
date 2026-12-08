@@ -11,6 +11,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import fileIconStyles from "./FileTypeIcon.module.css";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { useDragScroll } from "../../shared/design-system/useDragScroll";
 import {
   AnimatePresence,
   motion,
@@ -68,6 +69,7 @@ export function ComposerAttachments({
   });
   const [selected, setSelected] = useState<string>();
   const restoreFocus = useRef<HTMLElement | null>(null);
+  const drag = useDragScroll();
   const reducedMotion = useReducedMotion();
   const instant =
     reducedMotion ||
@@ -115,6 +117,7 @@ export function ComposerAttachments({
             <ul
               className={`${styles.list} buzz-snap-row buzz-thin-scrollbar`}
               data-compact-media={mixed || undefined}
+              {...drag}
             >
               <AnimatePresence initial={!instant && !restored} propagate>
                 {/* GIFs precede uploads in the sent message, so here as well. */}

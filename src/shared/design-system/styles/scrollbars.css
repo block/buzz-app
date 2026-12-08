@@ -12,7 +12,7 @@
 
 /* One row of tiles that scrolls sideways and stops on a tile's edge. A wheel
    still scrolls the page, so a host keeps its next tile peeking past the edge
-   to show the row holds more. */
+   to show the row holds more, and `useDragScroll` lets a mouse drag it. */
 .buzz-snap-row {
   display: flex;
   flex-wrap: nowrap;
@@ -20,9 +20,18 @@
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
 }
+/* A tile settles with its start against the row's. */
 .buzz-snap-row > * {
   flex: 0 0 auto;
   scroll-snap-align: start;
+}
+/* A drag, and the glide after it, place the row themselves. */
+.buzz-snap-row:is([data-dragging], [data-settling]) {
+  scroll-snap-type: none;
+}
+.buzz-snap-row[data-dragging] {
+  cursor: grabbing;
+  user-select: none;
 }
 
 /* Match the sidebar's quiet thumb without changing geometry on hover.

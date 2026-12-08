@@ -4122,8 +4122,9 @@ html[data-keyboard-navigation]
   background: transparent;
   color: var(--text-standard);
   --message-link: var(--text-link);
-  /* A table's reactions stay in the bubble, which is now see-through, so they
-     sit on the panel and drop your bubble's pairing. */
+  /* Reactions under a table or a renderer that owns its surface stay in the
+     bubble, which is now see-through, so they sit on the panel and drop your
+     bubble's pairing. */
   --reaction-surface: initial;
   --reaction-ink: initial;
   --reaction-self-surface: initial;

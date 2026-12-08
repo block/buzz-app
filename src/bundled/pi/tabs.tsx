@@ -1,3 +1,4 @@
+import { sessionScope } from "../../features/agent-harness/session-scope";
 // Pi's New agent choices and agent settings. Providers, their keys and their
 // models are Pi's own: listed from it, and keys saved with its login.
 import {
@@ -12,9 +13,17 @@ import { errorText } from "../../buzz-mcp/rpc";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { PiStopped } from "./pi";
 import activityStyles from "../../features/agents/ActivityLayout.module.css";
-import { ActivityTranscript } from "../../features/agents/ActivityTranscript";
+import {
+  TranscriptPanel,
+  whenShown,
+} from "../../features/agents/TranscriptPanel";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
-import { AgentSaveButton } from "../../features/agents/AgentSaveButton";
+import { CompactionField } from "../../features/agents/Compaction";
+import { withCompactAt } from "../../features/agents/compact-at";
+import {
+  AgentSaveButton,
+  ClearModelOverrides,
+} from "../../features/agents/AgentSaveButton";
 import { ModelPicker } from "../../features/agents/ModelPicker";
 import {
   ConversationName,
@@ -67,6 +76,7 @@ const SCOPES = [
     options: [
       { value: "thread", label: "One conversation per thread" },
       { value: "channel", label: "One conversation per channel" },
+      { value: "community", label: "One conversation per community" },
     ],
   },
 ];
@@ -84,8 +94,10 @@ const providerIcon = (id: string | undefined) => {
   return Icon && <Icon size={18} aria-hidden="true" />;
 };
 const CONVERSATION_LIMIT = 30;
-const label = ({ channelId, name, root }: Place) =>
-  `${name || channelId.slice(0, 8)} · ${root ? `thread ${root.slice(0, 8)}` : "channel"}`;
+const label = ({ channelId, name, root, community }: Place) =>
+  community
+    ? "Community session"
+    : `${name || channelId.slice(0, 8)} · ${root ? `thread ${root.slice(0, 8)}` : "channel"}`;
 type Read<T> = (
   | { status: "loading"; value?: T }
   | { status: "ready"; value: T }
@@ -203,6 +215,7 @@ export function createTabs({
     | "transcript"
     | "subscribe"
     | "channelLabel"
+    | "readablePlaces"
     | "subscribeChannels"
   >;
 }>) {
@@ -294,12 +307,12 @@ export function createTabs({
         )}
         <ModelPicker
           allowCustomModel={false}
+          groupByFamily
           models={models.value ?? []}
           loading={models.status === "loading"}
           value={value.model}
-          defaultLabel={
-            modelDefault ? `Pi default (${modelDefault})` : "Pi default"
-          }
+          defaultModel={modelDefault}
+          defaultLabel={modelDefault || "Pi default"}
           {...(models.status === "error"
             ? { description: `Could not list models: ${models.error}` }
             : missing && id && !unknown
@@ -544,6 +557,7 @@ export function createTabs({
   function CreateModel({
     config,
     onChange,
+    onReadyChange,
     disabled,
     modelAppearance,
   }: AgentCreateProps<Config>) {
@@ -564,6 +578,12 @@ export function createTabs({
     );
     const unknown = unknownProvider(current, providers);
     const fallback = defaultModel(current, providers?.defaults);
+    const ready =
+      listing.status === "ready" &&
+      !unknown &&
+      !!id.trim() &&
+      !!(current.model || fallback)?.trim();
+    useEffect(() => onReadyChange?.(ready), [onReadyChange, ready]);
     const named = (model: string) =>
       models.value?.find((item) => item.id === model)?.label ?? model;
     const provider =
@@ -644,63 +664,45 @@ export function createTabs({
     );
   }
 
-  /** One conversation's turns, read on open, on Refresh, and when a turn
-   * there ends. A refresh keeps the last result until the new one arrives. */
+  /** One conversation's turns, kept current while Pi works. */
   function TranscriptView({
     agent,
     place,
     working,
-    openConversation,
   }: {
     agent: AgentViewProps<Config>["agent"];
     place: Place;
     working: boolean;
-    openConversation: AgentViewProps<Config>["openConversation"];
   }) {
-    const [read, refresh] = useRead(
-      (signal) => runtime.transcript(agent.key, place, working, signal),
-      `${agent.key}\u0000${place.key}\u0000${place.conversation}\u0000${working}`,
-      `${agent.key}\u0000${place.key}\u0000${place.conversation}`,
-    );
     return (
-      <div className="grid gap-4">
-        <div>
-          <Button
-            type="button"
-            variant="ghost"
-            loading={read.status === "loading"}
-            onClick={refresh}
-          >
-            Refresh
-          </Button>
-        </div>
-        {read.status === "error" && (
-          <p role="alert" className="m-0">
-            Could not read the Pi conversation: {read.error}
-          </p>
-        )}
-        {read.value ? (
-          <ActivityTranscript
-            transcript={read.value}
-            agentName={agent.name}
-            openConversation={openConversation}
-            state={() => (working ? "working" : undefined)}
-            before={
-              read.value.more && (
-                <p className="m-0 text-body-sm text-subtle">
-                  Showing the latest {TURN_LIMIT} turns.
-                </p>
-              )
-            }
-          />
-        ) : (
-          read.status !== "error" && (
-            <p role="status" className="m-0">
-              Reading the Pi conversation…
+      <TranscriptPanel
+        agent={agent}
+        read={(signal) => {
+          let tries = 0;
+          return retryRead(
+            // A retry waits for a hidden window to show.
+            async (signal) => {
+              if (tries++) await whenShown(signal);
+              return runtime.transcript(agent.key, place, working, signal);
+            },
+            signal,
+            // The next request starts another host.
+            (error) => error instanceof PiStopped || isRetryableRead(error),
+          );
+        }}
+        readKey={`${agent.key}\u0000${place.key}\u0000${place.conversation}`}
+        working={working}
+        reading="Reading the Pi conversation…"
+        failed="Could not read the Pi conversation"
+        missing={null}
+        notes={(transcript) =>
+          transcript.more && (
+            <p className="m-0 text-body-sm text-subtle">
+              Showing the latest {TURN_LIMIT} turns.
             </p>
           )
-        )}
-      </div>
+        }
+      />
     );
   }
 
@@ -711,12 +713,10 @@ export function createTabs({
     agent,
     conversation,
     initialTranscript,
-    openConversation,
   }: {
     agent: AgentViewProps<Config>["agent"];
     conversation?: AgentViewProps<Config>["conversation"];
     initialTranscript?: AgentViewProps<Config>["initialTranscript"];
-    openConversation?: AgentViewProps<Config>["openConversation"];
   }) {
     const working = useSyncExternalStore(
       (listener) => runtime.subscribe(listener),
@@ -733,10 +733,12 @@ export function createTabs({
     // the sidebar, without reading Pi again.
     const [, relabel] = useReducer((count: number) => count + 1, 0);
     useEffect(() => runtime.subscribeChannels(agent.key, relabel), [agent.key]);
-    const places = listing.value?.map((place) => ({
-      ...place,
-      ...runtime.channelLabel(agent.key, place.channelId),
-    }));
+    const places =
+      listing.value &&
+      runtime.readablePlaces(agent.key, listing.value).map((place) => ({
+        ...place,
+        ...runtime.channelLabel(agent.key, place.channelId),
+      }));
     // Pi lists its conversations only after the tab shows, so its transcript
     // would open late, under whatever the reader turned to meanwhile. The
     // request is settled without opening it.
@@ -766,7 +768,6 @@ export function createTabs({
         conversation={conversation}
         places={places}
         working={working}
-        openConversation={openConversation}
       />
     );
   }
@@ -776,19 +777,19 @@ export function createTabs({
     conversation,
     places,
     working,
-    openConversation,
   }: {
     agent: AgentViewProps<Config>["agent"];
     conversation?: AgentViewProps<Config>["conversation"];
     places: readonly Place[];
     working: readonly number[];
-    openConversation: AgentViewProps<Config>["openConversation"];
   }) {
     useClockFormat();
     const { session: here } = useOpenedSession(
       places,
       conversation,
       async () => undefined,
+      undefined,
+      readConfig(agent.config).scope,
     );
     const status = (place: Place) =>
       working.includes(place.conversation) ? "Working" : undefined;
@@ -866,7 +867,6 @@ export function createTabs({
               agent={agent}
               place={open}
               working={working.includes(open.conversation)}
-              openConversation={openConversation}
             />
           </PanelSubview>
         )}
@@ -879,7 +879,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -909,6 +908,22 @@ export function createTabs({
       setSaving(true);
       setError("");
       try {
+        if (
+          settingsHost?.proposedModelOrEffort &&
+          (draft.model || draft.effort)
+        ) {
+          const model = models.value?.find(
+            ({ id }) => id === (draft.model || defaultModel(draft, defaults)),
+          );
+          if (!model)
+            throw new Error(
+              "Choose an available Pi model or clear the model and thinking overrides.",
+            );
+          if (draft.effort && !model.thinking.includes(draft.effort))
+            throw new Error(
+              "Choose a thinking level this Pi model supports or use Default.",
+            );
+        }
         await save({
           ...draft,
           workspace: draft.workspace.trim() || DEFAULT_CONFIG.workspace,
@@ -982,6 +997,11 @@ export function createTabs({
                 groups={[{ label: "", options: efforts }]}
                 onValueChange={(effort) => setDraft({ ...draft, effort })}
               />
+              <CompactionField
+                value={draft.compactAt}
+                disabled={saving}
+                onChange={(value) => setDraft(withCompactAt(draft, value))}
+              />
             </SettingsGroup>
             <AgentInstructions
               value={draft.instructions}
@@ -1010,19 +1030,25 @@ export function createTabs({
               onValueChange={(value) =>
                 setDraft({
                   ...draft,
-                  scope: value === "channel" ? "channel" : "thread",
+                  scope: sessionScope(value),
                 })
               }
             />
           </>
         )}
+        {settingsHost?.proposedModelOrEffort &&
+          (draft.model || draft.effort) && (
+            <ClearModelOverrides
+              disabled={saving}
+              onClick={() => setDraft({ ...draft, model: "", effort: "" })}
+            />
+          )}
         <AgentSaveButton
           form={form}
           saving={saving}
           disabled={!changed || unusable(draft, listing.value)}
           dirty={changed}
         />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

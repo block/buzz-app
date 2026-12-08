@@ -33,6 +33,8 @@ async function paint(page, points) {
 }
 const near = (actual, expected) =>
   actual.every((value, index) => Math.abs(value - expected[index]) <= 2);
+/** Seen through the glass sheet: softened, but still clearly the blue layer. */
+const throughGlass = ([r, g, b]) => b - Math.max(r, g) > 40;
 
 /** Solid `bg-app` resolved to rgb, as the engine paints it. */
 const appColor = (page) =>
@@ -65,50 +67,88 @@ test("registered backdrops paint in order between the shell and its controls, an
     const main = document
       .getElementById("main-content")
       .getBoundingClientRect();
+    const card = document
+      .querySelector("[data-sidebar-card]")
+      .getBoundingClientRect();
     return {
-      // Below the header row, beside the bottom of the window: a bare gutter.
-      gutter: [2, window.innerHeight - 2],
+      // Below the header row, beside the bottom of the window: the glass sheet.
+      gutter: [window.innerWidth - 2, window.innerHeight - 2],
       // Inside the history group, above its icons, and just outside it: the
       // group's own fill and the floor's spread around it.
       group: [history.left + history.width / 2, history.top + 3],
       floor: [toggle.left - 3, header.top + header.height / 2],
       pane: [main.left + main.width / 2, main.top + main.height / 2],
+      // Sidebar cards float like the conversation: opaque inside, with the
+      // backdrop showing through the glass sheet in the gap below the first.
+      dock: [card.left + card.width / 2, card.bottom - 3],
+      gap: [card.left + card.width / 2, card.bottom + 3],
     };
   });
   for (const mode of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: mode });
     await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);
-    const [gutter, group, floor, pane] = await paint(page, [
+    const [gutter, group, floor, pane, dock, gap] = await paint(page, [
       points.gutter,
       points.group,
       points.floor,
       points.pane,
+      points.dock,
+      points.gap,
     ]);
-    expect(near(gutter, blue), `${mode} gutter ${gutter}`).toBe(true);
+    expect(throughGlass(gutter), `${mode} gutter ${gutter}`).toBe(true);
     const app = await appColor(page);
     expect(near(group, app), `${mode} header group ${group}`).toBe(true);
     expect(near(floor, app), `${mode} header floor ${floor}`).toBe(true);
+    expect(
+      near(dock, blue) || near(dock, red),
+      `${mode} sidebar card ${dock}`,
+    ).toBe(false);
+    expect(throughGlass(gap), `${mode} sidebar gap ${gap}`).toBe(true);
     expect(near(pane, blue) || near(pane, red), `${mode} pane ${pane}`).toBe(
       false,
     );
   }
 
-  // The sidebar grip appears on hover; its host halo keeps the gutter's
-  // backdrop off the pixels beside it.
+  // The sidebar grip appears on hover. It sits at the conversation card's edge,
+  // after the panel gap that separates it from the sidebar. That gap is a bare
+  // gutter, so the backdrop paints there as it does at the window's edge; the
+  // pixels on the card's side match the card well below the grip.
   const grip = page.getByRole("separator", { name: "Resize sidebar" });
   await grip.hover();
   await expect
     .poll(() => grip.evaluate((el) => getComputedStyle(el, "::after").opacity))
     .toBe("0.5");
-  // Beside the 3px grip, against the same column well below it, where the
-  // panels' edges and shadows match and only the halo can differ.
-  const box = await grip.boundingBox();
-  const x = box.x + box.width / 2 + 2.5;
-  const [beside, below] = await paint(page, [
-    [x, box.y + box.height / 2],
-    [x, box.y + box.height / 2 + 100],
-  ]);
-  expect(near(beside, below), `grip halo ${beside} vs ${below}`).toBe(false);
+  const seam = await grip.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const after = getComputedStyle(el, "::after");
+    return {
+      x: box.left + Number.parseFloat(after.left),
+      half: Number.parseFloat(after.width) / 2,
+      y: box.top + box.height / 2,
+    };
+  });
+  const [gutter, gapBeside, gapBelow, cardBeside, cardBelow] = await paint(
+    page,
+    [
+      points.gutter,
+      [seam.x - seam.half - 2, seam.y],
+      [seam.x - seam.half - 2, seam.y + 100],
+      [seam.x + seam.half + 1, seam.y],
+      [seam.x + seam.half + 1, seam.y + 100],
+    ],
+  );
+  expect(near(gapBeside, gapBelow), `gap ${gapBeside} vs ${gapBelow}`).toBe(
+    true,
+  );
+  expect(near(gapBeside, gutter), `gap ${gapBeside} vs ${gutter}`).toBe(true);
+  expect(
+    near(cardBeside, cardBelow),
+    `card side ${cardBeside} vs ${cardBelow}`,
+  ).toBe(true);
+  expect(
+    near(cardBeside, blue) || near(cardBeside, red),
+    `card side ${cardBeside}`,
+  ).toBe(false);
   await page.mouse.move(0, 0);
 
   for (const preference of [

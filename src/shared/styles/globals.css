@@ -13,6 +13,8 @@
 @import "../design-system/styles/settings-controls.css";
 @import "../design-system/styles/overlays.css";
 @import "../design-system/styles/chips.css";
+@import "../design-system/styles/tour.css";
+@import "../design-system/styles/schematic.css";
 @import "./tokens.css";
 
 @source "../design-system/ui";
@@ -106,7 +108,11 @@
   * {
     box-sizing: border-box;
   }
-  html[data-sidebar-resizing] * {
+  html[data-sidebar-resizing="dragging"]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
     cursor: ew-resize;
   }
   :where(strong, b) {
@@ -211,100 +217,84 @@
   .shell-backdrop {
     z-index: -1;
   }
+  .shell-menu-search {
+    width: 100%;
+    max-width: 32rem;
+    min-width: calc(2 * var(--space-6));
+    justify-self: center;
+    container-type: inline-size;
+  }
+  .shell-background .shell-menu-search > .buzz-button {
+    width: 100%;
+  }
+  .shell-background .shell-menu-search .buzz-button-label {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .shell-search-content {
+    @apply flex w-full items-center gap-2 text-body-sm text-subtle;
+  }
 
   .shell-header {
     --interaction-hover: var(--affordance-backdrop-hover);
     --interaction-pressed: var(--affordance-backdrop-pressed);
     --interaction-selected: var(--affordance-backdrop-pressed);
-    @apply relative flex shrink-0 items-center justify-between;
-    min-height: var(--size-topbar);
-    /* Compact headers hold the page capsule in flow; keep it inside the topbar. */
+    @apply relative grid shrink-0 items-center;
+    grid-template-columns: var(--shell-header-wing, max-content) minmax(0, 1fr) var(
+        --shell-header-wing,
+        max-content
+      );
+    min-height: calc(var(--size-control-sm) + var(--space-3));
     padding-block: var(--space-1);
-    flex-wrap: wrap;
-    padding-inline: var(--space-panel-gap);
-    gap: var(--space-2);
-    /* The shell owns one continuous dot grid, including beneath this header. */
+    padding-inline: var(--space-2);
+    gap: var(--space-6);
+    /* The active area tint continues beneath the header. */
     background: transparent;
   }
   .shell-history {
-    @apply flex min-w-0 shrink-0 items-center justify-start;
+    @apply flex items-center justify-start;
+    width: max-content;
+    min-width: max-content;
     gap: 0;
-    margin-left: var(--space-3);
-    padding-left: 0;
   }
   .shell-history > .navigation-item {
     flex-shrink: 1;
   }
-  .shell-header-mac .shell-history {
-    padding-left: calc(var(--space-16) + var(--space-4));
-  }
-  .shell-capsule {
+  .shell-header-mac .shell-history::before {
+    content: "";
     flex: none;
+    width: calc(var(--space-16) + var(--space-4));
   }
-  .shell-center-capsule {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-  }
-  .shell-header[data-compact-pages] .shell-center-capsule {
-    position: static;
-    transform: none;
-  }
-  .shell-community-switcher {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    margin-right: var(--space-3);
-    min-width: 0;
-  }
-  .shell-topbar-pages {
-    width: max-content;
-    max-width: none;
-  }
-  .shell-toolbar-pages,
   .shell-actions-fixed {
     display: flex;
     flex: none;
     align-items: center;
     gap: var(--space-2);
   }
-  .shell-toolbar-pages {
-    width: max-content;
-  }
-  .shell-toolbar-page {
-    position: relative;
-    flex: none;
-  }
-  .shell-toolbar-badge {
-    position: absolute;
-    pointer-events: none;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    max-width: 2rem;
-    max-height: 1rem;
-    overflow: hidden;
-  }
-  .shell-header[data-compact-pages]
-    :is(.shell-topbar-pages, .shell-toolbar-pages) {
-    position: absolute;
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .shell-header:not([data-compact-pages]) [data-shell-pages-overflow] {
-    display: none;
-  }
   .shell-pages {
     @apply flex min-w-0 flex-col gap-1;
+    /* Match the sidebar frame's true Semibold unread weight even in plugin-owned sidebars. */
+    --type-weight-semibold: 600;
   }
-  /* Matches the channel sidebar's icon box so page rows align with sections. */
+  .shell-pages
+    .navigation-item[data-variant="row"]:has(
+      > .navigation-item-trailing [data-navigation-unread="true"]
+    )
+    > .navigation-item-label {
+    font-weight: var(--type-weight-semibold);
+  }
+  /* Page navigation can sit in a clipping sidebar. Keep its focus ring inside each row. */
+  html[data-keyboard-navigation] .shell-pages .navigation-item:focus-visible {
+    outline-offset: -2px;
+  }
+  /* Matches ChannelSidebarRow's icon box and centers larger avatars around the
+     same icon slot without moving the label column. */
   .shell-page-icon {
     display: inline-grid;
-    width: 1.125rem;
-    height: 1.125rem;
-    flex: 0 0 1.125rem;
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 0 1.25rem;
+    place-content: center;
     place-items: center;
   }
   .shell-navigation,
@@ -353,8 +343,55 @@
   }
   /* Keep the modal portal outside the query container so its fixed backdrop
      still blocks the whole window, including the header. */
+  /* Beneath the titlebar, the workspace is one continuous sheet, edge to edge
+     and behind the sidebar. The conversation reads straight on it, and the
+     sidebar's cards sit on it in a quieter fill. */
   .shell-workspace {
     @apply relative flex min-h-0 min-w-0 flex-1;
+    --shell-sheet-radius: calc(var(--radius-container) + var(--space-1));
+    background: var(--surface-panel);
+    border-radius: var(--shell-sheet-radius) var(--shell-sheet-radius) 0 0;
+    padding-block-start: var(--space-panel-gap);
+  }
+  /* Under a plugin's backdrop the sheet turns to glass, so the backdrop
+     shows through it, softened, around the opaque cards and conversation. */
+  .shell-background:has(> .shell-backdrop) .shell-workspace {
+    @apply glass-primary;
+  }
+  /* Give the sidebar its own scroll area from edge to edge of the sheet.
+     The workspace's bottom padding still lifts the conversation and composer. */
+  .shell-workspace [data-sidebar-cards] {
+    --sidebar-scroll-overhang: var(--space-panel-gap);
+    --sidebar-bottom-overhang: var(--space-panel-gap);
+    margin-block-start: calc(-1 * var(--sidebar-scroll-overhang));
+  }
+  /* Sidebar cards on the sheet repaint `--surface-panel`, so their own fills,
+     title actions and nested controls take the card's fill too. */
+  .shell-workspace :where([data-sidebar-cards] [data-sidebar-card]) {
+    --surface-panel: var(--surface-sheet-card);
+  }
+  /* A docked side panel is a second pane on the same sheet, not a card: no gap,
+     corners or contour, just a hairline between it and the conversation.
+     Narrow windows keep the dock's floating overlay (Panels.module.css). */
+  @media (min-width: 62.5625rem) {
+    .shell-workspace
+      [data-panel-cards]:has(
+        > [data-panel-dock]:not([hidden], [data-closing])
+      ) {
+      column-gap: 0;
+    }
+    .shell-workspace [data-panel-cards] > [data-panel-dock] {
+      border-inline-start: 1px solid var(--border-standard);
+    }
+    .shell-workspace [data-panel-cards] > [data-panel-dock] .panel {
+      border-color: transparent;
+      border-radius: 0;
+      box-shadow: none;
+    }
+  }
+  /* The conversation sits on the sheet with no line beneath its header. */
+  .shell-workspace .panel-header {
+    border-block-end-color: transparent;
   }
   .shell-dialog-frame {
     position: absolute;
@@ -381,8 +418,9 @@
   .shell-sidebar,
   .shell-sidebar-default {
     @apply flex min-h-0 shrink-0;
-    /* Keep the shared panel gap inside the animated sidebar track. */
-    margin-inline-end: var(--space-panel-gap);
+    /* The sidebar sits on the window's tint, a small gap from the
+       conversation's card, tighter than the panel gap at the app's edge. */
+    margin-inline-end: var(--space-1);
     /* Coupled to the sidebar's persisted pixel width and resize limits. */
     width: 260px;
     min-width: 220px;
@@ -406,13 +444,15 @@
   }
   .shell-actions {
     @apply flex items-center justify-end;
-    margin-left: auto;
+    justify-self: end;
+    width: max-content;
+    min-width: max-content;
     gap: var(--space-2);
   }
   .shell-header
     .buzz-button[data-icon-variant]:not(
       [data-icon-variant="prominent"],
-      .shell-search-action .buzz-button
+      [data-icon-size="xs"]
     ) {
     width: var(--size-control-sm);
     height: var(--size-control-sm);
@@ -433,14 +473,43 @@
     width: 1rem;
     height: 1rem;
   }
-  @media (max-width: 43.75rem) {
-    .shell-header {
-      padding-left: var(--space-2);
-      gap: var(--space-2);
+  .shell-search-shortcut {
+    display: flex;
+    margin-inline-start: auto;
+  }
+  /* The hint fits the small capsule's text line instead of growing the topbar. */
+  .shell-search-shortcut .buzz-keyboard-shortcut {
+    padding-block: 0;
+  }
+  @container (width < 10rem) {
+    .shell-search-shortcut {
+      display: none;
     }
-    .shell-history {
-      padding-left: 0;
+  }
+  @container (width < 6rem) {
+    .shell-search-label {
+      display: none;
     }
+  }
+  .shell-header[data-search-fluid="true"] {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+  }
+  /* Only wrap when even the compact Search control cannot fit beside the controls. */
+  .shell-header[data-search-wrapped="true"] {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    row-gap: var(--space-2);
+  }
+  .shell-header[data-search-wrapped="true"] .shell-menu-search {
+    order: 1;
+    flex: 0 0 100%;
+    margin-inline: auto;
+    display: flex;
+    justify-content: center;
+  }
+  .shell-header[data-search-wrapped="true"] .shell-menu-search > .buzz-button {
+    max-width: 32rem;
   }
   /* Keep this in sync with AppShell's matchMedia navigation owner. */
   @media (max-width: 650px) {
@@ -458,6 +527,19 @@
     .shell-navigation[data-expanded="true"] {
       @apply absolute inset-y-0 left-0 z-20 flex;
       max-width: calc(100% - 1rem);
+      /* The open drawer covers the conversation with the window's tint. */
+      background-color: var(--bg-app);
+      box-shadow: var(--shadow-panel);
+    }
+    /* The drawer's backdrop covers the bottom gap along with its cards. */
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]:has([data-sidebar-cards]) {
+      inset-block-end: calc(-1 * var(--space-panel-gap));
+    }
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]
+      [data-sidebar-cards] {
+      --sidebar-bottom-overhang: 0px;
     }
     .shell-navigation .shell-sidebar,
     .shell-navigation .shell-sidebar-default {
@@ -517,16 +599,13 @@
     @apply text-danger;
   }
   /* Header controls keep the solid shell color beneath them and their focus
-     rings, so their ink and fills keep the pairing they were designed for. */
-  .shell-background:has(> .shell-backdrop) .shell-header > * {
+     rings, so their ink and fills keep the pairing they were designed for.
+     The sidebar's cards and the conversation's card are already opaque, so
+     the backdrop shows in the gaps between them. */
+  .shell-background > .shell-backdrop ~ .shell-header > * {
     border-radius: var(--radius-pill);
     background: var(--bg-app);
     box-shadow: 0 0 0 var(--space-2) var(--bg-app);
-  }
-  .shell-background:has(> .shell-backdrop)
-    .shell-body
-    hr[aria-orientation="vertical"]::after {
-    box-shadow: 0 0 0 var(--space-half) var(--bg-app);
   }
 }
 
@@ -571,8 +650,20 @@
   }
 
   /* Text inputs may match :focus-visible after a pointer click too. Apply the
-     host modality rule to legacy controls as well as design-system controls. */
-  html:not([data-keyboard-navigation]) :focus-visible {
+     host modality rule to legacy controls as well as design-system controls.
+     Scope to focusable subjects so toggling data-keyboard-navigation does not
+     trigger whole-document style invalidation. */
+  html:not([data-keyboard-navigation])
+  :where(
+    a,
+    button,
+    input,
+    textarea,
+    select,
+    summary,
+    [tabindex],
+    [contenteditable]
+  ):focus-visible {
     outline: none;
   }
 }
@@ -591,4 +682,56 @@
 }
 @utility bg-primary-hover {
   background-color: var(--affordance-prominent-hover);
+}
+
+@layer components {
+  .shell-navigation[data-sidebar-collapsible] {
+    position: relative;
+  }
+  /* Keep the retained navigation out of layout and keyboard traversal on apps
+     without a sidebar, including after a narrow drawer was open. This must
+     follow the collapsible and narrow-drawer display rules above. */
+  .shell-navigation[hidden] {
+    display: none;
+  }
+}
+
+body:has(.shell-header-mac) .buzz-toast-viewport {
+  --buzz-toast-top-offset: calc(var(--space-3) - var(--space-2));
+}
+
+/* Keep window controls and the workspace header usable during recovery. */
+body:has(.shell-header:not(.shell-header-mac)) .buzz-toast-viewport {
+  --buzz-toast-top-offset: calc(
+    var(--buzz-toast-top-clearance, 0px) +
+    var(--size-panel-header) +
+    var(--space-2)
+  );
+}
+
+/* Integrated window chrome: align the card with the content divider. */
+body:has(.shell-header[data-integrated-window-controls]) .buzz-toast-viewport {
+  --buzz-toast-top-offset: calc(
+    var(--buzz-toast-top-clearance, 0px) +
+    var(--size-panel-header) -
+    var(--space-2)
+  );
+}
+
+/* A file drag resting on a navigation target gives it the sidebar's selected
+   fill and ink, as Finder selects a spring-loaded folder. spring-loaded-drag.ts
+   sets "on", and "off" in the gaps of the blink before the target opens; both
+   apply at once, with no fade. Unlayered so it beats the layered row and
+   button fills. A row whose fill is painted by an element around its button
+   paints that element instead and clears this fill, as the channel sidebar row
+   does. */
+[data-spring-loaded] {
+  transition: none;
+}
+[data-spring-loaded="on"] {
+  --navigation-item-text: var(--text-sidebar-selected);
+  --text-subtle: var(--text-sidebar-selected);
+  --text-metadata: var(--text-sidebar-selected);
+  background-color: var(--surface-sidebar-selected);
+  color: var(--text-sidebar-selected);
 }

@@ -4,6 +4,8 @@ import {
   hoverMessage,
 } from "./message-actions.mjs";
 import { open, settle, virtuaIdle, wheel } from "./timeline.mjs";
+import { animationsSettled } from "./animations.mjs";
+import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test.use({
   productionBroker: true,
@@ -116,11 +118,7 @@ for (const own of [true, false]) {
         await row.getByText("Hi", { exact: true }).hover();
         await above(actions);
         await expect(bubble).not.toHaveCSS("background-color", restingFill);
-        await actions.evaluate((bar) =>
-          Promise.all(
-            bar.getAnimations().map((animation) => animation.finished),
-          ),
-        );
+        await animationsSettled(actions);
         // A slow diagonal from a short bubble must reach both toolbar ends.
         for (const label of ["Add reaction", "More message actions"]) {
           await hoverMessage(row);
@@ -220,6 +218,75 @@ for (const own of [true, false]) {
   });
 }
 
+// Browser-only: whether a bubble's top has scrolled past the history's edge is
+// measured layout, and the reveal races the toolbar's next positioning frame.
+test("a bubble scrolled past the top edge stays unhighlighted while the page changes", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const event = app.append(
+    "primary",
+    "alpha",
+    `Long received message\n\n${"Another paragraph of it.\n\n".repeat(40)}`,
+    true,
+    false,
+  );
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  const actions = actionsFor(row);
+  await expect(row).toBeVisible();
+  await settle(page);
+  const point = await row.evaluate((node) => {
+    const scroller = node.closest("[data-message-scroller]");
+    const bubble = node.querySelector("[data-message-action-anchor]");
+    scroller.scrollTop +=
+      bubble.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      40;
+    const rect = bubble.getBoundingClientRect();
+    return {
+      x: rect.left + 24,
+      y: scroller.getBoundingClientRect().top + 60,
+    };
+  });
+  await settle(page);
+  await page.mouse.move(point.x, point.y);
+  await hidden(actions);
+  const reveals = await row.evaluate(async (node) => {
+    const message = node.querySelector("[data-layout]");
+    let count = 0;
+    const observer = new MutationObserver(() => {
+      if (message.hasAttribute("data-actions-revealed")) count++;
+    });
+    observer.observe(message, {
+      attributes: true,
+      attributeFilter: ["data-actions-revealed"],
+    });
+    for (let edit = 0; edit < 10; edit++) {
+      const node = document.body.appendChild(document.createElement("span"));
+      await new Promise(requestAnimationFrame);
+      node.remove();
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return count;
+  });
+  expect(reveals).toBe(0);
+  await row.evaluate((node) => {
+    const scroller = node.closest("[data-message-scroller]");
+    scroller.scrollTop -= 80;
+  });
+  await settle(page);
+  await page.mouse.move(point.x, point.y + 1);
+  await shown(actions);
+  await expect(row.locator("[data-layout]")).toHaveAttribute(
+    "data-actions-revealed",
+    "",
+  );
+});
+
 // Browser-only: caption and attachment content share one raised action position
 // while retaining native hit testing and an uninterrupted pointer path.
 // A first-of-group received message's name opens the sender's profile, so the
@@ -243,9 +310,7 @@ test("actions clear a short received message's name and stay reachable beside it
   await settle(page);
   await hoverMessage(row);
   await shown(actions);
-  await actions.evaluate((bar) =>
-    Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-  );
+  await animationsSettled(actions);
   const [nameBox, bar] = await Promise.all([
     name.boundingBox(),
     actions.boundingBox(),
@@ -314,9 +379,7 @@ for (const own of [false, true]) {
     await attachment.hover();
     await shown(actions);
     await above(actions);
-    await actions.evaluate((bar) =>
-      Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-    );
+    await animationsSettled(actions);
     const target = actions.getByRole("button", {
       name: "More message actions",
     });
@@ -363,9 +426,7 @@ for (const own of [false, true]) {
     await attachment.hover();
     await shown(actions);
     await above(actions);
-    await actions.evaluate((bar) =>
-      Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-    );
+    await animationsSettled(actions);
     const reference = row.getByRole("link", { name: "Caption reference" });
     // The hovered media's toolbar must not take hits from the caption above it.
     expect(
@@ -553,9 +614,7 @@ test("thread actions and growing reactions paint beyond the scroller without mov
     .toEqual({ anchored: true, crosses: true, hit: true });
   expect((await row.boundingBox()).height).toBe(restingHeight);
   // Wait for the entrance transform before choosing a pointer hit coordinate.
-  await actions.evaluate((bar) =>
-    Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-  );
+  await animationsSettled(actions);
   const toolbarBounds = await actions.boundingBox();
   // A real padding click switches to pointer input without invoking an action.
   const padding = {
@@ -589,6 +648,148 @@ test("thread actions and growing reactions paint beyond the scroller without mov
   await expect(actions).toHaveCSS("opacity", "0");
   // Closed bars stay laid out in every row; only open ones carry the glass.
   await expect(actions).toHaveCSS("backdrop-filter", "none");
+});
+
+// Browser-only: the sticky thread header, native top-layer toolbar and emoji
+// picker share viewport geometry that a DOM test cannot exercise. Before this
+// regression, the first thread message hid its actions above that header.
+test("thread-root actions nest from the message top edge", async ({
+  page,
+  app,
+}) => {
+  const root = app.histories
+    .get("primary/alpha")
+    .find((event) => event.content === "Thread root 0");
+  app.append(
+    "primary",
+    "alpha",
+    `First visible reply\n\n${"More reply content.\n\n".repeat(30)}`,
+    false,
+    false,
+    root.id,
+  );
+  await open(page, app);
+  await page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ })
+    .click();
+  const panel = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const scroller = panel.getByRole("region", { name: "Thread messages" });
+  const row = panel.locator(`[data-message-id="${root.id}"]`);
+  const actions = actionsFor(row);
+  await expect(row).toBeVisible();
+  await settle(page, scroller);
+  for (const density of ["default", "compact"]) {
+    await page.evaluate((density) => {
+      document.documentElement.dataset.messageDensity = density;
+    }, density);
+    await hoverMessage(row);
+    await shown(actions);
+    const overlap = await actions.evaluate((bar) =>
+      Number.parseFloat(getComputedStyle(bar).scrollMarginBlockStart),
+    );
+    await expect
+      .poll(() =>
+        actions.evaluate((bar, overlap) => {
+          const row = bar.closest("[data-layout]");
+          const toolbar = bar.getBoundingClientRect();
+          const viewport = bar
+            .closest("[data-message-scroller]")
+            .getBoundingClientRect();
+          return {
+            nested:
+              Math.abs(
+                toolbar.top - row.getBoundingClientRect().top - overlap,
+              ) < 1,
+            visible:
+              toolbar.top >= viewport.top && toolbar.bottom <= viewport.bottom,
+          };
+        }, overlap),
+      )
+      .toEqual({ nested: true, visible: true });
+    if (density !== "compact") continue;
+    await actions.getByRole("button").first().focus();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Tab");
+    const height = await actions.evaluate((bar) => bar.offsetHeight);
+    // Leave room above the root to scroll across the placement threshold.
+    await row.evaluate((node) => {
+      node.style.marginBlockStart = "80px";
+    });
+    // Cross the clipping threshold in both directions while the root stays visible.
+    for (const offset of [
+      height - overlap - 1,
+      height - overlap + 1,
+      height - overlap - 1,
+      -10,
+    ]) {
+      await row.evaluate((node, offset) => {
+        const row = node.querySelector("[data-layout]");
+        const scroller = node.closest("[data-message-scroller]");
+        scroller.scrollTop +=
+          row.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          offset;
+      }, offset);
+      await settle(page, scroller);
+      await shown(actions);
+      await expect
+        .poll(() =>
+          row.evaluate((node) => {
+            const row = node
+              .querySelector("[data-layout]")
+              .getBoundingClientRect();
+            const viewport = node
+              .closest("[data-message-scroller]")
+              .getBoundingClientRect();
+            return Math.round(row.top - viewport.top);
+          }),
+        )
+        .toBe(offset);
+      await expect
+        .poll(() =>
+          actions.evaluate((bar, overlap) => {
+            const row = bar.closest("[data-layout]").getBoundingClientRect();
+            const viewport = bar
+              .closest("[data-message-scroller]")
+              .getBoundingClientRect();
+            return (
+              Math.abs(
+                bar.getBoundingClientRect().top -
+                  Math.max(row.top + overlap, viewport.top + overlap),
+              ) < 1
+            );
+          }, overlap),
+        )
+        .toBe(true);
+    }
+  }
+  await actions.getByRole("button", { name: "Add reaction" }).click();
+  await expect(page.locator("em-emoji-picker")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await actions.getByRole("button").first().focus();
+  await page.mouse.move(0, 0);
+  await row.evaluate((node) => {
+    const scroller = node.closest("[data-message-scroller]");
+    scroller.scrollTop +=
+      node.getBoundingClientRect().bottom -
+      scroller.getBoundingClientRect().top +
+      8;
+  });
+  await settle(page, scroller);
+  await expect
+    .poll(() =>
+      row.evaluate(
+        (node) =>
+          node.getBoundingClientRect().bottom <=
+          node.closest("[data-message-scroller]").getBoundingClientRect().top,
+      ),
+    )
+    .toBe(true);
+  await hidden(actions);
 });
 
 test("compact timeline actions slide under the top edge, track scrolling and preserve keyboard order", async ({
@@ -833,7 +1034,11 @@ test("menus keep their actions showing; pickers and dialogs cover them", async (
   });
   const composerBox = await composer.boundingBox();
   // The menu's modal overlay receives the outside click before the editor does.
-  await page.mouse.click(composerBox.x + 20, composerBox.y + 10);
+  // The composer's far end is clear of the menu, which opens over its start.
+  await page.mouse.click(
+    composerBox.x + composerBox.width - 80,
+    composerBox.y + 10,
+  );
   await expect(menu).toBeHidden();
   await composer.click();
   await expect(actions).toHaveCSS("opacity", "0");
@@ -922,6 +1127,7 @@ test("profile menus and composer pickers keep message hover actions out of the w
   page,
   app,
 }) => {
+  await chooseDefaultSkinTone(page);
   await open(page, app);
   const event = app.append("primary", "alpha", "Background hover target");
   const row = page.locator(
@@ -1055,4 +1261,89 @@ test("long bubbles expand to 32px before the opposite avatar", async ({
       path: test.info().outputPath(`message-width-${width}.png`),
     });
   }
+});
+
+// Browser-only: row-wide hit testing, top-layer placement, and avatar alignment
+// need real layout. The existing cases above retain Default's content-only hover.
+test("Compact reveals actions from row whitespace and pins them to the trailing edge", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-message-density.v1", "compact"),
+  );
+  await open(page, app);
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-message-density",
+    "compact",
+  );
+  app.append("primary", "alpha", "Separate author", true, false);
+  const event = app.append("primary", "alpha", "One line", true, true);
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  await expect(row).toBeVisible();
+  await settle(page);
+  // The primary byline is stable metadata; only continuation timestamps wait
+  // for hover in Compact.
+  await expect(row.locator("[class*='byline'] time")).toHaveCSS("opacity", "1");
+  const whitespace = await row.evaluate((node) => {
+    const box = node.querySelector("[data-layout]").getBoundingClientRect();
+    const text = node
+      .querySelector("[data-message-action-anchor] p")
+      .getBoundingClientRect();
+    return { x: box.right - 2, y: text.top + text.height / 2 };
+  });
+  await page.mouse.move(whitespace.x, whitespace.y);
+  const actions = actionsFor(row);
+  await shown(actions);
+  await expect
+    .poll(() =>
+      row.evaluate((node) => {
+        const box = node.querySelector("[data-layout]").getBoundingClientRect();
+        const scroller = node
+          .closest("[data-message-scroller]")
+          .getBoundingClientRect();
+        const bar = node
+          .querySelector("[data-message-actions]")
+          .getBoundingClientRect();
+        return bar.right >= box.right - 1 && bar.right <= scroller.right + 1;
+      }),
+    )
+    .toBe(true);
+  await expect
+    .poll(() =>
+      row.evaluate((node) => {
+        const message = node.querySelector("[data-layout]");
+        const fill = getComputedStyle(message, "::before");
+        const avatar = node
+          .querySelector('[class*="messageAvatar"]')
+          .getBoundingClientRect();
+        const byline = node
+          .querySelector('[class*="byline"]')
+          .getBoundingClientRect();
+        const text = node
+          .querySelector("[data-message-action-anchor] p")
+          .getBoundingClientRect();
+        return (
+          fill.content !== "none" &&
+          fill.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+          Math.abs(
+            avatar.top + avatar.height / 2 - (byline.top + text.bottom) / 2,
+          ) < 1
+        );
+      }),
+    )
+    .toBe(true);
+  const more = row.getByRole("button", { name: "More message actions" });
+  await more.click();
+  await expect(
+    page.getByRole("menuitem", { name: "Copy message", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(more).toBeFocused();
+  // Escape retains keyboard access; pointer dismissal releases that focus.
+  await page.mouse.click(0, 0);
+  await hidden(actions);
 });

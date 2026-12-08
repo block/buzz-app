@@ -102,7 +102,7 @@ fn error(error: buzz_credential_store::Error) -> &'static str {
     use buzz_credential_store::Error;
     match error {
         Error::Denied => "storage-denied",
-        Error::Corrupt => "storage-corrupt",
+        Error::Corrupt | Error::Ambiguous => "storage-corrupt",
         Error::Busy => "storage-busy",
         Error::Changed | Error::Occupied => "session-changed",
         _ => "storage-unavailable",
@@ -484,7 +484,12 @@ impl Store for SecureStore {
         self.refuse(revision)?;
         let _transaction = self.lock()?;
         self.swap(Some(expected), None)?;
-        self.clear_refusal(revision)
+        // The record is gone, so the removal stands. A marker left behind
+        // only keeps refusing this removed revision if it is ever put back.
+        if let Err(error) = self.clear_refusal(revision) {
+            eprintln!("A removed sign-in's refusal marker was not cleared: {error}");
+        }
+        Ok(())
     }
 }
 
@@ -514,7 +519,17 @@ pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|_| "Federated session removal failed")?;
         let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("record") {
+        let extension = path.extension().and_then(|value| value.to_str());
+        // Builderlab customers' servers, listed so each launch adds them
+        // (`Customers`): with their sessions and grants gone, so is the list.
+        if extension == Some("customers") {
+            match fs::remove_file(&path) {
+                Ok(()) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err("Federated session removal failed".into()),
+            }
+        }
+        if extension != Some("record") {
             continue;
         }
         let account = path.file_stem().and_then(|value| value.to_str());
@@ -854,6 +869,32 @@ mod tests {
         assert_eq!(b.read().unwrap().unwrap().as_slice(), &newer.raw[..]);
         // A's old record stays refused if it is ever put back.
         assert!(a.refused(&old.record.revision).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_stands_when_clearing_its_refusal_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let store = secure(&root);
+        let session = super::super::tests::record();
+        let revision = &session.record.revision;
+        store.compare(None, Some(&session.raw)).unwrap();
+        // The marker and the lock already exist, so only removing the marker
+        // needs the read-only directory's write permission.
+        store.refuse(revision).unwrap();
+        drop(store.lock().unwrap());
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = fs::File::create(root.path().join("probe")).is_ok();
+        let removed = store.remove(&session.raw, revision);
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        if writable {
+            // Permissions do not bind this user (root), so nothing failed.
+            return;
+        }
+        assert_eq!(removed, Ok(()));
+        assert!(store.read().unwrap().is_none());
+        assert!(store.refused(revision).unwrap().is_some());
     }
 
     #[test]

@@ -8,28 +8,36 @@ import type {
 import { type Restored, restoreKnown } from "./restore-communities";
 import type { Identity } from "./service";
 
-/** A step may pick where setup rests afterwards, overriding the caller's `then`. */
+/**
+ * A step may pick where setup rests afterwards, overriding the caller's
+ * `then`, or the steps that run next, ahead of the rest.
+ */
 export type SetupStep = Readonly<{
   label: string;
-  run: () => Promise<void> | Promise<Resting | undefined>;
+  run: () => Promise<void> | Promise<Resting | Next | undefined>;
   /** Links the key on this device to the account: skipping it leaves the key unlinked. */
   links?: boolean;
   /** Only backup steps may be continued when the deployment lacks support. */
   backup?: boolean;
 }>;
+/** Steps a step decided on once it ran, as an account check does. */
+export type Next = Readonly<{ next: readonly SetupStep[] }>;
 /**
- * Where setup rests for a decision: the connect choice for a found
- * community that is not Builderlab-hosted, the key choice, an import,
+ * Where setup rests for a decision: replacing another account's key that
+ * isn't backed up, the connect choice for a found
+ * community that is not Builderlab-hosted, an import,
  * or the returning-user pages (Welcome back, a restore from backup, the
- * start-over page for a lost key).
+ * start-over page for a lost key, or the warning that a signed-in account has
+ * no key yet).
  */
 export type SetupPause =
+  | "replace-key"
   | "connect-choice"
-  | "key-choice"
   | "key-import"
   | "welcome-back"
   | "key-restore"
-  | "key-lost";
+  | "key-lost"
+  | "no-identity";
 export type SetupSnapshot = Readonly<
   | { status: "idle" }
   | { status: "running"; label: string }
@@ -37,11 +45,17 @@ export type SetupSnapshot = Readonly<
   | {
       status: "failed";
       error: string;
-      /** The error says Try again can help, as a retryable `BackupError` does. */
+      /** Try again can help: false when the error says another attempt gets
+       * the same answer (`retryable: false`), as an ended sign-in, a refusal
+       * or a non-retryable `BackupError` does. */
       retryable: boolean;
       /** Continuing past the failure skips the link, so the key stays unlinked. */
       skipsLink: boolean;
+      /** Builderlab refused the link for good, so Try again cannot help. */
+      bound: boolean;
       unsupportedBackup?: boolean;
+      /** Builderlab's correlation ID for the refusal, for support to look up. */
+      reference?: string;
     }
   | { status: "done" }
 >;
@@ -50,6 +64,18 @@ export type Resting = Extract<
   SetupSnapshot,
   { status: "idle" | "paused" | "done" }
 >;
+
+/**
+ * Builderlab's refusal of a link because the key is another account's, or the
+ * account holds another key: asking again gets the same answer.
+ */
+export function boundElsewhere(error: unknown) {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  return (
+    error.code === "pubkey_already_bound" ||
+    error.code === "identity_already_bound"
+  );
+}
 
 /** The key now on this device, which the account steps act on. */
 function viewer(identity: Identity) {
@@ -69,11 +95,118 @@ function saved(identity: Identity) {
   );
 }
 
+/**
+ * Native leaves a key already on this device in place, so creating or
+ * importing over it would "succeed" as that other key. Refuse first, before
+ * any account step (Start over's unlink) acts on the result.
+ */
+function vacant(identity: Identity) {
+  if (identity.snapshot().status === "ready")
+    throw new Error(
+      "This computer already has a different Buzz key. Sign out of Buzz on this computer first, or use a different account.",
+    );
+}
+
+/**
+ * Set while a first run links old Buzz's key and has not saved it yet, so only
+ * a run that stopped in between (a failed save, or Buzz quit) brings up the OS
+ * prompt for old Buzz's storage after a later sign-in.
+ */
+const LEGACY_LINK = "buzz.legacy-link-pending.v1";
+
+function noteLegacyLink(pending: boolean) {
+  try {
+    if (pending) localStorage.setItem(LEGACY_LINK, "1");
+    else localStorage.removeItem(LEGACY_LINK);
+  } catch {
+    // Storage refused: a later sign-in won't recover an unsaved link by itself.
+  }
+}
+
+function legacyLinkPending(): boolean {
+  try {
+    return localStorage.getItem(LEGACY_LINK) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The key for an account that has none: old Buzz's, when it was used on this
+ * device, so someone who used Buzz before stays the same person; otherwise a
+ * new one. Old Buzz's key is linked first and saved only once the account
+ * holds it, so a key kgoose refuses as another account's never lands here:
+ * then, as when it can't be read, a new key is made rather than stopping
+ * setup. Reading old Buzz's secure storage may bring up an OS prompt.
+ */
+export function keyForAccount(
+  identity: Identity,
+  account: FirstRunAccount,
+  /**
+   * Where setup rests instead of making a new key, for a sign-in that may be
+   * a returning user's: the user then chooses. Old Buzz's key still links
+   * without asking.
+   */
+  beforeCreate?: () => Resting,
+): SetupStep & { run: () => Promise<Resting | undefined> } {
+  return {
+    label: "Preparing your identity…",
+    run: async (): Promise<Resting | undefined> => {
+      vacant(identity);
+      if (await identity.legacyAvailable().catch(() => false)) {
+        // A failure from here may leave old Buzz's key linked, so the note
+        // stays until the key is saved or was never linked.
+        noteLegacyLink(true);
+        const linked = await account.bindLegacy();
+        if (linked) {
+          // Pinned: native saves only the key the account now holds.
+          await identity.importLegacy(linked);
+          // A refused save reports its own reason, such as a denied read.
+          saved(identity);
+          if (viewer(identity) !== linked)
+            throw new Error("Your key could not be saved on this device.");
+          noteLegacyLink(false);
+          return;
+        }
+        noteLegacyLink(false);
+      }
+      if (beforeCreate) return beforeCreate();
+      await identity.create();
+      saved(identity);
+      return undefined;
+    },
+  };
+}
+
+/**
+ * Saves old Buzz's key when it is `linked`, the key the account holds but this
+ * device lacks: a first run that linked it and stopped before saving it (a
+ * failed save, or Buzz quit in between) leaves exactly that. Only after such a
+ * run, so no other sign-in brings up the OS prompt for old Buzz's storage.
+ * Another key, no old Buzz, or a refused read saves nothing, and the account's
+ * pages follow.
+ */
+export async function adoptLinkedLegacy(
+  identity: Identity,
+  linked: string,
+): Promise<boolean> {
+  if (!legacyLinkPending()) return false;
+  if (identity.snapshot().status !== "missing") return false;
+  if (!(await identity.legacyAvailable().catch(() => false))) return false;
+  await identity.importLegacy(linked);
+  const here = identity.snapshot();
+  const adopted = here.status === "ready" && here.viewer === linked;
+  // Old Buzz's key is not this account's: that run linked nothing it holds.
+  if (adopted || here.status === "missing") noteLegacyLink(false);
+  return adopted;
+}
+
 /** Creates a key on this device, which the account steps then act on. */
 export function createKey(identity: Identity): SetupStep {
   return {
     label: "Creating your key…",
     run: async () => {
+      vacant(identity);
       await identity.create();
       saved(identity);
     },
@@ -86,14 +219,48 @@ export function createKey(identity: Identity): SetupStep {
  * under the import page's field, not on the failed page.
  */
 export async function importKey(identity: Identity, nsec: string) {
+  vacant(identity);
   await identity.importKey(nsec);
   saved(identity);
+}
+
+/** Explicit legacy recovery never creates a key or adopts a different account's key. */
+export async function importLegacyKey(identity: Identity, expected?: string) {
+  vacant(identity);
+  const before = identity.snapshot();
+  if (before.status !== "missing" || before.busy)
+    throw new Error(
+      "Wait for the current identity check to finish, then try again.",
+    );
+  await identity.importLegacy(expected);
+  const after = identity.snapshot();
+  if (after.status === "ready" && (!expected || after.viewer === expected))
+    return;
+  if (after.status === "missing") {
+    if (after.error === "No identity from the earlier Buzz app was found")
+      throw new Error("There’s no Buzz identity saved on this Mac.");
+    if (
+      after.error ===
+      "Secure storage access was denied; allow access explicitly and retry"
+    )
+      throw new Error(
+        "Buzz couldn’t check because access wasn’t allowed. Try again and choose Allow.",
+      );
+    if (!after.error && expected)
+      throw new Error(
+        "Buzz found a different identity on this Mac. Nothing was changed. Try another email or use the key linked to this account.",
+      );
+  }
+  saved(identity);
+  throw new Error(
+    "The recovered identity doesn’t match this account. Nothing was linked.",
+  );
 }
 
 /**
  * Real: the key bound to the signed-in account picks the lane. Binding is 1:1
  * and enforced, so a linked account must never be given a second key: it rests
- * on Welcome back instead of the key choice, and later steps still run. The
+ * on Welcome back instead of being set up, and later steps still run. The
  * destinations saved to the account are read alongside, under the same label;
  * that list never fails setup and is reported as `undefined` when it did.
  */
@@ -101,6 +268,8 @@ export function checkAccount(
   account: FirstRunAccount,
   onLinked: (pubkey: string) => void,
   onKnown: (known: readonly string[] | undefined) => void,
+  /** The key already on this device: when it is the linked one, nothing is left to choose. */
+  onDevice?: string,
 ): SetupStep {
   return {
     label: "Checking your account…",
@@ -112,7 +281,9 @@ export function checkAccount(
       onKnown(known);
       if (!pubkey) return undefined;
       onLinked(pubkey);
-      return { status: "paused", at: "welcome-back" };
+      return pubkey === onDevice
+        ? undefined
+        : { status: "paused", at: "welcome-back" };
     },
   };
 }
@@ -279,18 +450,20 @@ export function restoreCommunities(
  * Welcome back offers a restore and an import still needs backup.
  * Reported as `undefined` where backup status is unavailable (most Builderlab
  * deployments today) or failed, never as a failed setup: the pages work without it, and
- * no copy implies the user lost a backup.
+ * no copy implies the user lost a backup. A failed lookup also reports
+ * `failed`: a backup may still exist, so Welcome back still offers the restore,
+ * whose own page says when none holds the key.
  */
 export function checkBackup(
   account: FirstRunAccount,
-  onListed: (pubkeys: readonly string[] | undefined) => void,
+  onListed: (pubkeys: readonly string[] | undefined, failed?: true) => void,
 ): SetupStep {
   return {
     label: "Checking for a backed-up key…",
     run: () =>
       account.backupStatus().then(
         (listed) => onListed(listed === "unavailable" ? undefined : listed),
-        () => onListed(undefined),
+        () => onListed(undefined, true),
       ),
   };
 }
@@ -315,13 +488,17 @@ export function createSetup() {
     state = next;
     for (const listener of listeners) listener();
   };
-  async function run(steps: readonly SetupStep[], then: Resting) {
+  async function run(planned: readonly SetupStep[], then: Resting) {
     let rest = then;
-    for (const [index, step] of steps.entries()) {
+    const steps = [...planned];
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index] as SetupStep;
       publish({ status: "running", label: step.label });
       try {
         const picked = await step.run();
-        if (picked) rest = picked;
+        if (picked && "next" in picked)
+          steps.splice(index + 1, 0, ...picked.next);
+        else if (picked) rest = picked;
       } catch (error) {
         const left = steps.slice(index);
         failed = { steps: left, rest };
@@ -329,11 +506,18 @@ export function createSetup() {
           status: "failed",
           error:
             error instanceof Error ? error.message : "Setup failed. Try again.",
-          retryable:
+          retryable: !(
             error instanceof Error &&
             "retryable" in error &&
-            error.retryable === true,
+            error.retryable === false
+          ),
           skipsLink: left.some((step) => step.links === true),
+          bound: boundElsewhere(error),
+          ...(error instanceof Error &&
+          "correlationId" in error &&
+          typeof error.correlationId === "string"
+            ? { reference: error.correlationId }
+            : {}),
           ...(step.backup &&
           !left.some((step) => step.links) &&
           error instanceof BackupError &&

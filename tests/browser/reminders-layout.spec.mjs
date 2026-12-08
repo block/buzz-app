@@ -174,7 +174,12 @@ test("completion preserves section alignment and avatar opens its conversation",
   await expect(page.getByRole("region", { name: "Overdue" })).toHaveCount(0);
   await today.getByRole("checkbox").first().click();
   const done = page.getByRole("region", { name: "Done", exact: true });
-  await done.getByRole("button", { name: "Done 2" }).click();
+  const doneToggle = done.getByRole("button", { name: "Done 2" });
+  await expect(doneToggle).toBeVisible();
+  // The new count appears before completion finishes moving this section.
+  // Wait for that movement to end so the pointer lands on the disclosure.
+  await expect(done).toHaveCSS("transform", "none");
+  await doneToggle.click();
   await expect(done.getByRole("listitem")).toHaveCount(2);
   const heading = (locator) =>
     locator.evaluate((el) => {
@@ -285,4 +290,97 @@ test("pointer completion animates surviving rows in a scrolled list", async ({
     samples.some((y) => y < start - 1 && y > end + 1),
     "the next row moves through intermediate positions instead of jumping into the fading row",
   ).toBe(true);
+});
+
+// Only a browser can detect a sidebar row clipping a badge's text or bubble.
+// Use the real plugin contribution inside PageNavigation, not a copied count.
+test("due reminder counts fit the sidebar row at every supported text size", async ({
+  page,
+}) => {
+  const { unexplained } = watchPageErrors(page);
+  for (const count of [0, 1, 12, 125]) {
+    await page.goto(`${url}?rows&count=${count}`);
+    const row = page.getByRole("button", { name: /Reminders/ });
+    const badge = row.getByRole("img", { name: `${count} due`, exact: true });
+    if (!count) {
+      await expect(row).toBeVisible();
+      await expect(badge).toHaveCount(0);
+      continue;
+    }
+    await expect(badge).toHaveText(count > 99 ? "99+" : String(count));
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [480, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const mode of ["light", "dark"]) {
+        for (const font of ["default", "larger"]) {
+          await page.evaluate(
+            ({ mode, font }) => {
+              document.documentElement.dataset.colorMode = mode;
+              document.documentElement.dataset.fontSize = font;
+            },
+            { mode, font },
+          );
+          const geometry = await badge.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const row = el.closest("button").getBoundingClientRect();
+            const icon = el
+              .closest("button")
+              .querySelector("svg")
+              .getBoundingClientRect();
+            const label = [...el.closest("button").querySelectorAll("span")]
+              .find((span) => span.textContent === "Reminders")
+              .getBoundingClientRect();
+            const scrollport = el.closest("nav").getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            return {
+              bubbleFits:
+                rect.left >= row.left &&
+                rect.right <= row.right &&
+                rect.top >= row.top &&
+                rect.bottom <= row.bottom,
+              textFits:
+                text.left >= rect.left &&
+                text.right <= rect.right &&
+                text.top >= rect.top &&
+                text.bottom <= rect.bottom,
+              clearOfIcon: rect.left >= icon.right,
+              clearOfLabel: rect.left >= label.right,
+              insideScrollport:
+                rect.left >= scrollport.left &&
+                rect.right <= scrollport.right &&
+                rect.top >= scrollport.top &&
+                rect.bottom <= scrollport.bottom,
+              overflow: el.scrollWidth - el.clientWidth,
+              fontSize: Number.parseFloat(getComputedStyle(el).fontSize),
+              rowHeight: row.height,
+              background: getComputedStyle(el).backgroundColor,
+            };
+          });
+          expect(
+            geometry.bubbleFits,
+            `${count}, ${width}, ${mode}, ${font}`,
+          ).toBe(true);
+          expect(geometry.textFits).toBe(true);
+          expect(geometry.clearOfIcon).toBe(true);
+          expect(geometry.clearOfLabel).toBe(true);
+          expect(geometry.insideScrollport).toBe(true);
+          expect(geometry.overflow).toBe(0);
+          expect(geometry.fontSize).toBeLessThan(geometry.rowHeight / 2);
+          expect(geometry.background).not.toBe("rgba(0, 0, 0, 0)");
+        }
+      }
+    }
+    // A badge must not intercept the row's pointer or keyboard action.
+    await page.goto(`${url}?rows&count=${count}&inactive`);
+    await expect(row).not.toHaveAttribute("aria-current");
+    await badge.click();
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await page.reload();
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(row).toHaveAttribute("aria-current", "page");
+  }
+  expect(unexplained()).toEqual([]);
 });

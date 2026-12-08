@@ -126,7 +126,7 @@ test("Canvas history previews and restores without losing the editor draft", asy
     exact: true,
   });
   await expect(
-    confirmation.getByRole("button", { name: "Cancel", exact: true }),
+    confirmation.getByRole("button", { name: "Restore version", exact: true }),
   ).toBeFocused();
   await page.mouse.click(8, 8);
   await expect(confirmation).toHaveCount(0);
@@ -268,6 +268,14 @@ for (const outcome of ["saved", "failed after moving focus"]) {
         .getByRole("button", { name: "Close Canvas tab", exact: true })
         .click();
       await expect(canvas).toHaveCount(0);
+      // The closing dock hides from the accessibility tree at once, but the
+      // split keeps moving the header until the dock leaves. The menu trigger
+      // opens on mousedown and cancels on a mouseup outside it.
+      await expect(
+        page.locator(
+          "[data-channel-workspace] > [data-panel-dock]:not([hidden])",
+        ),
+      ).toHaveCount(0);
       await openCanvas();
       await expect(view).toBeVisible();
       await edit.click();

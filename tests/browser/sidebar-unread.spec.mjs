@@ -4,6 +4,8 @@ import { test as base, expect } from "./fixture.mjs";
 import { streamEvidence } from "./stream-evidence.mjs";
 import { open } from "./timeline.mjs";
 import { holdReadingFocus, releaseReadingFocus } from "./reading.mjs";
+import { fixtureAliases } from "../relay-config.ts";
+import { getPublicKey } from "nostr-tools";
 
 // Preserve the failing handoff and capture original-reader delivery on Linux.
 const test = base.extend({
@@ -15,7 +17,41 @@ test.use({
   largeSidebar: true,
   sidebarUnread: true,
   historyCounts: { alpha: 20, beta: 20 },
+  // These journeys follow unread past the viewport and cards' edges in A to Z
+  // order, so unread stays in place rather than rising to each card's top.
+  initialSidebarSort: { channels: "alpha", dms: "alpha" },
 });
+test.beforeEach(async ({ page, app }) => {
+  await page.addInitScript(
+    ({ scopes, viewer }) => {
+      for (const relay of scopes)
+        localStorage.setItem(
+          `buzz-view.v1:${JSON.stringify([`${relay}:${viewer}`, "sidebar:unreads-first"])}`,
+          JSON.stringify({ channels: false, dms: false, solo: false }),
+        );
+    },
+    { scopes: Object.values(JSON.parse(fixtureAliases)), viewer: app.viewer },
+  );
+});
+// Ordinary backlog no longer earns a cue; a peer's mention of the viewer does.
+// A person with no profile event, who never reads as an agent. Her fallback
+// name (f006a18d56) sorts after the fixture names, so the agent 1:1 stays in
+// the first three previews below.
+const SECOND_PERSON = getPublicKey(new Uint8Array(32).fill(6));
+
+const seedMention = (app, community, channel) =>
+  app.histories.set(`${community}/${channel}`, [
+    ...(app.histories.get(`${community}/${channel}`) ?? []),
+    app.signPeer({
+      kind: 9,
+      tags: [
+        ["h", channel],
+        ["p", app.viewer],
+      ],
+      content: `Mention in ${community} ${channel}`,
+      created_at: 1700000950,
+    }),
+  ]);
 const sidebar = (page) =>
   page.getByRole("complementary", { name: "Sidebar", exact: true });
 const list = (page) =>
@@ -38,7 +74,7 @@ const removeDm = async (page, id) => {
   await dm.click({ button: "right" });
   const menu = page.getByRole("menu", { name: /Actions for / });
   const remove = menu.getByRole("menuitem", {
-    name: "Remove from Team",
+    name: "Close conversation",
     exact: true,
   });
   await expect(remove).toBeVisible();
@@ -66,6 +102,19 @@ const inView = (page, id) =>
       rect.bottom <= viewport.bottom
     );
   });
+// Cards clip to their first rows; these journeys scroll the whole roster, so
+// each card with more rows shows all of them first, as its grip's Enter does.
+const showAllRows = async (page) => {
+  for (const grip of await sidebar(page)
+    .getByRole("separator", { name: /^Resize / })
+    .all()) {
+    const all = await grip.getAttribute("aria-valuemax");
+    if ((await grip.getAttribute("aria-valuenow")) === all) continue;
+    await grip.focus();
+    await grip.press("Enter");
+    await expect(grip).toHaveAttribute("aria-valuenow", all);
+  }
+};
 const heads = (app) =>
   app.report.queries.filter(
     ({ filter }) => filter.kinds?.includes(9) && filter["#h"]?.length === 1,
@@ -76,6 +125,7 @@ test("DM hide control removes a row and a new message restores it", async ({
   app,
 }, info) => {
   await open(page, app);
+  await showAllRows(page);
   const dm = row(page, "dm-030");
   await expect(dm).toBeVisible();
   const badge = dm.locator("[data-channel-unread]");
@@ -123,6 +173,65 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
   app,
 }) => {
   await holdReadingFocus(page);
+  // The held unread read must outlive the app's 10s read deadline and the
+  // broker's 20s upstream deadline on slow runners. Deadlines of those lengths
+  // started while it is held are deferred, not dropped: each starts its full
+  // length when the test releases the read, so an unrelated timer started
+  // during the hold still fires. The broker runs in this process.
+  const timeout = AbortSignal.timeout;
+  let deferredUpstream = [];
+  AbortSignal.timeout = (ms) => {
+    if (!deferredUpstream || ms !== 20_000)
+      return timeout.call(AbortSignal, ms);
+    const deadline = new AbortController();
+    deferredUpstream.push(deadline);
+    return deadline.signal;
+  };
+  const releaseUpstreamDeadlines = () => {
+    for (const deadline of deferredUpstream ?? [])
+      timeout
+        .call(AbortSignal, 20_000)
+        .addEventListener("abort", (event) =>
+          deadline.abort(event.target.reason),
+        );
+    deferredUpstream = undefined;
+  };
+  // The caller's deadline is an abort signal and the reader's is a timer; a
+  // deferred timer keeps its id, so clearing it before release still works.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const schedule = window.setTimeout.bind(window);
+    const clear = window.clearTimeout.bind(window);
+    let deferred = new Map();
+    const started = new Map();
+    let next = -1;
+    AbortSignal.timeout = (ms) => {
+      if (!deferred || ms !== 10_000) return timeout(ms);
+      const deadline = new AbortController();
+      deferred.set(next--, () =>
+        timeout(ms).addEventListener("abort", (event) =>
+          deadline.abort(event.target.reason),
+        ),
+      );
+      return deadline.signal;
+    };
+    window.setTimeout = (callback, ms, ...args) => {
+      if (!deferred || ms !== 10_000) return schedule(callback, ms, ...args);
+      const id = next--;
+      deferred.set(id, () => started.set(id, schedule(callback, ms, ...args)));
+      return id;
+    };
+    window.clearTimeout = (id) => {
+      if (deferred?.delete(id)) return;
+      clear(started.get(id) ?? id);
+      started.delete(id);
+    };
+    window.__releaseReadDeadlines = () => {
+      const held = deferred;
+      deferred = undefined;
+      for (const start of held.values()) start();
+    };
+  });
   const alphaHeads = () =>
     app.report.queries.filter(
       ({ community, filter }) =>
@@ -137,15 +246,21 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
         community === "primary" &&
         filter.kinds?.includes(9) &&
         filter["#h"]?.length &&
+        filter.include_aux &&
         filter.top_level === undefined &&
         filter.depth_limit === undefined &&
         filter.until === undefined,
     );
+  // Every joined community holds its unread batch; only primary's is under test.
+  const holds = () =>
+    app.report.unreadHolds.filter(({ community }) => community === "primary");
   app.relay.holdEose("alpha");
   app.relay.holdUnread();
   const opening = open(page, app);
   try {
-    await expect.poll(() => app.report.unreadHolds.length).toBe(1);
+    // A startup barrier, not a claim about speed: the unread batch follows most
+    // of the cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => holds().length, { timeout: 60_000 }).toBe(1);
     expect(evidence()[0].filter["#h"]).toContain("alpha");
     expect(evidence()[0].filter["#h"]).toContain("dm-090");
     await expect.poll(() => alphaHeads().length).toBe(1);
@@ -154,13 +269,20 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
     // before releasing evidence. No sleep or scheduler luck creates the overlap.
     app.relay.releaseEose("alpha");
     await expect.poll(() => alphaHeads().length).toBe(2);
-    expect(app.report.unreadHolds).toEqual([{ pending: true, aborted: false }]);
+    expect(holds()).toEqual([
+      { community: "primary", pending: true, aborted: false },
+    ]);
     await opening;
     await expect(row(page, "dm-090")).toHaveCount(1);
     await expect(row(page, "dm-090").getByRole("img")).toHaveCount(0);
+    await page.evaluate(() => window.__releaseReadDeadlines());
+    releaseUpstreamDeadlines();
     app.relay.releaseUnread();
     await expect(row(page, "dm-030").getByRole("img")).toHaveCount(1);
     await expect(row(page, "dm-090").getByRole("img")).toHaveCount(1);
+    // At default card heights the far DMs are past the card's edge, so no cue.
+    await expectCueHidden(page, "below");
+    await showAllRows(page);
     await expect(cue(page, "below")).toBeVisible();
     await expect(cue(page, "below")).toHaveCSS("border-radius", "34px");
     await expect(cue(page, "below").locator("..")).toHaveCSS(
@@ -171,11 +293,13 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
     expect(evidence().map(({ filter }) => filter["#h"].length)).toEqual([
       128, 2,
     ]);
-    expect(app.report.unreadHolds).toEqual([
-      { pending: false, aborted: false },
+    expect(holds()).toEqual([
+      { community: "primary", pending: false, aborted: false },
     ]);
     expect(app.report.readPublications).toEqual([]);
   } finally {
+    releaseUpstreamDeadlines();
+    AbortSignal.timeout = timeout;
     app.relay.releaseEose("alpha");
     app.relay.releaseUnread();
     await opening;
@@ -203,43 +327,41 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
     );
   const opening = open(page, app);
   try {
-    await expect.poll(() => alphaHeads().length).toBe(1);
+    // A startup barrier, not a claim about speed: the first head follows the
+    // whole cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => alphaHeads().length, { timeout: 60_000 }).toBe(1);
     app.relay.releaseEose("alpha");
     await expect.poll(() => alphaHeads().length).toBe(2);
   } finally {
     app.relay.releaseEose("alpha");
     await opening;
   }
-  const ordinary = row(page, "alpha");
-  await expect(ordinary).toHaveAttribute("aria-current", "page");
+  await showAllRows(page);
+  // The selected channel's row is quiet: opening it saw its unread.
+  const selected = row(page, "alpha");
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(selected.locator("[data-channel-unread]")).toHaveCount(0);
+  await expect(selected.getByText("Alpha", { exact: true })).not.toHaveCSS(
+    "font-weight",
+    "600",
+  );
+  const ordinary = row(page, "beta");
   const ordinaryState = ordinary.locator("[data-channel-unread]");
-  const directed = row(page, "dm-090").locator("[data-channel-priority]");
-  await expect(ordinaryState).toHaveAttribute("data-priority", "false");
+  // A DM waits on the viewer, so its row carries the needs-you dot.
+  const directed = row(page, "dm-090").locator("[data-channel-needs-you]");
   await expect(ordinaryState).toHaveAttribute(
     "aria-label",
     /observed unread messages/,
   );
-  await expect(ordinary.locator("[data-channel-priority]")).toHaveCount(0);
-  const ordinaryLabel = ordinary.getByText("Alpha", { exact: true });
+  await expect(ordinary.locator("[data-channel-needs-you]")).toHaveCount(0);
+  const ordinaryLabel = ordinary.getByText("Beta", { exact: true });
   await expect(ordinaryLabel).toHaveCSS("font-weight", "600");
-  // A selected unread row keeps its weight and takes the selection's ink, so
-  // the label stays readable on the selection fill, hovered or not.
-  const unreadInk = await ordinaryLabel.evaluate((label) => {
-    const probe = document.createElement("span");
-    probe.style.color = "var(--text-row-selected)";
-    label.append(probe);
-    const color = getComputedStyle(probe).color;
-    probe.remove();
-    return color;
-  });
-  await expect(ordinaryLabel).toHaveCSS("color", unreadInk);
-  await ordinary.hover();
-  await expect(ordinaryLabel).toHaveCSS("color", unreadInk);
   await expect(directed).toBeVisible();
   await expect(directed).toHaveCSS("width", "6px");
-  await expect(
-    row(page, "dm-090").locator("[data-channel-unread]"),
-  ).toHaveAttribute("data-priority", "true");
+  // Needing you replaces the observed count in the row's spoken status.
+  await expect(row(page, "dm-090").getByRole("img")).toHaveAccessibleName(
+    /^\d+ unread$/,
+  );
   await expect(
     row(page, "dm-090").locator("[data-channel-dm-avatar]"),
   ).toHaveCount(0);
@@ -256,30 +378,21 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
   await expect(cue(page, "below")).toHaveAccessibleName(
     /^\d+ unread conversations? below$/,
   );
-  await expect(cue(page, "below")).toHaveAttribute("data-attention", "true");
+  await expect(cue(page, "below")).toHaveAttribute("data-variant", "prominent");
   const transitionProperties = await cue(page, "below").evaluate((el) =>
     getComputedStyle(el).transitionProperty.split(", "),
   );
   expect(transitionProperties).toEqual(["background-color", "color"]);
   await expectCueHidden(page, "above");
   await releaseReadingFocus(page);
-  // Keep actionable DMs below while moving only ordinary unread above: priority
-  // is derived from the destinations on each edge, not from the whole roster.
-  await scrollRowAbove(page, "alpha");
-  await expect.poll(() => inView(page, "alpha")).toBe(false);
-  await expect(cue(page, "above")).toBeVisible();
-  await expect(cue(page, "above")).toHaveText(/\d+ unread$/);
-  await expect(cue(page, "above").locator("..")).toHaveCSS("top", "12px");
-  await expect(cue(page, "above")).toHaveAccessibleName(
-    /^\d+ unread conversations? above$/,
-  );
-  await expect(cue(page, "above")).toHaveAttribute("data-attention", "false");
-  await expect(cue(page, "below")).toHaveAttribute("data-attention", "true");
-  // Only attention earns the strong fill; ordinary unread is the quiet cue.
-  await expect(cue(page, "above")).toHaveAttribute("data-variant", "subtle");
+  // Keep actionable DMs below while moving only ordinary unread above: each
+  // edge counts only its own destinations that wait on you.
+  await scrollRowAbove(page, "beta");
+  await expect.poll(() => inView(page, "beta")).toBe(false);
+  // Ordinary backlog earns no cue; only what waits on you does.
+  await expectCueHidden(page, "above");
   await expect(cue(page, "below")).toHaveAttribute("data-variant", "prominent");
   await scroll(page, 0);
-  await expect(cue(page, "below")).toHaveAttribute("data-attention", "true");
   await scroll(page, 1800);
   await expect(cue(page, "above")).toBeVisible();
   await expect(cue(page, "below")).toBeVisible();
@@ -358,55 +471,214 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
   await expect(row(page, "dm-030")).toHaveAttribute("aria-current", "page");
 });
 
+test("at default card heights the edge cue leads to the card's unread row for rows past its edge", async ({
+  page,
+  app,
+}) => {
+  // Short enough that the Direct messages card's last row starts offscreen.
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  const dm = row(page, "dm-030");
+  // Unexpanded, the Direct messages card clips dm-030 past its edge.
+  await expect(dm.locator("[data-channel-unread]")).toBeAttached();
+  await expect(dm.locator("xpath=ancestor::*[@data-card-clipped]")).toHaveCount(
+    1,
+  );
+  // The card's last row stands in for it, in See all's place, and the edge
+  // cue leads there.
+  const unread = sidebar(page).getByRole("button", {
+    name: /^\d+ more unread in Direct messages$/,
+  });
+  const seeAll = sidebar(page).getByRole("button", {
+    name: /^See all in Direct messages, \d+ conversations$/,
+  });
+  await expect(unread).toBeAttached();
+  await expect(seeAll).toHaveCount(0);
+  await scroll(page, 0);
+  await expect(unread).not.toBeInViewport();
+  await expect(cue(page, "below")).toBeVisible();
+  await cue(page, "below").click();
+  await expect(unread).toBeFocused();
+  await expect(unread).toBeInViewport();
+  // It opens the card to the lowest of them, then gives the row back to See
+  // all for the rest.
+  await unread.click();
+  await expect(dm.locator("xpath=ancestor::*[@data-card-clipped]")).toHaveCount(
+    0,
+  );
+  await expect(unread).toHaveCount(0);
+  await expect(seeAll).toBeAttached();
+});
+
+test("unread cues follow the open card and reveal rows inside it", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  // While unreads wait past the card's edge, they hold See all's row.
+  await list(page)
+    .getByRole("button", { name: /more unread in Direct messages$/ })
+    .click();
+  await list(page)
+    .getByRole("button", { name: /See all in Direct messages/ })
+    .click();
+  const card = list(page).getByRole("region", { name: "Direct messages" });
+  const unread = card.locator('button[data-channel-id="dm-030"]');
+  await expect(cue(page, "below")).toBeVisible();
+  await expect(unread).not.toBeInViewport();
+
+  await cue(page, "below").click();
+  await expect(unread).toBeFocused();
+  await expect(unread).toBeInViewport();
+
+  await unread.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(cue(page, "above")).toBeVisible();
+  await cue(page, "above").click();
+  await expect(card.locator('button[data-channel-id="dm-090"]')).toBeFocused();
+});
+
+test("conversation stepping enters rows past a card's edge, pinning each in turn", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  // The Direct messages card's last shown row and the two clipped after it.
+  const card = row(page, "dm-030").locator(
+    "xpath=ancestor::*[@data-card-rows]",
+  );
+  const ids = await card.evaluate((rows) => {
+    const all = [...rows.querySelectorAll("[data-card-row]")];
+    const first = all.findIndex((r) => r.hasAttribute("data-card-clipped"));
+    return all
+      .slice(first - 1, first + 2)
+      .map((r) => r.querySelector("button[data-channel-id]").dataset.channelId);
+  });
+  const [edge, first, second] = ids.map((id) => row(page, id));
+  const pinned = card.locator("[data-card-pinned]");
+  const current = (button) =>
+    expect(button).toHaveAttribute("aria-current", "page");
+  await edge.click();
+  await current(edge);
+  await expect(pinned).toHaveCount(0);
+  await page.keyboard.press("Alt+ArrowDown");
+  await current(first);
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned.locator("button").first()).toHaveAttribute(
+    "data-channel-id",
+    ids[1],
+  );
+  await expect(first).toBeInViewport();
+  await page.keyboard.press("Alt+ArrowDown");
+  await current(second);
+  await expect(pinned.locator("button").first()).toHaveAttribute(
+    "data-channel-id",
+    ids[2],
+  );
+  await expect(second).toBeInViewport();
+  // Stepping back above the edge releases the pin; nothing extra stays.
+  await page.keyboard.press("Alt+ArrowUp");
+  await page.keyboard.press("Alt+ArrowUp");
+  await current(edge);
+  await expect(pinned).toHaveCount(0);
+});
+
+test("a conversation moved into a full card pins under its edge with focus", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, app);
+  const dms = sidebar(page).getByRole("separator", {
+    name: "Resize Direct messages",
+  });
+  const moveTo = async (id, destination) => {
+    await row(page, id).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to…", exact: true }).hover();
+    await page.getByRole(destination.role, destination).click();
+  };
+  // Park the card's last conversation in a workspace of its own.
+  await dms.focus();
+  await dms.press("Enter");
+  await moveTo("dm-127", {
+    role: "menuitem",
+    name: "Create new…",
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", { name: "Move to new workspace" });
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Parking");
+  await dialog
+    .getByRole("button", { name: "Create and move", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await dms.focus();
+  await dms.press("Enter");
+  await expect(dms).not.toHaveAttribute(
+    "aria-valuenow",
+    (await dms.getAttribute("aria-valuemax")) ?? "",
+  );
+  // Back into the full card, it sorts far past the edge: it shows under the
+  // last row instead, with focus, and the card keeps its size.
+  const size = await dms.getAttribute("aria-valuenow");
+  await moveTo("dm-127", {
+    role: "menuitemradio",
+    name: "Direct messages",
+    exact: true,
+  });
+  // The copy leaving Parking fades out inert; the live row is the other one.
+  const moved = list(page).locator(
+    'button[data-channel-id="dm-127"]:not([inert] *)',
+  );
+  await expect(moved).toBeFocused();
+  await expect(
+    moved.locator("xpath=ancestor::*[@data-card-pinned]"),
+  ).toHaveCount(1);
+  await expect(moved).toBeInViewport();
+  await expect(dms).toHaveAttribute("aria-valuenow", size ?? "");
+  await expect(
+    sidebar(page).getByRole("status").filter({ hasText: "Moved to" }),
+  ).toHaveText("Moved to Direct messages.");
+  // Focus moving on lets the card clip it again.
+  await row(page, "dm-000").focus();
+  await expect(
+    list(page).locator('[data-card-clipped] button[data-channel-id="dm-127"]'),
+  ).toHaveCount(1);
+  await expect(moved).toHaveCount(0);
+});
+
 test("resizing, collapsed groups and new unread evidence update only the displayed roster", async ({
   page,
   app,
 }) => {
   await open(page, app);
+  await showAllRows(page);
   await expect(row(page, "dm-090").getByRole("img")).toHaveCount(1);
   await expect(cue(page, "below")).toBeVisible();
-  // Messages are hidden behind a visible section summary: not below the scroll fold.
-  await list(page)
-    .locator("summary")
-    .filter({ hasText: /^Channels$/ })
-    .click();
-  // Channels are collapsed, but unread DMs remain eligible and keep the cue.
+  // Messages behind the Team heading sit above the DMs in this scrollport.
+  const team = list(page).locator('[data-sidebar-section="channels"]');
+  const channelsSummary = team.locator("summary");
+  await channelsSummary.click();
   await expect(cue(page, "below")).toBeVisible();
-  await list(page)
-    .locator("summary")
-    .filter({ hasText: /^Channels$/ })
-    .click();
+  await channelsSummary.click();
   await cue(page, "below").click();
   await expect.poll(() => inView(page, "dm-030")).toBe(true);
-  // Collapse the preceding group without scrolling it into view first.
-  await list(page)
-    .locator("summary")
-    .filter({ hasText: /^Channels$/ })
-    .evaluate((el) => el.click());
-  await expect(cue(page, "above")).toBeVisible();
-  await cue(page, "above").click();
-  await expect.poll(() => inView(page, "Beta")).toBe(true);
-  await expect(list(page).locator("details").first()).toHaveAttribute(
-    "open",
-    "",
-  );
-  const controlledContent = await list(page)
-    .locator("details")
-    .first()
-    .locator("summary")
-    .getAttribute("aria-controls");
+  // Collapse the preceding group without scrolling it into view first. Its
+  // rows carry only ordinary backlog, which earns no cue.
+  await channelsSummary.evaluate((element) => element.click());
+  await expectCueHidden(page, "above");
+  await channelsSummary.evaluate((element) => element.click());
+  await expect(team.locator("details")).toHaveAttribute("open", "");
+  const controlledContent = await channelsSummary.getAttribute("aria-controls");
   await expect(page.locator(`[id="${controlledContent}"]`)).not.toHaveAttribute(
     "inert",
   );
-  await expect(row(page, "Beta")).toBeFocused();
   await expect(row(page, "Beta")).toBeEnabled();
-  const channelsSummary = list(page)
-    .locator("summary")
-    .filter({ hasText: /^Channels$/ });
   await channelsSummary.focus();
   await page.keyboard.press("Tab");
   await expect(
-    list(page).getByRole("button", { name: "More actions for Channels" }),
+    list(page).getByRole("button", { name: "More actions for Team" }),
   ).toBeFocused();
   await page.keyboard.press("Tab");
   // Disabled header actions are skipped; traversal still reaches rows only
@@ -453,7 +725,7 @@ test("resizing, collapsed groups and new unread evidence update only the display
   await page.getByText("Diagnostics", { exact: true }).click();
   await page
     .getByRole("button", {
-      name: "Mark read through loaded messages",
+      name: "Mark as read through loaded messages",
       exact: true,
     })
     .click();
@@ -465,7 +737,7 @@ test("resizing, collapsed groups and new unread evidence update only the display
   await expectCueHidden(page, "below");
 });
 
-test("session changes discard the previous sidebar targets and manual unread still participates", async ({
+test("session changes discard the previous sidebar targets and manual unread alone earns no cue", async ({
   page,
   app,
 }) => {
@@ -484,8 +756,10 @@ test("session changes discard the previous sidebar targets and manual unread sti
     pendingRoutes.push(pending);
     return pending;
   });
+  seedMention(app, "secondary", "beta");
   try {
     await open(page, app);
+    await showAllRows(page);
     await expect(cue(page, "below")).toBeVisible();
     await selectCommunity(page, "Secondary");
     await expect(
@@ -495,7 +769,7 @@ test("session changes discard the previous sidebar targets and manual unread sti
     await openChannelDetails(page);
     await page.getByText("Diagnostics", { exact: true }).press("Enter");
     await page
-      .getByRole("button", { name: "Mark unread on this device", exact: true })
+      .getByRole("button", { name: "Mark as unread", exact: true })
       .click();
     await page
       .getByRole("button", { name: "Close Channel settings tab", exact: true })
@@ -512,8 +786,12 @@ test("session changes discard the previous sidebar targets and manual unread sti
     await expect(
       page.getByText("Updating sidebar details…", { exact: true }),
     ).toHaveCount(0);
+    await showAllRows(page);
     await scroll(page, 1800);
-    await expect(cue(page, "above")).toBeVisible();
+    // Beta's mention waits on the viewer; Alpha's manual unread does not.
+    await expect(cue(page, "above")).toHaveAccessibleName(
+      "1 unread conversation above",
+    );
     // Completing delayed preferences must not replace the user's newer viewport.
     const refreshed = page.waitForResponse(
       (response) =>
@@ -527,12 +805,16 @@ test("session changes discard the previous sidebar targets and manual unread sti
       1800,
     );
     await cue(page, "above").click();
-    await expect.poll(() => inView(page, "alpha")).toBe(true);
+    await expect.poll(() => inView(page, "beta")).toBe(true);
     await expect(
-      row(page, "alpha").locator(
-        '[data-channel-unread][data-priority="false"]',
-      ),
+      row(page, "beta").locator("[data-channel-needs-you]"),
     ).toBeAttached();
+    await expect(
+      row(page, "alpha").locator("[data-channel-unread]"),
+    ).toBeAttached();
+    await expect(
+      row(page, "alpha").locator("[data-channel-needs-you]"),
+    ).toHaveCount(0);
   } finally {
     release();
     await Promise.all(pendingRoutes);
@@ -540,12 +822,14 @@ test("session changes discard the previous sidebar targets and manual unread sti
   }
 });
 
-test("priority dots stay aligned and use the prominent mark color in both modes", async ({
+test("needs-you dots stay aligned and use the prominent mark color in both modes", async ({
   page,
   app,
 }, info) => {
   await open(page, app);
-  const dot = row(page, "dm-030").locator("[data-channel-priority]");
+  // dm-030 sits past the Direct messages card's default edge.
+  await showAllRows(page);
+  const dot = row(page, "dm-030").locator("[data-channel-needs-you]");
   await expect(dot).toBeAttached();
   // Browser layout must center the visible dot, reserve label space, and keep
   // it inside the inset row highlight at both supported sidebar widths.
@@ -573,7 +857,7 @@ test("priority dots stay aligned and use the prominent mark color in both modes"
               row.getBoundingClientRect().right -
                 Number.parseFloat(fill.right) -
                 marker.right ===
-              10,
+              12,
             separated: marker.left - label.right >= 6,
           };
         }),
@@ -618,17 +902,22 @@ test.describe("DM preview wiring", () => {
     dmMembers: {
       "dm-a": [0],
       "dm-b": [1],
-      "dm-c": [2],
+      // A person plus an agent: shows the person's face, as a 1:1 would.
+      "dm-c": [SECOND_PERSON, 2],
       "dm-d": [0],
-      "dm-group": [0, 1],
+      // Two people: a group, so no face.
+      "dm-group": [0, SECOND_PERSON],
       "dm-self": [],
     },
   });
-  test("production sidebar wires only 1:1 avatars and preserves their shape and overlap", async ({
+  // Beta waits on the viewer, so it joins the DMs in the cues, without a face.
+  test.beforeEach(({ app }) => seedMention(app, "primary", "beta"));
+  test("production sidebar wires 1:1 DM avatars and preserves their shape and overlap", async ({
     page,
     app,
-  }) => {
+  }, info) => {
     await page.setViewportSize({ width: 1440, height: 500 });
+    await page.emulateMedia({ colorScheme: "dark" });
     await open(page, app);
     for (const id of ["dm-a", "dm-b", "dm-c", "dm-d", "dm-group", "dm-self"])
       await expect(
@@ -636,7 +925,13 @@ test.describe("DM preview wiring", () => {
       ).toBeAttached();
     const below = cue(page, "below");
     await expect(below.locator("[data-unread-dm]")).toHaveCount(3);
+    // A DM shows a face when it names one member: a 1:1, or one person
+    // plus agents. Not group or self DMs, nor a mention.
     const eligible = new Set(["dm-a", "dm-b", "dm-c", "dm-d"]);
+    // The person's face, not the agent's squircle.
+    await expect(
+      row(page, "dm-c").locator("[data-avatar-shape]").first(),
+    ).toHaveAttribute("data-avatar-shape", "circle");
     for (const edge of ["below", "above"]) {
       if (edge === "above")
         await list(page).evaluate((el) => {
@@ -692,5 +987,198 @@ test.describe("DM preview wiring", () => {
     );
     expect(boxes[1].left).toBeLessThan(boxes[0].right);
     expect(boxes[2].left).toBeLessThan(boxes[1].right);
+
+    // Check the painted cue against the sidebar centerline and the New button.
+    const resize = page.getByRole("separator", { name: "Resize sidebar" });
+    const action = sidebar(page).getByRole("button", {
+      name: "New options",
+      exact: true,
+    });
+    await expect(action).toBeVisible();
+    const geometry = () =>
+      below.evaluate((button) => {
+        const pane = button.closest("aside");
+        const sidebar = pane.getBoundingClientRect();
+        const cue = button.getBoundingClientRect();
+        const action = pane
+          .querySelector("[data-sidebar-floating-action]")
+          .getBoundingClientRect();
+        return {
+          centerDelta: Math.abs(
+            cue.left + cue.width / 2 - (sidebar.left + sidebar.width / 2),
+          ),
+          horizontalGap: cue.left - action.right,
+          verticalGap: action.top - cue.bottom,
+        };
+      });
+    const expectCentered = () =>
+      expect
+        .poll(async () => (await geometry()).centerDelta)
+        .toBeLessThanOrEqual(1);
+    const visibleAvatars = below.locator("[data-unread-dm]:visible");
+    const expectReadable = () =>
+      expect
+        .poll(() =>
+          below
+            .getByText(/^\d+ unread$/)
+            .evaluate((label) => label.scrollWidth - label.clientWidth),
+        )
+        .toBeLessThanOrEqual(1);
+    await expectCentered();
+    await expect
+      .poll(async () => (await geometry()).horizontalGap)
+      .toBeGreaterThanOrEqual(7);
+    await expect(below.locator("..")).toHaveCSS("bottom", "12px");
+    await sidebar(page).screenshot({
+      path: info.outputPath("unread-centered.png"),
+    });
+
+    await resize.press("Home");
+    await expectCentered();
+    await expect
+      .poll(async () => (await geometry()).horizontalGap)
+      .toBeGreaterThanOrEqual(7);
+    await expect(below.locator("..")).toHaveCSS("bottom", "12px");
+    await expect.poll(() => visibleAvatars.count()).toBeLessThan(3);
+    await expectReadable();
+    await action.click({ trial: true });
+    await below.click({ trial: true });
+    await sidebar(page).screenshot({
+      path: info.outputPath("unread-centered-compact.png"),
+    });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    const lowerWrapper = below.locator("..");
+    await expect(lowerWrapper).toHaveAttribute("data-lifted", "");
+    const narrowPreviews = await visibleAvatars.count();
+    await expectCentered();
+    await expect
+      .poll(async () => (await geometry()).verticalGap)
+      .toBeGreaterThanOrEqual(7);
+    await expectReadable();
+    await action.click({ trial: true });
+    await below.click({ trial: true });
+
+    for (let step = 0; step < 4; step++) await resize.press("Shift+ArrowRight");
+    await expect(resize).toHaveAttribute("aria-valuenow", "412");
+    await expect(lowerWrapper).not.toHaveAttribute("data-lifted");
+    expect(await visibleAvatars.count()).toBeGreaterThanOrEqual(narrowPreviews);
+    await resize.press("End");
+    await expect(visibleAvatars).toHaveCount(3);
+
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+    await expectCentered();
+    await expect(below.locator("..")).toHaveCSS("bottom", "12px");
+    await expect(visibleAvatars).toHaveCount(3);
+  });
+  test("both unread cues and New are reachable in a short drawer at 200% interface size", async ({
+    page,
+    app,
+  }) => {
+    // Ordinary backlog shows on its row but never counts toward a cue.
+    app.histories.set("primary/padding-11", [
+      app.signPeer({
+        kind: 9,
+        tags: [["h", "padding-11"]],
+        content: "Ordinary backlog",
+        created_at: 1700000950,
+      }),
+    ]);
+    await open(page, app);
+    await page.getByRole("textbox", { name: "Message #Alpha" }).focus();
+    await expect(
+      row(page, "alpha").locator("[data-channel-unread]"),
+    ).toHaveCount(0);
+    await page.setViewportSize({ width: 568, height: 240 });
+    await page.evaluate(() => {
+      localStorage.setItem("buzz-font-scale.v1", "2");
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: null, storageArea: localStorage }),
+      );
+    });
+    await expect(page.locator("html")).toHaveCSS("--buzz-text-scale", "2");
+    await page
+      .getByRole("button", { name: "Show navigation", exact: true })
+      .click();
+    const action = sidebar(page).getByRole("button", {
+      name: "New options",
+      exact: true,
+    });
+    const below = cue(page, "below");
+    const firstUnread = row(page, "beta");
+    // Place Beta just beyond the visible frame. Oversized nav padding would
+    // put it inside the nav's bounds even though the drawer clips it.
+    const clipFirstUnread = () =>
+      firstUnread.evaluate((button) => {
+        const nav = button.closest("nav");
+        const frame = nav.parentElement;
+        nav.scrollTop +=
+          button.getBoundingClientRect().top -
+          frame.getBoundingClientRect().bottom -
+          2;
+      });
+    await expect(firstUnread.locator("[data-channel-unread]")).toBeAttached();
+    await clipFirstUnread();
+    await expect(firstUnread).not.toBeInViewport();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await expect(below).toBeInViewport({ ratio: 1 });
+    await expect(below).toHaveAccessibleName("7 unread conversations below");
+    await expect(
+      row(page, "padding-11").locator(
+        "[data-channel-unread], [data-channel-activity]",
+      ),
+    ).toBeAttached();
+    await expect(
+      row(page, "padding-11").locator("[data-channel-needs-you]"),
+    ).toHaveCount(0);
+    await action.click({ trial: true });
+    await below.click();
+    await expect(firstUnread).toBeFocused();
+    // Leave the drawer before it resizes under the pointer and opens a pinned preview.
+    await page.mouse.move(0, 0);
+
+    await clipFirstUnread();
+    await expect(below).toHaveAccessibleName("7 unread conversations below");
+    await action.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(below).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(firstUnread).toBeFocused();
+
+    const above = cue(page, "above");
+    for (const height of [340, 240]) {
+      await page.setViewportSize({ width: 568, height });
+      await scrollRowAbove(page, "beta");
+      await expect(above).toHaveAccessibleName("1 unread conversation above");
+      await expect(below).toHaveAccessibleName("6 unread conversations below");
+      for (const [control, count] of [
+        [above, 1],
+        [below, 6],
+      ]) {
+        const label = control.getByText(`${count} unread`, { exact: true });
+        await expect(label).toBeVisible();
+        await expect
+          .poll(() =>
+            label.evaluate((label) => label.scrollWidth - label.clientWidth),
+          )
+          .toBeLessThanOrEqual(1);
+      }
+      for (const control of [above, below, action]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+        await control.click({ trial: true });
+      }
+    }
+    await above.click();
+    await expect(firstUnread).toBeFocused();
+    await page.mouse.move(0, 0);
+
+    await scroll(page, 0);
+    await page.setViewportSize({ width: 568, height: 500 });
+    await expect(below).toBeInViewport({ ratio: 1 });
+    await expect(below.getByText(/^\d+ unread$/)).toBeVisible();
+    await below.click({ trial: true });
   });
 });

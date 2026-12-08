@@ -5,10 +5,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useWorkflowAgentMentions } from "./useWorkflowAgentMentions";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { WorkflowDefinition } from "../../features/workflows/types";
-import { useChannelList, useRelayConnection } from "../../features/relay/react";
+import {
+  useChannelRoster,
+  useRelayConnection,
+} from "../../features/relay/react";
 import {
   ArrowsClockwiseIcon,
   LightningIcon,
@@ -56,7 +60,7 @@ export function WorkflowsPage({ relay }: { relay: RelayData }) {
         {connection.status === "error" && (
           <>
             <p role="alert">{connection.error}</p>
-            <Button onClick={() => relay.retry()}>Retry connection</Button>
+            <Button onClick={() => relay.tryAgain()}>Retry connection</Button>
           </>
         )}
       </div>
@@ -66,7 +70,7 @@ export function WorkflowsPage({ relay }: { relay: RelayData }) {
 
 function WorkflowsPanel({ children }: { children: ReactNode }) {
   return (
-    <Panel aria-label="Workflows">
+    <Panel flat aria-label="Workflows">
       <div className="workflows-page text-body">{children}</div>
     </Panel>
   );
@@ -79,10 +83,13 @@ export function WorkflowCommunity({
   viewer: string;
 }) {
   const capability = session.workflows;
-  const channels = useChannelList(session.channels);
+  const channels = useChannelRoster(session.channels);
   const eligible = channels.channels.filter(
     (item) => !item.huddle && !item.metadataPending,
   );
+  // Archived channels stay eligible, so their workflows can still be found,
+  // turned off and deleted, and an open editor keeps its draft.
+  const creatable = eligible.filter((item) => !item.archived);
   const [selected, setSelected] = useState("");
   const [selectedDefinition, setSelectedDefinition] = useState<
     WorkflowDefinition | "new" | undefined
@@ -128,6 +135,7 @@ export function WorkflowCommunity({
   }, [open, detailTarget]);
   const channel = eligible.find((item) => item.id === selected);
   const mentionMembers = useWorkflowMentionMembers(session, channel);
+  const agentMentions = useWorkflowAgentMentions(session.scope);
   useEffect(() => {
     if (
       !selected ||
@@ -162,7 +170,11 @@ export function WorkflowCommunity({
     setSelectedDefinition(definition);
     setSelected(next);
   };
-  const beginCreate = () => setCreateOpen(true);
+  // The one owner of New workflow's availability, in the header and the landing.
+  const beginCreate =
+    capability.availability.save && creatable.length
+      ? () => setCreateOpen(true)
+      : undefined;
   const deleteWorkflow = (definition: WorkflowDefinition) => {
     if (deleting.current) return;
     const locked = workflowOperationLocked(
@@ -176,9 +188,14 @@ export function WorkflowCommunity({
       openChannel("");
       return;
     }
-    if (definition.owner !== viewer || !capability.availability.delete) return;
     deleting.current = true;
     try {
+      if (!capability.permissions.canDelete(definition))
+        throw new Error(
+          "You no longer have permission to delete this workflow. Refresh and try again.",
+        );
+      if (!capability.availability.delete)
+        throw new Error("Workflow deletion is unavailable on this connection.");
       capability.delete(definition);
       setDeleteError(undefined);
     } catch (cause) {
@@ -213,7 +230,7 @@ export function WorkflowCommunity({
                     aria-label="New workflow"
                     title="New workflow"
                     aria-haspopup="dialog"
-                    disabled={!capability.availability.save || !eligible.length}
+                    disabled={!beginCreate}
                     icon={<PlusIcon size="1rem" aria-hidden="true" />}
                     onClick={beginCreate}
                   />
@@ -279,7 +296,7 @@ export function WorkflowCommunity({
         {detail && (
           <aside className="workflows-side">
             {split.handle}
-            <Panel aria-label="Workflow details">
+            <Panel flat aria-label="Workflow details">
               <PanelWorkspace
                 focusOnMount={false}
                 adoptSelection={detail.key}
@@ -328,6 +345,7 @@ export function WorkflowCommunity({
             onSaveReadback={setSaveReadback}
             onDelete={deleteWorkflow}
             viewer={viewer}
+            agentMentions={agentMentions}
             onClose={() => openChannel("")}
           />
         </WorkflowMentionMembers.Provider>
@@ -346,7 +364,9 @@ export function WorkflowCommunity({
           onCancel={() => setCreateOpen(false)}
           scope={
             <WorkflowChannelPicker
-              channels={eligible}
+              channels={creatable}
+              profiles={session.profiles}
+              names={session.names}
               onSelect={(id) => {
                 setCreateOpen(false);
                 openChannel(id, "new");

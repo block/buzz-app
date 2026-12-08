@@ -7,12 +7,10 @@ import { mkdtemp, cp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { watchPageErrors } from "./page-errors.mjs";
-import { createServer } from "./vite-server.mjs";
-import {
-  hoverMessage,
-  expectMessageActionsHidden,
-} from "./message-actions.mjs";
-import { settle } from "./timeline.mjs";
+import { createServer, warmUp } from "./vite-server.mjs";
+import { expectMessageActionsHidden } from "./message-actions.mjs";
+import { hoverRow, settle } from "./timeline.mjs";
+import { signPackage } from "../fixtures/plugin-release.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 test("independent packed author consumer and native-installed contribution survive removal, replacement and retarget", async ({
@@ -23,17 +21,14 @@ test("independent packed author consumer and native-installed contribution survi
   let server;
   try {
     const author = join(temp, "author");
+    const archive = join(temp, "buzz-author.tgz");
     run("pnpm", ["author:build", author]);
-    run("pnpm", ["pack", "--pack-destination", temp], author);
+    run("pnpm", ["pack", "--out", archive], author);
     const source = join(temp, "consumer");
     await cp(join(root, "tests/fixtures/conversation-consumer"), source, {
       recursive: true,
     });
-    run(
-      "pnpm",
-      ["add", "-D", join(temp, "buzz-author-0.0.0-preview.1.tgz")],
-      source,
-    );
+    run("pnpm", ["add", "-D", archive], source);
     run("pnpm", ["build"], source);
     // The global producer is a separate test-only artifact, never part of the consumer.
     const toolSource = join(temp, "timestamp-tool");
@@ -61,6 +56,8 @@ test("independent packed author consumer and native-installed contribution survi
     const home = join(temp, "home");
     const native = (op, ...args) =>
       JSON.parse(run(binary, [home, op, ...args]));
+    await signPackage(join(source, "dist"));
+    await signPackage(join(toolSource, "dist"));
     const installed = native("install", join(source, "dist"));
     expect(
       installed.catalog.plugins.find(
@@ -111,6 +108,7 @@ test("independent packed author consumer and native-installed contribution survi
                         "Insert updated timestamp",
                       ),
                     );
+                    await signPackage(join(toolSource, "dist"));
                     result = native("install", join(toolSource, "dist"));
                     break;
                   default:
@@ -130,6 +128,9 @@ test("independent packed author consumer and native-installed contribution survi
       server: { host: "127.0.0.1", port: 0, strictPort: false },
     });
     await server.listen();
+    // The fixture loads every bundled plugin; compile it outside the
+    // navigation budget, which parallel CI builds can otherwise exhaust.
+    await warmUp(server, "/tests/fixtures/conversation.tsx");
     const errors = watchPageErrors(page);
     await page.route("**/proof-media/**", (route) =>
       route.fulfill({
@@ -171,7 +172,12 @@ test("independent packed author consumer and native-installed contribution survi
       await row.evaluate((node) => node.scrollIntoView({ block: "center" }));
       await settle(page, scroll);
       await draft.focus();
-      await hoverMessage(row);
+      // Hover must not scroll the reading position on a hit-test retry.
+      await hoverRow(
+        page,
+        row.locator("[data-message-action-anchor] p").first(),
+        scroll,
+      );
       const inspect = row.getByRole("button", { name: "Inspect message" });
       await expect(inspect).toBeVisible();
       await page.mouse.move(0, 0);
@@ -335,12 +341,54 @@ test("independent packed author consumer and native-installed contribution survi
       page.getByRole("heading", { name: "Test conversation consumer" }),
     ).toBeVisible();
     await expect(draft).toHaveJSProperty("value", "Channels draft");
+    // The packed external consumer must reach native grouping and focus behavior,
+    // not just compile declarations. Editor checks are composition smoke coverage.
+    const groupingEditor = await draft.elementHandle();
+    const replySummary = page.getByRole("button", {
+      name: "View 1 reply",
+    });
+    await expect(replySummary).toHaveText("1 reply");
+    await replySummary.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByText("Example reply", { exact: true }),
+    ).toBeFocused();
+    expect(await groupingEditor.evaluate((el) => el.isConnected)).toBe(true);
+    await page.getByRole("button", { name: "Collapse example reply" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(replySummary).toBeFocused();
+    await expect(page.getByText("Example reply", { exact: true })).toBeHidden();
+    await expect(draft).toHaveJSProperty("value", "Channels draft");
+    expect(await groupingEditor.evaluate((el) => el.isConnected)).toBe(true);
     // The independently built page uses the host's date labels.
     await expect(
       page.getByText("Consumer dates Today, Yesterday, 5 minutes ago", {
         exact: true,
       }),
     ).toBeVisible();
+    // The installed blob uses host sharing components without source imports;
+    // browser focus/portal ownership cannot be established by type tests.
+    const share = page.getByRole("button", {
+      name: "Share consumer record",
+      exact: true,
+    });
+    await share.click();
+    const memberPicker = page.getByRole("dialog", {
+      name: "Record access",
+      exact: true,
+    });
+    await expect(memberPicker).toBeVisible();
+    await expect(
+      memberPicker.getByRole("region", { name: "General access" }),
+    ).toContainText("Only record members can read.");
+    await expect(
+      memberPicker.getByRole("button", { name: "Copy link", exact: true }),
+    ).toBeVisible();
+    await memberPicker
+      .getByRole("button", { name: "Done", exact: true })
+      .click();
+    await expect(memberPicker).toBeHidden();
+    await expect(share).toBeFocused();
     // The independently built page consumes the host's registered Mentions tool.
     await page
       .getByRole("button", { name: "Mention a member", exact: true })

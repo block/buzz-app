@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type RelayFetch,
@@ -25,16 +26,17 @@ const policy = {
   privacy_markdown: null,
   age_attestation_required: true,
 };
-type Answer = Response | Error;
+/** A rejection is an `Error`, or a string as native IPC rejects. */
+type Answer = Response | Error | string;
 const html = (status = 200) =>
   new Response("<html><body>Hi</body></html>", { status });
 function fetcher(answers: Record<string, Answer>) {
   return vi.fn<RelayFetch>((_origin, path) => {
     const answer = answers[path];
     if (!answer) throw new Error(`Unexpected path ${path}`);
-    return answer instanceof Error
-      ? Promise.reject(answer)
-      : Promise.resolve(answer);
+    return answer instanceof Response
+      ? Promise.resolve(answer)
+      : Promise.reject(answer);
   });
 }
 const find = (answers: Record<string, Answer>) =>
@@ -104,6 +106,16 @@ it.each([self.toUpperCase(), self.slice(1), 42, null])(
 
 it.each([
   ["a network failure", { "/": new TypeError("fetch failed") }, "unreachable"],
+  [
+    "a native transport failure",
+    { "/": "Relay request could not be confirmed" },
+    "unreachable",
+  ],
+  [
+    "a bug before the request left",
+    { "/": new TypeError("AbortSignal.any is not a function") },
+    "unexpected",
+  ],
   ["a relay 5xx", { "/": html(503) }, "unreachable"],
   ["an HTML page", { "/": html() }, "not-buzz"],
   ["a 404", { "/": html(404) }, "not-buzz"],
@@ -116,8 +128,9 @@ it.each([
   [
     "a Buzz relay with no community bound to this host",
     {
-      "/": Response.json({ name: "Buzz Relay", version: "1.4.2" }),
-      "/api/join-policy": Response.json({}),
+      "/": new Response("relay: no community is configured for this host", {
+        status: 404,
+      }),
     },
     "no-community",
   ],
@@ -129,6 +142,22 @@ it.each([
     ).resolves.toBe(failure_);
   },
 );
+
+it("finds a released relay that does not advertise host-bound fields", async () => {
+  // relay-v0.2.1 (the Helm chart's image) serves NIP-11 without
+  // read_state_snapshot or buzz_v1, and without icon until one is set.
+  await expect(
+    find({
+      "/": Response.json({
+        name: "Buzz Relay",
+        software: "https://github.com/block/buzz",
+        version: "0.2.1",
+        self,
+      }),
+      "/api/join-policy": Response.json({}),
+    }),
+  ).resolves.toMatchObject({ host: "relay.example.com:8443", policy: null });
+});
 
 it.each([
   ["404", html(404), null],
@@ -154,6 +183,32 @@ it.each([
     expect(result).toBe(expected);
   },
 );
+
+it("says which read failed", async () => {
+  const error = await find({
+    "/": Response.json(buzz),
+    "/api/join-policy": html(502),
+  }).catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(FindCommunityError);
+  expect(failureDetail(error)).toBe("GET /api/join-policy returned HTTP 502");
+});
+
+it("keeps what the native command rejected with, in a bounded detail", async () => {
+  // Tauri commands reject with a plain string, not an Error.
+  const native = `error sending request ${"x".repeat(500)}`;
+  const request: RelayFetch = (_origin, path) =>
+    path === "/" ? Promise.reject(native) : Promise.resolve(html(404));
+  const error = await findCommunity(
+    url,
+    request,
+    new AbortController().signal,
+  ).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({ failure: "unreachable", cause: native });
+  expect(failureDetail(error)).toMatch(
+    /^GET \/ did not complete: error sending request x+…$/,
+  );
+  expect(failureDetail(error).length).toBeLessThan(250);
+});
 
 it("reads both documents at once and lets the NIP-11 verdict win", async () => {
   const paths: string[] = [];

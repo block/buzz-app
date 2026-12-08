@@ -11,6 +11,9 @@ import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { AppearancePreview } from "./AppearancePreview";
+import { AppearanceAvatarPreview } from "./AppearanceAvatarPreview";
+import { Slider } from "../shared/design-system/ui/Slider";
+import { avatarMedia, avatarSource } from "../shared/avatar-source";
 import { Button } from "../shared/design-system/ui/Button";
 import {
   useCallback,
@@ -18,13 +21,20 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import type { Appearance } from "../shared/theme/service";
+import {
+  parseMessageAvatarSize,
+  type Appearance,
+} from "../shared/theme/service";
 
 import {
   setThreadPlacementPreference,
   useThreadPlacementPreference,
 } from "../features/messages/thread-preferences";
 
+import {
+  setDetailsDisplayPreference,
+  useDetailsDisplayPreference,
+} from "../features/messages/details-preference";
 import {
   useFollowUpBehaviorPreference,
   setFollowUpBehaviorPreference,
@@ -34,30 +44,85 @@ import {
   useMessageAutocorrectPreference,
 } from "../features/messages/autocorrect-preference";
 import {
+  setMarkdownAsTypedPreference,
+  useMarkdownAsTypedPreference,
+} from "../features/messages/markdown-input-preference";
+import {
   setUnreadFirstPreference,
   useUnreadFirstPreference,
 } from "../features/search/unread-first-preference";
+import {
+  setMessageSortPreference,
+  useMessageSortPreference,
+} from "../features/search/message-sort-preference";
 import { macWebKit } from "../features/messages/mac-webkit";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import {
   setClockPreference,
   useClockPreference,
 } from "../shared/clock-preference";
+import {
+  setNamePreference,
+  useNamePreference,
+} from "../features/profiles/name-preference";
+import type { Communities } from "../features/communities/service";
+
+const noRelay = () => () => {};
+/** Whether the connected community verifies people's names, so there is a
+ * username and a full name to choose between. */
+function useVerifiedCommunity(relay: Communities["relay"] | undefined) {
+  const connection = useSyncExternalStore(relay?.subscribe ?? noRelay, () =>
+    relay?.snapshot(),
+  );
+  const profiles =
+    connection?.status === "ready" ? connection.session.profiles : undefined;
+  return useSyncExternalStore(
+    profiles?.subscribe ?? noRelay,
+    () => !!profiles?.verifiedAuthority?.(),
+  );
+}
+
+/** The connected community's picture and name for the signed-in person, so
+ * the picture size sample shows someone they recognize. */
+function useOwnIdentity(relay: Communities["relay"] | undefined) {
+  const connection = useSyncExternalStore(relay?.subscribe ?? noRelay, () =>
+    relay?.snapshot(),
+  );
+  const session =
+    connection?.status === "ready" ? connection.session : undefined;
+  const profiles = session?.profiles;
+  const viewer = session?.viewer;
+  const profile = useSyncExternalStore(profiles?.subscribe ?? noRelay, () =>
+    viewer ? profiles?.snapshot().get(viewer) : undefined,
+  );
+  return {
+    name: profile?.name.trim() || "You",
+    picture: avatarMedia(avatarSource(profile?.picture), session?.media),
+  };
+}
 
 export function AppearanceSettings({
   appearance,
   active = true,
   autocorrectAvailable = macWebKit(),
+  communities,
 }: {
   appearance: Appearance;
   active?: boolean;
   /** Only Mac WebKit applies the composer's autocorrect attribute. */
   autocorrectAvailable?: boolean;
+  communities?: Pick<Communities, "relay"> | undefined;
 }) {
   const followUp = useFollowUpBehaviorPreference();
+  const details = useDetailsDisplayPreference();
   const autocorrect = useMessageAutocorrectPreference();
+  const markdownAsTyped = useMarkdownAsTypedPreference();
   const unreadFirst = useUnreadFirstPreference();
+  const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
+  const names = useNamePreference();
+  const verifiedCommunity = useVerifiedCommunity(communities?.relay);
+  const ownIdentity = useOwnIdentity(communities?.relay);
   const { placement, unsaved } = useThreadPlacementPreference();
   const increaseButton = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<HTMLButtonElement | null>(null);
@@ -78,6 +143,8 @@ export function AppearanceSettings({
     preference,
     mode,
     error,
+    messageWidth,
+    messageWidthError,
     fontScale,
     fontError,
     accent,
@@ -86,11 +153,12 @@ export function AppearanceSettings({
     contrastError,
     density,
     densityError,
+    avatarSize,
+    avatarSizeError,
   } = useSyncExternalStore(appearance.subscribe, appearance.snapshot);
   return (
     <section aria-labelledby="appearance-settings-title">
       <Header id="appearance-settings-title" title="Appearance" />
-      <AppearancePreview />
       <div>
         <InlineHeader title="Interface" />
         <SettingsGroup>
@@ -275,6 +343,14 @@ export function AppearanceSettings({
             checked={clock.seconds}
             onCheckedChange={(seconds) => setClockPreference({ seconds })}
           />
+          <SwitchPreferenceRow
+            label="Show time zone details on profiles"
+            description="With someone’s local time, shows how far ahead or behind you they are and their time zone."
+            checked={clock.localTimeDetails}
+            onCheckedChange={(localTimeDetails) =>
+              setClockPreference({ localTimeDetails })
+            }
+          />
         </SettingsGroup>
       </div>
       <div className="mt-section-gap">
@@ -304,99 +380,271 @@ export function AppearanceSettings({
               />
             }
           />
-          <PreferenceRow
-            title="Follow-up behavior"
-            subtitle="In Solo, send follow-ups immediately or queue them until the agent finishes its previous response."
-            trailing={
-              <Select
-                variant="compact"
-                label="Follow-up behavior"
-                value={followUp.behavior}
-                groups={[
-                  {
-                    label: "Behavior",
-                    options: [
-                      { value: "immediate", label: "Send immediately" },
-                      { value: "queue", label: "Queue" },
-                    ],
-                  },
-                ]}
-                onValueChange={(value) => {
-                  if (value === "immediate" || value === "queue")
-                    setFollowUpBehaviorPreference(value);
-                }}
-              />
-            }
-          />
-
-          <PreferenceRow
-            title="Open threads in"
-            subtitle="New threads open here. Already-open threads stay where you placed them."
-            trailing={
-              <Select
-                variant="compact"
-                label="Open threads in"
-                value={placement}
-                groups={[
-                  {
-                    label: "Pane",
-                    options: [
-                      { value: "side", label: "Side pane" },
-                      { value: "main", label: "Main pane" },
-                    ],
-                  },
-                ]}
-                onValueChange={(value) => {
-                  if (value === "main" || value === "side")
-                    setThreadPlacementPreference(value);
-                }}
-              />
-            }
-          />
-          <PreferenceRow
-            title="Message timestamps"
-            subtitle="Hidden times stay available to screen readers."
-            trailing={
-              <Select
-                variant="compact"
-                label="Message timestamps"
-                value={clock.messageTimestamps}
-                groups={[
-                  {
-                    label: "Timestamps",
-                    options: [
-                      { value: "show", label: "Show" },
-                      { value: "hide-solo", label: "Hide in Solo chats" },
-                      { value: "hide", label: "Hide" },
-                    ],
-                  },
-                ]}
-                onValueChange={(value) => {
-                  if (
-                    value === "show" ||
-                    value === "hide-solo" ||
-                    value === "hide"
-                  )
-                    setClockPreference({ messageTimestamps: value });
-                }}
-              />
-            }
-          />
-          {autocorrectAvailable && (
-            <SwitchPreferenceRow
-              label="Allow automatic spelling correction"
-              description="Lets macOS correct misspelled words in messages. Turn correction on or off from the message box’s Spelling and Grammar menu."
-              checked={autocorrect.enabled}
-              onCheckedChange={setMessageAutocorrectPreference}
+          {density === "default" && (
+            <PreferenceRow
+              title="Message width"
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Message width"
+                  value={messageWidth}
+                  groups={[
+                    {
+                      label: "Width",
+                      options: [
+                        { value: "narrow", label: "Narrow" },
+                        { value: "wide", label: "Wide" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "narrow" || value === "wide")
+                      appearance.setMessageWidth(value);
+                  }}
+                />
+              }
             />
           )}
-          <SwitchPreferenceRow
-            label="Show unread first in search"
-            description="With nothing typed, search leads with unread channels and DMs and selects the newest."
-            checked={unreadFirst.enabled}
-            onCheckedChange={setUnreadFirstPreference}
+          <AppearancePreview
+            messageWidth={messageWidth}
+            density={density}
+            embedded
           />
         </SettingsGroup>
+        <div className="mt-4">
+          <SettingsGroup>
+            <PreferenceRow
+              title="Profile picture size"
+              trailing={(labelProps) => (
+                <Slider
+                  {...labelProps}
+                  value={avatarSize}
+                  options={[
+                    { value: "small", label: "Small" },
+                    { value: "medium", label: "Medium" },
+                    { value: "large", label: "Large" },
+                  ]}
+                  onValueChange={(value) =>
+                    appearance.setAvatarSize(parseMessageAvatarSize(value))
+                  }
+                />
+              )}
+            />
+            <AppearanceAvatarPreview
+              size={avatarSize}
+              density={density}
+              name={ownIdentity.name}
+              picture={ownIdentity.picture}
+            />
+          </SettingsGroup>
+        </div>
+        <div className="mt-4">
+          <SettingsGroup>
+            <PreferenceRow
+              title="Message timestamps"
+              subtitle="Hidden times stay available to screen readers."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Message timestamps"
+                  value={clock.messageTimestamps}
+                  groups={[
+                    {
+                      label: "Timestamps",
+                      options: [
+                        { value: "show", label: "Show" },
+                        { value: "hide-solo", label: "Hide in Solo chats" },
+                        { value: "hide", label: "Hide" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (
+                      value === "show" ||
+                      value === "hide-solo" ||
+                      value === "hide"
+                    )
+                      setClockPreference({ messageTimestamps: value });
+                  }}
+                />
+              }
+            />
+            {verifiedCommunity && (
+              <PreferenceRow
+                title="Show people by"
+                subtitle="How people with verified names appear to you. Search, profiles, and previews show both."
+                trailing={
+                  <Select
+                    variant="compact"
+                    label="Show people by"
+                    value={names}
+                    groups={[
+                      {
+                        label: "Name",
+                        options: [
+                          { value: "username", label: "Username" },
+                          { value: "full-name", label: "Full name" },
+                        ],
+                      },
+                    ]}
+                    onValueChange={(value) => {
+                      if (value === "username" || value === "full-name")
+                        setNamePreference(value);
+                    }}
+                  />
+                }
+              />
+            )}
+            <PreferenceRow
+              title="Your agent’s latest message"
+              subtitle="When your agent’s latest message in a channel or thread is a longer one, open it in full or show its opening summary with Show more, like earlier ones."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Your agent’s latest message"
+                  value={details.display}
+                  groups={[
+                    {
+                      label: "Show",
+                      options: [
+                        { value: "open", label: "Open" },
+                        { value: "collapsed", label: "Collapsed" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "collapsed" || value === "open")
+                      setDetailsDisplayPreference(value);
+                  }}
+                />
+              }
+            />
+            <PreferenceRow
+              title="Follow-up behavior"
+              subtitle="In Solo, send follow-ups immediately or queue them until the agent finishes its previous response."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Follow-up behavior"
+                  value={followUp.behavior}
+                  groups={[
+                    {
+                      label: "Behavior",
+                      options: [
+                        { value: "immediate", label: "Send immediately" },
+                        { value: "queue", label: "Queue" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "immediate" || value === "queue")
+                      setFollowUpBehaviorPreference(value);
+                  }}
+                />
+              }
+            />
+
+            <PreferenceRow
+              title="Open threads in"
+              subtitle="New threads open here. Inline opens threads, profiles and links over the conversation instead of in tabs; calls, canvases and apps still open as tabs. Already-open threads stay where you placed them."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Open threads in"
+                  value={placement}
+                  groups={[
+                    {
+                      label: "Open in",
+                      options: [
+                        { value: "inline", label: "Inline" },
+                        { value: "side", label: "Side pane" },
+                        { value: "main", label: "Main pane" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (
+                      value === "inline" ||
+                      value === "main" ||
+                      value === "side"
+                    )
+                      setThreadPlacementPreference(value);
+                  }}
+                />
+              }
+            />
+            {autocorrectAvailable && (
+              <SwitchPreferenceRow
+                label="Allow automatic spelling correction"
+                description="Lets macOS correct misspelled words in messages. Turn correction on or off from the message box’s Spelling and Grammar menu."
+                checked={autocorrect.enabled}
+                onCheckedChange={setMessageAutocorrectPreference}
+              />
+            )}
+            <SwitchPreferenceRow
+              label="Disable formatting while typing"
+              description="Bold, code, lists and other Markdown stay as plain characters until you send, and the formatting toolbar and shortcuts are turned off."
+              checked={markdownAsTyped.enabled}
+              onCheckedChange={setMarkdownAsTypedPreference}
+            />
+            <SwitchPreferenceRow
+              label="Show unread first in search"
+              description="With nothing typed, search leads with unread channels and DMs and selects the newest."
+              checked={unreadFirst.enabled}
+              onCheckedChange={setUnreadFirstPreference}
+            />
+            <PreferenceRow
+              title="Sort messages by"
+              subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Sort messages in the search field changes only that search."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Sort messages by"
+                  value={messageSort.sort}
+                  groups={[
+                    {
+                      label: "Order",
+                      options: [
+                        { value: "relevance", label: "Most relevant" },
+                        { value: "newest", label: "Most recent" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "relevance" || value === "newest")
+                      setMessageSortPreference(value);
+                  }}
+                />
+              }
+            />
+          </SettingsGroup>
+        </div>
+        {active && messageWidthError && (
+          <ToastNotice
+            title="Message width wasn’t saved"
+            description={messageWidthError}
+          >
+            <Button
+              size="sm"
+              onClick={() => appearance.setMessageWidth(messageWidth)}
+            >
+              Retry saving message width
+            </Button>
+          </ToastNotice>
+        )}
+        {active && details.unsaved && (
+          <ToastNotice
+            title="Latest message preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device."
+          >
+            <Button
+              size="sm"
+              onClick={() => setDetailsDisplayPreference(details.display)}
+            >
+              Retry saving latest message preference
+            </Button>
+          </ToastNotice>
+        )}
         {active && followUp.unsaved && (
           <ToastNotice
             title="Follow-up preference wasn’t saved"
@@ -440,6 +688,22 @@ export function AppearanceSettings({
             </Button>
           </ToastNotice>
         )}
+        {active && markdownAsTyped.unsaved && (
+          <ToastNotice
+            title="Formatting preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device. Try again."
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                setMarkdownAsTypedPreference(markdownAsTyped.enabled)
+              }
+            >
+              Retry saving formatting preference
+            </Button>
+          </ToastNotice>
+        )}
         {active && unreadFirst.unsaved && (
           <ToastNotice
             title="Search preference wasn’t saved"
@@ -451,6 +715,20 @@ export function AppearanceSettings({
               onClick={() => setUnreadFirstPreference(unreadFirst.enabled)}
             >
               Retry saving search preference
+            </Button>
+          </ToastNotice>
+        )}
+        {active && messageSort.unsaved && (
+          <ToastNotice
+            title="Message sort preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device. Try again."
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setMessageSortPreference(messageSort.sort)}
+            >
+              Retry saving message sort
             </Button>
           </ToastNotice>
         )}
@@ -485,6 +763,19 @@ export function AppearanceSettings({
           >
             <Button size="sm" onClick={() => appearance.setDensity(density)}>
               Retry saving message density
+            </Button>
+          </ToastNotice>
+        )}
+        {active && avatarSizeError && (
+          <ToastNotice
+            title="Profile picture size wasn’t saved"
+            description={avatarSizeError}
+          >
+            <Button
+              size="sm"
+              onClick={() => appearance.setAvatarSize(avatarSize)}
+            >
+              Retry saving profile picture size
             </Button>
           </ToastNotice>
         )}

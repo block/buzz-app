@@ -2,8 +2,15 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* --available-height is set by the popover positioner. */
-  max-height: min(34rem, var(--available-height));
+  /* 700px popup at the default text size, less the popup's list padding and
+     1px floating-surface border. --available-height is set by the popover
+     positioner. */
+  max-height: calc(
+    min(43.75rem, var(--available-height)) -
+    2 *
+    var(--space-1) -
+    2px
+  );
 }
 
 .header {
@@ -46,8 +53,6 @@
 .body {
   flex: 1 1 auto;
   min-height: 0;
-  /* 300px at the default text size; scales with enlarged text. */
-  max-height: 18.75rem;
   overflow-y: auto;
   padding-block: var(--space-1);
 }
@@ -57,6 +62,15 @@
   margin: 0;
   padding: 0;
   --radius-row: var(--floating-inner-radius);
+}
+
+/* A row keeps its hover fill while the pointer is on its Mark as read. */
+@media (hover: hover) and (pointer: fine) {
+  .list > li:hover > [class~="navigation-item"]:not([data-selected]) {
+    --text-subtle: var(--interaction-row-text);
+    --text-metadata: var(--interaction-row-metadata);
+    background: var(--interaction-row-hover);
+  }
 }
 
 .notice {

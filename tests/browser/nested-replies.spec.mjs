@@ -1,8 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { hoverMessage } from "./message-actions.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { settlePanelMotion } from "./navigation.mjs";
 import { generateSecretKey, getPublicKey } from "nostr-tools";
+import { animationsSettled } from "./animations.mjs";
+import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test.use({
   productionBroker: true,
@@ -386,8 +389,9 @@ test("nested replies send, stay open, and reveal through links at readable panel
   ).toBeEnabled();
 });
 
-// Geometry, not presence: each hook must end on its own reply's avatar, on
-// the reply's side, whatever renders around the row.
+// Geometry, not presence: each hook must end at its own reply's avatar height,
+// on the avatar for a reply on the line's side and beside what the reply shows
+// there for a reply on the other side, whatever renders around the row.
 async function hookFor(row) {
   return row.evaluate((node) => {
     const item = node.closest("li");
@@ -396,6 +400,20 @@ async function hookFor(row) {
     const avatar = node
       .querySelector('[class*="messageAvatar"], [class*="audienceAvatar"]')
       .getBoundingClientRect();
+    const center = (avatar.top + avatar.bottom) / 2;
+    // What the reply paints at its avatar's height: its bubble, or a photo or
+    // file under it. These are the painted boxes themselves, not the boxes
+    // that lay them out, which can be wider and end beside empty space.
+    const painted = [
+      ...item.querySelectorAll(
+        '[class*="messageBubble"], [data-message-attachments] a',
+      ),
+    ]
+      .filter((element) => element.closest("li") === item)
+      .map((element) => element.getBoundingClientRect())
+      .filter(
+        (rect) => rect.width > 0 && rect.top <= center && rect.bottom >= center,
+      );
     const left = box.left + parseFloat(line.left);
     const top = box.top + parseFloat(line.top);
     return {
@@ -405,11 +423,13 @@ async function hookFor(row) {
       right: left + parseFloat(line.width),
       bottom: top + parseFloat(line.height),
       itemBottom: box.bottom,
-      avatar: {
-        left: avatar.left,
-        right: avatar.right,
-        center: (avatar.top + avatar.bottom) / 2,
-      },
+      edge: painted.length
+        ? {
+            left: Math.min(...painted.map((rect) => rect.left)),
+            right: Math.max(...painted.map((rect) => rect.right)),
+          }
+        : undefined,
+      avatar: { left: avatar.left, right: avatar.right, center },
     };
   });
 }
@@ -426,16 +446,34 @@ function expectHookOnAvatar(hook, side) {
     expect(hook.left - hook.avatar.right).toBeLessThan(6);
   }
 }
-function expectStraightLine(hook) {
+// A reply on the other side from the line: the hook curves in at the avatar's
+// height and stops one token short of the near edge of what the reply shows.
+function expectHookBesideReply(hook, side) {
   expect(hook.content).toBe('""');
-  expect(hook.curved).toBe(false);
-  expect(Math.abs(hook.bottom - hook.itemBottom)).toBeLessThan(1);
+  expect(hook.curved).toBe(true);
+  expect(Math.abs(hook.bottom - hook.avatar.center)).toBeLessThan(1);
+  if (side === "left") {
+    expect(hook.right).toBeLessThan(hook.edge.left);
+    expect(hook.edge.left - hook.right).toBeLessThan(6);
+  } else {
+    expect(hook.left).toBeGreaterThan(hook.edge.right);
+    expect(hook.left - hook.edge.right).toBeLessThan(6);
+  }
 }
 
-test("branch hooks land on each reply's avatar across sides and row shapes", async ({
+test("branch hooks reach each reply at its avatar's height across sides and row shapes", async ({
   page,
   app,
+  context,
 }) => {
+  await context.route("**/api/relay/primary/media?**", (route) =>
+    route.fulfill({
+      path: fileURLToPath(
+        new URL("../fixtures/attachment-media/portrait.png", import.meta.url),
+      ),
+      contentType: "image/png",
+    }),
+  );
   const agent = generateSecretKey();
   await page.route("**/agent-library", (route) =>
     route.fulfill({
@@ -448,8 +486,18 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   const root = app.histories
     .get("primary/alpha")
     .find((event) => event.content === "Thread root 0");
-  const post = (content, own, parent, tags) =>
-    app.append("primary", "alpha", content, false, own, root.id, parent, tags);
+  const post = (content, own, parent, tags, at) =>
+    app.append(
+      "primary",
+      "alpha",
+      content,
+      false,
+      own,
+      root.id,
+      parent,
+      tags,
+      at,
+    );
   const agents = [["audience", "agents"]];
   const note =
     "Agents coordination note that wraps onto several lines once it opens in the thread";
@@ -457,7 +505,36 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   const peerReply = post("Peer reply", false, peer.id);
   const peerOwn = post("Own reply on the other side", true, peer.id);
   const viewer = post("Viewer branch", true);
+  // The peer's replies in the viewer's branch are ten minutes apart, so each
+  // is its own row with its own hook, not one stack that hooks once.
   const viewerPeer = post("Peer reply on the other side", false, viewer.id);
+  // A photo is narrower than the row its payload fills. The tag carries the
+  // served image's size, so the photo is that narrow before it decodes too.
+  const viewerPhoto = post(
+    "Peer photo on the other side",
+    false,
+    viewer.id,
+    [
+      [
+        "imeta",
+        "url https://primary.example/media/photo.png",
+        "m image/png",
+        "dim 564x1002",
+      ],
+    ],
+    viewerPeer.created_at + 600,
+  );
+  const viewerFiles = post(
+    "Peer files on the other side",
+    false,
+    viewer.id,
+    ["one", "two"].map((name) => [
+      "imeta",
+      `url https://primary.example/media/${name}.pdf`,
+      "m application/pdf",
+    ]),
+    viewerPeer.created_at + 1200,
+  );
   const viewerReply = post("Viewer reply", true, viewer.id);
   const agentPeer = post("Agent branch", false);
   const agentPeerReply = post(note, false, agentPeer.id, agents);
@@ -478,6 +555,7 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   );
   const emoji = post("Emoji branch", false);
   const emojiReply = post("🎉", false, emoji.id);
+  await chooseDefaultSkinTone(page);
   await open(page, app);
   app.serveProfile(agent, { name: "Hook Agent", is_agent: true });
   await page.setViewportSize({ width: 1280, height: 1600 });
@@ -514,20 +592,26 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   }
 
   // Peer- and viewer-started branches hook on their own side; a reply on the
-  // other side gets a straight line past it.
+  // other side gets a hook that stops beside its bubble, or beside the photo
+  // under it.
   await row(peerReply).scrollIntoViewIfNeeded();
   expectHookOnAvatar(await hookFor(row(peerReply)), "left");
-  expectStraightLine(await hookFor(row(peerOwn)));
+  expectHookBesideReply(await hookFor(row(peerOwn)), "left");
   await row(viewerReply).scrollIntoViewIfNeeded();
-  expectStraightLine(await hookFor(row(viewerPeer)));
+  expectHookBesideReply(await hookFor(row(viewerPeer)), "right");
+  await expect(
+    row(viewerPhoto).getByRole("link", { name: "Open image attachment" }),
+  ).toBeVisible();
+  expectHookBesideReply(await hookFor(row(viewerPhoto)), "right");
   expectHookOnAvatar(await hookFor(row(viewerReply)), "right");
 
-  // A final agents reply keeps its hook on the avatar, open or closed. The
-  // viewer's own agents line renders on the left, so it is not right-side.
+  // A final agents reply keeps its hook at its avatar, open or closed. The
+  // viewer's own agents line renders on the left, so in the viewer's branch
+  // the hook stops beside its bubble.
   for (const [event, check] of [
     [agentPeerReply, (hook) => expectHookOnAvatar(hook, "left")],
     [ownAgentsLeft, (hook) => expectHookOnAvatar(hook, "left")],
-    [ownAgents, expectStraightLine],
+    [ownAgents, (hook) => expectHookBesideReply(hook, "right")],
   ]) {
     const reply = row(event);
     await reply.scrollIntoViewIfNeeded();
@@ -535,19 +619,11 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
     const toggle = reply.getByRole("button", { name: /coordination note/ });
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await reply.evaluate((node) =>
-      Promise.all(
-        node.getAnimations({ subtree: true }).map((motion) => motion.finished),
-      ),
-    );
+    await animationsSettled(reply, { subtree: true });
     check(await hookFor(reply));
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await reply.evaluate((node) =>
-      Promise.all(
-        node.getAnimations({ subtree: true }).map((motion) => motion.finished),
-      ),
-    );
+    await animationsSettled(reply, { subtree: true });
     check(await hookFor(reply));
   }
   // An own agents line starting a branch keeps the spine and hooks on the left.
@@ -569,6 +645,17 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   await expect(
     reacted.getByRole("button", { name: /👍/ }).last(),
   ).toBeVisible();
+  // The chip renders optimistically; confirm a signed kind-7 tagged with this
+  // reply's id actually reached the relay before the journey moves on.
+  await expect
+    .poll(() =>
+      app.report.publications.some(
+        ({ event }) =>
+          event.kind === 7 &&
+          event.tags.some(([name, id]) => name === "e" && id === emojiReply.id),
+      ),
+    )
+    .toBe(true);
   await panel.getByRole("textbox", { name: "Reply to thread" }).focus();
   const hook = await hookFor(reacted);
   expect(hook.itemBottom - hook.avatar.center).toBeGreaterThan(30);
@@ -584,11 +671,7 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
   await row(agentPeerReply).scrollIntoViewIfNeeded();
   await disclosure.click();
   await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-  await row(agentPeerReply).evaluate((node) =>
-    Promise.all(
-      node.getAnimations({ subtree: true }).map((motion) => motion.finished),
-    ),
-  );
+  await animationsSettled(row(agentPeerReply), { subtree: true });
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
   for (const [index, reply] of [
     peerReply,
@@ -617,12 +700,90 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
       exact: true,
     });
     await expect(activity).toBeVisible();
-    await activity.evaluate((section) =>
-      Promise.all(section.getAnimations().map((motion) => motion.finished)),
-    );
+    await animationsSettled(activity);
     await row(reply).scrollIntoViewIfNeeded();
     expectHookOnAvatar(await hookFor(row(reply)), side);
   }
+
+  // In a wide thread several files take a line each and are narrower than the
+  // row their group fills. The hook stops beside the last file, not beside
+  // the empty end of the row.
+  await page.setViewportSize({ width: 1900, height: 1600 });
+  const files = row(viewerFiles);
+  await files.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      files.locator("[data-message-attachments]").evaluate((list) => {
+        const last = [...list.querySelectorAll("a")].at(-1);
+        return (
+          list.getBoundingClientRect().right -
+          last.getBoundingClientRect().right
+        );
+      }),
+    )
+    .toBeGreaterThan(50);
+  expectHookBesideReply(await hookFor(files), "right");
+});
+
+// A collapsed branch summary reads as the same quiet caption as the channel
+// feed's thread summary, not as a larger button label.
+test("branch summaries match the channel thread summary's type", async ({
+  page,
+  app,
+}) => {
+  const root = app.histories
+    .get("primary/alpha")
+    .find((event) => event.content === "Thread root 0");
+  const branch = app.append(
+    "primary",
+    "alpha",
+    "Summary branch",
+    false,
+    false,
+    root.id,
+  );
+  app.append(
+    "primary",
+    "alpha",
+    "Summary branch reply",
+    false,
+    false,
+    root.id,
+    branch.id,
+  );
+  await open(page, app);
+  const channelSummary = page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ });
+  await channelSummary.click();
+  const panel = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const branchSummary = panel
+    .locator(`[data-message-id="${branch.id}"]`)
+    .locator("xpath=ancestor::*[@data-depth][1]")
+    .getByRole("button", { name: /^View 1 reply/ });
+  await expect(branchSummary).toBeVisible();
+  await settlePanelMotion(page);
+  const type = (node) => {
+    const style = getComputedStyle(node);
+    return {
+      fontSize: style.fontSize,
+      lineHeight: style.lineHeight,
+      letterSpacing: style.letterSpacing,
+      fontWeight: style.fontWeight,
+      paddingBlock: `${style.paddingTop} ${style.paddingBottom}`,
+      paddingInline: `${style.paddingLeft} ${style.paddingRight}`,
+      height: Math.round(node.getBoundingClientRect().height),
+    };
+  };
+  expect(await branchSummary.evaluate(type)).toEqual(
+    await channelSummary.evaluate(type),
+  );
+  await page.screenshot({
+    path: test.info().outputPath("branch-summary-type.png"),
+  });
 });
 
 test("an exact linked reply stays readable when its parent is outside loaded history", async ({
@@ -897,25 +1058,25 @@ for (const width of [1492, 1280, 1024, 700, 390])
       await expect(actions).toHaveCSS("opacity", "1");
       // Opacity can round to 1 before the entrance transform has finished.
       // Measure settled placement after the actual animation completes.
-      await actions.evaluate((bar) =>
-        Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-      );
+      await animationsSettled(actions);
       if (width >= 640) {
         // Headers and continuations both lift the bar over the bubble's top
-        // corner by the same token-sized overlap.
-        const placement = await row.evaluate((node) => {
-          const bar = node.querySelector('[aria-label="Message actions"]');
-          const body = node.querySelector('[class*="_messageBubble_"]');
-          const rect = bar.getBoundingClientRect();
-          const anchor = body.getBoundingClientRect();
-          return {
-            actual: rect.bottom,
-            expected:
-              anchor.top +
-              parseFloat(getComputedStyle(bar).scrollMarginBlockStart),
-          };
-        });
-        expect(placement.actual).toBeCloseTo(placement.expected, 1);
+        // corner by the same token-sized overlap. Linux WebKit can report the
+        // entrance animation settled while its transform is still a fraction of
+        // a pixel from rest, so poll for the resting placement.
+        await expect
+          .poll(() =>
+            row.evaluate((node) => {
+              const bar = node.querySelector('[aria-label="Message actions"]');
+              const body = node.querySelector('[class*="_messageBubble_"]');
+              return (
+                bar.getBoundingClientRect().bottom -
+                body.getBoundingClientRect().top -
+                parseFloat(getComputedStyle(bar).scrollMarginBlockStart)
+              );
+            }),
+          )
+          .toBeCloseTo(0, 1);
         // Header anchoring must not wrap a full toolbar inside the narrower
         // body column before the row-width action reductions take effect.
         const centres = await actions.evaluate((bar) =>

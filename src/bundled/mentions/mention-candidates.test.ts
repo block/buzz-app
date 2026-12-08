@@ -1,6 +1,18 @@
-import { expect, it } from "vitest";
-import { directoryChanges, mentionCandidates } from "./mention-candidates";
+import { expect, it, vi } from "vitest";
+import {
+  directoryChanges,
+  mentionCandidates,
+  outsideMentionDetail,
+} from "./mention-candidates";
+import {
+  mentionAdmission,
+  reserveDirectMessageMentions,
+} from "../../features/messages/mention-admission";
 import type { ComposerSession } from "../../features/messages/composer-session";
+import {
+  type NamePreference,
+  setNamePreference,
+} from "../../features/profiles/name-preference";
 
 const key = (n: number) => n.toString(16).padStart(64, "0");
 const members = [1, 2, 3, 4, 5].map(key);
@@ -42,6 +54,7 @@ function fresh() {
     profiles: { snapshot: () => profiles },
     archives: { snapshot: () => archives },
     outbox: { supports: () => true },
+    directMessages: {},
   } as unknown as ComposerSession;
 }
 
@@ -65,6 +78,82 @@ it("reads only the session stores its cache compares", () => {
     "profiles",
     "viewer",
   ]);
+});
+
+it("marks a roster's choices outside the saved chat's member list as offered", () => {
+  const roster = [
+    { pubkey: key(3), name: "Bot" },
+    { pubkey: key(6), name: "Helper" },
+  ];
+  const marks = (chat?: { members?: string[] }) => {
+    const session = fresh();
+    const channels = chat ? [{ id: "c", channelType: "solo", ...chat }] : [];
+    Object.assign(session, {
+      channels: { list: () => ({ status: "ready", channels }) },
+    });
+    return mentionCandidates(session, "c", true, roster).map((row) => [
+      row.recipient.pubkey,
+      row.member,
+      !!row.offered,
+    ]);
+  };
+  // Both stay members for listing; only the chat's own list keeps one a
+  // member for Space.
+  expect(marks({ members: [key(1), key(3)] })).toEqual([
+    [key(3), true, false],
+    [key(6), true, true],
+  ]);
+  // An unsaved draft, or a chat whose member list has not loaded, has only
+  // the roster.
+  for (const unknown of [undefined, {}, { members: [] }])
+    expect(marks(unknown)).toEqual([
+      [key(3), true, false],
+      [key(6), true, false],
+    ]);
+});
+
+it("offers directory people beside a New message's recipients, as in a DM", () => {
+  const session = fresh();
+  const release = reserveDirectMessageMentions("draft");
+  try {
+    const roster = [{ pubkey: key(4), name: "Cy" }];
+    const offered = mentionCandidates(session, "draft", false, roster, [
+      { pubkey: key(8), name: "Dee" },
+    ]).map((row) => [row.recipient.pubkey, row.member]);
+    expect(offered).toEqual([
+      [key(4), true],
+      [key(8), false],
+    ]);
+    expect(mentionAdmission(session, "draft", false, roster)(key(8))).toBe(
+      true,
+    );
+  } finally {
+    release();
+  }
+});
+
+it("carries known execution into recipient choices without classifying directory-only agents", () => {
+  const session = fresh();
+  const identities = [
+    { pubkey: key(3), name: "Remote", execution: "remote" },
+    { pubkey: key(6), name: "Local", execution: "local", managed: true },
+  ];
+  Object.assign(session, {
+    agentChoices: { snapshot: () => ({ identities }) },
+  });
+  const candidates = rows(
+    [{ pubkey: key(8), name: "Unknown", isAgent: true }],
+    session,
+  );
+  expect(
+    candidates.find((row) => row.recipient.pubkey === key(3))?.execution,
+  ).toBe("remote");
+  expect(
+    candidates.find((row) => row.recipient.pubkey === key(6))?.execution,
+  ).toBe("local");
+  expect(
+    candidates.find((row) => row.recipient.pubkey === key(8))?.execution,
+  ).toBeUndefined();
 });
 
 it("directory people that change nothing can be left out", () => {
@@ -97,31 +186,154 @@ it("directory people that change nothing can be left out", () => {
     );
 });
 
-it("carries verified full names and the profile names a verified person was found by", () => {
-  const session = fresh();
-  const verifiedProfiles = new Map<string, unknown>([
-    ...profiles,
-    [key(4), { name: "cy", verified: { fullName: "Cy Test" } }],
-  ]);
-  Object.assign(session, { profiles: { snapshot: () => verifiedProfiles } });
-  const found = rows(
-    [
-      {
-        pubkey: key(8),
-        name: "fname",
-        fullName: "Fake Name",
-        profileNames: ["Fake"],
-      },
-    ],
-    session,
+it("shows the verified name each row is not, and matches every verified name", () => {
+  const found = (preference: NamePreference) => {
+    setNamePreference(preference);
+    const session = fresh();
+    const verifiedProfiles = new Map<string, unknown>([
+      ...profiles,
+      [
+        key(4),
+        {
+          name: preference === "full-name" ? "Cy Test" : "cy",
+          verified: { displayName: "cy", username: "cy", fullName: "Cy Test" },
+        },
+      ],
+    ]);
+    Object.assign(session, { profiles: { snapshot: () => verifiedProfiles } });
+    const rowsFound = rows(
+      [
+        {
+          pubkey: key(8),
+          name: preference === "full-name" ? "Fake Name" : "fname",
+          username: "fname",
+          fullName: "Fake Name",
+          profileNames: ["Fake"],
+        },
+      ],
+      session,
+    );
+    return new Map(rowsFound.map((row) => [row.recipient.pubkey, row]));
+  };
+  try {
+    const byUsername = found("username");
+    expect(byUsername.get(key(8))).toMatchObject({
+      recipient: { name: "fname" },
+      otherName: "Fake Name",
+      aliases: ["fname", "Fake Name", "Fake"],
+    });
+    // A member's names come from the shared verified profile.
+    expect(byUsername.get(key(4))?.otherName).toBe("Cy Test");
+    expect(byUsername.get(key(1))).not.toHaveProperty("otherName");
+    const byFullName = found("full-name");
+    expect(byFullName.get(key(8))).toMatchObject({
+      recipient: { name: "Fake Name" },
+      otherName: "@fname",
+      aliases: ["Fake Name", "fname", "Fake"],
+    });
+    expect(byFullName.get(key(4))).toMatchObject({
+      otherName: "@cy",
+      aliases: expect.arrayContaining(["Cy Test", "cy"]),
+    });
+  } finally {
+    setNamePreference("username");
+  }
+});
+
+it("marks only the viewer's saved and hosted agents as theirs", () => {
+  const owned = new Map(
+    rows([
+      { pubkey: key(8), name: "Mine", isAgent: true, ownerPubkey: key(1) },
+      { pubkey: key(9), name: "Theirs", isAgent: true, ownerPubkey: key(4) },
+    ]).map((row) => [row.recipient.pubkey, row.owned]),
   );
-  const byKey = new Map(found.map((row) => [row.recipient.pubkey, row]));
-  expect(byKey.get(key(8))).toMatchObject({
-    recipient: { name: "fname" },
-    fullName: "Fake Name",
-    aliases: ["fname", "Fake Name", "Fake"],
+  // 3 and 6 are saved or hosted, and 7 is in another community. 8's directory
+  // row names the viewer, but that claim is unverified. 9 belongs to someone
+  // else; 4 is a person.
+  expect(owned).toEqual(
+    new Map([
+      [key(1), false],
+      [key(2), false],
+      [key(3), true],
+      [key(4), false],
+      [key(6), true],
+      [key(7), true],
+      [key(8), false],
+      [key(9), false],
+    ]),
+  );
+});
+
+it("offers the viewer's agents in a DM, where they are named but never added", () => {
+  const session = fresh();
+  Object.assign(session, {
+    channels: {
+      list: () => ({
+        status: "ready",
+        channels: [{ id: "c", name: "C", channelType: "dm", members }],
+      }),
+    },
+    // A DM adds no one, so the add-member capability does not matter.
+    outbox: { supports: () => false },
   });
-  // A member's full name comes from the shared verified profile.
-  expect(byKey.get(key(4))?.fullName).toBe("Cy Test");
-  expect(byKey.get(key(1))).not.toHaveProperty("fullName");
+  const offered = rows(undefined, session).map((row) => [
+    row.recipient.pubkey,
+    row.member,
+    row.owned,
+  ]);
+  // Another community's agent (7) could only join, which this DM cannot do.
+  expect(offered).toContainEqual([key(6), false, true]);
+  expect(offered.map(([pubkey]) => pubkey)).not.toContain(key(7));
+});
+
+it("offers the owner's agents from other communities in a DM that adds agents", () => {
+  const session = fresh();
+  Object.assign(session, {
+    channels: {
+      list: () => ({
+        status: "ready",
+        channels: [{ id: "c", name: "C", channelType: "dm", members }],
+      }),
+    },
+    directMessages: { available: true, agentsInPlace: true, add: vi.fn() },
+  });
+  const far = rows(undefined, session).find(
+    (row) => row.recipient.pubkey === key(7),
+  );
+  expect(far).toMatchObject({ elsewhere: "other.example", agent: true });
+});
+
+it("offers no other community's agent in Bestie's DM, where a tag adds no one", () => {
+  const session = fresh();
+  // Stable snapshots, so the rows cache can answer a second read.
+  const list = {
+    status: "ready",
+    channels: [{ id: "c", name: "C", channelType: "dm", members }],
+  };
+  const choices = { identities: agents };
+  Object.assign(session, {
+    channels: { list: () => list },
+    agentChoices: { snapshot: () => choices },
+    directMessages: { available: true, agentsInPlace: true, add: vi.fn() },
+  });
+  const offered = (fixed?: string) =>
+    mentionCandidates(
+      session,
+      "c",
+      false,
+      undefined,
+      undefined,
+      elsewhere,
+      fixed,
+    ).map((row) => row.recipient.pubkey);
+  // The same session answers both, so the page's fixed DM keys its rows.
+  expect(offered()).toContain(key(7));
+  expect(offered("c")).not.toContain(key(7));
+  expect(offered()).toContain(key(7));
+});
+
+it("says an agent outside a DM that adds agents is not in it, and a person is not notified", () => {
+  const dm = { channelType: "dm" } as const;
+  expect(outsideMentionDetail(dm, undefined, true)).toBe("Not in DM");
+  expect(outsideMentionDetail(dm)).toBe("Not in DM · Will not be notified");
 });

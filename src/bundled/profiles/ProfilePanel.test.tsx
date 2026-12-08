@@ -11,7 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
 import type { RelayData } from "../../features/relay/service";
@@ -23,11 +23,26 @@ import {
   profileHistoryTarget,
 } from "../../features/profiles/target";
 import { ProfilePanel } from "./ProfilePanel";
+import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
+import { createAgentMemories } from "../../features/agents/memory";
+import { resolveMatch } from "../../plugins/contributions";
+import { parseEntityLink } from "../../features/repos/routes";
+import type {
+  PanelProps,
+  RegisteredPanel,
+} from "../../features/panels/service";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Navigation } from "../../features/navigation/controller";
+import {
+  useOpenedSession,
+  useOpenTranscript,
+} from "../../features/agents/OpenedConversation";
 import type {
   Agent,
+  AgentConversation,
+  AgentTab,
   Agents,
+  ConfigHistory,
   RegisteredAgentType,
   TranscriptRequest,
 } from "../../features/agents/service";
@@ -39,6 +54,7 @@ import { keypair, profile, signed } from "../../features/relay/testing";
 const key = "a".repeat(64),
   viewer = "b".repeat(64),
   threadRoot = "c".repeat(64);
+const personLink = profileTarget("d".repeat(64)) ?? "";
 afterEach(cleanup);
 
 function deferred() {
@@ -84,6 +100,7 @@ it("updates a mounted profile from the shared name view without replacing its id
     snapshot: () => snapshot,
     subscribe: () => () => {},
     retry() {},
+    tryAgain() {},
     disconnect() {},
     clearCache: async () => {},
   };
@@ -100,7 +117,7 @@ it("updates a mounted profile from the shared name view without replacing its id
     );
     expect(await screen.findByRole("heading", { name })).toBeTruthy();
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.getByText("Active", { exact: true })).toBeVisible();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     expect(
       screen.getAllByRole("img", { name: `${name} avatar, online` }),
     ).toHaveLength(1);
@@ -113,11 +130,11 @@ it("updates a mounted profile from the shared name view without replacing its id
     expect(
       screen.getByRole("img", { name: `${name} avatar, online` }),
     ).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Presence: Active" })).toBeNull();
-    expect(screen.getByText("Active", { exact: true })).toBeVisible();
+    expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Info" }));
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.getByText("Active", { exact: true })).toBeVisible();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     expect(
       screen.getAllByRole("img", { name: `${name} avatar, online` }),
     ).toHaveLength(1);
@@ -139,7 +156,7 @@ it("updates a mounted profile from the shared name view without replacing its id
       expect(
         screen.getByRole("img", { name: `${name} avatar, ${status}` }),
       ).toBeTruthy();
-      expect(screen.queryByText("Active", { exact: true })).toBeNull();
+      expect(screen.queryByText("Online", { exact: true })).toBeNull();
     }
     presenceStatus.mockReturnValue("unknown");
     act(() => {
@@ -147,11 +164,11 @@ it("updates a mounted profile from the shared name view without replacing its id
       notify();
     });
     expect(screen.getByRole("img", { name: `${name} avatar` })).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Presence: Active" })).toBeNull();
+    expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
     expect(document.querySelector(".buzz-avatar-status")).not.toHaveAttribute(
       "data-status",
     );
-    expect(screen.queryByText(/^(Active|Away|Offline)$/)).toBeNull();
+    expect(screen.queryByText(/^(Online|Away|Offline)$/)).toBeNull();
     expect(owner.session.profiles.snapshot().size).toBe(0);
   } finally {
     vi.useRealTimers();
@@ -211,6 +228,7 @@ it("recovers provider-owned names in the same live session and releases demand w
     snapshot: () => snapshot,
     subscribe: () => () => {},
     retry() {},
+    tryAgain() {},
     disconnect() {},
     clearCache: async () => {},
   };
@@ -308,6 +326,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     snapshot: () => snapshot,
     subscribe: () => () => {},
     retry() {},
+    tryAgain() {},
     disconnect() {},
     clearCache: async () => {},
   };
@@ -346,7 +365,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.getByText("Active", { exact: true })).toBeVisible();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     await userEvent
       .setup()
       .click(screen.getByRole("tab", { name: "Channels" }));
@@ -356,7 +375,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.getByText("Active", { exact: true })).toBeVisible();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     act(() => {
       activity = { ...activity, turns: [] };
       for (const listener of listeners) listener();
@@ -372,13 +391,33 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
 });
 
 function renderAgentActivity(
-  tabs: { title: string; role?: string }[],
+  tabs: { title: string; role?: string; component?: AgentTab["component"] }[],
   rootId?: string,
   transcript: "opened" | "shown again" | false = false,
   navigation?: Navigation,
   channelType?: "solo" | "dm" | "stream",
+  linkTab = false,
+  memory?: {
+    body: string;
+    context: PanelProps["context"];
+    dirty: boolean;
+    saving: boolean;
+  },
+  history?: ConfigHistory,
 ) {
   const owner = createRelaySession(null);
+  const memories =
+    memory &&
+    createAgentMemories(
+      async () => ({
+        entries: [
+          { slug: "core", body: memory.body, eventId: key, createdAt: 1 },
+        ],
+        partial: false,
+      }),
+      viewer,
+      () => true,
+    );
   // The originating channel, as the community lists it.
   const listed = channelType && {
     ...owner.session.channels.list(),
@@ -393,13 +432,16 @@ function renderAgentActivity(
   const snapshot = {
     status: "ready" as const,
     generation: 1,
-    session,
+    session: memories
+      ? { ...session, agentMemories: memories.capability }
+      : session,
     ...(navigation && { scope: `https://relay.test:${viewer}`, viewer }),
   };
   const relay: RelayData = {
     snapshot: () => snapshot,
     subscribe: () => () => {},
     retry() {},
+    tryAgain() {},
     disconnect() {},
     clearCache: async () => {},
   };
@@ -407,67 +449,84 @@ function renderAgentActivity(
   const type = {
     key: "test/echo",
     title: "Echo",
-    tabs: tabs.map(({ title, role }) => ({
+    ...(memory && {
+      ProfileActions: ({ children }: { children: ReactNode }) => {
+        useAgentSaveState(memory.dirty, memory.saving);
+        return children;
+      },
+    }),
+    tabs: tabs.map(({ title, role, component }) => ({
       id: title.toLowerCase(),
       title,
       role,
-      component: function Echo({
-        conversation,
-        initialTranscript,
-        openConversation,
-      }: {
-        conversation?: { channelId: string; rootId?: string };
-        initialTranscript?: TranscriptRequest;
-        openConversation?: (channelId: string, threadRootId?: string) => void;
-      }) {
-        // Like a type's Activity tab: it acts on the request as it shows.
-        const [first] = useState(!!initialTranscript);
-        // Like a settings section, it can hold an unsaved change.
-        const [dirty, setDirty] = useState(false);
-        useAgentSaveState(dirty, false, role === "settings");
-        // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening.
-        useEffect(() => {
-          if (!initialTranscript) return;
-          offered(initialTranscript.opening);
-          initialTranscript.done();
-        }, [initialTranscript?.opening]);
-        return (
-          <>
-            <p>Echo {title.toLowerCase()}</p>
-            {role === "settings" && (
-              <button type="button" onClick={() => setDirty(true)}>
-                Make a change
-              </button>
-            )}
-            {first && <p>Transcript first</p>}
-            {conversation && (
-              <p>
-                Opened from {conversation.channelId}/
-                {conversation.rootId ?? "channel"}
-              </p>
-            )}
-            {openConversation && (
-              <>
-                <button type="button" onClick={() => openConversation("c")}>
-                  Open channel
+      component:
+        component ??
+        function Echo({
+          conversation,
+          initialTranscript,
+          openConversation,
+        }: {
+          conversation?: { channelId: string; rootId?: string };
+          initialTranscript?: TranscriptRequest;
+          openConversation?: (channelId: string, threadRootId?: string) => void;
+        }) {
+          // Like a type's Activity tab: it acts on the request as it shows.
+          const [first] = useState(!!initialTranscript);
+          // Like its transcript: it shows the opening's message.
+          const focus = useContext(TranscriptFocus);
+          // Like a settings section, it can hold an unsaved change.
+          const [dirty, setDirty] = useState(false);
+          useAgentSaveState(dirty, false, role === "settings");
+          // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening.
+          useEffect(() => {
+            if (!initialTranscript) return;
+            offered(initialTranscript.opening);
+            initialTranscript.done();
+          }, [initialTranscript?.opening]);
+          return (
+            <>
+              <p>Echo {title.toLowerCase()}</p>
+              {role === "settings" && (
+                <button type="button" onClick={() => setDirty(true)}>
+                  Make a change
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openConversation("c", threadRoot)}
-                >
-                  Open thread
+              )}
+              {first && <p>Transcript first</p>}
+              {focus && (
+                <button type="button" onClick={focus.done}>
+                  Show {focus.events.join(" and ")}
                 </button>
-              </>
-            )}
-          </>
-        );
-      },
+              )}
+              {conversation && (
+                <p>
+                  Opened from {conversation.channelId}/
+                  {conversation.rootId ?? "channel"}
+                </p>
+              )}
+              {openConversation && (
+                <>
+                  <button type="button" onClick={() => openConversation("c")}>
+                    Open channel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openConversation("c", threadRoot)}
+                  >
+                    Open thread
+                  </button>
+                </>
+              )}
+            </>
+          );
+        },
     })),
   } as unknown as RegisteredAgentType;
   const agent = {
     key,
     pubkey: key,
+    ...(memory && { owner: viewer }),
     name: "Echo",
+    ...(history && { owner: viewer, configProblem: "Unsupported settings" }),
     type: type.key,
     place: "here",
     config: {},
@@ -481,11 +540,25 @@ function renderAgentActivity(
     types: () => types,
     find: (pubkey: string) => (pubkey === key ? agent : undefined),
     memberships: () => [],
-    configHistory: () => undefined,
-    addedTabs: () => [],
+    configHistory: () => history,
+    addedTabs: () =>
+      linkTab
+        ? [
+            {
+              key: "link",
+              title: "Link",
+              component: ({ open }: { open?: (target: string) => boolean }) => (
+                <button type="button" onClick={() => open?.(personLink)}>
+                  Open person
+                </button>
+              ),
+            },
+          ]
+        : [],
     registerTab: () => {},
     controlAttention: () => {},
   } as unknown as Agents;
+  const open = vi.fn(() => true);
   let target = profileActivityViewTarget(key) ?? "";
   // Like Working now: the opener asks as it opens the target.
   if (transcript === "opened") openProfileTranscript(target, () => true);
@@ -495,12 +568,14 @@ function renderAgentActivity(
       relay={relay}
       agents={agents}
       target={target}
-      context={{
-        channelId: "originating-channel",
-        ...(rootId && { rootId }),
-        canOpen: () => true,
-        open: vi.fn(() => true),
-      }}
+      context={
+        memory?.context ?? {
+          channelId: "originating-channel",
+          ...(rootId && { rootId }),
+          canOpen: () => true,
+          open,
+        }
+      }
       close={() => {}}
       {...(navigation && { navigation })}
     />
@@ -515,15 +590,74 @@ function renderAgentActivity(
     {
       target,
       offered,
+      open,
       navigate: (next: string) => {
         target = next;
         view.rerender(panel(mounts));
       },
       /** Remounts the retained profile, as on returning to its channel. */
       remount: () => view.rerender(panel(++mounts)),
+      refresh: () => view.rerender(panel(mounts)),
     },
   );
 }
+
+it("focuses Previous versions when opening recovery from profile Activity", async () => {
+  const channel = "c";
+  const head = signed(keypair(), {
+    kind: 45010,
+    created_at: 1,
+    content: JSON.stringify({
+      version: 1,
+      agentType: "other",
+      settings: {},
+    }),
+    tags: [
+      ["ar", "1"],
+      ["h", channel],
+      ["d", "settings"],
+      ["type", "buzz.agent.settings"],
+      ["op", "create"],
+    ],
+  });
+  const history: ConfigHistory = {
+    read: async () => [head],
+    revise: async () => ({ status: "accepted" }),
+    sides: [
+      {
+        side: "settings",
+        expected: { channel, d: "settings", type: "buzz.agent.settings" },
+        head,
+        version: 0,
+      },
+    ],
+    settings: { agentType: "test/echo", schema: {}, owner: "o" },
+  };
+  const dispose = renderAgentActivity(
+    [
+      { title: "Settings", role: "settings" },
+      { title: "Activity", role: "activity" },
+    ],
+    undefined,
+    false,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    history,
+  );
+  try {
+    const user = userEvent.setup();
+    const recovery = screen.getByRole("button", { name: "Previous Versions" });
+    recovery.focus();
+    await user.keyboard("{Enter}");
+    expect(
+      screen.getByRole("button", { name: "Previous versions" }),
+    ).toHaveFocus();
+  } finally {
+    dispose();
+  }
+});
 
 it.each([false, "opened"] as const)(
   "keeps an Activity profile mounted across version addresses (transcript %s)",
@@ -729,6 +863,84 @@ it("keeps a new opening for a profile on another section to itself, so a remount
   }
 });
 
+it("gives each opening's message to its transcript until it is shown", async () => {
+  const dispose = renderAgentActivity(
+    [{ title: "Activity", role: "activity" }],
+    "thread-root",
+  );
+  const user = userEvent.setup();
+  try {
+    act(
+      () => void openProfileTranscript(dispose.target, () => true, ["reply"]),
+    );
+    await user.click(screen.getByRole("button", { name: "Show reply" }));
+    expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+    act(
+      () => void openProfileTranscript(dispose.target, () => true, ["prompt"]),
+    );
+    expect(screen.getByRole("button", { name: "Show prompt" })).toBeVisible();
+    // An opening without a message replaces the one not yet shown.
+    act(() => void openProfileTranscript(dispose.target, () => true));
+    expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+  } finally {
+    dispose();
+  }
+});
+
+it("opens the invocation transcript from a bubble in its parent thread", () => {
+  const parent = "parent-thread";
+  const invocation = "task-thread";
+  const channelId = "originating-channel";
+  const saved = [
+    { key: "Community transcript", channelId, community: true as const },
+    { key: "Parent transcript", channelId, root: parent },
+    { key: "Task transcript", channelId, root: invocation },
+  ];
+  function Activity({
+    conversation,
+    initialTranscript,
+  }: {
+    conversation?: AgentConversation;
+    initialTranscript?: TranscriptRequest;
+  }) {
+    const { session, searching } = useOpenedSession(
+      saved,
+      conversation,
+      async () => undefined,
+      undefined,
+      "community",
+    );
+    const { open } = useOpenTranscript(
+      conversation,
+      (row) => row.key,
+      initialTranscript && {
+        initial: session,
+        searching,
+        ...initialTranscript,
+      },
+    );
+    return <p>{open?.key ?? "Activity overview"}</p>;
+  }
+  const dispose = renderAgentActivity(
+    [{ title: "Activity", role: "activity", component: Activity }],
+    parent,
+  );
+  try {
+    act(
+      () =>
+        void openProfileTranscript(dispose.target, () => true, undefined, {
+          channelId,
+          rootId: invocation,
+        }),
+    );
+    expect(screen.getByText("Task transcript")).toBeVisible();
+    act(() => void openProfileTranscript(dispose.target, () => true));
+    expect(screen.getByText("Community transcript")).toBeVisible();
+  } finally {
+    dispose();
+  }
+});
+
 it("keeps an unsaved change until the reader chooses to leave it for a transcript", async () => {
   const dispose = renderAgentActivity(
     [
@@ -759,6 +971,157 @@ it("keeps an unsaved change until the reader chooses to leave it for a transcrip
     dispose();
   }
 });
+
+it("asks before a plugin tab's link replaces a profile with an unsaved name", async () => {
+  const dispose = renderAgentActivity(
+    [],
+    undefined,
+    false,
+    undefined,
+    undefined,
+    true,
+  );
+  const user = userEvent.setup();
+  try {
+    await user.click(screen.getByRole("tab", { name: "Link" }));
+    await user.click(screen.getByRole("button", { name: "Open person" }));
+    expect(dispose.open).toHaveBeenCalledTimes(1);
+    dispose.open.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: "Agent profile actions" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    await user.type(screen.getByRole("textbox", { name: "Agent name" }), "!");
+    await user.click(screen.getByRole("button", { name: "Open person" }));
+    const dialog = screen.getByRole("alertdialog", {
+      name: "Discard changes?",
+    });
+    expect(dispose.open).not.toHaveBeenCalled();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue(
+      "Echo!",
+    );
+    await user.click(screen.getByRole("button", { name: "Open person" }));
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Discard changes",
+      }),
+    );
+    expect(dispose.open).toHaveBeenCalledExactlyOnceWith(personLink);
+  } finally {
+    dispose();
+  }
+});
+
+it.each([
+  { dirty: false, saving: false },
+  { dirty: true, saving: false },
+  { dirty: true, saving: true },
+])(
+  "routes profile memory links with real panel matching (guard %j)",
+  async ({ dirty, saving }) => {
+    const channelId = "11111111-1111-4111-8111-111111111111";
+    const messageId = "e".repeat(64);
+    const messageLink = `buzz://message?channel=${channelId}&id=${messageId}`;
+    const panelLink = `buzz://repo?owner=${key}&d=example`;
+    const navigate = vi.fn(async () => ({ status: "opened" as const }));
+    const push = vi.fn((_target: string) => true);
+    const panels: RegisteredPanel[] = [
+      {
+        id: "repo",
+        title: "Repository",
+        key: "test/repo",
+        pluginId: "test",
+        revision: "one",
+        matches: (target) => !!parseEntityLink(new URL(target)),
+        component: () => null,
+      },
+    ];
+    // The production panel host resolves only registered panels, not messages.
+    const context = {
+      channelId: "originating-channel",
+      canOpen: (target: string) => !!resolveMatch(panels, target),
+      open: () => false,
+      push: (target: string) => !!resolveMatch(panels, target) && push(target),
+    };
+    expect(context.canOpen(messageLink)).toBe(false);
+    expect(context.canOpen(panelLink)).toBe(true);
+    const memory = {
+      body: `[Source](${messageLink})\n\n[Repository](${panelLink})`,
+      context,
+      dirty: false,
+      saving: false,
+    };
+    const dispose = renderAgentActivity(
+      [],
+      undefined,
+      false,
+      {
+        open: navigate,
+        snapshot: () => ({ entry: { target: { kind: "conversation" } } }),
+      } as unknown as Navigation,
+      undefined,
+      false,
+      memory,
+    );
+    const user = userEvent.setup();
+    try {
+      await user.click(screen.getByRole("tab", { name: "Memory" }));
+      await user.click(await screen.findByRole("button", { name: "core" }));
+      memory.dirty = dirty;
+      memory.saving = saving;
+      dispose.refresh();
+      for (const name of ["Source", "Repository"]) {
+        navigate.mockClear();
+        push.mockClear();
+        await user.click(screen.getByRole("link", { name }));
+        if (saving) {
+          expect(screen.queryByRole("alertdialog")).toBeNull();
+          expect(navigate).not.toHaveBeenCalled();
+          expect(push).not.toHaveBeenCalled();
+          continue;
+        }
+        if (dirty) {
+          expect(navigate).not.toHaveBeenCalled();
+          expect(push).not.toHaveBeenCalled();
+          await user.click(
+            within(screen.getByRole("alertdialog")).getByRole("button", {
+              name: "Keep editing",
+            }),
+          );
+          expect(navigate).not.toHaveBeenCalled();
+          expect(push).not.toHaveBeenCalled();
+          await user.click(screen.getByRole("link", { name }));
+          await user.click(
+            within(screen.getByRole("alertdialog")).getByRole("button", {
+              name: "Discard changes",
+            }),
+          );
+        }
+        if (name === "Source") {
+          expect(navigate).toHaveBeenCalledExactlyOnceWith({
+            version: 1,
+            kind: "conversation",
+            channelId,
+            messageId,
+            messageLink: true,
+            scope: { viewer, communityOrigin: "https://relay.test" },
+          });
+          expect(push).not.toHaveBeenCalled();
+        } else {
+          expect(push).toHaveBeenCalledExactlyOnceWith(panelLink);
+          expect(navigate).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      dispose();
+    }
+  },
+);
 
 it("asks an Activity tab already open for the transcript, rather than opening another", () => {
   const dispose = renderAgentActivity(
@@ -908,6 +1271,7 @@ it("shows historical verification time and issuer, discloses cache, and hides di
     snapshot: () => snapshot,
     subscribe: () => () => {},
     retry() {},
+    tryAgain() {},
     disconnect() {},
     clearCache: async () => {},
   };
@@ -996,6 +1360,132 @@ it("shows historical verification time and issuer, discloses cache, and hides di
   } finally {
     for (const read of profileReads) read.resolve();
     cleanup();
+    owner.dispose();
+  }
+});
+
+it("composes Info in place while preserving the native header, focus region and Channels", async () => {
+  const owner = createRelaySession(null);
+  const snapshot = {
+    status: "ready" as const,
+    generation: 1,
+    session: owner.session,
+  };
+  const relay: RelayData = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  try {
+    render(
+      <ProfilePanel
+        relay={relay}
+        target={profileTarget(key) ?? ""}
+        close={() => {}}
+        renderPersonInfo={(content) => (
+          <section aria-label="Extended Info">
+            <button type="button">Extra profile action</button>
+            {content}
+          </section>
+        )}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "Profile details" });
+    region.focus();
+    expect(region).toHaveFocus();
+    expect(
+      within(screen.getByRole("region", { name: "Extended Info" })).getByRole(
+        "button",
+        { name: "Copy npub" },
+      ),
+    ).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Channels" }));
+    expect(screen.queryByRole("region", { name: "Extended Info" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Profile details" })).toBe(
+      region,
+    );
+    await user.click(screen.getByRole("tab", { name: "Info" }));
+    expect(
+      screen.getByRole("button", { name: "Extra profile action" }),
+    ).toBeTruthy();
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("leaves an agent-hinted profile outside person Info composition", () => {
+  const owner = createRelaySession(null);
+  const snapshot = {
+    status: "ready" as const,
+    generation: 1,
+    session: owner.session,
+  };
+  const relay: RelayData = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  const renderPersonInfo = vi.fn((content: ReactNode) => content);
+  try {
+    render(
+      <ProfilePanel
+        relay={relay}
+        target={`buzz:agent-profile:${key}`}
+        close={() => {}}
+        renderPersonInfo={renderPersonInfo}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeTruthy();
+    expect(renderPersonInfo).not.toHaveBeenCalled();
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("marks an agent's name with the robot icon, and not a person's", () => {
+  const owner = createRelaySession(null);
+  const snapshot = {
+    status: "ready" as const,
+    generation: 1,
+    session: owner.session,
+  };
+  const relay: RelayData = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  try {
+    const { rerender } = render(
+      <ProfilePanel
+        relay={relay}
+        target={`buzz:agent-profile:${key}`}
+        close={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { level: 2 }).querySelector("svg"),
+    ).not.toBeNull();
+    rerender(
+      <ProfilePanel
+        relay={relay}
+        target={profileTarget(key) ?? ""}
+        close={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { level: 2 }).querySelector("svg"),
+    ).toBeNull();
+  } finally {
     owner.dispose();
   }
 });

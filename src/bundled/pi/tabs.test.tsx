@@ -21,6 +21,7 @@ import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { AgentTabs } from "../agents/AgentTabs";
 import { type Config, DEFAULT_CONFIG, type Place } from "./runtime";
 import { type Provider, type Providers, PiSetup } from "./setup";
+import { PiStopped } from "./pi";
 import { createTabs } from "./tabs";
 import { piTurns } from "./transcript";
 
@@ -120,6 +121,7 @@ function fakeRuntime() {
     working: () => working,
     subscribe: () => () => {},
     channelLabel: (_agent: string, channelId: string) => labels.get(channelId),
+    readablePlaces: <T,>(_agent: string, rows: readonly T[]) => [...rows],
     subscribeChannels: (_agent: string, listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -194,9 +196,21 @@ function created(pi = fakePi(), modelAppearance?: "glass-ghost") {
 
 async function choose(label: string, option: string) {
   const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: label }));
-  await user.click(await screen.findByRole("option", { name: option }));
+  if (label !== "Model") {
+    await user.click(screen.getByRole("combobox", { name: label }));
+    await user.click(await screen.findByRole("option", { name: option }));
+    return;
+  }
+  // Models are grouped by family, each in its own submenu.
+  await user.click(modelPicker());
+  const family = option.startsWith("GPT") ? "OpenAI" : "Claude";
+  (await screen.findByRole("menuitem", { name: family })).focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(await screen.findByRole("menuitemradio", { name: option }));
 }
+
+const modelPicker = (within_: ReturnType<typeof within> = screen) =>
+  within_.getByRole("button", { name: /^Model: / });
 
 const modelButton = () =>
   screen.getByRole("button", { name: /^Model: (Pi default|Choose a|GPT X)/ });
@@ -556,7 +570,9 @@ it("settles a transcript request without opening it once Pi's late listing arriv
     within(here).getByRole("button", { name: /^View transcript/ }),
   ).toBeVisible();
   expect(runtime.transcript).not.toHaveBeenCalled();
-  expect(screen.queryByText("Hello from chan/root")).toBeNull();
+  expect(
+    screen.queryByText("Hello from chan/root", { selector: "summary span" }),
+  ).toBeNull();
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {
@@ -632,8 +648,14 @@ it("lists Pi's conversations in the Activity tab, and shows a transcript", async
   await user.click(
     within(here).getByRole("button", { name: /^View transcript/ }),
   );
-  expect(await screen.findByText("Hello from chan/root")).toBeVisible();
-  expect(screen.getByText("Hi there")).toBeVisible();
+  expect(
+    await screen.findByText("Hello from chan/root", {
+      selector: "summary span",
+    }),
+  ).toBeVisible();
+  expect(
+    screen.getByText("Hi there", { selector: "summary span" }),
+  ).toBeVisible();
   expect(runtime.transcript).toHaveBeenLastCalledWith(
     "c".repeat(64),
     expect.objectContaining({ conversation: 1 }),
@@ -646,13 +668,120 @@ it("lists Pi's conversations in the Activity tab, and shows a transcript", async
       name: "View transcript: other · channel",
     }),
   );
-  expect(await screen.findByText("Hello from other")).toBeVisible();
+  expect(
+    await screen.findByText("Hello from other", { selector: "summary span" }),
+  ).toBeVisible();
 
   // A refresh that fails says so, and keeps the transcript it has.
   runtime.transcript.mockRejectedValueOnce(new Error("Pi stopped"));
-  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await user.click(screen.getByRole("button", { name: "Refresh transcript" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not read the Pi conversation: Pi stopped",
   );
-  expect(screen.getByText("Hello from other")).toBeVisible();
+  expect(
+    screen.getByText("Hello from other", { selector: "summary span" }),
+  ).toBeVisible();
+});
+
+it("retries a stopped Pi's transcript read only once the window shows", async () => {
+  const runtime = fakeRuntime();
+  const { ActivityTab } = createTabs({ setup: new PiSetup(fakePi()), runtime });
+  render(
+    <ActivityTab
+      agent={AGENT}
+      conversation={{ channelId: "chan", rootId: "root" }}
+    />,
+  );
+  const user = userEvent.setup();
+  const here = await screen.findByRole("region", { name: "This thread" });
+  await user.click(
+    within(here).getByRole("button", { name: /^View transcript/ }),
+  );
+  await screen.findByText("Hello from chan/root", { selector: "summary span" });
+  const reads = runtime.transcript.mock.calls.length;
+  runtime.transcript.mockRejectedValueOnce(new PiStopped("Pi stopped"));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await user.click(screen.getByRole("button", { name: "Refresh transcript" }));
+  // Past the first backoff, hidden: no new read starts another host.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1200)));
+  expect(runtime.transcript).toHaveBeenCalledTimes(reads + 1);
+  hidden.mockReturnValue(false);
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() =>
+    expect(runtime.transcript).toHaveBeenCalledTimes(reads + 2),
+  );
+  hidden.mockRestore();
+});
+
+it.each([
+  [{}, false],
+  [{ provider: "anthropic" }, false],
+  [{ model: "claude-x" }, false],
+  [{ provider: "anthropic", model: "claude-x" }, true],
+] as const)(
+  "reports Pi connection readiness from resolved defaults %j",
+  async (defaults, expected) => {
+    const pi = fakePi({}, defaults);
+    const setup = new PiSetup(pi);
+    const { CreateModel } = createTabs({ setup, runtime: fakeRuntime() });
+    const onReadyChange = vi.fn();
+    render(
+      <CreateModel
+        config={DEFAULT_CONFIG}
+        onChange={vi.fn()}
+        onReadyChange={onReadyChange}
+        disabled={false}
+      />,
+    );
+    await act(async () => {
+      await setup.providers();
+    });
+    await waitFor(() =>
+      expect(onReadyChange).toHaveBeenLastCalledWith(expected),
+    );
+  },
+);
+
+it("describes the inherited Pi model without nesting a Pi default label", async () => {
+  created();
+  const dialog = await openChoices();
+  const picker = modelPicker(within(dialog));
+  await waitFor(() => expect(picker).toHaveTextContent("Claude X · Default"));
+  await userEvent.setup().click(picker);
+  const option = await screen.findByRole("menuitemradio", { name: "Default" });
+  expect(option).toHaveAccessibleDescription("Currently Claude X");
+  expect(option).not.toHaveTextContent("Pi default");
+});
+
+it("blocks an unsupported proposal effort and lets the owner clear it", async () => {
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(fakePi()),
+    runtime: fakeRuntime(),
+  });
+  const save = vi.fn(async () => {});
+  const user = userEvent.setup();
+  render(
+    <SettingsTab
+      agent={{
+        ...AGENT,
+        config: { ...AGENT.config, model: "claude-x", effort: "max" },
+      }}
+      save={save}
+      settingsHost={{ proposedModelOrEffort: true, pendingSave: save }}
+    />,
+  );
+  await waitFor(() => expect(modelPicker()).toHaveTextContent("Claude X"));
+  const submit = screen.getByRole("button", { name: "Save" });
+  await user.click(submit);
+  expect(
+    await screen.findByText(/Choose a thinking level this Pi model supports/),
+  ).toBeVisible();
+  expect(save).not.toHaveBeenCalled();
+  await user.click(
+    screen.getByRole("button", { name: "Clear model and thinking overrides" }),
+  );
+  await user.click(submit);
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "", effort: "" }),
+  );
 });

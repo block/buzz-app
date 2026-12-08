@@ -1,7 +1,22 @@
 import { test, expect } from "./playwright-test.mjs";
+import { test as sourceTest } from "./source-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import react from "@vitejs/plugin-react";
 import { createServer } from "./vite-server.mjs";
+
+// The preparation journeys import their modules into a bare same-origin page.
+// The app's index.html would boot the whole app, and its first load
+// transforms over a thousand modules inside the navigation timeout.
+async function openPreparationDocument(page, server) {
+  const url = `http://127.0.0.1:${server.httpServer.address().port}/attachment-preparation`;
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Attachment preparation</title>",
+    }),
+  );
+  await page.goto(url);
+}
 
 // Browser-only boundary: actual File/DataTransfer delivery, editor capture and page wiring.
 test("picker, pane drop and clipboard files use the same attachment draft and existing Send", async ({
@@ -73,6 +88,7 @@ test("picker, pane drop and clipboard files use the same attachment draft and ex
       notices.getByText("Could not attach file", { exact: true }),
     ).toBeVisible();
     await expect(form.getByRole("alert")).toHaveCount(0);
+    await notices.getByRole("dialog").hover();
     await notices.getByRole("button", { name: "Dismiss notification" }).click();
     await form.getByLabel("Choose attachments").setInputFiles({
       name: "picked.txt",
@@ -239,12 +255,26 @@ test("a sent attachment keeps uploading after navigation and publishes to its or
     await general.getByRole("textbox").press("Enter");
     await expect.poll(() => uploadRequests.length).toBe(1);
     await expect(
-      page.getByRole("status").filter({ hasText: /^Uploading$/ }),
+      page.getByRole("status").filter({ hasText: /^Uploading to #General$/ }),
     ).toBeVisible();
     // The broker reports no bytes: an indeterminate bar, never a number.
     await expect(
-      page.getByRole("progressbar", { name: "Uploading", exact: true }),
+      page.getByRole("progressbar", {
+        name: "Uploading to #General",
+        exact: true,
+      }),
     ).not.toHaveAttribute("aria-valuenow");
+    // Browser-only geometry: Cancel ends the row whatever the text's length,
+    // so it stays put as the text changes.
+    const cancel = general.getByRole("button", {
+      name: "Cancel upload to #General",
+      exact: true,
+    });
+    const [row, button] = await Promise.all([
+      cancel.locator("xpath=..").boundingBox(),
+      cancel.boundingBox(),
+    ]);
+    expect(row.x + row.width - (button.x + button.width)).toBeCloseTo(0, 0);
     await expect(general.getByRole("textbox")).toHaveText("");
     await expect(general.getByText("held.txt")).toHaveCount(0);
 
@@ -255,7 +285,7 @@ test("a sent attachment keeps uploading after navigation and publishes to its or
     });
     await expect(general).toHaveCount(0);
     await expect(
-      page.getByRole("status").filter({ hasText: /^Uploading$/ }),
+      page.getByRole("status").filter({ hasText: /^Uploading to #General$/ }),
     ).toBeVisible();
     await random.getByRole("textbox").fill("still composing");
     expect(
@@ -341,7 +371,7 @@ test.describe("background Cancel focus handoff", () => {
         await form.getByRole("textbox").fill("focused send");
         await form.getByRole("textbox").press("Enter");
         const cancel = form.getByRole("button", {
-          name: "Cancel",
+          name: "Cancel upload to #General",
           exact: true,
         });
         await expect(cancel).toBeVisible();
@@ -377,21 +407,12 @@ test.describe("background Cancel focus handoff", () => {
 });
 
 // Browser-only boundary: toolbar geometry and keyboard order with real contributed tools.
-test("paperclip follows mentions and recipients, before the remaining tools", async ({
-  page,
-}) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/mentions.html?attachments`,
-    );
+// No custom middleware, so it uses the shared, pre-warmed source server: a cold
+// server of its own spent the whole navigation timeout on transforms.
+sourceTest(
+  "paperclip follows mentions and recipients, before the remaining tools",
+  async ({ page }) => {
+    await page.goto("/tests/fixtures/mentions.html?attachments");
     const mention = page.getByRole("button", {
       name: "Mention a member",
       exact: true,
@@ -451,10 +472,8 @@ test("paperclip follows mentions and recipients, before the remaining tools", as
     await recipient.focus();
     await page.keyboard.press("Tab");
     await expect(attach).toBeFocused();
-  } finally {
-    await server.close();
-  }
-});
+  },
+);
 
 // Browser-only boundary: real decoders/canvas, module worker/Wasm and browser output MIME.
 test("preparation preserves snapshot/animation and uses lossless WebP for pixel cleanup", async ({
@@ -468,7 +487,7 @@ test("preparation preserves snapshot/animation and uses lossless WebP for pixel 
   });
   await server.listen();
   try {
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await openPreparationDocument(page, server);
     for (const [name, type] of [
       ["still.png", "image/png"],
       ["animated.png", "image/png"],
@@ -557,6 +576,62 @@ test("preparation preserves snapshot/animation and uses lossless WebP for pixel 
 });
 
 // Real media decoding, modal focus and exit/layout geometry require a browser.
+test("photos over the relay's 25 megapixel limit are scaled down to fit", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  try {
+    await openPreparationDocument(page, server);
+    const results = await page.evaluate(async () => {
+      const { prepareAttachment } = await import(
+        "/src/features/messages/prepare-attachment.ts"
+      );
+      const results = [];
+      // 30 MP, like a high-resolution phone camera shot. PNG and WebP would
+      // otherwise pass through losslessly at full size.
+      for (const [type, strip] of [
+        ["image/jpeg", false],
+        ["image/png", true],
+        ["image/webp", false],
+      ]) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 6000;
+        canvas.height = 5000;
+        canvas.getContext("2d").fillRect(0, 0, 10, 10);
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, type),
+        );
+        canvas.width = 0;
+        // WebKit has no canvas WebP encoder to make the source.
+        if (blob.type !== type) continue;
+        const prepared = await prepareAttachment(
+          new File([blob], "IMG_0655", { type }),
+          new AbortController().signal,
+          strip,
+        );
+        const bitmap = await createImageBitmap(prepared);
+        results.push([prepared.type, bitmap.width, bitmap.height]);
+        bitmap.close();
+      }
+      return results;
+    });
+    for (const [type, ...size] of results) {
+      expect(size, type).toEqual([5477, 4564]);
+    }
+    expect(results.map(([type]) => type)).toEqual(
+      expect.arrayContaining(["image/jpeg", "image/png"]),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test("local previews stay interactive during eager upload and removal collapses the composer", async ({
   page,
 }) => {
@@ -863,9 +938,14 @@ test("local previews stay interactive during eager upload and removal collapses 
       .toBeGreaterThanOrEqual(2);
     // Own the playback boundary; the short fixture's autoplay may still be
     // running or may already have ended when WebKit reaches this assertion.
+    // A zero rate plays without advancing the clock, so the clip can neither
+    // end nor loop while the eager-upload assertions run. Not `loop`: with it
+    // the Play click once hung Linux WebKit in CI with the clip mid-way, so
+    // no loop seek had occurred and the stall's cause is not pinned down;
+    // rate 0 removes both the end and the loop seek, as messages.spec.mjs does.
     await video.evaluate((el) => {
       window.openDraftVideo = el;
-      el.loop = true;
+      el.playbackRate = 0;
       el.pause();
     });
     await dialog
@@ -1199,7 +1279,7 @@ test("PNG and JPEG preparation uploads metadata-free browser-encoded bytes", asy
   });
   await server.listen();
   try {
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
+    await openPreparationDocument(page, server);
     const results = await page.evaluate(async () => {
       const { prepareAttachment } = await import(
         "/src/features/messages/prepare-attachment.ts"

@@ -1,5 +1,5 @@
-// One agent's goose sessions, in the `goose-acp` process all goose agents
-// share. The sessions themselves live in the shared ACP client.
+// One agent's goose sessions, in that agent's own `goose-acp` process. The
+// sessions themselves live in the shared ACP client.
 import {
   AgentSessions as AcpAgentSessions,
   type SessionsOptions as AcpSessionsOptions,
@@ -8,6 +8,7 @@ import {
 import type { AgentProtection } from "../../features/agent-protection/service";
 import { nativeProtectionBridge } from "../../features/agent-protection/native-bridge";
 import { GooseProcess, type GooseHost, type ServeMcp } from "./goose";
+import { nativePrint } from "./mcp-print";
 import type {
   SavedConversation,
   SessionStore,
@@ -24,92 +25,175 @@ export {
   type SessionStore,
 } from "../../features/agent-harness/acp/agent-sessions";
 
-/** The one `goose-acp` every goose agent's sessions open in, started in the
- * home folder when a session first needs it, and again after it exits. One
- * runtime shares one. */
-export class SharedProcess {
-  private ready: Promise<GooseProcess> | undefined;
-  /** The process `ready` started, kept until it exits, even when its start
-   * failed. */
-  private process: GooseProcess | undefined;
+/** The `goose-acp` one agent's sessions open in, started in the home folder
+ * when a session first needs it, and again after it exits. Its own process,
+ * so its environment carries only this agent's Buzz credential. */
+export class AgentProcess {
+  /** The start new sessions use. */
+  private current: Start | undefined;
+  /** Every start whose process has not exited, even when its start failed
+   * or a newer one replaced it, so `shutdown` stops each. */
+  private readonly starts = new Set<Start>();
+  private refreshing: Promise<void> | undefined;
   constructor(
     private readonly host: GooseHost,
     /** Starts a session's MCP server for its agent's tools. */
     private readonly serve: ServeMcp,
     private readonly protection?: AgentProtection,
+    /** The agent as its latest delivery named it, once known. */
+    private readonly agent: () =>
+      | Readonly<{ pubkey: string; relay: string }>
+      | undefined = () => undefined,
+    /** The context size, in tokens, its sessions compact at. */
+    private readonly compactAt: () => number | undefined = () => undefined,
+    private readonly voiceEnabled: () => boolean = () => false,
   ) {}
 
   /** The running process. One that failed to start is started again on the
-   * next call once it has exited. */
-  get(): Promise<GooseProcess> {
+   * next call once it has exited. One started with another compaction limit
+   * is left to its sessions, which stop it once none needs it, or stopped
+   * first when `drained` says none does, so it holds no process slot. */
+  get(
+    drained: (process: GooseProcess) => boolean = () => false,
+  ): Promise<GooseProcess> {
     this.protection?.assertAvailable();
-    if (this.ready) return this.ready;
-    const ready = (async () => {
-      const bridge =
-        this.protection &&
-        (await nativeProtectionBridge(this.serve, this.protection));
-      try {
-        const goose = await GooseProcess.start(
-          (id, options) =>
-            this.protection
-              ? this.protection.spawn(options ?? {})
-              : this.host.spawn(id, options),
-          {
-            cwd: await this.host.resolveDirectory("~"),
-            serve: this.serve,
-            onProcess: (goose) => (this.process = goose),
-            ...(bridge && {
-              protected: true,
-              env: {
-                ...bridge.env,
-                BASH_ENV: null,
-                ENV: null,
-                DYLD_INSERT_LIBRARIES: null,
-                DYLD_LIBRARY_PATH: null,
-                DYLD_FRAMEWORK_PATH: null,
-                LD_PRELOAD: null,
-                LD_LIBRARY_PATH: null,
+    if (this.refreshing) return this.refreshing.then(() => this.get(drained));
+    const limit = this.compactAt();
+    if (this.current && limit === this.current.limit) return this.current.ready;
+    const previous = this.current;
+    const old = previous?.process;
+    const stopped =
+      old && drained(old)
+        ? old
+            .kill()
+            .then(() => old.exited)
+            .catch(() => undefined)
+        : undefined;
+    const agent = this.agent();
+    const start: Start = {
+      limit,
+      previous,
+      ready: (async () => {
+        await stopped;
+        const bridge =
+          this.protection &&
+          (await nativeProtectionBridge(this.serve, this.protection));
+        try {
+          const goose = await GooseProcess.start(
+            (id, options) =>
+              this.protection
+                ? this.protection.spawn(options ?? {})
+                : this.host.spawn(id, options),
+            {
+              ...(limit && { compactAt: limit }),
+              cwd: await this.host.resolveDirectory("~"),
+              serve: this.serve,
+              env: { GOOSE_LIVE_VOICE_ENABLED: String(this.voiceEnabled()) },
+              onProcess: (goose) => {
+                start.process = goose;
               },
-            }),
-          },
-        );
-        void goose.exited.finally(() => bridge?.close());
-        return goose;
-      } catch (error) {
-        await bridge?.close();
-        throw error;
-      }
-    })();
-    const forget = () => {
-      if (this.ready !== ready) return;
-      this.ready = undefined;
-      this.process = undefined;
+              ...(agent && {
+                agent: { pubkey: agent.pubkey, relay: agent.relay },
+              }),
+              // Only a local agent's unprotected launch gets its variables.
+              ...(agent && !bridge && { secrets: ["agent-env"] }),
+              ...(bridge && {
+                protected: true,
+                env: {
+                  ...bridge.env,
+                  GOOSE_LIVE_VOICE_ENABLED: String(this.voiceEnabled()),
+                  BASH_ENV: null,
+                  ENV: null,
+                  DYLD_INSERT_LIBRARIES: null,
+                  DYLD_LIBRARY_PATH: null,
+                  DYLD_FRAMEWORK_PATH: null,
+                  LD_PRELOAD: null,
+                  LD_LIBRARY_PATH: null,
+                },
+              }),
+            },
+          );
+          void goose.exited.finally(() => bridge?.close());
+          return goose;
+        } catch (error) {
+          await bridge?.close();
+          throw error;
+        }
+      })(),
     };
-    // `process` is still this start's: only `forget` lets another begin.
-    void ready.then(
-      (goose) => goose.exited.then(forget),
-      () => (this.process ? this.process.exited.then(forget) : forget()),
+    const forget = () => {
+      this.starts.delete(start);
+      if (this.current !== start) return;
+      // One that failed leaves the latest it replaced still running current,
+      // so the next start retires it once drained.
+      let kept = start.previous;
+      while (kept && !this.starts.has(kept)) kept = kept.previous;
+      this.current = kept;
+    };
+    void start.ready.then(
+      (goose) => {
+        delete start.previous;
+        // Listed as it starts, before any session opens in it.
+        if (!this.protection) start.native = nativePrint(goose);
+        return goose.exited.then(forget);
+      },
+      () => (start.process ? start.process.exited.then(forget) : forget()),
     );
-    this.ready = ready;
-    return ready;
+    this.starts.add(start);
+    this.current = start;
+    return start.ready;
+  }
+  /** Retires the launch environment. New sessions wait for the old process
+   * to exit; a failed shutdown refuses admission until refresh is retried. */
+  refresh() {
+    const refreshing = this.shutdown();
+    this.refreshing = refreshing;
+    void refreshing.then(
+      () => {
+        if (this.refreshing === refreshing) this.refreshing = undefined;
+      },
+      () => undefined,
+    );
+  }
+  /** What each running process loaded of goose's own extensions. */
+  natives(): readonly Promise<readonly unknown[] | undefined>[] {
+    return [...this.starts].flatMap((start) =>
+      start.native && start.process?.running ? [start.native] : [],
+    );
   }
   /** Stops it, failing every session in it. */
   stop() {
     void this.shutdown().catch(() => undefined);
   }
-  /** Stops it and resolves once it has exited, whether or not its start
-   * succeeded. It stays here until then, so a failed stop is repeated. */
+  /** Stops every process it started and resolves once each has exited,
+   * whether or not its start succeeded. Each stays here until then, so a
+   * failed stop is repeated. */
   async shutdown() {
-    await this.ready?.catch(() => undefined);
-    const goose = this.process;
-    await goose?.kill();
-    await goose?.exited;
+    await Promise.all(
+      [...this.starts].map(async (start) => {
+        await start.ready.catch(() => undefined);
+        await start.process?.kill();
+        await start.process?.exited;
+      }),
+    );
   }
 }
 
+/** One start of `goose-acp`, the token limit goose read at it, and its
+ * process once spawned. Until it succeeds, it keeps the start it replaced. */
+type Start = {
+  ready: Promise<GooseProcess>;
+  limit: number | undefined;
+  previous?: Start | undefined;
+  process?: GooseProcess;
+  /** goose's own extensions as it loaded them when it started; never
+   * replaced, however many sessions open in it. */
+  native?: Promise<readonly unknown[] | undefined>;
+};
+
 export type SessionsOptions = Omit<AcpSessionsOptions, "label">;
 
-/** An agent's sessions, in the process all goose agents share. */
+/** An agent's sessions, in its own process. */
 export class AgentSessions extends AcpAgentSessions {
   constructor(options: SessionsOptions) {
     super({ ...options, label: "goose" });

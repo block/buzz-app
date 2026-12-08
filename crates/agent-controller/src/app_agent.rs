@@ -15,13 +15,13 @@ use std::path::{Path, PathBuf};
 /// (9), a channel member change (9000, 9001), edit (9002), creation (9007),
 /// deletion (9008), join (9021) or leave (9022), typing (20002), an edit of its
 /// own message (40003), a shared note (30023), a channel canvas (40100), a
-/// request to open a DM (41010), a repository announcement (30617) or an
-/// artifact revision (45010). The relay decides which channel changes and
-/// artifact edits it may make. Its profile (0) is the app's, and
-/// its memory (30174) is written by `memory`.
-const KINDS: [u16; 17] = [
-    5, 7, 9, 9000, 9001, 9002, 9007, 9008, 9021, 9022, 20002, 30023, 30617, 40003, 40100, 41010,
-    45010,
+/// pin or unpin (40010, 40011), a request to open a DM (41010), a repository
+/// announcement (30617) or an artifact revision (45010). The relay decides
+/// which channel changes, pins and artifact edits it may make. Its profile (0)
+/// is the app's, and its memory (30174) is written by `memory`.
+const KINDS: [u16; 19] = [
+    5, 7, 9, 9000, 9001, 9002, 9007, 9008, 9021, 9022, 20002, 30023, 30617, 40003, 40010, 40011,
+    40100, 41010, 45010,
 ];
 
 /// Content of a live channel Canvas (40100), in UTF-8 bytes. Mirrors
@@ -30,6 +30,40 @@ pub const LIVE_CANVAS_BYTES: usize = 256 * 1024;
 /// The largest complete signed Canvas event: the relay's 512 KiB frame less
 /// the `["EVENT",…]` wrapper. Mirrors `CANVAS_MAX_EVENT_BYTES`.
 pub const CANVAS_MAX_EVENT_BYTES: usize = 512 * 1024 - 16;
+
+/// Whether an event of `kind` with `content` and `tags` is within the bounds
+/// an agent's or a paired tool's events are signed under: Canvas content up to [`LIVE_CANVAS_BYTES`], other
+/// content up to 64 KiB, and at most 256 tags of 4 KiB.
+pub fn bounded(kind: u16, content: &str, tags: &[Vec<String>]) -> Result<()> {
+    let content_limit = if kind == 40100 {
+        LIVE_CANVAS_BYTES
+    } else {
+        64 * 1024
+    };
+    if content.len() > content_limit
+        || tags.len() > 256
+        || tags
+            .iter()
+            .any(|tag| tag.is_empty() || tag.iter().map(String::len).sum::<usize>() > 4096)
+    {
+        return Err("Event is too large".into());
+    }
+    Ok(())
+}
+
+/// Escaping can carry Canvas content within its limit past the relay's
+/// frame, so check the complete event once every tag is present.
+pub fn framed(kind: u16, event: serde_json::Value) -> Result<serde_json::Value> {
+    if kind == 40100
+        && serde_json::to_vec(&event)
+            .map_err(|_| "Invalid agent event")?
+            .len()
+            > CANVAS_MAX_EVENT_BYTES
+    {
+        return Err("Event is too large".into());
+    }
+    Ok(event)
+}
 
 /// One saved identity. The key itself stays in the OS credential store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +169,7 @@ impl AppAgent {
         let valid = match parts.as_slice() {
             [hash] => crate::config::canonical_key(hash),
             [hash, part] => crate::config::canonical_key(hash) && ext(part),
-            [hash, "thumb", "jpg"] => crate::config::canonical_key(hash),
+            [hash, "thumb", "jpg" | "webp"] => crate::config::canonical_key(hash),
             _ => false,
         };
         if !valid {
@@ -152,8 +186,8 @@ impl AppAgent {
             .next()
             .and_then(|name| name.get(..64))
             .ok_or("Invalid media hash")?;
-        if canonical.ends_with(".thumb.jpg") {
-            // Thumbnails are derived JPEGs, but keep the source blob's name.
+        if canonical.ends_with(".thumb.jpg") || canonical.ends_with(".thumb.webp") {
+            // Thumbnails are derived images, but keep the source blob's name.
             return Ok(());
         }
         if sha256 != expected {
@@ -183,38 +217,38 @@ impl AppAgent {
                     .into(),
             );
         }
-        let content_limit = if kind == 40100 {
-            LIVE_CANVAS_BYTES
-        } else {
-            64 * 1024
-        };
-        if content.len() > content_limit
-            || tags.len() > 256
-            || tags
-                .iter()
-                .any(|tag| tag.is_empty() || tag.iter().map(String::len).sum::<usize>() > 4096)
-        {
-            return Err("Agent event is too large".into());
-        }
+        bounded(kind, &content, &tags)?;
         let tags = self.attested(key, tags)?;
-        let event = key.signed(kind, content, tags)?;
-        // Escaping can carry Canvas content within its limit past the relay's
-        // frame, so check the complete event once every tag is present.
-        if kind == 40100
-            && serde_json::to_vec(&event)
-                .map_err(|_| "Invalid agent event")?
-                .len()
-                > CANVAS_MAX_EVENT_BYTES
-        {
-            return Err("Agent event is too large".into());
+        framed(kind, key.signed(kind, content, tags)?)
+    }
+    /// Signs an event a local caller built, unchanged, as this agent. The
+    /// caller's credential service has already classified its kind; this keeps
+    /// the size bounds every agent event has.
+    pub fn sign_built(
+        &self,
+        key: &Secret,
+        kind: u16,
+        content: String,
+        tags: Vec<Vec<String>>,
+        created_at: u64,
+    ) -> Result<serde_json::Value> {
+        if key.pubkey() != self.pubkey {
+            return Err("Agent identity changed".into());
         }
-        Ok(event)
+        bounded(kind, &content, &tags)?;
+        framed(kind, key.sign_event_at(kind, content, tags, created_at)?)
     }
     /// Whether the community accepted this row's current public metadata.
     pub fn profile_is_current(&self) -> bool {
         self.profile.as_ref().is_some_and(|last| {
             last.name == self.name && last.picture == self.picture && last.about == self.about
         })
+    }
+    /// Whether to publish its profile: when it changed, or when `force` asks
+    /// to republish the same one, for example so the relay's latest profile
+    /// carries the saved owner proof again before an owner archives it.
+    pub fn profile_due(&self, force: bool) -> bool {
+        force || !self.profile_is_current()
     }
     /// Its profile as this row describes it, replacing the last one accepted.
     pub fn profile_event(&self, key: &Secret) -> Result<serde_json::Value> {
@@ -304,6 +338,22 @@ impl AppAgent {
             ],
         )?;
         Ok((url, key.signed(27235, String::new(), tags)?))
+    }
+    /// NIP-42 authentication (22242) of a Huddle audio socket in its own
+    /// community: it answers only the relay's `challenge`, with the owner
+    /// attestation the relay links the agent to its owner by.
+    pub fn audio_auth(&self, key: &Secret, challenge: &str) -> Result<serde_json::Value> {
+        if challenge.is_empty() || challenge.len() > 4096 {
+            return Err("Invalid Huddle challenge".into());
+        }
+        let tags = self.attested(
+            key,
+            vec![
+                vec!["relay".into(), self.relay.clone()],
+                vec!["challenge".into(), challenge.into()],
+            ],
+        )?;
+        key.signed(22242, String::new(), tags)
     }
     /// Blossom authorization (24242) to upload the blob with this SHA-256 to
     /// its community, valid for a minute.
@@ -1223,9 +1273,7 @@ impl AppAgents {
             return Ok(());
         };
         // Under the keys lock, a joining row is no Join under way.
-        let last = !rows
-            .iter()
-            .any(|other| other.relay != relay && other.live(pubkey, &other.relay));
+        let last = last_membership(&rows, pubkey, relay);
         let unfinished: Vec<&AppAgent> = rows
             .iter()
             .filter(|other| {
@@ -1254,6 +1302,12 @@ impl AppAgents {
             Ok(())
         })
     }
+    /// Whether removing it from the community at `relay` leaves it in none:
+    /// as `remove` decides, so unfinished joins elsewhere don't count.
+    pub fn is_last_membership(&self, pubkey: &str, relay: &str) -> Result<bool> {
+        let relay = canonical_relay(relay)?;
+        Ok(last_membership(&self.list()?, pubkey, &relay))
+    }
     /// Deletes every key it still has, as an erase that removes agents does
     /// before the rows go with app data. Absence is success, so it repeats safely.
     pub fn delete_keys(&self, credentials: &dyn Credentials) -> Result<()> {
@@ -1272,6 +1326,12 @@ impl AppAgents {
             Ok(())
         })
     }
+}
+
+fn last_membership(rows: &[AppAgent], pubkey: &str, relay: &str) -> bool {
+    !rows
+        .iter()
+        .any(|other| other.relay != relay && other.live(pubkey, &other.relay))
 }
 
 /// One copy of the app taking an agent out of a community: see

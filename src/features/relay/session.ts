@@ -1,6 +1,7 @@
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
-import { createSoloPreferences, soloGroups } from "./solo-preferences";
+import { mergeLegacyWorkspaces } from "./workspace-migration";
+import { hasMember } from "./membership";
 import { npubEncode } from "nostr-tools/nip19";
 import { createMemberAdditions } from "../channel-members/operations";
 import {
@@ -10,8 +11,18 @@ import {
 import type { LocalAgents } from "../agents/local";
 import type { GitRead } from "../repos/git";
 import { repoDestinations } from "../repos/destinations";
-import { createAgentChoices, templateAgentChoices } from "../agents/choices";
-import { parseLineup } from "../channel-templates/model";
+import {
+  agentUnavailable,
+  createAgentChoices,
+  deletingAgent,
+  templateAgentChoices,
+} from "../agents/choices";
+import {
+  emptyLineup,
+  legacyWorkspaceRecipeCoordinate,
+  parseLineup,
+} from "../channel-templates/model";
+import { projectTemplateId, templateEntry } from "../solo/workspace";
 import { createChannelKit } from "../channel-templates/capability";
 import {
   createChannelSetup,
@@ -19,6 +30,7 @@ import {
   type ChannelCreationInput,
 } from "../channel-templates/setup";
 import { createPresence } from "../presence/presence";
+import { createHostedAgents, withHostedAgents } from "../presence/hosted";
 import { createAgentMemories } from "../agents/memory";
 import type { PresenceActivity } from "../presence/activity";
 import { bindNames, type IdentityNames } from "../identity-names/service";
@@ -28,7 +40,11 @@ import { createChannelDetails } from "./channel-details";
 import { canonicalDetailsName } from "./channel-details-protocol";
 import { channelIdentityUnsupported } from "./channel-labels";
 import { createWorkflows } from "../workflows/capability";
-import { isWorkflowOperation } from "../workflows/protocol";
+import {
+  isWorkflowOperation,
+  validateWorkflowEvent,
+  workflowReference,
+} from "../workflows/protocol";
 import {
   createRelayReader,
   type Priority,
@@ -36,6 +52,7 @@ import {
   type RelayReader,
 } from "./reader";
 import { createAgentActivity } from "../agents/activity";
+import { createAgentControl } from "../agents/agent-control";
 import { OBSERVER_KIND } from "../agents/observer";
 import { createDirectMessages } from "./direct-messages";
 import {
@@ -49,7 +66,7 @@ import {
   readRelayLibrary,
 } from "../agents/relay-library";
 import { createAgentLibrary } from "../agents/library";
-import { archiveHides, createIdentityArchives } from "./identity-archives";
+import { createIdentityArchives } from "./identity-archives";
 import {
   createReadState,
   browserReadPublisherLock,
@@ -72,13 +89,27 @@ import type {
   LiveListener,
 } from "./incoming";
 import { objectBody } from "./body";
-import { agentAudience } from "./audience";
-import type { ChannelList, ChannelSummary } from "./contracts";
+import { agentAudience, detailsBrief, messageAudience } from "./audience";
+import type {
+  ChannelList,
+  ChannelReadOptions,
+  ChannelSummary,
+} from "./contracts";
 import { createChannelActivity } from "./channel-activity";
-import { readSidebarPreferences } from "./sidebar-preferences";
+import {
+  readSidebarPreferences,
+  workspaceBaseRecord,
+  projectWorkspaceGroups,
+  SIDEBAR_COORDINATES,
+  WORKSPACE_PREFERENCE_COORDINATES,
+  MAX_WORKSPACE_ASSIGNMENTS,
+  type SidebarAssignmentIntent,
+  type SidebarGroups,
+} from "./sidebar-preferences";
 import { sidebarSortNeedsActivity } from "./sidebar-sort";
 import { createSidebarPreferencesStore } from "./sidebar-preferences-store";
 import { createUserStatuses } from "./user-status";
+import { USER_STATUS_KIND } from "./user-status-policy";
 import { createEmojiDirectory } from "./emoji-directory";
 import { EMOJI_SET_KIND } from "./emoji";
 import { createProfileDirectory } from "./profile-directory";
@@ -92,14 +123,23 @@ import {
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
 import type { ReadTransport } from "./transport";
-import type { LiveGlobal, LiveSnapshot, LiveSubscription } from "./live";
+import type {
+  LiveGlobal,
+  LiveProvenance,
+  LiveSnapshot,
+  LiveSubscription,
+} from "./live";
 import {
   hasTag,
   type ReadFilter,
   type RelayEvent,
   type EventData,
 } from "./events";
-import { accessOnce, eventVisibility } from "./event-access";
+import {
+  accessOnce,
+  eventVisibility,
+  usesTargetVisibility,
+} from "./event-access";
 import { isTransientFailure, ReadError, readErrorKind } from "./errors";
 import {
   PublishRejected,
@@ -109,11 +149,17 @@ import {
   type OutgoingEvent,
 } from "./outbox";
 import { relayPartition, transportPartition } from "./partition";
-import { browserThreadFollows } from "./thread-follows";
-import { createMessages } from "./messages";
+import { communityGifs } from "./gifs";
+import { createThreadFollowSync } from "./follow-manager";
+import {
+  browserThreadFollows,
+  type ThreadFollowStorage,
+} from "./thread-follows";
+import { createMessages, replyInvocationIntents } from "./messages";
+import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { messageAuthor } from "./fold";
-import { createThreadView } from "./threads";
+import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
 import { ByteLru } from "./budget";
 import { createRelayProfiler } from "./profiling";
 import { liveRecoveryStatus } from "./live-recovery";
@@ -137,6 +183,9 @@ import {
   projectEvents,
   type VisibleEvent,
 } from "./projection";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
+
+const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -155,15 +204,20 @@ export const ROSTER_BACKSTOP_INTERVAL = 15 * 60_000;
  * no signal: a channel the relay pruned from a batch, or a dropped fan-out. */
 export const UNREAD_BACKSTOP_INTERVAL = 15 * 60_000;
 
-/** A read of named authors' profiles only. Profiles do not depend on channels,
- * so no channel access change, including a denied channel list, can stale it. */
+/** A read of named authors' profiles, or the general statuses read with them.
+ * The relay stores both per user, not per channel, so no channel access change,
+ * including a denied channel list, can stale it. */
 function isProfileFilter(filter: ReadFilter) {
+  const status =
+    filter.kinds?.[0] === USER_STATUS_KIND &&
+    filter["#d"]?.length === 1 &&
+    filter["#d"][0] === "general";
   return (
     filter.kinds?.length === 1 &&
-    filter.kinds[0] === 0 &&
+    (filter.kinds[0] === 0 || status) &&
     !!filter.authors?.length &&
     Object.keys(filter).every((key) =>
-      ["kinds", "authors", "limit"].includes(key),
+      ["kinds", "authors", "limit", ...(status ? ["#d"] : [])].includes(key),
     )
   );
 }
@@ -182,11 +236,20 @@ function isOwnReadStateFilter(filter: ReadFilter, viewer: string | undefined) {
     filter.authors?.length === 1 &&
     filter.authors[0] === viewer &&
     (filter["#t"] === undefined ||
-      (filter["#t"].length === 1 && filter["#t"][0] === "read-state")) &&
+      (filter["#t"].length === 1 &&
+        ["read-state", "read-state-unread-v2", "thread-follows"].includes(
+          filter["#t"][0] ?? "",
+        )) ||
+      // Both read-state shapes in one read.
+      (filter["#t"].length === 2 &&
+        filter["#t"][0] === "read-state" &&
+        filter["#t"][1] === "read-state-unread-v2")) &&
     (filter["#d"] === undefined ||
       (filter["#d"].length > 0 &&
         filter["#d"].every((coordinate) =>
-          /^read-state:[0-9a-f]{32}$/.test(coordinate),
+          /^(read-state|read-state-unread-v2|thread-follows):[0-9a-f]{32}$/.test(
+            coordinate,
+          ),
         ))) &&
     Object.keys(filter).every((key) =>
       ["kinds", "authors", "limit", "#t", "#d"].includes(key),
@@ -203,7 +266,10 @@ export function createRelaySession(
     localAgents?: LocalAgentSource | undefined;
     presenceActivity?: PresenceActivity;
     outboxStorage?: OutboxStorage;
+    ownerMentionStore?: ReturnType<typeof createOwnerMentionStore>;
     readStateStorage?: ReadStateStorage;
+    /** The device-local follow choices imported once into sync. */
+    threadFollows?: ThreadFollowStorage;
     readPublisherLock?: ReadPublisherLock;
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
@@ -211,6 +277,9 @@ export function createRelaySession(
   } = {},
 ) {
   let closed = false;
+  // Thread views share the store's clock; thread() shadows `options`.
+  const storeNow = options.now;
+  const storeCachedOnly = !!options.cachedOnly;
   const lifetime = new AbortController();
   let uploadLifetime = new AbortController();
   function cancelUploads() {
@@ -267,15 +336,21 @@ export function createRelaySession(
   }
   let revision = 0;
   let accessEpoch = 0;
+  let cancelPendingRosterReads: (() => void) | undefined;
   let cacheClearEpoch = 0;
   let cacheClearing = 0;
   // Access changes update every owned snapshot before invoking subscribers.
   // A subscriber of one projection may synchronously read any other projection.
   let revoking = 0;
   const notifications = new Set<() => void>();
+  let batchLocal: readonly OutgoingEvent[] | undefined;
   const notify = (listener: () => void) => {
     if (revoking) notifications.add(listener);
-    else listener();
+    else {
+      // A subscriber can open or close retained windows or admit a new batch.
+      batchLocal = undefined;
+      listener();
+    }
   };
   let canAccess: (id: string) => boolean = () => true;
   const typing = createTyping(
@@ -299,8 +374,16 @@ export function createRelaySession(
   const pendingConfirmation = new Set<string>();
   const refreshers = new Set<() => Promise<void>>();
   const views = new Map<() => void, (clear?: boolean) => void>();
+  const observedRechecks = new Set<() => void>();
   const threads = new Set<ReturnType<typeof createThreadView>>();
+  /** Recently closed threads, so reopening one shows it at once. Memory only;
+   * dropped with any access change. */
+  const resumes = new ByteLru<ThreadResume>(32, 8 * 1024 * 1024);
   const writer = transport?.writer;
+  const ownerMentionStore =
+    transport && writer
+      ? (options.ownerMentionStore ?? createOwnerMentionStore(transport.viewer))
+      : undefined;
   const clock = new MessageClock();
   const uploadAttachment = transport?.uploadAttachment;
   const writes =
@@ -312,6 +395,7 @@ export function createRelaySession(
             async sign(template, signal) {
               validateChannelWrite(template);
               validateMentionEvent(template);
+              validateNewRecipients(template);
               validateCanvasWrite(template);
               workflows.validate({
                 ...template,
@@ -334,7 +418,10 @@ export function createRelaySession(
               // Product feedback is accepted into a private sidecar, not queryable history.
               if (event.kind !== PRODUCT_FEEDBACK_KIND) confirm(event);
               // An `unknown` attempt waits for confirm() to read it back.
-              if (acknowledged) acceptOwnActivity(event);
+              if (acknowledged) {
+                ownerMentionStore?.confirm(event, canConfirmOwnerMentions);
+                acceptOwnActivity(event);
+              }
             },
             needsReceipt: isWorkflowOperation,
             onReceipt: (event, message) => workflows.receipt(event, message),
@@ -345,6 +432,10 @@ export function createRelaySession(
               if (event.kind === 9007 || event.kind === 9000) return;
               const id = event.tags.find(([name]) => name === "h")?.[1];
               if (!id) return;
+              // Opening agents receive admin before either local wake or publication.
+              const opening =
+                event.kind === 9 ? channelWrites.prepareOpening(id) : undefined;
+              if (opening) return opening;
               const ready = channelWrites.starting(id);
               if (ready && event.kind === 9) hearStarting(event, id);
               return ready;
@@ -355,7 +446,7 @@ export function createRelaySession(
               if (event.kind === 40100) {
                 const id = event.tags.find((t) => t[0] === "h")?.[1];
                 if (!id) throw new Error("Canvas has no channel");
-                await channelWrites.refreshMembership(id);
+                await channelWrites.refreshMembership(id, signal);
                 signal.throwIfAborted();
                 validateCanvasWrite(event);
               }
@@ -373,7 +464,7 @@ export function createRelaySession(
           },
         )
       : undefined;
-  const rawLocal = () => writes?.local.snapshot() ?? [];
+  const rawLocal = () => writes?.local.snapshot() ?? EMPTY_LOCAL_WRITES;
   let retainedChannelEvents: () => readonly RelayEvent[] = () => [];
   let retainedChannelEvent: (id: string) => RelayEvent | undefined = () =>
     undefined;
@@ -394,13 +485,43 @@ export function createRelaySession(
   }
   const canReadRemote = (id: string) =>
     !options.cachedOnly && canAccess(id) && !channels.queries.get?.(id)?.cached;
-  function visibility(events: readonly EventData[] = [], remote = false) {
-    const evidence = new Map(
-      [...rawLocal().map((item) => item.event), ...events].map((event) => [
-        event.id,
-        event,
-      ]),
+  function canConfirmOwnerMentions(id: string) {
+    if (closed || revoking || cacheClearing || options.cachedOnly) return false;
+    const channel = channels.queries.get?.(id);
+    // The general history gate admits unknown channels during discovery.
+    // Only confirmed sends in a known channel can become evidence.
+    return (
+      !!channel &&
+      !channel.cached &&
+      !channel.pending &&
+      !channel.metadataPending &&
+      canAccess(id)
     );
+  }
+  function canReadOwnerMentions(id: string) {
+    // HTTP can confirm a send during a socket drop. Keep that receipt locally
+    // and withhold it until fresh channel metadata confirms read access.
+    return (
+      canConfirmOwnerMentions(id) && !channels.queries.get?.(id)?.metadataCached
+    );
+  }
+  // Every visibility pass looks local writes up by ID. The index changes only
+  // with the outbox's snapshot, so it is built once per snapshot.
+  let localIndex:
+    | { raw: readonly OutgoingEvent[]; byId: Map<string, EventData> }
+    | undefined;
+  function localEvidence() {
+    const raw = rawLocal();
+    if (localIndex?.raw !== raw)
+      localIndex = {
+        raw,
+        byId: new Map(raw.map(({ event }) => [event.id, event])),
+      };
+    return localIndex.byId;
+  }
+  function visibility(events: readonly EventData[] = [], remote = false) {
+    const local = localEvidence();
+    const batch = new Map(events.map((event) => [event.id, event]));
     return eventVisibility(
       // Remote visibility filters one accept() batch and is never retained.
       // Remote access builds the channel's discovery summary: read it once.
@@ -408,18 +529,48 @@ export function createRelaySession(
       // Retained view targets survive shared-cache eviction. They are evidence,
       // not an access grant: eventVisibility still checks every referenced target.
       (id) =>
-        evidence.get(id) ??
+        batch.get(id) ??
+        local.get(id) ??
         recent.peek(id)?.event ??
         retainedEvent(id) ??
         unread.event(id),
     );
   }
+  // Workflow deletions name an address, not a message. They can describe local
+  // delivery without supplying source-channel evidence for the live/watch stream.
+  function ownWorkflowDeletion(event: EventData) {
+    if (event.kind !== 5 || !isWorkflowOperation(event)) return false;
+    try {
+      const { channelId } = validateWorkflowEvent(
+        event,
+        transport?.viewer ?? "",
+      );
+      return canAccess(channelId);
+    } catch {
+      return false;
+    }
+  }
+  /** The local writes views may show. An unchanged result keeps its identity,
+   * so a view can tell that nothing it projects from them changed. */
+  let shownLocal = EMPTY_LOCAL_WRITES;
   const local = () => {
+    const raw = rawLocal();
+    if (!raw.length) {
+      shownLocal = EMPTY_LOCAL_WRITES;
+      return shownLocal;
+    }
     const visible = visibility();
-    return rawLocal().filter(
-      (item) =>
-        item.event.kind !== PRODUCT_FEEDBACK_KIND && visible(item.event),
+    const next = raw.filter(
+      ({ event }) =>
+        event.kind !== PRODUCT_FEEDBACK_KIND &&
+        (visible(event) || ownWorkflowDeletion(event)),
     );
+    if (
+      next.length !== shownLocal.length ||
+      next.some((item, index) => item !== shownLocal[index])
+    )
+      shownLocal = freezeArray(next);
+    return shownLocal;
   };
   const localViews = writes
     ? { snapshot: local, subscribe: writes.local.subscribe }
@@ -431,10 +582,46 @@ export function createRelaySession(
   ) {
     return isProfileRead(filters) && cleared === cacheClearEpoch;
   }
-  function revokeAccess(commit: () => void, ids?: readonly string[]) {
+  // Signed archive snapshots and role consent are relay-wide. Channel changes
+  // and live-socket outages cannot retire their independent HTTP/IPC reads.
+  const isArchiveFilter = (filter: ReadFilter) =>
+    !!transport?.archiveAuthority &&
+    filter.kinds?.length === 1 &&
+    (filter.kinds[0] === 13535 || filter.kinds[0] === 13534) &&
+    filter.authors?.length === 1 &&
+    filter.authors[0] === transport.archiveAuthority &&
+    Object.keys(filter).every((key) =>
+      ["kinds", "authors", "limit"].includes(key),
+    );
+  const isArchiveRead = (filters: readonly ReadFilter[]) =>
+    filters.some(isArchiveFilter) &&
+    filters.every(
+      (filter) => isArchiveFilter(filter) || isProfileFilter(filter),
+    );
+  function deferAccessNotifications(update: () => void) {
     revoking++;
     try {
+      update();
+    } finally {
+      if (--revoking === 0) {
+        const pending = [...notifications];
+        notifications.clear();
+        for (const listener of pending) notify(listener);
+        for (const revoked of [...followRevocations]) revoked();
+      }
+    }
+  }
+  function purgeRecent(visible: (event: EventData) => boolean) {
+    // Resolve all references before removing their evidence.
+    const revoked = recent
+      .entries()
+      .flatMap(([id, { event }]) => (!visible(event) ? [id] : []));
+    for (const id of revoked) recent.delete(id);
+  }
+  function revokeAccess(commit: () => void, ids?: readonly string[]) {
+    deferAccessNotifications(() => {
       accessEpoch++;
+      cancelPendingRosterReads?.();
       cancelUploads();
       // Lifecycle work is keyed by channel and rechecks access after every
       // read; with known ids, other channels' permission reads need not die.
@@ -451,28 +638,28 @@ export function createRelaySession(
           (filter) =>
             !isOwnerInventoryFilter(filter, transport?.viewer) &&
             !isOwnReadStateFilter(filter, transport?.viewer) &&
-            !isProfileFilter(filter),
+            !isProfileFilter(filter) &&
+            !isArchiveFilter(filter),
         );
       requests.invalidate(retired);
       retireBackoffs(retired);
       const visible = visibility();
       // Profiles (kind 0) are global: any community member can read any of
       // them, so losing a channel does not make a name private. They stay.
-      const revoked = recent
-        .entries()
-        .flatMap(([id, { event }]) => (!visible(event) ? [id] : []));
       // Purge before notifying: callbacks must not be able to reseed denied data.
-      for (const id of revoked) recent.delete(id);
+      purgeRecent(visible);
+      resumes.clear();
       channels.purgeAccess((events) => events.filter(visibility(events)));
       writes?.purgeConfirmed(visible);
       emoji.clear();
-      statuses.clear();
+      // Statuses are per person, not per channel, so they stay shown; reads
+      // the access change retired start again.
+      statuses.reconnect();
       activity.accessChanged();
       memories.clear();
       presence.clear();
       channelActivity.retain(canReadRemote);
       activityRosterKey = undefined;
-      archives.clear();
       workflows.clear();
       for (const purge of views.values()) purge();
       // The relay reapplies access to a new sync; nothing held survives.
@@ -480,14 +667,18 @@ export function createRelaySession(
       commit();
       unread.purge();
       inboxFeed.purge();
-    } finally {
-      if (--revoking === 0) {
-        const pending = [...notifications];
-        notifications.clear();
-        for (const listener of pending) notify(listener);
-        for (const revoked of [...followRevocations]) revoked();
-      }
-    }
+    });
+  }
+  function abandonAccess(commit: () => void) {
+    deferAccessNotifications(() => {
+      batchLocal = undefined;
+      // Keep a later grant from reusing the abandoned chat's recent events.
+      purgeRecent(visibility());
+      // Losing a pending chat's provisional access does not retire other reads
+      // or writes. Only the observed projections need to recheck what they hold.
+      for (const recheck of observedRechecks) recheck();
+      commit();
+    });
   }
   /** The channel of a failed or running timeline write: a message, reaction,
    * edit or deletion. Only membership decides whether these can be sent. Other
@@ -683,24 +874,27 @@ export function createRelaySession(
     events = events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
     // Ranked global search needs channel authority before visibility filtering.
     // Store metadata reads use channelTraffic=false, so this cannot recurse.
-    if (
-      channelTraffic &&
-      filters.every(
-        (filter) =>
-          (filter.search !== undefined ||
-            !!filter.authors?.length ||
-            filter.since !== undefined ||
-            filter.until !== undefined) &&
-          !filter["#h"]?.length &&
-          !!filter.kinds?.length &&
-          filter.kinds.every((kind) => [9, 40002, 40008].includes(kind)),
-      )
-    ) {
+    // So does a read of every channel that asks for it, of any kinds.
+    const chat = (kind: number) => [9, 40002, 40008].includes(kind);
+    const broad = !!settings?.resolveChannels;
+    const resolves = (filter: ReadFilter, broad: boolean) =>
+      (broad ||
+        filter.search !== undefined ||
+        !!filter.authors?.length ||
+        filter.since !== undefined ||
+        filter.until !== undefined) &&
+      !filter["#h"]?.length &&
+      !!filter.kinds?.length &&
+      (broad || filter.kinds.every(chat));
+    if (channelTraffic && filters.every((filter) => resolves(filter, broad))) {
+      // A lookup may extend a discovered list, never stand in for it.
+      if (broad && channels.queries.list().status !== "ready")
+        throw new ReadError("unavailable", "Channels are not discovered yet.");
       const ids = [
         ...new Set(
           events.flatMap((event) => {
             const tags = event.tags.filter(([name]) => name === "h");
-            return [9, 40002, 40008].includes(event.kind) &&
+            return (broad || chat(event.kind)) &&
               tags.length === 1 &&
               tags[0]?.[1]
               ? [tags[0][1]]
@@ -708,14 +902,22 @@ export function createRelaySession(
           }),
         ),
       ];
-      await channels.queries.resolve?.(ids, settings);
-      events = events.filter((event) => {
-        const destinations = event.tags.filter(([name]) => name === "h");
-        const id = destinations[0]?.[1];
-        return (
-          destinations.length === 1 && !!id && !!channels.queries.get?.(id)
-        );
-      });
+      // What only `resolveChannels` looks up is known for agents alone.
+      const viewers = filters.every((filter) => resolves(filter, false));
+      if (!viewers) for (const id of ids) learnedByAgents(id);
+      await channels.queries.resolve?.(
+        ids,
+        viewers ? { ...settings, viewerLookup: true } : settings,
+      );
+      // A read of every channel keeps what visibility keeps below.
+      if (!broad)
+        events = events.filter((event) => {
+          const destinations = event.tags.filter(([name]) => name === "h");
+          const id = destinations[0]?.[1];
+          return (
+            destinations.length === 1 && !!id && !!channels.queries.get?.(id)
+          );
+        });
       settings?.signal?.throwIfAborted();
       if (closed || epoch !== accessEpoch)
         throw new DOMException("Stale relay search", "AbortError");
@@ -832,9 +1034,10 @@ export function createRelaySession(
       raw: readonly RelayEvent[],
     ) => void,
     signal?: AbortSignal,
-    incomingPhase?: "replay" | "live",
+    provenance?: LiveProvenance,
   ): readonly RelayEvent[] {
     if (closed) return [];
+    const incomingPhase = provenance?.channelId ? provenance.phase : undefined;
     // Authority precedes every projection, even in a batch containing both a
     // membership removal and message content. Store reads apply discovery at
     // their own completeness boundary instead.
@@ -866,6 +1069,7 @@ export function createRelaySession(
       events[0]?.id ?? "empty",
       () => {
         for (const event of visible) {
+          ownerMentionStore?.confirm(event, canConfirmOwnerMentions);
           const previous = recent.peek(event.id);
           // Replay can precede a fresh live copy. Keep alert receipt separate from content receipt.
           const incoming = [9, 40002, 40008].includes(event.kind)
@@ -887,8 +1091,11 @@ export function createRelaySession(
         activity.messagesChanged(visible);
         if (closed || epoch !== accessEpoch) return;
         reads.accept(visible);
+        threadFollows.accept(visible);
         unread.accept(visible);
-        writes?.observe(visible);
+        // The outbox matches exact local IDs. An own workflow-deletion echo
+        // can acknowledge delivery without entering retained views or watches.
+        writes?.observe([...visible, ...events.filter(ownWorkflowDeletion)]);
         if (epoch !== accessEpoch) return;
         // A profile read's signal lets the directory publish its pages once.
         profiles.accept(visible, signal);
@@ -897,10 +1104,16 @@ export function createRelaySession(
         if (epoch !== accessEpoch) return;
         statuses.accept(visible);
         if (epoch !== accessEpoch) return;
-        if (channelTraffic) channels.accept(visible);
-        for (const listener of observations) {
-          if (closed || epoch !== accessEpoch) return;
-          listener(visible);
+        if (channelTraffic)
+          channels.accept(visible, provenance?.phase === "live");
+        batchLocal = undefined;
+        try {
+          for (const listener of observations) {
+            if (closed || epoch !== accessEpoch) return;
+            listener(visible);
+          }
+        } finally {
+          batchLocal = undefined;
         }
       },
       visible.length,
@@ -938,12 +1151,18 @@ export function createRelaySession(
         timers.add(timer);
       });
   }
-  const presence = createPresence(
+  const observedPresence = createPresence(
     transport,
     options.presenceActivity,
     (status, signal) =>
       traffic?.publishPresence?.(status, signal) ?? Promise.resolve(false),
     notify,
+  );
+  const archives = createIdentityArchives(
+    requests.reader,
+    transport?.archiveAuthority,
+    notify,
+    { writer: transport?.identityArchive, viewer: transport?.viewer },
   );
   const profiles = createProfileDirectory(
     verified,
@@ -958,6 +1177,21 @@ export function createRelaySession(
             traffic?.syncVerifiedProfiles?.(filter, sink),
         }
       : undefined,
+    archives.queries,
+    // Created below; only reads after construction use it.
+    { prefetch: (authors) => statuses.prefetch(authors) },
+  );
+  const presence = withHostedAgents(
+    observedPresence,
+    createHostedAgents({
+      owner: (pubkey) => profiles.queries.owner?.(pubkey),
+      subscribeOwners: profiles.queries.subscribe,
+      limited: observedPresence.limited,
+      subscribeSelection: observedPresence.subscribeSelection,
+      activity: options.presenceActivity,
+      read: (filters, signal) => readVerified(filters, { signal }, false),
+      notify,
+    }),
   );
   const emoji = createEmojiDirectory(
     verified,
@@ -1012,12 +1246,6 @@ export function createRelaySession(
       : undefined,
     notify,
   );
-  const archives = createIdentityArchives(
-    requests.reader,
-    transport?.archiveAuthority,
-    notify,
-    { writer: transport?.identityArchive, viewer: transport?.viewer },
-  );
   const agentChoices = createAgentChoices({
     // Offline sessions keep their historical, never-matching agent scope.
     scope: transport ? transportPartition(transport) : "undefined:undefined",
@@ -1068,10 +1296,27 @@ export function createRelaySession(
           archiveAuthority: transport.archiveAuthority,
           channelIdentity: transport.channelIdentity,
           media: (url, size) => transport.media(url, size),
+          statuses: {
+            image: (author) => {
+              const url = statuses.queries.snapshot().get(author)?.emojiUrl;
+              return url && transport.media(url);
+            },
+            saved: () => statuses.saved(),
+            restore: (events) => statuses.restore(events),
+            subscribe: (listener) => statuses.queries.subscribe(listener),
+          },
           revokeAccess,
+          abandonAccess,
+          previewAccessRestored: activity.refreshLocal,
           rosterComplete: dropStrandedSends,
+          // The viewer's own lookups make a channel known to the viewer's
+          // traffic, as without any `attend`; rechecks do not.
+          resolved: (ids) => {
+            for (const id of ids) knownToViewer(id);
+          },
           visible: (events) => events.filter(visibility(events)),
           restored: (events) => unread.accept(events),
+          verifyStored: transport.verifyStored?.bind(transport),
           demand: (channelId) => demandChannel(channelId),
           rosterChanged: (strong) => {
             if (channels.roster().state === "verified")
@@ -1123,6 +1368,7 @@ export function createRelaySession(
       channels.denyChannel(id, new Error("Channel is no longer available"));
       dropStrandedSends();
     },
+    deleted: forgetDeletedFiling,
   });
   const memberAdministration = createMemberAdministration({
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
@@ -1134,7 +1380,15 @@ export function createRelaySession(
     acceptDiscovery: (events) => channels.acceptDiscovery(events),
   });
   const workflows = createWorkflows({
-    reader: transport ? verified : undefined,
+    profiles: profiles.queries,
+    reader: transport
+      ? {
+          read: (filters, settings) =>
+            finiteRead(filters, settings, (signal) =>
+              readVerified(filters, { ...settings, signal }),
+            ),
+        }
+      : undefined,
     viewer: transport?.viewer ?? "",
     outbox: writes?.outbox,
     local: localViews,
@@ -1143,15 +1397,34 @@ export function createRelaySession(
     canAccess: (channelId) => channels.canParticipate(channelId),
     notify,
   });
+  /** Callers holding `demandActivity`, beyond the sidebar's own needs. */
+  let activityDemand = 0;
   let sourceChannelList = channels.queries.list();
   let activityChannelList: ChannelList = Object.freeze({
     ...sourceChannelList,
     activityStatus: channelActivity.status(),
+    ...(channelActivity.transient() && { activityTransient: true as const }),
   });
   let channelActivityRevision = channelActivity.revision();
   const projectedChannels = new WeakMap<ChannelSummary, ChannelSummary>();
   const channelQueries = Object.freeze({
     ...channels.queries,
+    // Viewer surfaces promote their lookups by default. Explicit agent lookups
+    // extend discovery without turning watch-only channels into mention targets.
+    ...(channels.queries.resolve && {
+      resolve: async (ids: readonly string[], options?: ChannelReadOptions) => {
+        const viewerLookup = options?.viewerLookup !== false;
+        if (!viewerLookup) {
+          if (channels.queries.list().status !== "ready")
+            throw new ReadError(
+              "unavailable",
+              "Channels are not discovered yet.",
+            );
+          for (const id of ids) learnedByAgents(id);
+        }
+        await channels.queries.resolve?.(ids, { ...options, viewerLookup });
+      },
+    }),
     list() {
       const snapshot = channels.queries.list();
       const activityRevision = channelActivity.revision();
@@ -1179,14 +1452,30 @@ export function createRelaySession(
       activityChannelList = Object.freeze({
         ...snapshot,
         activityStatus: channelActivity.status(),
+        ...(channelActivity.transient() && {
+          activityTransient: true as const,
+        }),
         channels: projected.every(
           (channel, index) => channel === snapshot.channels[index],
         )
           ? snapshot.channels
-          : Object.freeze(projected),
+          : publishStable(projected),
       });
       return activityChannelList;
     },
+    ...(transport?.channelActivity && {
+      demandActivity() {
+        activityDemand++;
+        refreshChannelActivity();
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          activityDemand--;
+          refreshChannelActivity();
+        };
+      },
+    }),
     subscribeList(listener: () => void) {
       const offChannels = channels.queries.subscribeList(listener);
       const offActivity = channelActivity.subscribe(listener);
@@ -1199,20 +1488,39 @@ export function createRelaySession(
   const readScope = transport
     ? transportPartition(transport)
     : relayPartition("offline", "");
+  const readStorage =
+    options.readStateStorage ??
+    browserReadStateStorage(readScope, transport?.viewer ?? "");
+  const readLock =
+    options.readPublisherLock ?? browserReadPublisherLock(readScope);
   const reads = createReadState({
     viewer: transport?.viewer ?? "",
     reader: requests.reader,
     host: transport?.readState,
-    storage:
-      options.readStateStorage ??
-      browserReadStateStorage(readScope, transport?.viewer ?? ""),
-    lock: options.readPublisherLock ?? browserReadPublisherLock(readScope),
+    storage: readStorage,
+    lock: readLock,
     floor: options.readStateFloor,
     notify,
     broadcastName: transport?.readState
       ? `buzz-read-state:${readScope}`
       : undefined,
   });
+  // Synced follow choices share the read-state journal and publisher lock;
+  // the device-local store is only the one-time legacy import.
+  const threadFollows = createThreadFollowSync({
+    viewer: transport?.viewer ?? "",
+    reader: requests.reader,
+    host: transport?.readState,
+    storage: readStorage,
+    lock: readLock,
+    legacy: options.threadFollows ?? browserThreadFollows(readScope),
+    notify,
+    capacity: reads,
+    broadcastName: transport?.readState
+      ? `buzz-read-state:${readScope}`
+      : undefined,
+  });
+  void reads.ready.then(() => threadFollows.refresh());
   const unread = createUnread({
     profiles: profiles.queries,
     reads,
@@ -1227,7 +1535,7 @@ export function createRelaySession(
       ? { signingAuthority: transport.archiveAuthority }
       : {}),
     notify,
-    follows: browserThreadFollows(readScope),
+    follows: threadFollows,
   });
   const inboxFeed = createInboxFeed({
     reactionReader: {
@@ -1274,15 +1582,144 @@ export function createRelaySession(
     notify,
   });
   let traffic: LiveSubscription | undefined;
+  /** Who listens for control frames to which agents (see `controlAgents`). */
+  const controlListeners = new Set<
+    Readonly<{
+      agents: ReadonlySet<string>;
+      listener: (event: RelayEvent) => void;
+    }>
+  >();
+  const listenForControl = () =>
+    traffic?.controlAgents?.([
+      ...new Set([...controlListeners].flatMap(({ agents }) => [...agents])),
+    ]);
   const artifactSyncs = new Set<ArtifactSyncOwner>();
   /** Channels `artifacts.follow` keeps live, each follow's own list. */
   const followed = new Set<readonly string[]>();
   /** Each follow's check, after an access change, for channels it lost. */
   const followRevocations = new Set<() => void>();
+  /** Channels each `attend` keeps live for agents' watches, its own list. */
+  const attended = new Set<readonly string[]>();
+  /** The channels the live routes carry for the viewer: joined and opened,
+   * as without any `attend`. */
+  let viewerLive: ReadonlySet<string> = new Set();
+  /** Channels the session knows only because agents' watches looked them
+   * up: an attended channel's metadata read, or a read of every channel that
+   * resolved channels the viewer's own reads would not. One leaves once the
+   * viewer's traffic knows it too: joined, opened or looked up. */
+  const learnedForAgents = new Set<string>();
+  /** Channels the viewer's traffic has known this session. Agents' reads
+   * never mark one agents-only, even while it is unreadable or unknown: the
+   * viewer found it first. */
+  const viewerKnown = new Set<string>();
+  const knownToViewer = (id: string) => {
+    viewerKnown.add(id);
+    learnedForAgents.delete(id);
+  };
+  /** An agents' read of a channel the session does not know now. */
+  const learnedByAgents = (id: string) => {
+    if (!viewerKnown.has(id) && !channels.queries.get?.(id))
+      learnedForAgents.add(id);
+  };
+  /** Attended channels read since the last wait ended, in flight or done.
+   * One known again leaves it, so it is read at once if it is unknown again. */
+  const attendChecked = new Set<string>();
+  /** Attended channels whose metadata read is in flight. */
+  const attendReading = new Set<string>();
+  /** The first wait before an attended channel still unknown is read again,
+   * and the most it grows to while channels stay unknown. */
+  const ATTEND_RETRY_MS = 30_000;
+  const ATTEND_RETRY_MAX_MS = 300_000;
+  let attendDelay = ATTEND_RETRY_MS;
+  /** One wait for every channel still unknown, so reads do not multiply. */
+  let attendRetry: ReturnType<typeof setTimeout> | undefined;
+  /** Forgets the reads made, and any wait for them, so channels still
+   * unknown are read again; a reconnect or new `attend` also starts the wait
+   * over from `ATTEND_RETRY_MS`. */
+  const retryAttended = (restart = true) => {
+    if (attendRetry) {
+      clearTimeout(attendRetry);
+      timers.delete(attendRetry);
+      attendRetry = undefined;
+    }
+    attendChecked.clear();
+    if (restart) attendDelay = ATTEND_RETRY_MS;
+  };
+  const retryAttendedLater = () => {
+    if (closed || attendRetry) return;
+    const delay = attendDelay;
+    attendDelay = Math.min(delay * 2, ATTEND_RETRY_MAX_MS);
+    attendRetry = setTimeout(() => {
+      retryAttended(false);
+      updateInterests();
+    }, delay);
+    timers.add(attendRetry);
+  };
+  /** Attendance lookups in order, one at a time: the reader times a read
+   * from when it is queued, so a batch queued behind another background
+   * read would spend its deadline waiting. */
+  let attendLookups = Promise.resolve();
+  /** Reads the metadata of attended channels not known. Only into a ready
+   * list: a lookup may extend one, never stand in for initial discovery. A
+   * channel still unknown after its read, because the read failed or found
+   * nothing the viewer may read, is read again after a wait that doubles up
+   * to `ATTEND_RETRY_MAX_MS`, or once discovery is after a reconnect: it may
+   * have turned public since. So is one that becomes unknown again, as when
+   * newer metadata makes it private. */
+  const resolveAttended = () => {
+    const resolve = channels.queries.resolve;
+    if (closed || !resolve || channels.queries.list().status !== "ready")
+      return;
+    const unknown = [...new Set([...attended].flat())].filter(
+      (id) => !channels.queries.get?.(id),
+    );
+    for (const id of attendChecked)
+      if (channels.queries.get?.(id)) attendChecked.delete(id);
+    if (!unknown.length) attendDelay = ATTEND_RETRY_MS;
+    if (unknown.some((id) => attendChecked.has(id) && !attendReading.has(id)))
+      retryAttendedLater();
+    // One whose read is still in flight is checked by that read: a new
+    // attendance or a retry must not queue a second read of it.
+    const fresh = unknown.filter(
+      (id) => !attendChecked.has(id) && !attendReading.has(id),
+    );
+    for (const id of unknown) attendChecked.add(id);
+    for (const id of fresh) {
+      attendReading.add(id);
+      learnedByAgents(id);
+    }
+    for (let start = 0; start < fresh.length; start += 128) {
+      const queued = fresh.slice(start, start + 128);
+      const lookUp = () => {
+        // A channel no attendance wants now, or known since, is not read:
+        // its batch would delay the reads that current watches wait for.
+        // A skipped channel keeps its agents-only mark: another agents' read
+        // may share it, and a viewer's lookup or join clears it.
+        const wanted = new Set([...attended].flat());
+        const batch = queued.filter(
+          (id) => wanted.has(id) && !channels.queries.get?.(id),
+        );
+        for (const id of queued)
+          if (!batch.includes(id)) attendReading.delete(id);
+        if (!batch.length) return Promise.resolve();
+        // In the background lane, so an interactive read never waits behind it.
+        return resolve(batch, {
+          signal: lifetime.signal,
+          priority: "background",
+        })
+          .catch(() => {})
+          .finally(() => {
+            for (const id of batch) attendReading.delete(id);
+            updateInterests();
+          });
+      };
+      attendLookups = attendLookups.then(lookUp, lookUp);
+    }
+  };
   const liveListeners = new Set<() => void>();
   let liveSnapshot: LiveSnapshot = Object.freeze({
     status: transport?.subscribe ? "connecting" : "unavailable",
-    routes: Object.freeze([]),
+    routes: freezeArray([]),
   });
   type Catchup = {
     generation: number;
@@ -1311,7 +1748,7 @@ export function createRelaySession(
   let liveView: LiveView = Object.freeze({
     ...liveSnapshot,
     roster: channels.roster(),
-    heads: Object.freeze([]),
+    heads: freezeArray([]),
   });
   const publishLive = () => {
     if (closed) return;
@@ -1324,7 +1761,7 @@ export function createRelaySession(
           }
         : {}),
       roster: channels.roster(),
-      heads: Object.freeze(
+      heads: freezeArray(
         [...catchups].map(([channelId, { state, error, transient }]) =>
           Object.freeze({
             channelId,
@@ -1348,11 +1785,12 @@ export function createRelaySession(
         liveListeners.delete(listener);
       };
     },
-    retry() {
+    retry(background?: boolean) {
       channels.retryList();
       revalidatePreviews(channels.suspendedPreviews());
       for (const id of channels.demandedChannels()) demandChannel(id);
-      traffic?.retry();
+      // A reconnect wait is live's own spread; the recovery timer keeps it.
+      if (!(background && liveView.status === "retrying")) traffic?.retry();
     },
   });
   /** Hands the owner's signed message in a chat still starting to live
@@ -1360,7 +1798,7 @@ export function createRelaySession(
    * later echo of the same event. */
   function hearStarting(event: RelayEvent, channelId: string) {
     if (closed) return;
-    const batch = Object.freeze({ events: Object.freeze([event]), channelId });
+    const batch = Object.freeze({ events: freezeArray([event]), channelId });
     for (const listener of [...liveEventListeners, ...replayListeners]) {
       try {
         listener(batch);
@@ -1402,10 +1840,45 @@ export function createRelaySession(
         !addressesPartnerOnly)
     )
       throw new Error("Refresh channel membership before mentioning anyone");
-    if (pubkeys.some((key) => !channel.members?.includes(key)))
+    if (pubkeys.some((key) => !hasMember(channel.members, key)))
       throw new Error(
         "A selected recipient is no longer a channel member; remove them or refresh membership",
       );
+  }
+  function invocationScope(
+    channelId: string,
+    root: string,
+  ): ((agentPubkey: string) => boolean) | undefined {
+    const optIn = replyInvocationIntents.get(session);
+    const owner = transport?.viewer;
+    const communityOrigin = transport?.scope;
+    if (!optIn || !owner || !communityOrigin) return;
+    const channel = channels.queries.get?.(channelId);
+    if (
+      !channel ||
+      channel.cached ||
+      channel.metadataCached ||
+      channel.metadataPending ||
+      channel.pending ||
+      channel.archived ||
+      channel.huddle ||
+      (channel.channelType !== "stream" && channel.channelType !== "forum")
+    )
+      return;
+    const scope = { agentChoices, archives: archives.queries, viewer: owner };
+    const { selectable } = agentChoices.snapshot();
+    return (agentPubkey) =>
+      !agentUnavailable(scope, agentPubkey) &&
+      (profiles.queries.owner?.(agentPubkey) === owner ||
+        selectable.some(
+          (agent) => agent.managed && agent.pubkey === agentPubkey,
+        )) &&
+      optIn({
+        communityOrigin,
+        owner,
+        source: { channelId, root },
+        agentPubkey,
+      });
   }
   function validateCanvasWrite(event: Pick<EventData, "kind" | "tags">) {
     if (event.kind !== 40100) return;
@@ -1420,6 +1893,15 @@ export function createRelaySession(
     if ([9000, 9001, 9022].includes(event.kind)) return;
     const id = event.tags.find(([key]) => key === "h")?.[1];
     if (!id || channels.queries.get?.(id)?.viewerRole !== "guest") return;
+    // Workflow-coordinate deletion is an ownership action, not a contribution.
+    // Full command validation still runs before signing and publication.
+    if (event.kind === 5 && isWorkflowOperation(event)) {
+      const workflow = workflowReference({
+        ...event,
+        pubkey: transport?.viewer ?? "",
+      });
+      if (workflows.capability.permissions.canDelete(workflow)) return;
+    }
     // The relay permits a verified owner to edit/delete their agent's messages.
     const targets = event.tags.filter(([key]) => key === "e");
     if (
@@ -1442,6 +1924,21 @@ export function createRelaySession(
     )
       return;
     throw new Error("You have read-only access to this channel.");
+  }
+  /** Only a new publication is signed, so a retry that confirms an event
+   * already published is never refused here. Admission owns the archive half
+   * of the rule: bringing an agent back takes it out of its archive. */
+  function validateNewRecipients(event: Pick<EventData, "kind" | "tags">) {
+    if (event.kind !== 9) return;
+    const choices = agentChoices.snapshot();
+    if (
+      event.tags.some(
+        ([name, key]) => name === "p" && deletingAgent(choices, key ?? ""),
+      )
+    )
+      throw new Error(
+        "A selected agent is being deleted. Remove it before sending.",
+      );
   }
   function validateMentionEvent(event: Pick<EventData, "kind" | "tags">) {
     if (event.kind !== 9) return;
@@ -1593,14 +2090,25 @@ export function createRelaySession(
     {
       selectable: () =>
         agentChoices.snapshot().selectable.map((agent) => agent.pubkey),
+      profiles: profiles.queries,
+      viewer: transport?.viewer ?? "",
       archived: (pubkey) =>
-        archiveHides(archives.queries, pubkey, transport?.viewer),
+        agentUnavailable(
+          {
+            agentChoices,
+            archives: archives.queries,
+            viewer: transport?.viewer,
+          },
+          pubkey,
+        ),
     },
     transport?.relayAuthor,
     { read: (filters, settings) => readVerified(filters, settings, false) },
     transport?.channelIdentity === true,
+    transport?.memberAdministration,
   );
   startingChannel = (id) => channelWrites.starting(id);
+  cancelPendingRosterReads = channelWrites.cancelPendingRosterReads;
   // Roster authority invalidates in-flight reads, including account-owned
   // preferences. Retry those once at the current epoch, never channel content
   // or a read cancelled by its caller/session/cache clear.
@@ -1643,10 +2151,6 @@ export function createRelaySession(
     canRead: (id) => !closed && channels.canParticipate(id),
     delivered: channelWrites.delivered,
   });
-  const soloPreferences = createSoloPreferences(
-    channelKit.capability,
-    lifetime.signal,
-  );
   const reminders =
     transport?.reminders && writer
       ? createReminders({
@@ -1687,6 +2191,80 @@ export function createRelaySession(
         })
       : undefined;
   })();
+  let legacyWorkspaceEpoch = new AbortController();
+  let legacyWorkspaceCache: SidebarGroups | undefined;
+  // Workspaces the old Solo sidebar listed; they keep its Show more cap.
+  let legacySoloCache: readonly string[] | undefined;
+  function invalidateLegacyWorkspaces() {
+    legacyWorkspaceCache = undefined;
+    legacySoloCache = undefined;
+    legacyWorkspaceEpoch.abort(
+      new Error("Saved workspaces changed while loading. Try again."),
+    );
+    legacyWorkspaceEpoch = new AbortController();
+  }
+  const legacyWorkspaceCoordinates = [
+    "channel-sections",
+    legacyWorkspaceRecipeCoordinate(transport?.scope ?? ""),
+  ];
+  async function readLegacyWorkspaces(signal: AbortSignal, fresh = false) {
+    const decode = transport?.decodeSidebarPreferences;
+    if (!transport?.workspaceMigration || !decode) return undefined;
+    const epoch = legacyWorkspaceEpoch;
+    if (!fresh && legacyWorkspaceCache)
+      return {
+        groups: legacyWorkspaceCache,
+        soloWorkspaces: legacySoloCache ?? [],
+      };
+    const active = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+    const [team, solo] = await Promise.allSettled([
+      preferenceReader
+        .read(
+          [
+            {
+              kinds: [30078],
+              authors: [transport.viewer],
+              "#d": ["channel-sections"],
+              limit: 1,
+              consistency: "strong",
+            },
+          ],
+          { signal: active, fresh: true, priority: "foreground" },
+        )
+        .then(async (events) => {
+          const { sections, assignments } = await decode(events, active);
+          return { sections, assignments };
+        }),
+      channelKit.readLegacyGroups(active),
+    ]);
+    signal.throwIfAborted();
+    const soloWorkspaces =
+      solo.status === "fulfilled"
+        ? (solo.value?.groups.map(({ id }) => id) ?? [])
+        : undefined;
+    if (team.status === "rejected")
+      return solo.status === "fulfilled"
+        ? {
+            soloWorkspaces,
+            partial: mergeLegacyWorkspaces(
+              { sections: [], assignments: {} },
+              solo.value,
+            ),
+          }
+        : undefined;
+    if (solo.status === "rejected") return { partial: team.value };
+    let groups: SidebarGroups;
+    try {
+      groups = mergeLegacyWorkspaces(team.value, solo.value);
+    } catch {
+      return { partial: team.value };
+    }
+    if (legacyWorkspaceEpoch === epoch) {
+      legacyWorkspaceCache = groups;
+      legacySoloCache = soloWorkspaces;
+    }
+    return { groups, soloWorkspaces };
+  }
   const readPreferences = async (
     signal?: AbortSignal,
     consistency?: "strong",
@@ -1699,32 +2277,160 @@ export function createRelaySession(
       AbortSignal.timeout(10_000),
       ...(signal ? [signal] : []),
     ]);
-    return readSidebarPreferences(
+    if (!transport.workspaceMigration)
+      return readSidebarPreferences(
+        preferenceReader,
+        transport.viewer,
+        decode,
+        combined,
+        consistency,
+      );
+    // The main read can be cancelled before it reaches the decoder.
+    const loadingLegacy = readLegacyWorkspaces(combined).catch(() => undefined);
+    const current = await readSidebarPreferences(
       preferenceReader,
       transport.viewer,
-      decode,
+      async (events, active) =>
+        decode(events, active, (await loadingLegacy)?.groups),
       combined,
       consistency,
+      true,
     );
+    const legacy = await loadingLegacy;
+    const solo = legacy?.soloWorkspaces?.length
+      ? { soloWorkspaces: legacy.soloWorkspaces }
+      : {};
+    if (current.sectionOrder) return { ...current, ...solo };
+    if (!legacy?.groups)
+      return {
+        ...current,
+        ...legacy?.partial,
+        ...solo,
+        workspaceMigrationPending: true as const,
+      };
+    return {
+      ...current,
+      ...projectWorkspaceGroups(workspaceBaseRecord(legacy.groups)),
+      ...solo,
+    };
   };
+  function workspaceWrite<T>(
+    write:
+      | ((
+          intent: T,
+          signal: AbortSignal,
+          legacy?: SidebarGroups,
+        ) => Promise<SidebarGroups>)
+      | undefined,
+  ) {
+    if (!write) return undefined;
+    return async (intent: T, signal: AbortSignal) => {
+      const active = AbortSignal.any([
+        lifetime.signal,
+        AbortSignal.timeout(20_000),
+        signal,
+        ...(transport?.workspaceMigration ? [legacyWorkspaceEpoch.signal] : []),
+      ]);
+      if (!transport?.workspaceMigration) return write(intent, active);
+      const legacy = await readLegacyWorkspaces(active, true);
+      active.throwIfAborted();
+      // A verified unified head permits a write during a legacy-only outage.
+      return write(intent, active, legacy?.groups);
+    };
+  }
+  const removeWorkspace = workspaceWrite(transport?.removeSidebarSection);
+  const assignWorkspace = workspaceWrite(transport?.writeSidebarAssignment);
+  // A missing roster row can also mean access was lost. Keep only confirmed
+  // deletes for reclamation when their immediate cleanup cannot save.
+  const deletedWorkspaceFilings = new Set<string>();
+  async function writeWorkspaceAssignment(
+    intent: SidebarAssignmentIntent,
+    signal: AbortSignal,
+  ): Promise<SidebarGroups> {
+    if (!assignWorkspace)
+      throw new Error("Workspace placement is unavailable.");
+    const assignments = sidebarPreferences.queries.snapshot().data?.assignments;
+    const roster = channels.queries.list();
+    if (
+      transport?.workspaceMigration &&
+      intent.channelId &&
+      (intent.sectionId || intent.createSection) &&
+      assignments &&
+      Object.keys(assignments).length >= MAX_WORKSPACE_ASSIGNMENTS
+    ) {
+      const deleted = [...deletedWorkspaceFilings].find((id) =>
+        Object.hasOwn(assignments, id),
+      );
+      const archived =
+        !deleted &&
+        roster.status === "ready" &&
+        !roster.coverage &&
+        channels.roster().state === "verified"
+          ? roster.channels.find(
+              (channel) =>
+                channel.channelType === "solo" &&
+                channel.archived &&
+                Object.hasOwn(assignments, channel.id),
+            )?.id
+          : undefined;
+      const channelId = deleted ?? archived;
+      const sectionId = channelId && assignments[channelId];
+      if (channelId && sectionId)
+        return assignWorkspace(
+          { ...intent, reclaim: { channelId, sectionId } },
+          signal,
+        );
+    }
+    return assignWorkspace(intent, signal);
+  }
+  function forgetDeletedFiling(id: string) {
+    const { snapshot } = sidebarPreferences.queries;
+    if (
+      !transport?.workspaceMigration ||
+      !Object.hasOwn(snapshot().data?.assignments ?? {}, id)
+    )
+      return;
+    if (deletedWorkspaceFilings.size >= MAX_WORKSPACE_ASSIGNMENTS) {
+      const oldest = deletedWorkspaceFilings.values().next().value;
+      if (oldest !== undefined) deletedWorkspaceFilings.delete(oldest);
+    }
+    deletedWorkspaceFilings.add(id);
+    void sidebarPreferences
+      .forgetDeletedFiling(id)
+      .then(() => {
+        if (!Object.hasOwn(snapshot().data?.assignments ?? {}, id))
+          deletedWorkspaceFilings.delete(id);
+      })
+      .catch(() => {});
+  }
+  async function deleteWorkspaceSettings(id: string) {
+    const kit = channelKit.capability;
+    if (!kit.available) return;
+    const active = AbortSignal.any([
+      lifetime.signal,
+      AbortSignal.timeout(20_000),
+    ]);
+    await kit.refresh();
+    active.throwIfAborted();
+    const catalog = kit.snapshot();
+    if (catalog.status !== "ready")
+      throw new Error(
+        catalog.error ?? "Workspace settings could not be loaded.",
+      );
+    const entry = templateEntry(catalog.entries, await projectTemplateId(id));
+    if (entry?.record.value.type === "template")
+      await kit.save(
+        { ...entry.record.value, ...emptyLineup(), name: "Deleted workspace" },
+        entry.eventId,
+        true,
+        active,
+      );
+  }
   const sidebarPreferences = createSidebarPreferencesStore({
     read: readPreferences,
     readAfterWrite: (signal) => readPreferences(signal, "strong"),
     available: !!transport?.decodeSidebarPreferences,
-    write: (() => {
-      const write = transport?.writeSidebarAssignment;
-      return write
-        ? (intent, signal) =>
-            write(
-              intent,
-              AbortSignal.any([
-                lifetime.signal,
-                AbortSignal.timeout(20_000),
-                signal,
-              ]),
-            )
-        : undefined;
-    })(),
+    write: assignWorkspace ? writeWorkspaceAssignment : undefined,
     writeStar: (() => {
       const write = transport?.writeSidebarStar;
       return write
@@ -1771,48 +2477,18 @@ export function createRelaySession(
         : undefined;
     })(),
     persistence: options.persistence,
-    removeSection: (() => {
-      const write = transport?.removeSidebarSection;
-      return write
-        ? (sectionId, signal) =>
-            write(
-              sectionId,
-              AbortSignal.any([
-                lifetime.signal,
-                AbortSignal.timeout(20_000),
-                signal,
-              ]),
-            )
-        : undefined;
-    })(),
-    renameSection: (() => {
-      const write = transport?.renameSidebarSection;
-      return write
-        ? (intent, signal) =>
-            write(
-              intent,
-              AbortSignal.any([
-                lifetime.signal,
-                AbortSignal.timeout(20_000),
-                signal,
-              ]),
-            )
-        : undefined;
-    })(),
-    writeOrder: (() => {
-      const write = transport?.writeSidebarSectionOrder;
-      return write
-        ? (sectionIds, signal) =>
-            write(
-              sectionIds,
-              AbortSignal.any([
-                lifetime.signal,
-                AbortSignal.timeout(20_000),
-                signal,
-              ]),
-            )
-        : undefined;
-    })(),
+    removeSection: removeWorkspace
+      ? async (id, signal) => {
+          const result = await removeWorkspace(id, signal);
+          if (!result.sections.some((section) => section.id === id))
+            void deleteWorkspaceSettings(id).catch((error: unknown) => {
+              console.warn("The deleted workspace's settings were kept", error);
+            });
+          return result;
+        }
+      : undefined,
+    renameSection: workspaceWrite(transport?.renameSidebarSection),
+    writeOrder: workspaceWrite(transport?.writeSidebarSectionOrder),
     writeFilter: (() => {
       const write = transport?.writeSidebarFilter;
       return write
@@ -1830,16 +2506,6 @@ export function createRelaySession(
             )
         : undefined;
     })(),
-  });
-  let soloHead: string | undefined;
-  const stopSoloGroups = channelKit.capability.subscribe(() => {
-    const state = channelKit.capability.snapshot();
-    if (state.status !== "ready") return;
-    const nextSolo = soloGroups(state.entries)?.eventId;
-    if (nextSolo !== soloHead) {
-      soloHead = nextSolo;
-      void soloPreferences.queries.refresh();
-    }
   });
   type SetupNotice = Readonly<{ id: string; name: string; error: string }>;
   let setupNotices: readonly SetupNotice[] = [];
@@ -1872,7 +2538,11 @@ export function createRelaySession(
               input.description,
               input.ttlSeconds,
               active,
-              { labels: input.labels, system: input.system },
+              {
+                labels: input.labels,
+                system: input.system,
+                migration: input.migration,
+              },
             ),
           delivered: (id, active) =>
             channelWrites.delivered(
@@ -1969,7 +2639,7 @@ export function createRelaySession(
             }
             if (setup.starred && !sidebarPreferences.queries.starWritable)
               throw new Error(
-                "Starred placement is unavailable; refresh your sidebar before creating the channel",
+                "Favorites placement is unavailable; refresh your sidebar before creating the channel",
               );
             if (setup.groupId) {
               const state = sidebarPreferences.queries.snapshot();
@@ -1986,7 +2656,7 @@ export function createRelaySession(
             await settledPreferences();
             if (!sidebarPreferences.queries.starWritable)
               throw new Error(
-                "Starred placement is unavailable; keep the partial channel and star it separately",
+                "Favorites placement is unavailable; keep the partial channel and add it to Favorites separately",
               );
             if (
               sidebarPreferences.queries.snapshot().data?.starred.includes(id)
@@ -2079,9 +2749,10 @@ export function createRelaySession(
           ? { ttlSeconds: input.ttlSeconds }
           : {}),
         ...(input.labels?.length
-          ? { labels: Object.freeze([...new Set(input.labels)]) }
+          ? { labels: freezeArray([...new Set(input.labels)]) }
           : {}),
         ...(input.system ? { system: true as const } : {}),
+        migration: input.migration,
       };
       const signature = JSON.stringify(normalized);
       if (unconfirmed?.signature !== signature) {
@@ -2099,7 +2770,11 @@ export function createRelaySession(
             normalized.description,
             normalized.ttlSeconds,
             undefined,
-            { labels: normalized.labels, system: normalized.system },
+            {
+              labels: normalized.labels,
+              system: normalized.system,
+              migration: normalized.migration,
+            },
           ),
         };
       }
@@ -2162,7 +2837,7 @@ export function createRelaySession(
   const recoverable = (
     subscribe: (listener: () => void) => () => void,
     status: () => RecoveryStatus,
-    retry: () => void,
+    retry: (background?: boolean) => void,
     reauthorize?: () => void,
   ): RecoverySource =>
     Object.freeze({
@@ -2179,9 +2854,23 @@ export function createRelaySession(
     () => liveRecoveryStatus(live.snapshot()),
     live.retry,
   );
+  let threadRecovery = () => {};
   const recovery = transport
     ? createRecovery([
         liveRecovery,
+        recoverable(
+          archives.queries.subscribe,
+          () => loadState(archives.queries.snapshot()),
+          () => {
+            const state = archives.queries.snapshot();
+            if (
+              state.status !== "idle" &&
+              state.status !== "unavailable" &&
+              Date.now() >= (state.retryAt ?? 0)
+            )
+              void archives.retry(liveSnapshot.status === "connected");
+          },
+        ),
         recoverable(
           channelKit.capability.subscribe,
           () => loadState(channelKit.capability.snapshot()),
@@ -2190,14 +2879,46 @@ export function createRelaySession(
           () => void channelKit.capability.refresh({ after: true }),
         ),
         recoverable(
-          soloPreferences.queries.subscribe,
-          () => loadState(soloPreferences.queries.snapshot()),
-          () => void soloPreferences.queries.refresh(),
-        ),
-        recoverable(
           sidebarPreferences.queries.subscribe,
           () => loadState(sidebarPreferences.queries.snapshot()),
           () => void sidebarPreferences.queries.refresh(),
+        ),
+        // Recent sorting's activity read.
+        recoverable(
+          channelActivity.subscribe,
+          () =>
+            loadState({
+              status: channelActivity.status(),
+              transient: channelActivity.transient() || undefined,
+            }),
+          () => {
+            activityRosterKey = undefined;
+            refreshChannelActivity();
+          },
+        ),
+        // Threads a person reads; see createThreadView's `recover`.
+        recoverable(
+          (listener) => {
+            threadRecovery = listener;
+            return () => {
+              threadRecovery = () => {};
+            };
+          },
+          () => {
+            const states = [...threads].map((thread) => thread.recovery());
+            return states.includes("failed")
+              ? "failed"
+              : states.includes("busy")
+                ? "busy"
+                : "settled";
+          },
+          (timed) => {
+            for (const thread of threads)
+              thread.retry(timed, liveSnapshot.status === "connected");
+          },
+          () => {
+            for (const thread of threads) thread.reauthorize();
+          },
         ),
         // Visibility owns its quiet retries and exhausts without `transient`,
         // so this source only reports `busy`; its retry is not reached.
@@ -2217,8 +2938,26 @@ export function createRelaySession(
     if (connected && !liveWasConnected) recovery?.retryNow(liveRecovery);
     liveWasConnected = connected;
   });
+  function ownsMessages(messages: object): boolean {
+    return messages === session.messages;
+  }
+  const readArtifactSummaries = transport?.artifactSummaries;
   const session = Object.freeze({
+    lifetimeSignal: lifetime.signal,
     artifactIncremental: transport?.artifactIncremental,
+    artifactSummaries: readArtifactSummaries
+      ? ((async (filter, signal, priority) => {
+          const epoch = accessEpoch;
+          const active = AbortSignal.any([signal, lifetime.signal]);
+          active.throwIfAborted();
+          const rows = await readArtifactSummaries(filter, active, priority);
+          active.throwIfAborted();
+          if (closed || epoch !== accessEpoch)
+            throw new DOMException("Stale artifact summary read", "AbortError");
+          return rows;
+        }) satisfies import("./artifact-summaries").ArtifactSummaryReader)
+      : undefined,
+    supportsMigrationWrites: true as const,
     memberAdditions,
     presence,
     viewer: transport?.viewer,
@@ -2227,17 +2966,28 @@ export function createRelaySession(
      * with live or local outgoing events or fed to any projection, and a
      * kind-45010 writer when the host has one. Each read starts fresh. */
     snapshotRead: transport
-      ? (((filters, { signal }) =>
-          relayRead(
-            filters,
-            signal ? { signal, fresh: true } : { fresh: true },
-          )) satisfies SnapshotRead)
+      ? (((filters, { signal, priority }) =>
+          relayRead(filters, {
+            ...(signal ? { signal } : {}),
+            ...(priority ? { priority } : {}),
+            fresh: true,
+          })) satisfies SnapshotRead)
       : undefined,
     configArtifactWriter: transport?.configArtifacts,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
     authorizeGit: transport?.authorizeGit,
     scope: readScope,
+    gifs: transport ? communityGifs(readScope) : undefined,
+    ownerMentions:
+      writes &&
+      ownerMentionStore?.bind(
+        writes.outbox,
+        canReadOwnerMentions,
+        lifetime.signal,
+        channels.queries.subscribeList,
+        ownsMessages,
+      ),
     /** Verified new live-route messages, after reconciliation. Never history or local intent. */
     subscribeIncoming(listener: IncomingListener) {
       if (closed) return () => {};
@@ -2245,6 +2995,63 @@ export function createRelaySession(
       return () => {
         incomingListeners.delete(listener);
       };
+    },
+    /** Keeps `channelIds` in the live routes while attended, for agents'
+     * watches: a readable public channel the viewer has not joined too, whose
+     * metadata is read first when unknown. It is not joined, listed or counted
+     * unread, as an opened preview is not. Its events reach `subscribeLive`.
+     * The live owner admits it after joined and opened channels; past its
+     * capacity, it gets finite reads only. */
+    attend(channelIds: readonly string[]): () => void {
+      if (closed) return () => {};
+      const ids = [
+        ...new Set(
+          channelIds.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
+        ),
+      ];
+      // Unread or refused before, it is read again, and soon; one read in
+      // flight now answers for it.
+      for (const id of ids) attendChecked.delete(id);
+      attendDelay = ATTEND_RETRY_MS;
+      attended.add(ids);
+      updateInterests();
+      return () => {
+        if (attended.delete(ids)) updateInterests();
+      };
+    },
+    /** Listens, live only, for NIP-AO control frames sent to `agents`, the
+     * agents whose turns this copy of the app runs here, and hands each to
+     * `listener` as it arrives, still encrypted to its agent. A relay that
+     * does not let the owner listen for them sends none. */
+    controlAgents(
+      agents: readonly string[],
+      listener: (event: RelayEvent) => void,
+    ): () => void {
+      if (closed) return () => {};
+      const entry = Object.freeze({ agents: new Set(agents), listener });
+      controlListeners.add(entry);
+      listenForControl();
+      return () => {
+        if (controlListeners.delete(entry)) listenForControl();
+      };
+    },
+    /** Whether the session does not know `channelId`: a read of the channel
+     * returns none of its events. True of a channel not attended yet, so a
+     * read that runs before its `attend` waits for it as well, and of one
+     * whose metadata read found nothing the viewer may read, until a later
+     * read finds it. */
+    attendPending(channelId: string): boolean {
+      const channel = channels.queries.get?.(channelId);
+      return !channel || !!channel.pending;
+    },
+    /** Whether an event of `channelId` reaches agents as it would with no
+     * `attend` and no `resolveChannels` read: not from a channel the session
+     * knows only from agents' lookups, nor, heard `live`, one the live routes
+     * carry only because it is attended. */
+    unattended(channelId: string, live: boolean): boolean {
+      if (viewerLive.has(channelId)) return true;
+      if (learnedForAgents.has(channelId)) return false;
+      return !live || ![...attended].some((ids) => ids.includes(channelId));
     },
     /** Verified, access-filtered live-phase events of any kind, after reconciliation.
      * Never finite reads or local intent, except the viewer's own messages in
@@ -2374,14 +3181,19 @@ export function createRelaySession(
       searchProfiles,
       () => profiles.queries.verifiedAuthority?.(),
       profiles.queries,
+      identityNames,
     ),
     unread: unread.capability,
     sidebarPreferences: sidebarPreferences.queries,
     /** The account's saved main agent, shared by every install. */
     mainAgent,
-    soloPreferences: soloPreferences.queries,
     reminders: reminders?.capability,
     live,
+    /** Wake, network and focus hint that the live socket, which may still look
+     * open, could have died unseen: it must answer a probe or be replaced. */
+    checkLive(network = false) {
+      traffic?.check?.(network);
+    },
     /** The one automatic retry owner for background reads. Undefined offline. */
     recovery,
     profiling,
@@ -2463,10 +3275,17 @@ export function createRelaySession(
       ...createMessages(
         writes?.outbox,
         transport?.viewer,
-        (id) =>
-          local().find((item) => item.event.id === id)?.event ??
-          recent.peek(id)?.event ??
-          retainedEvent(id),
+        (id) => {
+          const outgoing = local().find((item) => item.event.id === id);
+          // The optimistic projection is unsigned even after publication. Use
+          // its admitted signed record when an operation needs source evidence.
+          return (
+            outgoing?.signed ??
+            recent.peek(id)?.event ??
+            retainedEvent(id) ??
+            outgoing?.event
+          );
+        },
         emoji.tags,
         validateMentions,
         (id, owner) =>
@@ -2516,6 +3335,7 @@ export function createRelaySession(
               .map((event) => [event.id, event]),
           ).values(),
         ],
+        invocationScope,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {
@@ -2543,7 +3363,15 @@ export function createRelaySession(
     thread(
       channelId: string,
       messageId: string,
-      options?: { exact?: boolean; priority?: Priority },
+      options?: {
+        exact?: boolean;
+        /** See createThreadView's `openedRoot`. */
+        openedRoot?: string | undefined;
+        priority?: Priority;
+        subthread?: boolean;
+        /** A person reads this view: see createThreadView's `recover`. */
+        reading?: boolean;
+      },
     ) {
       if (closed || views.size >= 64)
         throw new Error("Relay view capacity unavailable");
@@ -2584,6 +3412,12 @@ export function createRelaySession(
           return events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
         },
       };
+      const seed = recent.peek(messageId)?.event ?? retainedEvent(messageId);
+      const retained = recent.entries().map(([, item]) => item.event);
+      const saved = options?.exact
+        ? undefined
+        : resumes.get(`${channelId}:${messageId}`);
+      const resume = saved && resumeAfter(saved, retained);
       const thread = createThreadView({
         channelId,
         messageId,
@@ -2594,9 +3428,12 @@ export function createRelaySession(
         targetReader,
         admitTarget: (events) => accept(events, false),
         exact: options?.exact ?? false,
+        openedRoot: options?.openedRoot,
+        subthread: options?.subthread ?? false,
         priority: options?.priority,
         admit: options?.exact ? (events) => accept(events, false) : undefined,
-        seed: recent.peek(messageId)?.event ?? retainedEvent(messageId),
+        seed,
+        resume,
         local: localViews,
         clock,
         canAccess: () => !closed && canAccess(channelId),
@@ -2604,19 +3441,47 @@ export function createRelaySession(
         visible: (events) => events.filter(visibility(events)),
         notify,
         dropped: streamDropped,
+        now: storeNow,
+        recover:
+          options?.reading && recovery && !storeCachedOnly
+            ? () => threadRecovery()
+            : undefined,
       });
       threads.add(thread);
-      thread.receive(recent.entries().map(([, item]) => item.event));
-      observations.add(thread.receive);
+      // Without its root retained, a first open admits none of these; a view
+      // shown from a resume must not either, or a reply the relay no longer
+      // returns would outlive its refresh.
+      if (seed || !resume) thread.receive(retained);
+      const receive = (events: readonly RelayEvent[]) => {
+        thread.receive(events);
+        // Retained thread evidence can change without a snapshot notification.
+        batchLocal = undefined;
+      };
+      observations.add(receive);
       const unsubscribe = localViews?.subscribe(thread.localChanged);
       const unsubscribeOwner = profiles.queries.subscribe(thread.ownersChanged);
+      let disposed = false;
       const dispose = () => {
+        // Navigation cancellation and effect cleanup may both dispose.
+        if (disposed) return;
+        disposed = true;
+        // Exact views neither use nor replace an ordinary thread's resume.
+        if (!options?.exact) {
+          const key = `${channelId}:${messageId}`;
+          const resume =
+            !closed && !cacheClearing && canAccess(channelId)
+              ? thread.resume()
+              : undefined;
+          if (typeof resume === "object") resumes.set(key, resume);
+          else if (!resume) resumes.delete(key);
+        }
         thread.view.dispose();
         unsubscribe?.();
         unsubscribeOwner();
-        observations.delete(thread.receive);
+        observations.delete(receive);
         threads.delete(thread);
         views.delete(dispose);
+        threadRecovery();
       };
       views.set(dispose, thread.purge);
       return { ...thread.view, dispose };
@@ -2648,9 +3513,32 @@ export function createRelaySession(
     channelDetails: details.capability,
     memberAdministration: memberAdministration.capability,
     agentActivity: activity.queries,
+    /** Asks one of the viewer's agents on another device to stop a turn;
+     * only where the host signs control frames and the live socket sends. */
+    agentControl:
+      transport?.signAgentControl && transport.agentActivity
+        ? createAgentControl({
+            sign: transport.signAgentControl,
+            publish(event, signal) {
+              if (!traffic?.publish)
+                return Promise.reject(
+                  new Error("Agent control needs a live connection"),
+                );
+              return traffic.publish(event, signal, { observing: true });
+            },
+            activity: {
+              activate: activity.queries.activate,
+              listening: () =>
+                activity.queries.snapshot().status === "listening",
+              subscribe: (listener) => activity.queries.subscribe(listener),
+              controlResults: activity.queries.controlResults,
+            },
+          })
+        : undefined,
     agentMemories: memories.capability,
     archives: archives.queries,
-    media: (url: string, size?: "small") => transport?.media(url, size),
+    media: (url: string, size?: "small", channel?: string | null) =>
+      transport?.media(url, size, channel),
     /** A plugin may request writes from this same interface when the host supports them. */
     outbox: writes?.outbox,
     /** People by profile name only; see `createProfileSearch`. */
@@ -2742,6 +3630,11 @@ export function createRelaySession(
     },
     /** Whether read() search filters may ask for `search_sort: "newest"`. */
     searchSort: transport?.searchSort === true,
+    /** Whether read() search filters may ask for `search_from: "people" | "agents"`. */
+    searchFrom: transport?.searchFrom === true,
+    /** The relay advertises NIP-AR sync: `artifacts.sync` can give a complete
+     * set. */
+    artifactSync: transport?.artifactSync === true,
     /** NIP-AR sync: an exact, kept-current set of current artifacts for a
      * filter that names its channels with `#h`. Status `unsupported` means
      * this relay has no sync; use read() with `artifact: "current"` instead.
@@ -2785,8 +3678,8 @@ export function createRelaySession(
        * while followed, system channels too.
        * Replay included, so one saved while a route comes up still arrives.
        * Never a complete set; finite reads own catch-up. `revoked` hears the
-       * followed channels an accepted access change took away, whose own
-       * metadata and roster are no longer delivered. */
+       * followed channels an accepted access change took away, including a
+       * pending chat that loses access when its start fails. */
       follow(
         channelIds: readonly string[],
         listener: (events: readonly RelayEvent[]) => void,
@@ -2834,8 +3727,12 @@ export function createRelaySession(
     },
     /** An owned retained event view, not a replacement query snapshot. Limits bound
      * requests, not retained results. Ranked search/feed filters require read().
-     * Subscribe, refresh and dispose with the plugin's scope. */
-    observe(input: readonly ReadFilter[]) {
+     * Subscribe, refresh and dispose with the plugin's scope. A `passive` view
+     * only holds what the session receives anyway: connecting doesn't read it. */
+    observe(
+      input: readonly ReadFilter[],
+      options?: Readonly<{ passive?: boolean }>,
+    ) {
       if (
         input.some(
           (filter) =>
@@ -2856,17 +3753,34 @@ export function createRelaySession(
         }),
       );
       remote = remote.filter(visibility(remote));
+      let remoteUsesTargets = remote.some(({ kind }) =>
+        usesTargetVisibility(kind),
+      );
+      /** The local writes the snapshot was projected from. */
+      let projected = local();
       let snapshot: EventViewSnapshot = Object.freeze({
         status: "idle",
-        events: projectEvents(remote, local(), filters),
+        events: projectEvents(remote, projected, filters),
       });
       let controller: AbortController | undefined;
       let disposed = false;
       const listeners = new Set<() => void>();
-      const update = (patch: Partial<EventViewSnapshot> = {}) => {
+      const update = (
+        patch: Partial<EventViewSnapshot> = {},
+        nextLocal = local(),
+      ) => {
         if (disposed) return;
         remote = remote.filter(visibility(remote));
-        const events = projectEvents(remote, local(), filters, snapshot.events);
+        remoteUsesTargets = remote.some(({ kind }) =>
+          usesTargetVisibility(kind),
+        );
+        projected = nextLocal;
+        const events = projectEvents(
+          remote,
+          projected,
+          filters,
+          snapshot.events,
+        );
         const next = { ...snapshot, ...patch, events };
         if (
           next.events === snapshot.events &&
@@ -2881,23 +3795,30 @@ export function createRelaySession(
         const matching = incoming.filter((event) =>
           filters.some((filter) => matchesEvent(event, filter)),
         );
+        batchLocal ??= local();
+        const nextLocal = batchLocal;
         if (!matching.length) {
-          update();
+          // An unmatched batch can change local eligibility or evict a target
+          // that a retained reaction or edit needs. Revocation purges all views.
+          if (remoteUsesTargets || nextLocal !== projected)
+            update({}, nextLocal);
           return;
         }
         const merged = new Map(remote.map((event) => [event.id, event]));
         for (const event of matching) merged.set(event.id, event);
         // Each owned view retains its own bounded evidence, independently of shared-cache eviction.
         remote = retainEvents([...merged.values()]);
-        update();
+        update({}, nextLocal);
       };
       observations.add(receive);
+      observedRechecks.add(update);
       const unsubscribe = writes?.local.subscribe(() => update());
       const dispose = () => {
         disposed = true;
         controller?.abort();
         unsubscribe?.();
         observations.delete(receive);
+        observedRechecks.delete(update);
         listeners.clear();
         views.delete(dispose);
         refreshers.delete(view.refresh);
@@ -2940,7 +3861,7 @@ export function createRelaySession(
         },
         dispose,
       };
-      refreshers.add(view.refresh);
+      if (!options?.passive) refreshers.add(view.refresh);
       return view;
     },
   });
@@ -3127,6 +4048,25 @@ export function createRelaySession(
         }),
       ]),
     ];
+    // Channels agents' watches listen to. The live owner counts its wires
+    // and admits them: joined channels share batched wires, and opened ones,
+    // ranked first by `prioritize`, keep theirs; the rest get finite reads.
+    const listened = new Set(ids);
+    viewerLive = listened;
+    for (const id of listened) knownToViewer(id);
+    ids.push(
+      ...[...new Set([...attended].flat())].filter((id) => {
+        const channel = channels.queries.get?.(id);
+        return (
+          !listened.has(id) &&
+          !!channel &&
+          channels.canAccess(id) &&
+          !channel.cached &&
+          !channel.pending
+        );
+      }),
+    );
+    resolveAttended();
     const wanted = new Set(ids);
     for (const id of catchups.keys()) if (!wanted.has(id)) catchups.delete(id);
     try {
@@ -3146,6 +4086,41 @@ export function createRelaySession(
     const prefs = sidebarPreferences.queries.snapshot();
     if (prefs.status === "idle" || prefs.status === "loading") return;
     channels.queries.warm?.(prefs.data?.starred ?? []);
+  };
+  // Live heads invalidate reads. Their payloads never supply migration data.
+  const sidebarHeads = new Map<string, Pick<RelayEvent, "id" | "created_at">>();
+  const receiveSidebar = (events: readonly RelayEvent[]) => {
+    if (!transport?.decodeSidebarPreferences || cacheClearing) return;
+    for (const event of events) {
+      if (event.kind !== 30078 || event.pubkey !== transport.viewer) continue;
+      const coordinates = event.tags.filter(([name]) => name === "d");
+      const coordinate = coordinates[0]?.[1];
+      const legacy =
+        !!coordinate && legacyWorkspaceCoordinates.includes(coordinate);
+      if (
+        coordinates.length !== 1 ||
+        !coordinate ||
+        (!legacy &&
+          !WORKSPACE_PREFERENCE_COORDINATES.some(
+            (value) => value === coordinate,
+          ) &&
+          !SIDEBAR_COORDINATES.some((value) => value === coordinate))
+      )
+        continue;
+      const head = sidebarHeads.get(coordinate);
+      if (
+        head &&
+        (head.created_at > event.created_at ||
+          (head.created_at === event.created_at && head.id <= event.id))
+      )
+        continue;
+      sidebarHeads.set(coordinate, {
+        id: event.id,
+        created_at: event.created_at,
+      });
+      if (legacy) invalidateLegacyWorkspaces();
+      sidebarPreferences.invalidate();
+    }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
   // Starred-first warming needs the account preferences without waiting for
@@ -3194,6 +4169,9 @@ export function createRelaySession(
       // Recovery retries a failed or deferred roster read on its own.
       owed: () => channels.rosterOwed(),
       read: () => refreshRoster(),
+      // The skipped roster read would also have read again the metadata the
+      // drop left unconfirmed; that read stays owed.
+      resumed: () => void channels.confirmMetadata(),
     },
   };
   /** `continuous` is undefined when the route failed or went unreported. */
@@ -3205,6 +4183,7 @@ export function createRelaySession(
     if (continuous !== false && global.generation === liveGeneration) return;
     global.generation = liveGeneration;
     if (!continuous || global.owed()) global.read();
+    else if ("resumed" in global) global.resumed();
   };
   /** Per global route, the connection whose covered reads are settled. */
   const coveredGeneration = { profiles: -1, membership: -1 };
@@ -3233,6 +4212,8 @@ export function createRelaySession(
         }
         return;
       }
+      if (!continuous) invalidateLegacyWorkspaces();
+      sidebarPreferences.reconnect(continuous);
       repairUnread(continuous);
       // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
@@ -3340,9 +4321,18 @@ export function createRelaySession(
     }
   }
   traffic = transport?.subscribe?.({
-    observer: (frame, generation) => activity.receive(frame, generation),
+    observer: (frame, generation, stale) =>
+      activity.receive(frame, generation, stale),
+    control(event) {
+      if (closed) return;
+      const to = event.tags.filter(([name]) => name === "p");
+      const agent = to.length === 1 ? to[0]?.[1] : undefined;
+      for (const { agents, listener } of [...controlListeners])
+        if (agent && agents.has(agent)) listener(event);
+    },
     receive(events, provenance) {
       if (closed) return;
+      receiveSidebar(events);
       reminders?.receive(events);
       const candidates = new Set(
         provenance?.phase === "live" && provenance.channelId
@@ -3358,8 +4348,7 @@ export function createRelaySession(
                   event.pubkey !== transport.viewer &&
                   destinations.length === 1 &&
                   destinations[0]?.[1] === provenance.channelId &&
-                  (recent.peek(event.id)?.incoming === "replay" ||
-                    (!recent.peek(event.id) && !unread.event(event.id))) &&
+                  recent.peek(event.id)?.incoming !== "live" &&
                   !rawLocal().some((item) => item.event.id === event.id)
                 );
               })
@@ -3368,25 +4357,23 @@ export function createRelaySession(
       );
       // Signed membership notifications are hints, not roster authority. Schedule
       // before visibility filtering, because a newly granted channel may be denied locally.
-      confirmMembershipHints(
-        events.filter(
-          (event) =>
-            [44100, 44101].includes(event.kind) &&
-            event.pubkey === transport.relayAuthor &&
-            event.tags.some(
-              ([name, value]) => name === "p" && value === transport.viewer,
-            ),
-        ),
+      const hints = events.filter(
+        (event) =>
+          [44100, 44101].includes(event.kind) &&
+          event.pubkey === transport.relayAuthor &&
+          event.tags.some(
+            ([name, value]) => name === "p" && value === transport.viewer,
+          ),
       );
+      confirmMembershipHints(hints);
+      // Before anything the batch it re-sends delivers (see `granted`).
+      for (const hint of hints)
+        if (hint.kind === 44100)
+          for (const [name, id] of hint.tags)
+            if (name === "h" && id) channels.granted(id);
       const epoch = accessEpoch;
       const generation = liveGeneration;
-      const visible = accept(
-        events,
-        true,
-        undefined,
-        undefined,
-        provenance?.channelId ? provenance.phase : undefined,
-      );
+      const visible = accept(events, true, undefined, undefined, provenance);
       // Completion subscribers can synchronously clear, revoke or retire this
       // live delivery. Do not admit its remaining pulses into the new lifetime.
       if (
@@ -3427,7 +4414,7 @@ export function createRelaySession(
         generation === liveGeneration
       ) {
         const batch = Object.freeze({
-          events: Object.freeze([...visible]),
+          events: freezeArray([...visible]),
           ...(provenance?.channelId ? { channelId: provenance.channelId } : {}),
           ...(replay ? { replay: true as const } : {}),
         });
@@ -3450,7 +4437,7 @@ export function createRelaySession(
       )
         return;
       const delivered = new Set<string>();
-      const incoming: readonly IncomingMessage[] = Object.freeze(
+      const incoming: readonly IncomingMessage[] = freezeArray(
         visible.flatMap((event) => {
           if (!candidates.has(event.id) || delivered.has(event.id)) return [];
           delivered.add(event.id);
@@ -3465,7 +4452,11 @@ export function createRelaySession(
               createdAt: event.created_at,
               authorId: event.pubkey,
               workflowOwnerId: workflowOwner(event, transport.archiveAuthority),
-              previewContent: content.slice(0, 4096),
+              // A notification shows no more of details than the chat does.
+              previewContent: (messageAudience(event) === "details"
+                ? detailsBrief(content)
+                : content
+              ).slice(0, 4096),
               ...(agentAudience(event) ? { audience: "agents" as const } : {}),
             }),
           ];
@@ -3487,6 +4478,14 @@ export function createRelaySession(
         typing.clear();
         memories.clear();
       }
+      // Resume once per reconnect. A first connection can reuse a startup
+      // read already in flight or ready; only its failure needs restarting.
+      if (
+        snapshot.status === "connected" &&
+        liveSnapshot.status !== "connected" &&
+        (liveGeneration > 0 || archives.queries.snapshot().status === "error")
+      )
+        archives.stale();
       if (
         snapshot.status !== "connected" &&
         liveSnapshot.status === "connected"
@@ -3494,18 +4493,20 @@ export function createRelaySession(
         liveGeneration++;
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
+        retryAttended();
         channelActivity.cancel();
         activityRosterKey = undefined;
         catchups.clear();
         catchupQueue.clear();
         dropHintConfirmations();
-        requests.invalidate();
+        channelWrites.cancelPendingRosterReads();
+        requests.invalidate((filters) => !isArchiveRead(filters));
         repositories.clearHomes();
         agentLibrary.clear();
-        archives.stale();
         workflows.interrupt();
         streamDropped = true;
         channels.staleHeads();
+        channels.staleMetadata();
         for (const thread of threads) thread.stale();
         unread.stale();
         inboxFeed.stale();
@@ -3526,6 +4527,13 @@ export function createRelaySession(
       )
         refreshRoster();
       liveSnapshot = snapshot;
+      // Only live profiles traffic keeps unwatched authors' statuses current.
+      statuses.live(
+        snapshot.status === "connected" &&
+          snapshot.routes.some(
+            (route) => route.id === "profiles" && route.status === "live",
+          ),
+      );
       // A global route that failed before it established proves nothing, so
       // the finite reads stand in for its replay on this connection.
       if (snapshot.status === "connected")
@@ -3553,7 +4561,7 @@ export function createRelaySession(
       revalidatePreviews(previews);
       publishLive();
     },
-    established(channelId, global) {
+    established(channelId, global, continuous) {
       if (closed) return;
       streamDropped = false;
       if (!channelId) {
@@ -3578,6 +4586,7 @@ export function createRelaySession(
               activityRosterKey = undefined;
               refreshChannelActivity();
               inboxFeed.reconnect();
+              workflows.reconnect();
               for (const refresh of refreshers) void refresh();
             }
           }, 0);
@@ -3589,17 +4598,24 @@ export function createRelaySession(
         ? [channelId]
         : channelId) {
         if (!channels.canAccess(id)) continue;
+        // The replay delivered every event in the channel since the dropped
+        // connection last heard the relay: a view live at the drop is
+        // contiguous again with no read. Any other view catches up.
+        const resumed = !!continuous?.includes(id);
         for (const thread of threads)
-          if (thread.channelId === id) void thread.established();
+          if (thread.channelId === id) void thread.established(resumed);
         const job = {
           generation: liveGeneration,
           state: "pending" as "pending" | "verified" | "deferred" | "error",
           error: undefined as string | undefined,
         };
-        channels.catchUpQueued(id);
         catchups.set(id, job);
-        if (channels.retainedChannels().includes(id)) catchupQueue.add(id);
-        else job.state = "deferred";
+        if (resumed && channels.resume(id)) job.state = "verified";
+        else {
+          channels.catchUpQueued(id);
+          if (channels.retainedChannels().includes(id)) catchupQueue.add(id);
+          else job.state = "deferred";
+        }
       }
       publishLive();
       queueMicrotask(() => void catchUpNext());
@@ -3622,11 +4638,13 @@ export function createRelaySession(
       if (!closed) channels.denyChannel(channelId, new Error(reason));
     },
   });
+  listenForControl();
   let activityRosterKey: string | undefined;
   const refreshChannelActivity = () => {
     if (closed || !transport?.channelActivity) return;
     const preferences = sidebarPreferences.queries.snapshot().data;
     if (
+      !activityDemand &&
       !Object.values(preferences?.sort ?? {}).some(sidebarSortNeedsActivity) &&
       !Object.values(preferences?.filters ?? {}).includes("active")
     ) {
@@ -3667,8 +4685,10 @@ export function createRelaySession(
       cacheClearing++;
       try {
         accessEpoch++;
+        channelWrites.cancelPendingRosterReads();
         cancelUploads();
         cacheClearEpoch++;
+        ownerMentionStore?.clear();
         dropHintConfirmations();
         activity.clear();
         memories.clear();
@@ -3676,8 +4696,11 @@ export function createRelaySession(
         channelActivity.clear();
         activityRosterKey = undefined;
         typing.clear();
+        sidebarHeads.clear();
+        legacyWorkspaceCache = undefined;
+        invalidateLegacyWorkspaces();
+        deletedWorkspaceFilings.clear();
         sidebarPreferences.clear();
-        soloPreferences.clear();
         channelKit.clear();
         lifecycle.clear();
         details.clear();
@@ -3688,6 +4711,7 @@ export function createRelaySession(
         for (const clear of views.values()) clear(true);
         for (const view of artifactSyncs) view.restart();
         recent.clear();
+        resumes.clear();
         unread.clear();
         inboxFeed.clear();
         requests.invalidate();
@@ -3708,12 +4732,13 @@ export function createRelaySession(
       }
     },
     dispose() {
-      stopSoloGroups();
       closed = true;
+      resumes.clear();
       stopLiveRecovery();
       recovery?.dispose();
       repositories.clearHomes();
       typing.dispose();
+      channelWrites.cancelPendingRosterReads();
       lifetime.abort();
       activity.dispose();
       memories.dispose();
@@ -3721,8 +4746,8 @@ export function createRelaySession(
       channelActivity.dispose();
       stopActivityRoster();
       stopActivityPreferences();
+      sidebarHeads.clear();
       sidebarPreferences.dispose();
-      soloPreferences.dispose();
       // Before requests.dispose(): lifecycle rereads retired shared reads
       // until its own controllers abort.
       lifecycle.dispose();
@@ -3741,6 +4766,7 @@ export function createRelaySession(
       observations.clear();
       for (const timer of timers) clearTimeout(timer);
       for (const dispose of [...views.keys()]) dispose();
+      threadFollows.dispose();
       unread.dispose();
       inboxFeed.dispose();
       writes?.dispose();

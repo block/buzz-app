@@ -1,11 +1,14 @@
+import { interestPaused } from "./attention";
 // Saved catch-up progress for event watches, as Janet keeps it: one stream
-// for each watch and channel, which reads the watch's own kinds. Each window
-// of missed events is read whole, newest page first, within a bound, and then
-// delivered oldest first. Only the progress is saved, never an event.
+// for each watch and channel, which reads the watch's own kinds, and one for
+// the agent's mentions. Each window of missed events is read whole, newest
+// page first, within a bound, and then delivered oldest first. Only the
+// progress is saved, never an event.
+import { CHAT_KINDS } from "./attention";
 import type { Agent } from "./service";
 import type { EventData, ReadFilter } from "../relay/events";
 import type { AgentStore } from "./store";
-import { AGENT_KEY, type AgentKey } from "./membership";
+import { AGENT_KEY, type AgentKey, pubkeyOf } from "./membership";
 import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
 
 export const CATCH_UP_KEY = "buzz.agents.catch-up.v1";
@@ -51,11 +54,15 @@ export const HEARD_MOST = 2 * CATCH_UP_PAGES * CATCH_UP_PAGE;
  * clocks can disagree by a little more, so a later read must still reach it. */
 export const POLL_OVERLAP = LIVE_RESUME_LAG;
 export type Checkpoints = Readonly<Record<string, Checkpoint>>;
-/** One watch's history in one channel, or in every channel it may read. */
+/** One watch's history in one channel, or in every channel it may read; or,
+ * with `mentions`, the messages that name that agent anywhere. */
 export type Stream = Readonly<{
   key: string;
   slug: string;
   channel?: string;
+  mentions?: string;
+  /** Mentions in DMs only the agent can read, which it reads as itself. */
+  private?: true;
   /** The watch's kinds; a watch of every kind reads those live hears, as a
    * relay read must name its kinds. */
   kinds: readonly number[];
@@ -71,14 +78,24 @@ const ID = /^[0-9a-f]{64}$/;
 export const oldestFirst = (a: Position, b: Position) =>
   a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-/** Whether `event` is of the stream's kinds and of its channel. */
+/** The slug of an agent's mention stream. Attention slugs have no `@`. */
+export const MENTIONS = "@mentions";
+export const PRIVATE_MENTIONS = "@private-mentions";
+/** Whether `event` is of the stream's kinds and of its channel, and names
+ * its agent when it is a mention stream. */
 export const inStream = (
-  stream: Pick<Stream, "kinds" | "channel">,
+  stream: Pick<Stream, "kinds" | "channel" | "mentions">,
   event: Pick<EventData, "kind" | "tags">,
 ) =>
   stream.kinds.includes(event.kind) &&
   (stream.channel === undefined ||
-    event.tags.some(([key, value]) => key === "h" && value === stream.channel));
+    event.tags.some(
+      ([key, value]) => key === "h" && value === stream.channel,
+    )) &&
+  (stream.mentions === undefined ||
+    event.tags.some(
+      ([key, value]) => key === "p" && value === stream.mentions,
+    ));
 /** The key of a membership's watch's stream in one channel, or in every
  * channel. */
 export const streamKey = (agent: AgentKey, slug: string, channel?: string) =>
@@ -240,13 +257,14 @@ export function readCheckpoints(storage: AgentStore): Checkpoints {
   );
 }
 
-/** Valid checkpoints by agent. */
-function byAgent(checkpoints: Checkpoints) {
+/** Valid checkpoints by agent, of the `only` agents when they are given. */
+function byAgent(checkpoints: Checkpoints, only?: ReadonlySet<string>) {
   const agents = new Map<string, Record<string, Checkpoint>>();
   for (const [key, value] of Object.entries(checkpoints)) {
     const agent = ownerOf(key);
+    if (agent === undefined || (only && !only.has(agent))) continue;
     const checkpoint = checkpointOf(value);
-    if (agent === undefined || !checkpoint) continue;
+    if (!checkpoint) continue;
     const streams = agents.get(agent) ?? {};
     streams[key] = checkpoint;
     agents.set(agent, streams);
@@ -264,8 +282,18 @@ export async function writeCheckpoints(
   checkpoints: Checkpoints,
   saved: Checkpoints,
 ) {
-  const next = byAgent(checkpoints);
-  const last = byAgent(saved);
+  // A stream's checkpoint is replaced, never changed in place, so an
+  // identical one is unchanged and its agent need not be compared.
+  const changed = new Set<string>();
+  for (const key of new Set([
+    ...Object.keys(checkpoints),
+    ...Object.keys(saved),
+  ])) {
+    const agent = checkpoints[key] === saved[key] ? undefined : ownerOf(key);
+    if (agent !== undefined) changed.add(agent);
+  }
+  const next = byAgent(checkpoints, changed);
+  const last = byAgent(saved, changed);
   const writes: Promise<void>[] = [];
   for (const agent of new Set([...next.keys(), ...last.keys()])) {
     const streams = next.get(agent);
@@ -299,10 +327,28 @@ export async function splitLegacyCheckpoints(storage: AgentStore) {
   }
 }
 
-/** The agent's streams: one for each channel of each event watch, enabled or
- * not. */
+/** The membership's streams: its mentions, which it answers with attention
+ * on or off, and one for each channel of each event watch, enabled or not. */
 export function streamsOf(agent: Pick<Agent, "key" | "attention">) {
-  const streams: Stream[] = [];
+  const streams: Stream[] = [
+    {
+      key: streamKey(agent.key, PRIVATE_MENTIONS),
+      slug: PRIVATE_MENTIONS,
+      mentions: pubkeyOf(agent.key),
+      private: true,
+      kinds: CHAT_KINDS,
+      since: 0,
+      enabled: true,
+    },
+    {
+      key: streamKey(agent.key, MENTIONS),
+      slug: MENTIONS,
+      mentions: pubkeyOf(agent.key),
+      kinds: CHAT_KINDS,
+      since: 0,
+      enabled: true,
+    },
+  ];
   for (const { slug, value } of Object.values(agent.attention)) {
     if (value.type !== "event") continue;
     for (const channel of value.channels === "all"
@@ -314,7 +360,8 @@ export function streamsOf(agent: Pick<Agent, "key" | "attention">) {
         ...(channel ? { channel } : {}),
         kinds: value.kinds.length ? value.kinds : CHANNEL_KINDS,
         since: value.since,
-        enabled: value.enabled,
+        enabled:
+          value.enabled && !interestPaused(agent.attention, value.interest_id),
       });
   }
   return streams;
@@ -340,8 +387,9 @@ export type Window<Event extends Position> = Readonly<{
  * `upper`. Pages are read newest first; past `CATCH_UP_PAGES` pages or
  * `CATCH_UP_BYTES` bytes the read stops, and the oldest second it reached is
  * skipped with everything older, so no event of a second is left half
- * delivered. Tags are not sent: the relay applies most tag filters after its
- * page limit, so a page could come back empty with older matches left. */
+ * delivered. Only `#h` and `#p` are sent, which the relay pages by index: it
+ * applies most other tag filters after its page limit, so a page could come
+ * back empty with older matches left. */
 export async function readWindow<Event extends Position>(
   stream: Stream,
   saved: Checkpoint | undefined,
@@ -366,6 +414,7 @@ export async function readWindow<Event extends Position>(
     const filter: ReadFilter = {
       kinds: [...stream.kinds],
       ...(stream.channel ? { "#h": [stream.channel] } : {}),
+      ...(stream.mentions ? { "#p": [stream.mentions] } : {}),
       since: floor,
       until: cursor?.created_at ?? window,
       ...(cursor ? { before_id: cursor.id } : {}),

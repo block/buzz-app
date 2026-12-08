@@ -172,6 +172,7 @@ function session(scope: string) {
     {
       outboxStorage: { load: () => [], save() {} },
       readStateStorage: {
+        capture: async () => structuredClone(journal),
         async update(change) {
           journal = change(journal);
           return journal;
@@ -193,6 +194,7 @@ Object.assign(window, {
     },
     state: (status: "connected" | "retrying") =>
       traffic.state({ status, routes: [] }),
+    established: () => traffic.established(),
     settle: () =>
       finishPublish?.(
         'response:{"run_id":"33333333-3333-4333-8333-333333333333"}',
@@ -307,6 +309,7 @@ const relay: RelayData = {
     };
   },
   retry() {},
+  tryAgain() {},
   disconnect() {},
   clearCache: () => owner.clearCache(),
 };

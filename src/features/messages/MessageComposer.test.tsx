@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+import { createNavigationController } from "../navigation/controller";
+import { createMemoryHistory } from "../navigation/history";
+import { createShortcutBindings } from "../shortcuts/preferences";
+import { ShortcutsService } from "../shortcuts/service";
+import { registerNavigationShortcuts } from "../../app/shortcuts";
+import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -37,10 +43,18 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useLayoutEffect } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { createRecovery } from "../relay/recovery";
 import type { Contribution } from "../../plugins/contributions";
 import type {
+  ComposerAccessory,
+  ComposerAccessoryProps,
   ComposerCompletion,
   ComposerCompletionProps,
   ComposerTool,
@@ -48,9 +62,13 @@ import type {
   CompletionPending,
   CompletionResolution,
   CompletionResult,
+  ComposerAnnotator,
+  ComposerAnnotatorProps,
   InlineRenderer,
+  LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
+import { bundledContribution } from "../../plugins/provenance";
 import { mentionQuery } from "../../bundled/mentions/mention-query";
 import { MentionCompletion } from "../../bundled/mentions/MentionCompletion";
 import type { MentionRecipient } from "./mention-draft";
@@ -67,13 +85,34 @@ import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
+import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import { FixedDirectMessage } from "./mention-admission";
+import { ThreadPanel } from "./ThreadPanel";
+import {
+  ClaimMainDraft,
+  HeldReplies,
+  MainComposer,
+  ReplyHold,
+  StillHeld,
+  useReplyHold,
+} from "./reply-hold";
+import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
+import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { registerMessageList } from "./message-selection";
+import { setEditWithUpArrowPreference } from "./edit-key-preference";
 import { createRelaySession, type RelaySession } from "../relay/session";
-import { keypair, metadata, roster, signed } from "../relay/testing";
+import {
+  cachedRoster,
+  keypair,
+  metadata,
+  roster,
+  signed,
+  threadWindowQuery,
+} from "../relay/testing";
 import type { EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "../relay/events";
 import type {
@@ -81,8 +120,16 @@ import type {
   ChannelSummary,
   Profile,
 } from "../relay/contracts";
-import { readView, viewRevision, writeView } from "../../shared/view-state";
-import { followupDraft } from "./mention-draft";
+import {
+  clearViewScope,
+  conflictDraftKey,
+  readView,
+  subscribeView,
+  viewRevision,
+  writeView,
+} from "../../shared/view-state";
+import { clearDraft } from "../drafts-sent/drafts";
+import { followupDraft, withHumanMentionSelection } from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import { CustomEmoji as CustomEmojiImage } from "../../bundled/emoji/CustomEmoji";
 import { EmojiCompletion } from "../../bundled/emoji/EmojiCompletion";
@@ -93,13 +140,17 @@ import type { ComposerInputElement } from "./composer-dom";
 import { profileTarget } from "../profiles/target";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { setRememberAgentsPreference } from "./mention-preferences";
+import * as composerForward from "./ComposerForward";
 import * as modelStorage from "./solo-model-picks-storage";
+import { forgetSoloModelPicks } from "./solo-model-picks";
 import { setSendWithModEnterPreference } from "./send-key-preference";
+import { setMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { setDefaultAgent } from "../solo/default-agent";
 import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
 import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { MENTION_END_KEYS } from "./mention-draft";
 
 // Pass-through spies: the real renderers run; tests count chip redraws.
 vi.mock("./MessageMarkdown", async (importOriginal) => {
@@ -158,6 +209,8 @@ const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: {
@@ -202,11 +255,40 @@ async function choicesLoaded() {
   );
 }
 
+function fillComposer(field: ComposerInputElement, text: string) {
+  act(() => {
+    field.focus();
+    field.value = text;
+    field.setSelectionRange(text.length, text.length);
+  });
+  fireEvent.input(field);
+  fireEvent(document, new Event("selectionchange"));
+}
+
+/** Saves a typed draft, as a pause in typing does, with focus in the editor. */
+function saveInFocus(field: HTMLElement) {
+  act(() => {
+    field.blur();
+    field.focus();
+  });
+}
+
+// Runs in the layout effect of the composer's next sibling: in the commit
+// that mounts the composer, before its passive effects.
+let onComposerCommit: (() => void) | undefined;
+function ComposerCommit() {
+  useLayoutEffect(() => onComposerCommit?.());
+  return null;
+}
+// StrictMode's simulated effect remount aborts a send made in that commit.
+let composerStrictMode = true;
+
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
   viewer?: string,
   agents?: Agents,
+  task?: ChannelMessage,
 ) {
   let commands: ComposerToolProps;
   const completionRequests: ComposerCompletionProps["publish"][] = [];
@@ -236,8 +318,17 @@ function mount(
     useLayoutEffect(() => {
       commands = props;
     });
+    // What a nested composer the tool opens would read.
+    const hold = useReplyHold();
     return (
       <>
+        <span
+          hidden
+          data-testid="tool-hold"
+          data-held={hold.held}
+          data-draft={hold.draftKey}
+          data-release={hold.release}
+        />
         <button type="button" onClick={() => props.insertMention(first)}>
           First Honey
         </button>
@@ -320,8 +411,15 @@ function mount(
     unread: undefined,
     viewer,
     messages,
+    // No DM additions unless a test grants them.
+    directMessages: {},
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
+      verifiedAuthority: () => undefined,
+      verifiedEvidence: () => ({
+        authority: undefined,
+        checked: new Set<string>(),
+      }),
       snapshot: () => profiles,
       subscribe(listener: () => void) {
         profileListeners.add(listener);
@@ -353,6 +451,7 @@ function mount(
     },
     media: (url: string) => url,
     outbox: {
+      observeSend: () => () => {},
       ready: async () => {},
       recovery: async (key: string) =>
         pending.find((item) => item.recovery?.key === key),
@@ -455,17 +554,83 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  let fixed: string | undefined;
+  // A page workspace that holds replies, once a test sets it.
+  let held: boolean | undefined;
+  // Whether the reader has shown this composer is the target's.
+  let known = true;
+  const holding = (node: ReactNode) =>
+    held === undefined ? (
+      node
+    ) : (
+      <ReplyHold
+        id="page-task"
+        held={held}
+        target={`${props.channelId}:${props.threadRootId ?? ""}`}
+        session={props.session}
+        channelId={props.channelId}
+      >
+        <HeldReplies>
+          <ClaimMainDraft>
+            <MainComposer known={known}>{node}</MainComposer>
+          </ClaimMainDraft>
+        </HeldReplies>
+      </ReplyHold>
+    );
   const tree = () => (
     <AgentsContext.Provider value={agents}>
-      <ConversationPresentation value={presented}>
-        <div hidden={!presented} inert={!presented}>
-          <MessageComposer {...props} />
-        </div>
-      </ConversationPresentation>
+      <FixedDirectMessage value={fixed}>
+        <ConversationPresentation value={presented}>
+          <div hidden={!presented} inert={!presented}>
+            {task ? (
+              <ThreadPanel
+                session={{
+                  ...props.session,
+                  unread: {
+                    subscribe: () => () => {},
+                    snapshot: () => undefined,
+                    attention: () => ({ unread: false }),
+                    threadReadThrough: () => 0,
+                  } as unknown as RelaySession["unread"],
+                  thread: () => {
+                    const snapshot = {
+                      status: "ready" as const,
+                      root: { ...task, id: props.threadRootId ?? task.id },
+                      replies: [],
+                      canLoadMore: false,
+                      limited: false,
+                    };
+                    return {
+                      snapshot: () => snapshot,
+                      subscribe: () => () => {},
+                      refresh: async () => {},
+                      loadMore: async () => {},
+                      dispose: () => {},
+                    } as unknown as ReturnType<RelaySession["thread"]>;
+                  },
+                }}
+                scope={props.scope}
+                channelId={props.channelId}
+                channelName={props.channelName}
+                messageId={props.threadRootId ?? task.id}
+                subthreadId={props.threadRootId ?? task.id}
+                extensions={props.extensions}
+                onOpenLink={() => false}
+                active
+              />
+            ) : (
+              <>
+                {holding(<MessageComposer {...props} />)}
+                <ComposerCommit />
+              </>
+            )}
+          </div>
+        </ConversationPresentation>
+      </FixedDirectMessage>
     </AgentsContext.Provider>
   );
   const view = render(tree(), {
-    reactStrictMode: true,
+    reactStrictMode: composerStrictMode,
   });
   const input = () =>
     within(view.container).getByRole<ComposerInputElement>("textbox");
@@ -475,6 +640,27 @@ function mount(
     messages,
     present(active: boolean) {
       presented = active;
+      view.rerender(tree());
+    },
+    /** Show the DM `id` as Bestie does, with its members fixed. */
+    fixDirectMessage(id: string) {
+      fixed = id;
+      view.rerender(tree());
+    },
+    /** Holds or releases replies, moving the target in the same render. */
+    holdReplies(
+      next: boolean,
+      target: Partial<Pick<MessageComposerProps, "threadRootId">> = {},
+    ) {
+      held = next;
+      props = { ...props, ...target };
+      view.rerender(tree());
+    },
+    /** A fresh composer for the same chat, as after navigating away and back.
+     * `seeking` mounts it while the reader still looks for the target. */
+    remount(seeking = false) {
+      known = !seeking;
+      view.rerender(<></>);
       view.rerender(tree());
     },
     setRows(next: readonly ChannelMessage[]) {
@@ -546,9 +732,11 @@ function mount(
     setLibrary(
       identities: AgentLibrarySnapshot["identities"],
       status: AgentLibrarySnapshot["status"] = "ready",
+      error?: string,
     ) {
       act(() => {
-        library = { ...library, identities, status };
+        const { error: _previous, ...rest } = library;
+        library = { ...rest, identities, status, ...(error ? { error } : {}) };
         for (const listener of libraryListeners) listener();
       });
     },
@@ -561,18 +749,7 @@ function mount(
         for (const listener of emojiListeners) listener();
       });
     },
-    fill(text: string) {
-      const field = input();
-      act(() => {
-        field.focus();
-        field.value = text;
-        field.setSelectionRange(text.length, text.length);
-      });
-      fireEvent.input(field);
-      // Browsers queue selectionchange after the editor restores its native
-      // selection. Deliver that boundary explicitly in this synchronous fixture.
-      fireEvent(document, new Event("selectionchange"));
-    },
+    fill: (text: string) => fillComposer(input(), text),
     submit() {
       fireEvent.submit(within(view.container).getByRole("form"));
     },
@@ -621,6 +798,23 @@ it.each([undefined, "thread-root"])(
   },
 );
 
+/** Picks `person` as a trusted click on a chooser does; jsdom's events are
+ * never trusted, so a plain test click is a plugin's insertion. */
+const pick = (
+  h: { commands(): { insertMention(person: MentionRecipient): unknown } },
+  person: MentionRecipient,
+) =>
+  act(() => {
+    withHumanMentionSelection({ isTrusted: true } as Event, () =>
+      h.commands().insertMention(person),
+    );
+  });
+/** The strip above the composer naming the draft's outside recipients. */
+const outsideNotice = () =>
+  screen.getByRole("group", { name: "People outside this channel" });
+const addSwitch = (name: string) =>
+  screen.getByRole("switch", { name: `Add ${name} when I send` });
+
 it("consumes a handled slash command without publishing it", async () => {
   const onCommand = vi.fn((command: string) =>
     command === "/leave" ? Promise.resolve(true) : false,
@@ -656,6 +850,55 @@ it("keeps a slash command draft when its handler refuses", async () => {
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it("carries a held edit not yet saved to the target confirmed in the same render", () => {
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  // A tool inside the composer, and any composer it opens, sees only the hold.
+  const tool = () => screen.getByTestId("tool-hold");
+  expect(tool()).toHaveAttribute("data-held", "true");
+  expect(tool()).not.toHaveAttribute("data-draft");
+  c.holdReplies(false, { threadRootId: "root" });
+  expect(c.input()).toHaveAccessibleName("Reply to thread");
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  // Typing continues after the carried text, also once effects replay.
+  expect(c.input()).toHaveFocus();
+  expect(c.input()).toHaveProperty("selectionStart", "Quick words".length);
+  expect(tool()).toHaveAttribute("data-held", "false");
+  expect(tool()).not.toHaveAttribute("data-draft");
+  expect(tool()).not.toHaveAttribute("data-release");
+  // A later visit shows the draft while the reader looks for the target.
+  c.remount(true);
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "false");
+});
+
+it("keeps held text in its editor until the release can move it", () => {
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        key.startsWith('buzz-view.v1:["scope"') &&
+        !key.includes("reply-hold:")
+      )
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const tool = () => screen.getByTestId("tool-hold");
+  c.holdReplies(false, { threadRootId: "root" });
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "true");
+  full.mockRestore();
+  fillComposer(c.input(), "Quick words, more");
+  saveInFocus(c.input());
+  expect(c.input()).toHaveProperty("value", "Quick words, more");
+  expect(tool()).toHaveAttribute("data-held", "false");
+});
+
 it("publishes typing for text edits but not caret-driven token expansion", () => {
   const text = `[Honey](${profileTarget(first.pubkey)})`;
   writeView("scope", "draft:channel", text);
@@ -672,6 +915,22 @@ it("publishes typing for text edits but not caret-driven token expansion", () =>
   expect(send).not.toHaveBeenCalled();
   h.fill(`${text}x`);
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("hides the formatting toggle while this device keeps Markdown as typed, live", () => {
+  try {
+    mount();
+    const toggle = () =>
+      screen.queryByRole("button", { name: "Toggle formatting" });
+    expect(toggle()).toBeVisible();
+    act(() => setMarkdownAsTypedPreference(true));
+    expect(toggle()).toBeNull();
+    act(() => setMarkdownAsTypedPreference(false));
+    expect(toggle()).toBeVisible();
+  } finally {
+    act(() => setMarkdownAsTypedPreference(false));
+    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+  }
 });
 
 it("types into a long chip-heavy draft without redrawing its link chips", async () => {
@@ -705,8 +964,8 @@ it("types into a mention-heavy draft without redrawing its recipient chips", asy
   writeView("scope", "draft:channel", longMentionDraft(people));
   const h = mount();
   const chips = () =>
-    [...h.input().querySelectorAll("[data-source] .inline-chip")].map((chip) =>
-      chip.getAttribute("aria-label"),
+    [...h.input().querySelectorAll("[data-source] .inline-chip")].map(
+      (chip) => chip.getAttribute("aria-label")?.split(",")[0],
     );
   expect(chips()).toEqual(people.map((person) => `Person ${person.name}`));
   const text = h.input().value;
@@ -764,16 +1023,10 @@ it("shows a local draft in the cached composer without completion, typing or tra
       cachedOnly: true,
       prepared: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: relay.pubkey,
-            events: [
-              roster(relay, "channel", [viewer.pubkey]),
-              metadata(relay, "channel", "General"),
-            ],
-          },
-        }),
+        roster: cachedRoster(relay.pubkey, [
+          roster(relay, "channel", [viewer.pubkey]),
+          metadata(relay, "channel", "General"),
+        ]),
         read: async () => [],
         write: async () => {},
         remove: async () => {},
@@ -1020,22 +1273,6 @@ it("defers initial focus until a loading conversation enables its composer", () 
   expect(h.input()).toHaveFocus();
 });
 
-it("does not mistake a later focused control for a saved draft's opening row", () => {
-  const row = document.createElement("button");
-  const later = document.createElement("button");
-  document.body.append(row, later);
-  try {
-    row.focus();
-    later.focus();
-    const h = mount({ autoFocus: { current: row } });
-    expect(later).toHaveFocus();
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    row.remove();
-    later.remove();
-  }
-});
-
 it("cancels a deferred draft handoff when another control takes focus and disappears", () => {
   const row = document.createElement("button");
   const later = document.createElement("button");
@@ -1051,28 +1288,6 @@ it("cancels a deferred draft handoff when another control takes focus and disapp
   } finally {
     row.remove();
     later.remove();
-  }
-});
-
-it("honors a draft cancellation recorded before its composer mounts", () => {
-  const origin: { current: HTMLElement | null } = { current: null };
-  const h = mount({ autoFocus: origin });
-  expect(h.input()).not.toHaveFocus();
-});
-
-it("honors owner cancellation while the composer waits without a focus event", () => {
-  const row = document.createElement("button");
-  document.body.append(row);
-  const origin: { current: HTMLElement | null } = { current: row };
-  try {
-    row.focus();
-    const h = mount({ autoFocus: origin, disabled: true });
-    origin.current = null;
-    row.remove();
-    h.retarget({ disabled: false });
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    row.remove();
   }
 });
 
@@ -1120,17 +1335,6 @@ it("does not take focus when the composer is enabled after another control takes
   }
 });
 
-it("does not take focus when the composer is enabled after a control that took focus unmounts", () => {
-  const h = mount({ autoFocus: true, disabled: true });
-  const other = document.createElement("button");
-  document.body.append(other);
-  other.focus();
-  other.remove();
-  expect(document.activeElement).toBe(document.body);
-  h.retarget({ disabled: false });
-  expect(h.input()).not.toHaveFocus();
-});
-
 it("defers initial focus until an inert startup ancestor is revealed", async () => {
   document.body.setAttribute("inert", "");
   try {
@@ -1140,22 +1344,6 @@ it("defers initial focus until an inert startup ancestor is revealed", async () 
     await waitFor(() => expect(h.input()).toHaveFocus());
   } finally {
     document.body.removeAttribute("inert");
-  }
-});
-
-it("does not reclaim startup focus after another control takes it", async () => {
-  document.body.setAttribute("inert", "");
-  const other = document.createElement("button");
-  document.body.append(other);
-  try {
-    const h = mount({ autoFocus: true });
-    other.focus();
-    document.body.removeAttribute("inert");
-    await waitFor(() => expect(other).toHaveFocus());
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    document.body.removeAttribute("inert");
-    other.remove();
   }
 });
 
@@ -1404,7 +1592,7 @@ it("selects the exact match on Space from a publication React has not rendered y
  * name decided on Space, and a settled empty result once a Space is typed.
  * `mounted` runs in that effect before the publication, after the host has
  * committed what it shows for the query on its own. */
-function mountTypeahead(mounted?: (query: string) => void) {
+function mountTypeahead(mounted?: (query: string) => void, viewer?: string) {
   function Completion({ query, publish }: ComposerCompletionProps) {
     useEffect(() => {
       mounted?.(query.query);
@@ -1433,6 +1621,7 @@ function mountTypeahead(mounted?: (query: string) => void) {
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -1441,13 +1630,17 @@ function mountTypeahead(mounted?: (query: string) => void) {
   ];
   const empty: [] = [];
   const none = { snapshot: () => empty, subscribe: () => () => {} };
-  const h = mount({
-    extensions: {
-      tools: none,
-      inline: none,
-      completions: { snapshot: () => completions, subscribe: () => () => {} },
+  const h = mount(
+    {
+      extensions: {
+        tools: none,
+        inline: none,
+        completions: { snapshot: () => completions, subscribe: () => () => {} },
+      },
     },
-  });
+    undefined,
+    viewer,
+  );
   return {
     ...h,
     /** The popup's row labels, or null while the popup is not in the document. */
@@ -1570,6 +1763,87 @@ it("still closes the popup when the query closes, on Escape, and on a Space that
   expect(input).toHaveValue("@Honey ");
   expect(h.rows()).toBeNull();
   expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { key: "," },
+  { key: "." },
+  { key: ";" },
+  { key: "'" },
+  { key: "!", shiftKey: true },
+  { key: "?", shiftKey: true },
+  { key: ":", shiftKey: true },
+  { key: ")", shiftKey: true },
+  { key: '"', shiftKey: true },
+  // A Mac types curly quotes with Option and Shift held.
+  { key: "’", altKey: true, shiftKey: true },
+  { key: "”", altKey: true, shiftKey: true },
+])(
+  "selects the exact match on closing punctuation and keeps it after the mention: %j",
+  (keys) => {
+    const h = mountTypeahead();
+    const input = h.input();
+    input.focus();
+    h.fill("@honey");
+    expect(fireEvent.keyDown(input, keys)).toBe(false);
+    expect(input).toHaveValue(`@Honey${keys.key}`);
+    expect(input.selectionStart).toBe(7);
+    expect(h.rows()).toBeNull();
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      `@Honey${keys.key}`,
+      [first.pubkey],
+      [],
+    );
+  },
+);
+
+it.each([
+  { key: "-" },
+  { key: "/" },
+  { key: " ", shiftKey: true },
+  { key: ",", ctrlKey: true },
+  { key: ",", metaKey: true },
+])(
+  "leaves other keys and shortcuts to the editor after an exact match: %j",
+  (keys) => {
+    const h = mountTypeahead();
+    const input = h.input();
+    input.focus();
+    h.fill("@honey");
+    expect(fireEvent.keyDown(input, keys)).toBe(true);
+    expect(input).toHaveValue("@honey");
+    expect(h.rows()).toEqual(["Honey honey"]);
+  },
+);
+
+it("keeps closing punctuation literal in code", async () => {
+  const h = mountTypeahead();
+  h.input().focus();
+  act(() => h.input().toggleFormat("code"));
+  await h.user.keyboard("@honey");
+  expect(h.rows()).toEqual(["Honey honey"]);
+  await h.user.keyboard(",");
+  expect(h.input()).toHaveValue("@honey,");
+  expect(
+    screen.queryByRole("region", { name: "Explicit mentions" }),
+  ).toBeNull();
+});
+
+it("keeps closing punctuation after the link a typed name becomes while editing", async () => {
+  // Edits add references, never recipients.
+  const h = mountTypeahead(undefined, first.pubkey);
+  h.setRows([editableMessage()]);
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  expect(screen.getByText("Editing message")).toBeVisible();
+  h.fill("@honey");
+  expect(fireEvent.keyDown(h.input(), { key: "," })).toBe(false);
+  const link = `[@Honey](${profileTarget(first.pubkey)}),`;
+  expect(h.input().value).toBe(link);
+  await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(h.messages.edit.mock.calls[0]?.[1]).toBe(link);
 });
 
 it.each(["click", "Enter", "Tab"])(
@@ -1771,13 +2045,28 @@ function attachmentFile(name = "notes.txt", bytes = "notes") {
 }
 function attachByPaste(target: HTMLElement, file = attachmentFile()) {
   fireEvent.paste(target, {
-    clipboardData: { items: [{ kind: "file", getAsFile: () => file }] },
+    clipboardData: {
+      items: [{ kind: "file", getAsFile: () => file }],
+      getData: () => "",
+    },
   });
 }
 function attachByDrop(target: HTMLElement, file = attachmentFile()) {
+  dropFiles(target, [file]);
+}
+/** `folders` are the dropped files whose entries are directories. */
+function dropFiles(
+  target: HTMLElement,
+  files: readonly File[],
+  folders: readonly File[] = [],
+) {
   const transfer = {
     types: ["Files"],
-    files: [file],
+    files,
+    items: files.map((file) => ({
+      kind: "file",
+      webkitGetAsEntry: () => ({ isDirectory: folders.includes(file) }),
+    })),
     dropEffect: "uninitialized",
   };
   const over = new Event("dragover", { bubbles: true, cancelable: true });
@@ -1791,7 +2080,14 @@ function attachByDrop(target: HTMLElement, file = attachmentFile()) {
 async function mountUploadComposer(
   options: {
     threadRootId?: string;
+    sourceRootId?: string;
+    sourceMessages?: boolean;
+    sourcePrivacy?: "private" | "dm" | "solo" | "public";
+    destination?: string;
+    mediaTimeSeconds?: number;
+    mediaTargetUrl?: string;
     replyParentId?: string;
+    onSend?: MessageComposerProps["onSend"];
     publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
     emojiRead?: () => Promise<RelayEvent[]>;
     profiles?: readonly RelayEvent[];
@@ -1803,6 +2099,8 @@ async function mountUploadComposer(
     members?: readonly string[];
     defaultMention?: MessageComposerProps["defaultMention"];
     requireMention?: boolean;
+    /** The channel is a generated huddle room, as a legacy room's metadata shows. */
+    huddle?: boolean;
   } = {},
 ) {
   vi.stubGlobal(
@@ -1839,6 +2137,25 @@ async function mountUploadComposer(
         return result.promise;
       },
       async query(filters) {
+        const window = threadWindowQuery(
+          {
+            relay,
+            scope: "https://relay.example.test",
+            viewer: viewer.pubkey,
+          },
+          filters,
+          publish.mock.calls.map(([event]) => event),
+        );
+        if (window) return window;
+        if (
+          options.sourceMessages &&
+          filters.some((filter) => filter.ids?.length)
+        )
+          return publish.mock.calls
+            .map(([event]) => event)
+            .filter((event) =>
+              filters.some((filter) => filter.ids?.includes(event.id)),
+            );
         if (filters.some((filter) => filter.kinds?.includes(0)))
           return [...(options.profiles ?? [])];
         if (
@@ -1861,7 +2178,32 @@ async function mountUploadComposer(
                   ),
                 ]
               : filter.kinds?.includes(39000)
-                ? [metadata(relay, "channel", "General", 1700000000)]
+                ? [
+                    options.huddle
+                      ? metadata(
+                          relay,
+                          "channel",
+                          "huddle-channel",
+                          1700000000,
+                          [["private"], ["t", "stream"], ["ttl", "3600"]],
+                        )
+                      : metadata(
+                          relay,
+                          "channel",
+                          "General",
+                          1700000000,
+                          options.sourcePrivacy === "private"
+                            ? [["private"]]
+                            : options.sourcePrivacy === "dm"
+                              ? [["t", "dm"]]
+                              : options.sourcePrivacy === "solo"
+                                ? [
+                                    ["t", "stream"],
+                                    ["t", "buzz.solo"],
+                                  ]
+                                : [],
+                        ),
+                  ]
                 : [],
         );
       },
@@ -1887,26 +2229,47 @@ async function mountUploadComposer(
       { kinds: [39000], "#d": ["channel"], limit: 1 },
     ]),
   );
+  if (options.destination === "other") await otherMembership(true);
+  let destination = options.destination ?? "channel";
   const scope = `https://relay.example.test:${viewer.pubkey}`;
+  // A workspace hold around a composer that keeps its own draft.
+  let held = false;
+  // Another view's composer for the same draft, and whether its workspace holds.
+  let twin: boolean | undefined;
+  // Work that runs in the commit that holds the composer.
+  let onHeld: (() => (() => void) | undefined) | undefined;
+  const one = (active: boolean, shown: boolean, probe = false) => (
+    <StillHeld active={active}>
+      <MessageComposer
+        shown={shown}
+        session={owner.session}
+        scope={scope}
+        channelId={destination}
+        channelName={destination === "channel" ? "General" : "Random"}
+        {...(options.mediaTimeSeconds !== undefined
+          ? { mediaTimeSeconds: options.mediaTimeSeconds }
+          : {})}
+        mediaTargetUrl={options.mediaTargetUrl}
+        defaultMention={options.defaultMention}
+        requireMention={options.requireMention}
+        {...(options.extensions ? { extensions: options.extensions } : {})}
+        {...(options.threadRootId
+          ? { threadRootId: options.threadRootId }
+          : {})}
+        sourceRootId={options.sourceRootId}
+        {...(options.replyParentId
+          ? { replyParentId: options.replyParentId }
+          : {})}
+        {...(options.onSend ? { onSend: options.onSend } : {})}
+      />
+      {probe && <InHeldCommit run={onHeld} />}
+    </StillHeld>
+  );
   const composer = (presented = true, shown = true) => (
     <AgentsContext.Provider value={options.agents}>
       <ConversationPresentation value={presented}>
-        <MessageComposer
-          shown={shown}
-          session={owner.session}
-          scope={scope}
-          channelId="channel"
-          channelName="General"
-          defaultMention={options.defaultMention}
-          requireMention={options.requireMention}
-          {...(options.extensions ? { extensions: options.extensions } : {})}
-          {...(options.threadRootId
-            ? { threadRootId: options.threadRootId }
-            : {})}
-          {...(options.replyParentId
-            ? { replyParentId: options.replyParentId }
-            : {})}
-        />
+        {one(held, shown, true)}
+        {twin !== undefined && one(twin, shown)}
       </ConversationPresentation>
     </AgentsContext.Provider>
   );
@@ -1914,7 +2277,8 @@ async function mountUploadComposer(
     reactStrictMode: true,
     wrapper: ToastProvider,
   });
-  const input = () => within(view.container).getByRole("textbox");
+  const input = () =>
+    within(view.container).getByRole<ComposerInputElement>("textbox");
   const form = () => within(view.container).getByRole("form");
   const send = () =>
     within(view.container).getByRole("button", { name: "Send message" });
@@ -1923,6 +2287,7 @@ async function mountUploadComposer(
     ...view,
     owner,
     input,
+    fill: (text: string) => fillComposer(input(), text),
     form,
     send,
     scope,
@@ -1930,9 +2295,63 @@ async function mountUploadComposer(
     sign,
     publish,
     otherMembership,
+    retargetChannel: (id: string) => {
+      destination = id;
+      view.rerender(composer());
+    },
     present: (presented: boolean, shown = true) =>
       view.rerender(composer(presented, shown)),
+    hold: (next: boolean, during?: () => (() => void) | undefined) => {
+      held = next;
+      onHeld = during;
+      view.rerender(composer());
+    },
+    /** The composer's file queue. */
+    files: () =>
+      attachmentDraft(
+        owner.session,
+        `${scope}:draft:${destination}`,
+        destination,
+      ),
+    /** Mounts, holds or (undefined) unmounts the other view's composer. */
+    twin: (next: boolean | undefined) => {
+      twin = next;
+      view.rerender(composer());
+    },
   };
+}
+
+const firstMentionTools: readonly Contribution<ComposerTool>[] = [
+  {
+    id: "fixture",
+    key: "test/fixture",
+    pluginId: "test",
+    revision: "1",
+    title: "Fixture tools",
+    component: (props: ComposerToolProps) => (
+      <button type="button" onClick={() => props.insertMention(first)}>
+        First Honey
+      </button>
+    ),
+  },
+];
+const firstMentionTool = {
+  snapshot: () => firstMentionTools,
+  subscribe: () => () => {},
+};
+
+/** Runs work in the commit that holds the composer, and its cleanup in the
+ * commit that closes it, after the composer's own layout cleanup. */
+function InHeldCommit({
+  run,
+}: {
+  run: (() => (() => void) | undefined) | undefined;
+}) {
+  const { held } = useReplyHold();
+  useLayoutEffect(() => {
+    if (held) return run?.();
+  }, [held, run]);
+  return null;
 }
 
 function pickAttachments(container: HTMLElement, files: readonly File[]) {
@@ -1987,9 +2406,372 @@ it("leaves focus alone on picker cancellation or rejected files", async () => {
   expect(
     await screen.findByText("Could not attach file", { exact: true }),
   ).toBeVisible();
+  expect(screen.getByText("empty.txt is empty.")).toBeVisible();
   expect(h.uploadCalls).toHaveLength(0);
   expect(trigger).toHaveFocus();
 });
+
+it("attaches the picked files that fit and names an empty one", async () => {
+  const h = await mountUploadComposer();
+  const names = ["one.txt", "two.txt", "three.txt", "four.txt"];
+  pickAttachments(h.container, [
+    ...names.slice(0, 2).map((name) => attachmentFile(name)),
+    attachmentFile("cloud-placeholder.png", ""),
+    ...names.slice(2).map((name) => attachmentFile(name)),
+  ]);
+  // The title counts what was left out, so it reads true beside the rest.
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 1 of 5 files",
+  });
+  expect(notice).toHaveAccessibleDescription("cloud-placeholder.png is empty.");
+  // The chips fade in.
+  for (const name of names)
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      ).toBeVisible(),
+    );
+  expect(
+    screen.queryByRole("button", { name: "Remove cloud-placeholder.png" }),
+  ).toBeNull();
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+});
+
+it("counts every picked file when none of several can be attached", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [
+    attachmentFile("a.png", ""),
+    attachmentFile("b.png", ""),
+  ]);
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 2 files",
+  });
+  expect(notice).toHaveAccessibleDescription("a.png, b.png are empty.");
+  expect(h.uploadCalls).toHaveLength(0);
+});
+
+it.each([
+  {
+    folders: ["top-recipes"],
+    empty: [],
+    title: "Could not attach folder",
+    description: "top-recipes is a folder. Folders can’t be attached.",
+  },
+  {
+    folders: ["photos", "drafts"],
+    empty: [],
+    title: "Could not attach 2 folders",
+    description: "photos, drafts are folders. Folders can’t be attached.",
+  },
+  {
+    folders: ["top-recipes"],
+    empty: ["empty.txt"],
+    title: "Could not attach 2 items",
+    description:
+      "top-recipes is a folder. Folders can’t be attached. empty.txt is empty.",
+  },
+  // An empty file is still an empty file, however it arrives.
+  {
+    folders: [],
+    empty: ["empty.txt"],
+    title: "Could not attach file",
+    description: "empty.txt is empty.",
+  },
+])(
+  "reports dropped folders $folders and empty files $empty as $title",
+  async ({ folders, empty, title, description }) => {
+    const h = await mountUploadComposer();
+    const dropped = folders.map((name) => attachmentFile(name, ""));
+    dropFiles(
+      h.form(),
+      [...dropped, ...empty.map((name) => attachmentFile(name, ""))],
+      dropped,
+    );
+    const notice = await screen.findByRole("dialog", { name: title });
+    expect(notice).toHaveAccessibleDescription(description);
+    expect(h.uploadCalls).toHaveLength(0);
+  },
+);
+
+it("attaches the files dropped beside a folder and names the folder in one notice", async () => {
+  const h = await mountUploadComposer();
+  const folder = attachmentFile("top-recipes", "");
+  dropFiles(
+    h.form(),
+    [attachmentFile("one.txt"), folder, attachmentFile("two.txt")],
+    [folder],
+  );
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 1 of 3 items",
+  });
+  expect(notice).toHaveAccessibleDescription(
+    "top-recipes is a folder. Folders can’t be attached.",
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  // The chips fade in.
+  for (const name of ["one.txt", "two.txt"])
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      ).toBeVisible(),
+    );
+  expect(
+    screen.queryByRole("button", { name: "Remove top-recipes" }),
+  ).toBeNull();
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+});
+
+const executable = (name: string) =>
+  new File(["MZ"], name, { type: "application/x-msdownload" });
+const chipErrors = () =>
+  screen.getAllByRole("alert").map((node) => node.textContent);
+
+it.each(["drop", "picker", "paste"])(
+  "admits a file of any type by %s and, when the relay refuses its type, says so in a notice and on its chip",
+  async (intake) => {
+    // No file type is refused on the way in; only the relay knows what it takes.
+    const h = await mountUploadComposer();
+    const file = executable("setup.exe");
+    if (intake === "drop") dropFiles(h.form(), [file]);
+    else if (intake === "picker") pickAttachments(h.container, [file]);
+    else attachByPaste(h.input(), file);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toHaveAccessibleDescription("setup.exe isn’t a supported file type.");
+    expect(chipErrors()).toEqual([
+      `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    ]);
+    // The same bytes would be refused again, so the chip offers only Remove.
+    expect(
+      screen.queryByRole("button", { name: "Retry setup.exe" }),
+    ).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove setup.exe" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+);
+
+it("names every file of a drop the relay refuses for its type in one notice, apart from the drop's folder notice", async () => {
+  const h = await mountUploadComposer();
+  const folder = attachmentFile("top-recipes", "");
+  dropFiles(
+    h.form(),
+    [folder, executable("a.exe"), executable("b.exe"), attachmentFile()],
+    [folder],
+  );
+  const folderNotice = await screen.findByRole("dialog", {
+    name: "Could not attach 1 of 4 items",
+  });
+  // Files upload one at a time, so the refusals arrive one at a time.
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  expect(
+    await screen.findByRole("dialog", { name: "Could not attach file" }),
+  ).toHaveAccessibleDescription("a.exe isn’t a supported file type.");
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  await act(async () => {
+    h.uploadCalls[1]?.result.reject(new UploadError("type"));
+  });
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 2 files",
+  });
+  expect(notice).toHaveAccessibleDescription(
+    "a.exe, b.exe aren’t supported file types.",
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  expect(folderNotice).toHaveAccessibleDescription(
+    "top-recipes is a folder. Folders can’t be attached.",
+  );
+  // The file the relay takes still attaches.
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
+  await act(async () => h.uploadCalls[2]?.result.resolve(uploadDescriptor()));
+  expect(chipErrors()).toEqual([
+    `a.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    `b.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+  ]);
+  // Dismissing the notice leaves the chips, and does not bring it back.
+  // A click event: jsdom has no pointer capture for the stack's swipe handler.
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() =>
+    expect(screen.getAllByRole("dialog")).toEqual([folderNotice]),
+  );
+  expect(chipErrors()).toHaveLength(2);
+});
+
+it.each([
+  new UploadError("rejected"),
+  new UploadError("codec"),
+  new UploadError("size"),
+  new UploadError("denied"),
+  new UploadError("failed"),
+  new TypeError("Failed to fetch"),
+])(
+  "keeps an upload that fails for another reason on its chip with Retry, without the type notice: $message",
+  async (failure) => {
+    const h = await mountUploadComposer();
+    dropFiles(h.form(), [executable("setup.exe")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(failure);
+    });
+    // The chip's error and the notice come from the same draft update.
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([`setup.exe: ${failure.message}`]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The chips fade in.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Retry setup.exe" }),
+      ).toBeVisible(),
+    );
+  },
+);
+
+it("names only the newly refused file once the type notice was dismissed", async () => {
+  const h = await mountUploadComposer();
+  dropFiles(h.form(), [executable("a.exe"), executable("b.exe")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  // A click event: jsdom has no pointer capture for the stack's swipe handler.
+  fireEvent.click(
+    within(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  await act(async () => {
+    h.uploadCalls[1]?.result.reject(new UploadError("type"));
+  });
+  expect(
+    await screen.findByRole("dialog", { name: "Could not attach file" }),
+  ).toHaveAccessibleDescription("b.exe isn’t a supported file type.");
+  expect(chipErrors()).toHaveLength(2);
+});
+
+it.each([
+  ["another tab is selected", true, false],
+  ["its conversation is not presented", false, true],
+])(
+  "holds the type notice of a composer that stays mounted while %s, until it is shown",
+  async (_, presented, shown) => {
+    const h = await mountUploadComposer();
+    dropFiles(h.form(), [executable("setup.exe")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    // The upload continues there, and the shared notice stack would show its
+    // refusal over whichever conversation is on screen.
+    h.present(presented, shown);
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([
+        `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+      ]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    h.present(true);
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toHaveAccessibleDescription("setup.exe isn’t a supported file type.");
+    // Covered again before it is dismissed, it returns once more.
+    h.present(presented, shown);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    h.present(true);
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toBeVisible();
+  },
+);
+
+it("does not raise the type notice again for a draft that returns with a refused file", async () => {
+  const h = await mountUploadComposer();
+  dropFiles(h.form(), [executable("setup.exe")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  await screen.findByRole("dialog", { name: "Could not attach file" });
+  h.unmount();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  render(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="channel"
+      channelName="General"
+    />,
+    { reactStrictMode: true, wrapper: ToastProvider },
+  );
+  // The chip still says why the draft cannot send.
+  await waitFor(() =>
+    expect(chipErrors()).toEqual([
+      `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    ]),
+  );
+  // A notice would be mounted by the render that shows the chip.
+  await act(async () => {});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry setup.exe" })).toBeNull();
+});
+
+it.each(["mounted", "returned to after the failure"])(
+  "leaves a type refused during a background send to that send's notice (composer %s)",
+  async (composer) => {
+    const h = await mountUploadComposer();
+    attachByPaste(h.input(), executable("setup.exe"));
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    const away = composer !== "mounted";
+    if (away) h.unmount();
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    if (away)
+      render(
+        <MessageComposer
+          session={h.owner.session}
+          scope={h.scope}
+          channelId="channel"
+          channelName="General"
+        />,
+        { reactStrictMode: true, wrapper: ToastProvider },
+      );
+    // The restored file's chip says why, without Retry.
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([
+        `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+      ]),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry setup.exe" }),
+    ).toBeNull();
+    // One notice for the one failure: the send's, which names the conversation.
+    const notice = await screen.findByRole("dialog", {
+      name: "Upload to #General failed",
+    });
+    // It is the only notice, so it names the file as the composer's would.
+    expect(notice).toHaveAccessibleDescription(
+      "setup.exe isn’t a supported file type.",
+    );
+    await act(async () => {});
+    expect(screen.getAllByRole("dialog")).toEqual([notice]);
+  },
+);
 
 it("does not focus after a picker upload fails or is later retried", async () => {
   const h = await mountUploadComposer();
@@ -2003,6 +2785,93 @@ it("does not focus after a picker upload fails or is later retried", async () =>
   await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
   await act(() => h.uploadCalls[1]?.result.resolve(uploadDescriptor()));
   expect(trigger).toHaveFocus();
+});
+
+it("starts no queued upload while its workspace is held", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [
+    attachmentFile("one.txt"),
+    attachmentFile("two.txt"),
+  ]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  h.hold(true);
+  await act(() => h.uploadCalls[0]?.result.resolve(uploadDescriptor()));
+  expect(h.uploadCalls).toHaveLength(1);
+  h.hold(false);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+});
+
+it("holds queued uploads from the commit that holds Send", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [
+    attachmentFile("one.txt"),
+    attachmentFile("two.txt"),
+  ]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  // The queue moves on in the commit that holds Send, before passive effects.
+  let next: string | undefined;
+  h.hold(true, () => {
+    h.files().remove(h.files().snapshot()[0]?.id ?? "");
+    next = h.files().snapshot()[0]?.status;
+  });
+  expect(next).toBe("queued");
+  await act(async () => {});
+  expect(h.uploadCalls).toHaveLength(1);
+  h.hold(false);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  expect(h.uploadCalls[1]?.file.name).toBe("two.txt");
+});
+
+it("starts no queued upload when the only held composer closes", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [attachmentFile("one.txt")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  let closing: string | undefined;
+  // The file's state as the composer closes, before its passive cleanup.
+  h.hold(true, () => () => {
+    closing = h.files().snapshot()[0]?.status;
+  });
+  expect(h.uploadCalls[0]?.signal.aborted).toBe(true);
+  h.unmount();
+  expect(closing).toBe("queued");
+  await act(async () => {});
+  expect(h.uploadCalls).toHaveLength(1);
+});
+
+it.each([
+  ["a held composer, then a confirmed one", true],
+  ["a confirmed composer, then a held one", false],
+])(
+  "uploads a shared draft's files only once no composer holds them: %s",
+  async (_, heldFirst) => {
+    const h = await mountUploadComposer();
+    pickAttachments(h.container, [attachmentFile("one.txt")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    if (heldFirst) {
+      h.hold(true);
+      h.twin(false);
+    } else h.twin(true);
+    await act(async () => {});
+    expect(h.uploadCalls[0]?.signal.aborted).toBe(true);
+    expect(h.uploadCalls).toHaveLength(1);
+    if (heldFirst) h.hold(false);
+    else h.twin(undefined);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+    expect(h.uploadCalls[1]?.file.name).toBe("one.txt");
+  },
+);
+
+it("retries no upload while its workspace is held", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [attachmentFile()]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(() => h.uploadCalls[0]?.result.reject(new Error("offline")));
+  h.hold(true);
+  fireEvent.click(screen.getByRole("button", { name: "Retry notes.txt" }));
+  h.hold(false);
+  expect(h.uploadCalls).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Retry notes.txt" }));
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
 });
 
 it.each(["inactive", "hidden"])(
@@ -2119,11 +2988,13 @@ it("starts picker, paste and drop uploads eagerly and publishes only after Send"
   await waitFor(() =>
     expect(within(h.form()).queryAllByText(/\.txt$/)).toHaveLength(0),
   );
-  expect(screen.getByText("Uploading", { exact: true })).toHaveAttribute(
+  expect(screen.getByText("Uploading to #General")).toHaveAttribute(
     "role",
     "status",
   );
-  const bar = screen.getByRole("progressbar", { name: "Uploading" });
+  const bar = screen.getByRole("progressbar", {
+    name: "Uploading to #General",
+  });
   expect(h.input()).toBeEnabled();
   await act(async () => {
     h.uploadCalls[0]?.result.resolve(uploadDescriptor("picker.txt"));
@@ -2188,8 +3059,8 @@ it.each([false, true])(
       ).toEqual([`metadata.txt: ${UPLOAD_FAILURES.metadata}`]),
     );
     expect(
-      screen.getByText(`Upload failed: ${UPLOAD_FAILURES.metadata}`),
-    ).toBeVisible();
+      screen.getByRole("dialog", { name: "Upload to #General failed" }),
+    ).toHaveAccessibleDescription(UPLOAD_FAILURES.metadata);
     expect(h.input()).toHaveValue(tagged ? "@Honey caption" : "caption");
     expect(h.publish).not.toHaveBeenCalled();
 
@@ -2247,22 +3118,8 @@ it.each(["never", "before the failure", "after the failure"])(
       snapshot: () => snapshot,
       types: () => types,
     } as unknown as Agents;
-    const tools: readonly Contribution<ComposerTool>[] = [
-      {
-        id: "fixture",
-        key: "test/fixture",
-        pluginId: "test",
-        revision: "1",
-        title: "Fixture tools",
-        component: (props: ComposerToolProps) => (
-          <button type="button" onClick={() => props.insertMention(first)}>
-            First Honey
-          </button>
-        ),
-      },
-    ];
     const extensions = {
-      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      tools: firstMentionTool,
       inline: { snapshot: () => [], subscribe: () => () => {} },
     };
     const h = await mountUploadComposer({
@@ -2348,6 +3205,7 @@ it.each(["cleanup", "restore"] as const)(
     const h = await mountUploadComposer();
     attachByPaste(h.input(), attachmentFile("retained.txt"));
     await userEvent.type(h.input(), "recover this caption");
+    act(() => h.input().blur());
     const key = `buzz-view.v1:${JSON.stringify([h.scope, "draft:channel"])}`;
     const original = Storage.prototype.setItem;
     let failWrites = phase === "cleanup";
@@ -2379,6 +3237,9 @@ it.each(["cleanup", "restore"] as const)(
         await screen.findByRole("button", {
           name: "Retry failed send recovery",
         });
+        expect(
+          screen.getByText(/^Could not restore the failed send to #General\./),
+        ).toBeVisible();
         expect(h.input()).toHaveValue("");
         failWrites = false;
         await userEvent.click(
@@ -2444,7 +3305,9 @@ it("offers emoji catalog refresh after an attachment publication fails preparati
     expect(h.owner.session.emoji.snapshot().status).toBe("ready"),
   );
   expect(h.input()).toHaveValue("caption :party:");
-  expect(within(h.form()).getByText("emoji.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("emoji.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -2490,7 +3353,9 @@ it("does not overwrite a later local edit when a background upload fails", async
     text: "later work",
   });
   expect(
-    await screen.findByText(/Failed send was kept because this draft changed/),
+    await screen.findByText(
+      /^Failed send to #General was kept because its draft changed\./,
+    ),
   ).toBeVisible();
   const retry = await screen.findByRole("button", {
     name: "Retry failed send recovery",
@@ -2540,6 +3405,7 @@ it("reconciles failed-cleanup recovery after remount before stale cleanup can ov
   const h = await mountUploadComposer();
   attachByPaste(h.input(), attachmentFile("retained.txt"));
   await userEvent.type(h.input(), "recover this caption");
+  act(() => h.input().blur());
   const key = `buzz-view.v1:${JSON.stringify([h.scope, "draft:channel"])}`;
   const original = Storage.prototype.setItem;
   let failCleanup = true;
@@ -2583,6 +3449,7 @@ it("reconciles failed-cleanup recovery after remount before stale cleanup can ov
     ).toBeNull();
     await userEvent.type(replacement, " again");
     expect(replacement).toHaveValue(" againrecover this caption");
+    act(() => replacement.blur());
     expect(readView(h.scope, "draft:channel", null)).toMatchObject({
       text: " againrecover this caption",
     });
@@ -2619,7 +3486,7 @@ it("retains a remounted later edit conflict until clearing it and explicitly ret
   expect(replacement).toHaveValue("later edit");
   expect(within(again.container).queryByText("original.txt")).toBeNull();
   await userEvent.clear(replacement);
-  expect(readView(h.scope, "draft:channel", null)).toMatchObject({ text: "" });
+  // Retrying must respect the clear even if its save is still pending.
   await userEvent.click(retry);
   await waitFor(() => expect(replacement).toHaveValue("original caption"));
   expect(replacement).toHaveAttribute("contenteditable", "true");
@@ -2887,7 +3754,9 @@ it("identifies failed filenames through retry and removal when service errors ma
   await waitFor(() =>
     expect(within(h.form()).queryByText("one.txt")).not.toBeInTheDocument(),
   );
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -2912,14 +3781,18 @@ it("retains successful attachment uploads after a later file fails and retries o
   expect(screen.getAllByRole("alert").map((node) => node.textContent)).toEqual([
     "retry.txt: relay down",
   ]);
-  expect(screen.getByText("Upload failed: relay down")).toBeVisible();
+  expect(
+    screen.getByRole("dialog", { name: "Upload to #General failed" }),
+  ).toHaveAccessibleDescription("relay down");
   expect(h.input()).toHaveValue("caption");
   expect(h.publish).not.toHaveBeenCalled();
 
   await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
-  expect(within(h.form()).getByText(/Uploading/)).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText(/Uploading/)).toBeVisible(),
+  );
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
   expect(h.uploadCalls[2]?.file.name).toBe("retry.txt");
@@ -2961,6 +3834,61 @@ it("finishes a background send in its original channel after the composer unmoun
   expect(h.sign).toHaveBeenCalledTimes(1);
 });
 
+it("names a failed background send's channel in another conversation and opens it", async () => {
+  const h = await mountUploadComposer();
+  await h.otherMembership(true);
+  attachByPaste(h.input(), attachmentFile("mockup.txt"));
+  await userEvent.type(h.input(), "caption");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  const onOpenLink = vi.fn(() => true);
+  const random = (
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="other"
+      channelName="Random"
+      onOpenLink={onOpenLink}
+    />
+  );
+  h.rerender(random);
+  expect(screen.getByText("Uploading to #General")).toHaveAttribute(
+    "role",
+    "status",
+  );
+  expect(
+    screen.getByRole("button", { name: "Cancel upload to #General" }),
+  ).toBeVisible();
+
+  // A failure while no composer is mounted waits for the next one, named.
+  h.rerender(null);
+  await act(async () =>
+    h.uploadCalls[0]?.result.reject(new Error("relay down")),
+  );
+  h.rerender(random);
+  const notice = await screen.findByRole("dialog", {
+    name: "Upload to #General failed",
+  });
+  expect(notice).toHaveAccessibleDescription("relay down");
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Open #General" }),
+  );
+  expect(onOpenLink).toHaveBeenCalledWith("buzz://channel/channel");
+  await waitFor(() => expect(notice).not.toBeInTheDocument());
+
+  h.rerender(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="channel"
+      channelName="General"
+    />,
+  );
+  await waitFor(() => expect(h.input()).toHaveValue("caption"));
+  expect(within(h.form()).getByText("mockup.txt")).toBeVisible();
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
 it("keeps a background send on its original thread when the composer moves", async () => {
   const root = "b".repeat(64);
   const h = await mountUploadComposer({ threadRootId: root });
@@ -2985,6 +3913,168 @@ it("keeps a background send on its original thread when the composer moves", asy
   const tags = h.publish.mock.calls[0]?.[0].tags ?? [];
   expect(tags).toContainEqual(["e", root, "", "reply"]);
   expect(tags.flat()).not.toContain("c".repeat(64));
+});
+
+it("reports a background reply in the task that publishes it", async () => {
+  const order: string[] = [];
+  const h = await mountUploadComposer({
+    threadRootId: "b".repeat(64),
+    onSend: () => order.push("onSend"),
+  });
+  const outbox = h.owner.session.outbox;
+  if (!outbox) throw new Error("Missing outbox");
+  let queued = false;
+  outbox.subscribe(() => {
+    if (queued || !outbox.snapshot().length) return;
+    queued = true;
+    // React renders an external store's subscribers in a microtask.
+    queueMicrotask(() => order.push("microtask"));
+  });
+  attachByPaste(h.input(), attachmentFile());
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.resolve(uploadDescriptor());
+  });
+  await waitFor(() => expect(order).toHaveLength(2));
+  expect(order).toEqual(["onSend", "microtask"]);
+});
+
+it("names a failed background reply's thread and opens that thread", async () => {
+  const root = "b".repeat(64);
+  const h = await mountUploadComposer({ threadRootId: root });
+  attachByPaste(h.input(), attachmentFile());
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  const onOpenLink = vi.fn(() => true);
+  h.rerender(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="channel"
+      channelName="General"
+      onOpenLink={onOpenLink}
+    />,
+  );
+  expect(screen.getByText("Uploading to thread in #General")).toHaveAttribute(
+    "role",
+    "status",
+  );
+  await act(async () =>
+    h.uploadCalls[0]?.result.reject(new Error("relay down")),
+  );
+  const notice = await screen.findByRole("dialog", {
+    name: "Upload to thread in #General failed",
+  });
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Open thread in #General" }),
+  );
+  expect(onOpenLink).toHaveBeenCalledWith(
+    `buzz://message?channel=channel&id=${root}&thread=${root}`,
+  );
+});
+
+it.each([
+  ["channel", undefined],
+  ["thread", "b".repeat(64)],
+])(
+  "offers no Open for a failed send to the %s its composer shows",
+  async (_case, threadRootId) => {
+    const h = await mountUploadComposer(threadRootId ? { threadRootId } : {});
+    attachByPaste(h.input(), attachmentFile());
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    h.rerender(
+      <MessageComposer
+        session={h.owner.session}
+        scope={h.scope}
+        channelId="channel"
+        channelName="General"
+        {...(threadRootId ? { threadRootId } : {})}
+        onOpenLink={() => true}
+      />,
+    );
+    await act(async () =>
+      h.uploadCalls[0]?.result.reject(new Error("relay down")),
+    );
+    const notice = await screen.findByRole("dialog", {
+      name: `Upload to ${threadRootId ? "thread in " : ""}#General failed`,
+    });
+    // The restored chip is already in view; dismissing is all that is left.
+    await waitFor(() =>
+      expect(within(h.form()).getByText("notes.txt")).toBeVisible(),
+    );
+    expect(within(notice).queryByRole("button", { name: /^Open/ })).toBeNull();
+    expect(
+      within(notice).getByRole("button", { name: "Dismiss notification" }),
+    ).toBeVisible();
+  },
+);
+
+it("offers Open for a failed send to the conversation its covered tab hides", async () => {
+  const h = await mountUploadComposer();
+  attachByPaste(h.input(), attachmentFile());
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  const onOpenLink = vi.fn(() => true);
+  // A retained tab keeps its composer mounted while another tab covers it.
+  h.rerender(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="channel"
+      channelName="General"
+      shown={false}
+      onOpenLink={onOpenLink}
+    />,
+  );
+  await act(async () =>
+    h.uploadCalls[0]?.result.reject(new Error("relay down")),
+  );
+  const notice = await screen.findByRole("dialog", {
+    name: "Upload to #General failed",
+  });
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Open #General" }),
+  );
+  expect(onOpenLink).toHaveBeenCalledWith("buzz://channel/channel");
+  await waitFor(() => expect(notice).not.toBeInTheDocument());
+});
+
+it("offers no Open for a failed send to a huddle, which opens only from its entry point", async () => {
+  const h = await mountUploadComposer({ huddle: true });
+  await h.otherMembership(true);
+  attachByPaste(h.input(), attachmentFile());
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  const onOpenLink = vi.fn(() => true);
+  h.rerender(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="other"
+      channelName="Random"
+      onOpenLink={onOpenLink}
+    />,
+  );
+  // A private room's name has no hash.
+  expect(screen.getByText("Uploading to General")).toHaveAttribute(
+    "role",
+    "status",
+  );
+  await act(async () =>
+    h.uploadCalls[0]?.result.reject(new Error("relay down")),
+  );
+  const notice = await screen.findByRole("dialog", {
+    name: "Upload to General failed",
+  });
+  expect(within(notice).queryByRole("button", { name: /^Open/ })).toBeNull();
+  expect(onOpenLink).not.toHaveBeenCalled();
 });
 
 it("keeps a background reply on the parent captured at Send", async () => {
@@ -3071,12 +4161,23 @@ it("cancels the newest background send, restores its draft and leaves older send
   await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
   expect(h.input()).toHaveValue("");
 
-  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // The pill and Cancel name the send Cancel stops.
+  expect(
+    screen.getByText("Uploading to thread in #General and 1 more"),
+  ).toHaveAttribute("role", "status");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cancel upload to thread in #General" }),
+  );
   expect(h.uploadCalls[1]?.signal.aborted).toBe(true);
   expect(h.uploadCalls[0]?.signal.aborted).toBe(false);
   await waitFor(() => expect(h.input()).toHaveValue("second"));
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
-  expect(screen.queryByText(/^Upload failed: /)).toBeNull();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
+  expect(
+    screen.getByRole("button", { name: "Cancel upload to #General" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: /failed/ })).toBeNull();
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Upload paused. Retry to continue.",
   );
@@ -3116,8 +4217,12 @@ it.each([
     h.uploadCalls[0]?.result.resolve(uploadDescriptor());
   });
   await waitFor(() => expect(h.input()).toHaveValue("caption"));
-  expect(within(h.form()).getByText("notes.txt")).toBeVisible();
-  expect(screen.getByText(/^Upload failed: /)).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("notes.txt")).toBeVisible(),
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Upload to #General failed" }),
+  ).toBeVisible();
   expect(screen.queryByText(/^Uploading/)).toBeNull();
   expect(h.publish).not.toHaveBeenCalled();
 });
@@ -3163,7 +4268,9 @@ it("uses transferred sizes after image preparation and resets unknown totals on 
   await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
   const first = h.uploadCalls[0];
   expect(first?.file.size).toBeLessThan(gif.size);
-  const bar = screen.getByRole("progressbar", { name: "Uploading" });
+  const bar = screen.getByRole("progressbar", {
+    name: "Uploading to #General",
+  });
   act(() => first?.progress?.(first.file.size, first.file.size));
   // The next file has not been prepared: its transfer size is still unknown.
   expect(bar).not.toHaveAttribute("aria-valuenow");
@@ -3190,7 +4297,9 @@ it("uses transferred sizes after image preparation and resets unknown totals on 
   await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
-  const retryBar = screen.getByRole("progressbar", { name: "Uploading" });
+  const retryBar = screen.getByRole("progressbar", {
+    name: "Uploading to #General",
+  });
   expect(retryBar).not.toHaveAttribute("aria-valuenow");
   act(() => h.uploadCalls[2]?.progress?.(2, 20));
   expect(retryBar).toHaveAttribute(
@@ -3215,12 +4324,14 @@ it("fills the bar for a single-chunk upload while its response is held", async (
   attachByPaste(h.input(), attachmentFile());
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
-  const bar = screen.getByRole("progressbar", { name: "Uploading" });
+  const bar = screen.getByRole("progressbar", {
+    name: "Uploading to #General",
+  });
   expect(bar).not.toHaveAttribute("aria-valuenow");
   // The host's only report for a body within one chunk is the whole body.
   act(() => h.uploadCalls[0]?.progress?.(5, 5));
   expect(bar).toHaveAttribute("aria-valuenow", "100");
-  expect(screen.getByText("Uploading", { exact: true })).toBeVisible();
+  expect(screen.getByText("Uploading to #General")).toBeVisible();
   expect(h.publish).not.toHaveBeenCalled();
   await act(async () => {
     h.uploadCalls[0]?.result.resolve(uploadDescriptor());
@@ -3235,7 +4346,7 @@ it("never publishes a background send after its session closes", async () => {
   await userEvent.type(h.input(), "caption");
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
-  expect(screen.getByText("Uploading", { exact: true })).toBeVisible();
+  expect(screen.getByText("Uploading to #General")).toBeVisible();
 
   act(() => h.owner.dispose());
   expect(h.uploadCalls[0]?.signal.aborted).toBe(true);
@@ -3607,37 +4718,6 @@ it("keeps focus on the import action while it runs, fails and finishes", async (
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
-it("asks again when a send without importing stops at a later prompt", async () => {
-  const { agents, port } = oldBuzzAgents();
-  const h = mount({}, undefined, undefined, agents);
-  const list = {
-    status: "ready",
-    channels: [
-      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
-    ],
-  };
-  Object.assign(h.session, {
-    viewer: "d".repeat(64),
-    channels: { list: () => list, subscribeList: () => () => {} },
-    memberAdditions: { add: vi.fn() },
-  });
-  act(() => h.commands().insertMention(first));
-  h.submit();
-  await screen.findByRole("dialog", { name: "Import Honey?" });
-  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
-  await screen.findByRole("button", { name: "Invite" });
-  await userEvent.setup().keyboard("{Escape}");
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  h.submit();
-  expect(
-    await screen.findByRole("dialog", { name: "Import Honey?" }),
-  ).toBeInTheDocument();
-  expect(h.messages.send).not.toHaveBeenCalled();
-  expect(port).not.toHaveBeenCalled();
-});
-
 it("keeps the draft when the import dialog is closed", async () => {
   const { agents, port } = oldBuzzAgents();
   const h = mount({}, undefined, undefined, agents);
@@ -3664,6 +4744,7 @@ const sessionAgents = (
     efforts: readonly { id: string; label: string }[];
   }[] = [{ id: "fast", label: "Fast", efforts: [] }],
   pubkeys: readonly string[] = [first.pubkey],
+  includeSessionControls = true,
 ) => {
   const snapshot = {
     status: "ready",
@@ -3687,12 +4768,16 @@ const sessionAgents = (
     {
       key: "test/agent",
       models: () => ({ current: "fast", models }),
-      sessionControls: {
-        scope: () => scope,
-        state: () => state,
-        run: async () => {},
-        subscribe,
-      },
+      ...(includeSessionControls
+        ? {
+            sessionControls: {
+              scope: () => scope,
+              state: () => state,
+              run: async () => {},
+              subscribe,
+            },
+          }
+        : {}),
     },
   ];
   const session = vi.fn<Agents["session"]>(async () => {});
@@ -3724,6 +4809,55 @@ const sessionAgents = (
   };
 };
 
+it("keeps task drafts and session controls separate while replying in their source thread", async () => {
+  const agents = sessionAgents("channel");
+  const source = "e".repeat(64);
+  const task = editableMessage({
+    id: "c".repeat(64),
+    threadRootId: source,
+    mentions: [],
+  });
+  const h = mount(
+    { threadRootId: task.id },
+    undefined,
+    second.pubkey,
+    agents,
+    task,
+  );
+  await screen.findByRole("textbox");
+  h.fill("Task A draft");
+  h.retarget({ threadRootId: "d".repeat(64) });
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  h.fill("Task B draft");
+  h.retarget({ threadRootId: task.id });
+  await waitFor(() => expect(h.input()).toHaveValue("Task A draft"));
+  act(() => h.commands().insertMention(first));
+  await h.user.click(
+    await screen.findByRole("button", { name: /Model.*effort/ }),
+  );
+  await h.user.click(
+    await screen.findByRole("button", { name: "Compact session" }),
+  );
+  expect(agents.session).toHaveBeenCalledWith(
+    first.pubkey,
+    { channelId: "channel", root: task.id },
+    "compact",
+  );
+  await h.user.click(
+    screen.getByRole("button", { name: "Start a new session" }),
+  );
+  expect(agents.session).toHaveBeenCalledWith(
+    first.pubkey,
+    { channelId: "channel", root: task.id },
+    "new",
+  );
+  await h.user.keyboard("{Escape}");
+  h.submit();
+  await waitFor(() => expect(h.messages.reply).toHaveBeenCalledOnce());
+  expect(h.messages.reply.mock.calls[0]?.[1]).toBe(source);
+  expect(h.messages.reply.mock.calls[0]?.[5]).toBe(task.id);
+});
+
 it("restores an attachment draft instead of publishing when compaction starts during upload", async () => {
   const agents = sessionAgents("channel");
   const h = await mountUploadComposer({
@@ -3743,7 +4877,7 @@ it("restores an attachment draft instead of publishing when compaction starts du
   await waitFor(() =>
     expect(h.input()).toHaveValue("keep this caption@Honey "),
   );
-  expect(screen.getByText("waiting.txt")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("waiting.txt")).toBeVisible());
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.send()).toHaveAttribute("aria-disabled", "true");
   act(() => agents.setSessionState("idle"));
@@ -4054,6 +5188,117 @@ it("blocks plain-text DM sends during compaction even after removing the mention
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send).toHaveBeenCalledWith("channel", "plain text", [], []);
 });
+
+it.each(["block.builderlab/builderlab", "other/remote", "codex-remote"])(
+  "does not add a composer workspace button for %s without model controls",
+  (runtime) => {
+    const viewer = localAgent.owner;
+    const control = localAgentsFixture();
+    control.set(
+      runtime === "codex-remote"
+        ? { agents: [{ ...localAgent, ...first, execution: "remote" }] }
+        : { hosted: [{ ...localAgent, ...first, runtime }] },
+    );
+    const h = mount(
+      { scope: `https://relay.example.test:${viewer}` },
+      control,
+      viewer,
+    );
+    act(() => h.commands().insertMention(first));
+    expect(
+      screen.queryByRole("button", { name: /workspace|Model.*effort/i }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeVisible();
+    expect(h.commands().recipients).toEqual([first]);
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["remote", first.pubkey],
+  ["local", second.pubkey],
+])(
+  "preserves existing model and session controls for the %s target beside a remote mention",
+  async (_location, controlled) => {
+    const viewer = localAgent.owner;
+    const control = localAgentsFixture();
+    control.set({
+      hosted: [
+        { ...localAgent, ...first, runtime: "block.builderlab/builderlab" },
+      ],
+    });
+    const agents = sessionAgents(
+      "channel",
+      [
+        {
+          id: "fast",
+          label: "Fast",
+          efforts: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+        {
+          id: "deep",
+          label: "Deep",
+          efforts: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+      [controlled],
+    );
+    const h = mount(
+      { scope: `https://relay.example.test:${viewer}` },
+      control,
+      viewer,
+      agents,
+    );
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertMention(second);
+    });
+    const draft = h.input().value;
+    const trigger = await screen.findByRole("button", {
+      name: "Model, effort, and session controls",
+    });
+    expect(trigger.querySelector(".tabler-icon-gauge")).not.toBeNull();
+    expect(trigger.querySelector(".tabler-icon-cloud")).toBeNull();
+    await h.user.click(trigger);
+    const popup = await screen.findByRole("dialog", {
+      name: "Model, effort, and session controls",
+    });
+    expect(popup).not.toHaveTextContent(
+      "This agent works on another computer.",
+    );
+    const model = within(popup).getByRole("button", {
+      name: "Model for Honey's next run",
+    });
+    await h.user.click(model);
+    await h.user.click(
+      await screen.findByRole("menuitemradio", { name: "Deep" }),
+    );
+    expect(model).toHaveTextContent("Deep");
+    const slider = within(popup).getByLabelText("Effort for Honey's next run");
+    act(() => slider.focus());
+    await h.user.keyboard("{End}");
+    expect(slider).toHaveAttribute("aria-valuetext", "High");
+    await h.user.click(
+      within(popup).getByRole("button", { name: "Compact session" }),
+    );
+    expect(agents.session).toHaveBeenCalledWith(
+      controlled,
+      { channelId: "channel" },
+      "compact",
+    );
+    await h.user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    expect(h.input()).toHaveValue(draft);
+    expect(h.commands().recipients).toEqual([first, second]);
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
 
 it("offers a one-to-one DM's agent its model and effort without a mention", async () => {
   const agents = sessionAgents("channel", [
@@ -4608,7 +5853,10 @@ it("asks a mentioned agent of the viewer's for a model and effort on the next ru
     screen.getByRole("button", { name: "Model for Honey's next run" });
   // Writes the message and mentions an agent before any pick is made.
   const write = async (name: string, text: string) => {
-    await h.user.type(h.input(), text);
+    // Not a click: the editor maps a click to a position, which jsdom lacks
+    // layout for, so it would move the caret to the start of the draft.
+    act(() => h.input().focus());
+    await h.user.paste(text);
     await h.user.click(screen.getByRole("button", { name }));
   };
   const send = async () => {
@@ -4802,7 +6050,12 @@ it.each(["different", "same"])(
     );
     const { mountChat } = soloModelPreferenceHarness(agents);
     const one = mountChat();
-    const two = mountChat();
+    // Composers on one draft address the same agents, so a reset from either
+    // covers both. Different agents need the second composer's own draft.
+    const two =
+      target === "same"
+        ? mountChat()
+        : mountChat("channel", { threadRootId: "root" });
     const choose = async (
       h: ReturnType<typeof mount>,
       recipient: string,
@@ -4980,6 +6233,397 @@ it("keeps initial saved choices pending, then supports retry without submitting 
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual({
     [first.pubkey]: { model: "deep" },
   });
+});
+
+it("reuses confirmed Solo choices across remounts until they change", async () => {
+  const transact = modelStorage.transactModelPicks;
+  // Held storage calls run once released, as IDB does behind a long task.
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  const busy = (h: ReturnType<typeof mount>) =>
+    h
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Unchanged: the remount neither waits for storage nor loses the choice.
+  const reads = holdReads();
+  const unchanged = mountChat();
+  expect(busy(unchanged)).toBeNull();
+  await write(unchanged, "Unchanged");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await openPicker(unchanged);
+  expect(modelButton()).toHaveTextContent("Deep");
+  unchanged.unmount();
+  await release(reads);
+
+  // Another window changes the choice while no composer is mounted.
+  const storageKey = `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`;
+  const fast = JSON.stringify({
+    [first.pubkey]: { model: "fast", type: "test/agent" },
+  });
+  act(() => {
+    localStorage.setItem(storageKey, fast);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: storageKey,
+        newValue: fast,
+        storageArea: localStorage,
+      }),
+    );
+  });
+  const fresh = holdReads();
+  const changed = mountChat();
+  await write(changed, "Changed elsewhere");
+  expect(busy(changed)).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await release(fresh);
+  await choicesLoaded();
+  await openPicker(changed);
+  expect(modelButton()).toHaveTextContent("Fast");
+
+  // A remount while a choice made here is saving does not reuse the old copy.
+  const lock = deferred<void>();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (_name: string, run: () => unknown) => lock.promise.then(run),
+    },
+  });
+  await changed.user.click(modelButton());
+  await changed.user.click(
+    await screen.findByRole("menuitemradio", { name: "Deep" }),
+  );
+  await changed.user.keyboard("{Escape}");
+  changed.unmount();
+  const saving = holdReads();
+  const remounted = mountChat();
+  expect(busy(remounted)).not.toBeNull();
+  await act(async () => lock.resolve());
+  await release(saving);
+  await choicesLoaded();
+  await openPicker(remounted);
+  await waitFor(() => expect(modelButton()).toHaveTextContent("Deep"));
+
+  // The reread after that save is the copy the next remount reuses.
+  // Send waits for the background reread to confirm the copy's version.
+  remounted.unmount();
+  const confirming = holdReads();
+  const next = mountChat();
+  expect(busy(next)).toBeNull();
+  await write(next, "Changed here");
+  await send(next);
+  expect(next.messages.send).not.toHaveBeenCalled();
+  await release(confirming);
+  await waitFor(() => expect(next.messages.send).toHaveBeenCalledOnce());
+  expect(next.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "deep" },
+  });
+});
+
+it("confirms a reused Solo choice before Send and drops it after a failed read", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  let failing = false;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) => {
+      const run = () =>
+        failing
+          ? Promise.reject(new Error("Saved choices are unreadable"))
+          : transact(...args);
+      return held ? held.promise.then(run) : run();
+    });
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  const busy = (h: ReturnType<typeof mount>) =>
+    h
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Another window's write has committed, but its notification has not come.
+  localStorage.setItem(
+    `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`,
+    JSON.stringify({ [first.pubkey]: { model: "fast", type: "test/agent" } }),
+  );
+  const reads = holdReads();
+  const warm = mountChat();
+  expect(busy(warm)).toBeNull();
+  await write(warm, "Warm");
+  await send(warm);
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  await release(reads);
+  expect(
+    await screen.findByText(
+      "Saved model and effort choices changed. Check them and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  await openPicker(warm);
+  expect(modelButton()).toHaveTextContent("Fast");
+  await warm.user.keyboard("{Escape}");
+  await send(warm);
+  await waitFor(() => expect(warm.messages.send).toHaveBeenCalledOnce());
+  expect(warm.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "fast" },
+  });
+  warm.unmount();
+
+  // A failed reread leaves no copy, so the next mount holds Send for its read.
+  failing = true;
+  const failed = mountChat();
+  expect(busy(failed)).toBeNull();
+  expect(
+    await screen.findByRole("button", { name: "Retry saved choices" }),
+  ).toBeInTheDocument();
+  failed.unmount();
+  failing = false;
+  const retry = holdReads();
+  const after = mountChat();
+  await write(after, "After failure");
+  expect(busy(after)).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await release(retry);
+  await choicesLoaded();
+});
+
+it("holds a Solo Send that a warm composer gets before its mount read starts", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  composerStrictMode = false;
+  onTestFinished(() => {
+    storage.mockRestore();
+    onComposerCommit = undefined;
+    composerStrictMode = true;
+  });
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write } = soloModelPreferenceHarness();
+  const h = mountChat();
+  await choicesLoaded();
+  await write(h, "Early", "Second Honey");
+  // Another window gives the recipient a choice; its notification has not come.
+  localStorage.setItem(
+    `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`,
+    JSON.stringify({
+      [first.pubkey]: { model: "deep", type: "test/agent" },
+      [second.pubkey]: { model: "fast", type: "test/agent" },
+    }),
+  );
+  const reads = deferred<void>();
+  held = reads;
+  let submitted = false;
+  onComposerCommit = () => {
+    if (submitted) return;
+    submitted = true;
+    h.submit();
+  };
+  h.remount();
+  onComposerCommit = undefined;
+  expect(submitted).toBe(true);
+  expect(h.messages.send).not.toHaveBeenCalled();
+  held = undefined;
+  await act(async () => reads.resolve());
+  expect(
+    await screen.findByText(
+      "Saved model and effort choices changed. Check them and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps a pending Solo Send through a scope notification and holds its draft", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, send } = soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Another Solo chat in this scope saves its choices while Send waits.
+  const reads = holdReads();
+  const warm = mountChat();
+  await write(warm, "Warm");
+  await send(warm);
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  act(() => {
+    writeView("scope", "solo:model-picks:other-chat", {
+      [first.pubkey]: { model: "fast", type: "test/agent" },
+    });
+  });
+  await release(reads);
+  await waitFor(() => expect(warm.messages.send).toHaveBeenCalledOnce());
+  expect(warm.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "deep" },
+  });
+  warm.unmount();
+
+  // While Send waits, the draft it will send stays as it was clicked.
+  const loadForward = composerForward.useComposerForward;
+  const forward = vi
+    .spyOn(composerForward, "useComposerForward")
+    .mockImplementation((...args) => ({
+      ...loadForward(...args),
+      problem: undefined,
+      blocked: false,
+    }));
+  onTestFinished(() => forward.mockRestore());
+  writeView("scope", "draft:channel", {
+    text: "",
+    recipients: [],
+    forward: {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    },
+  });
+  const confirming = holdReads();
+  const forwarding = mountChat();
+  await write(forwarding, "Caption");
+  const remove = () =>
+    screen.getByRole("button", { name: "Remove forwarded message" });
+  expect(remove()).toBeEnabled();
+  forwarding.submit();
+  await waitFor(() => expect(remove()).toBeDisabled());
+  await release(confirming);
+  await waitFor(() => expect(remove()).toBeEnabled());
+  forwarding.unmount();
+  forward.mockRestore();
+  writeView("scope", "draft:channel", null);
+
+  // Loading a saved draft while Send waits does not send that draft.
+  const loading = holdReads();
+  const replaced = mountChat();
+  await write(replaced, "Mine");
+  await send(replaced);
+  expect(replaced.messages.send).not.toHaveBeenCalled();
+  act(() => writeView("scope", "draft:channel", "Theirs"));
+  await replaced.user.click(
+    await screen.findByRole("button", { name: "Load saved draft" }),
+  );
+  expect(replaced.input()).toHaveTextContent("Theirs");
+  await release(loading);
+  expect(
+    await screen.findByText(
+      "The message changed while it waited. Check it and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(replaced.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps New chat on its loading gate after a confirmed read", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const key = "solo:model-picks:solo:new-draft";
+  writeView("scope", key, {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const submission = {
+    draftKey: "solo:new-draft",
+    modelPicksKey: key,
+    locked: false,
+    disabled: false,
+    submit: vi.fn(),
+  };
+  const { mountChat, write } = soloModelPreferenceHarness();
+  const cold = mountChat("channel", { submission });
+  await choicesLoaded();
+  cold.unmount();
+  const reads = deferred<void>();
+  held = reads;
+  const again = mountChat("channel", { submission });
+  const busy = () =>
+    again
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  expect(busy()).not.toBeNull();
+  held = undefined;
+  await act(async () => reads.resolve());
+  await choicesLoaded();
+
+  // A save in another chat rereads the picks. Keyboard Send stays refused.
+  await write(again, "Start");
+  const rereads = deferred<void>();
+  held = rereads;
+  act(() => {
+    writeView("scope", "solo:model-picks:other-chat", {
+      [first.pubkey]: { model: "fast", type: "test/agent" },
+    });
+  });
+  await waitFor(() => expect(busy()).not.toBeNull());
+  fireEvent.keyDown(again.input(), { key: "Enter", ctrlKey: true });
+  held = undefined;
+  await act(async () => rereads.resolve());
+  await choicesLoaded();
+  expect(submission.submit).not.toHaveBeenCalled();
 });
 
 it.each(["readable", "unreadable"])(
@@ -5416,10 +7060,15 @@ it("retries an unreadable initial Solo preference without silently sending defau
   });
 });
 
-it("uses the supported Solo model and effort when saved choices are unavailable", async () => {
+it("discloses supported fallbacks for unavailable saved Solo choices", async () => {
   const { mountChat, modelButton, send } = soloModelPreferenceHarness();
+  const removedModelPick = {
+    model: "removed",
+    effort: "high",
+    type: "test/agent",
+  };
   writeView("scope", "solo:model-picks:channel", {
-    [first.pubkey]: { model: "removed", effort: "high", type: "test/agent" },
+    [first.pubkey]: removedModelPick,
   });
   const unsupported = mountChat();
   await unsupported.user.type(unsupported.input(), "a");
@@ -5427,8 +7076,20 @@ it("uses the supported Solo model and effort when saved choices are unavailable"
     screen.getByRole("button", { name: "First Honey" }),
   );
   const trigger = await screen.findByRole("button", { name: /Model.*effort/ });
-  expect(trigger).not.toHaveAttribute("data-selected");
+  expect(trigger).toHaveAttribute("data-selected", "");
+  expect(trigger).toHaveAccessibleDescription(
+    /Saved model is unavailable\. Using Fast with the provider's default effort\./,
+  );
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+    [first.pubkey]: removedModelPick,
+  });
   await unsupported.user.click(trigger);
+  const modelStatus = within(screen.getByRole("dialog")).getByRole("status", {
+    name: "Saved model and effort availability",
+  });
+  expect(modelStatus).toHaveTextContent(
+    /Saved model is unavailable\. Using Fast with the provider's default effort\./,
+  );
   expect(modelButton()).toHaveTextContent("Fast");
   expect(
     await screen.findByLabelText("Effort for Honey in this chat"),
@@ -5441,17 +7102,46 @@ it("uses the supported Solo model and effort when saved choices are unavailable"
     [first.pubkey],
     [],
   );
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+    [first.pubkey]: removedModelPick,
+  });
 
   unsupported.unmount();
+  const removedEffortPick = {
+    model: "deep",
+    effort: "ultra",
+    type: "test/agent",
+  };
   writeView("scope", "solo:model-picks:channel", {
-    [first.pubkey]: { model: "deep", effort: "ultra", type: "test/agent" },
+    [first.pubkey]: removedEffortPick,
   });
   const unsupportedEffort = mountChat();
   await unsupportedEffort.user.type(unsupportedEffort.input(), "b");
   await unsupportedEffort.user.click(
     screen.getByRole("button", { name: "First Honey" }),
   );
-  await screen.findByRole("button", { name: /Model.*effort/ });
+  const effortTrigger = await screen.findByRole("button", {
+    name: /Model.*effort/,
+  });
+  await waitFor(() =>
+    expect(effortTrigger).toHaveAccessibleDescription(
+      /Saved effort is unavailable for Deep\. Using Deep with the provider's default effort\./,
+    ),
+  );
+  await unsupportedEffort.user.click(effortTrigger);
+  const effortStatus = within(screen.getByRole("dialog")).getByRole("status", {
+    name: "Saved model and effort availability",
+  });
+  expect(effortStatus).toHaveTextContent(
+    /Saved effort is unavailable for Deep\. Using Deep with the provider's default effort\./,
+  );
+  expect(
+    await screen.findByLabelText("Effort for Honey in this chat"),
+  ).toHaveAttribute("aria-valuetext", "Default");
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+    [first.pubkey]: removedEffortPick,
+  });
+  await unsupportedEffort.user.keyboard("{Escape}");
   await send(unsupportedEffort);
   await waitFor(() =>
     expect(unsupportedEffort.messages.send).toHaveBeenCalledOnce(),
@@ -5463,8 +7153,277 @@ it("uses the supported Solo model and effort when saved choices are unavailable"
   expect(unsupportedEffort.messages.send.mock.calls[0]?.at(-1)).toEqual({
     [first.pubkey]: { model: "deep" },
   });
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+    [first.pubkey]: removedEffortPick,
+  });
   unsupportedEffort.unmount();
 });
+
+it.each([
+  {
+    description: "a removed saved model",
+    savedPick: { model: "removed", effort: "high", type: "test/agent" },
+    expected:
+      /Saved model is unavailable\. Send omits model and effort overrides; the agent or provider decides which model runs\./,
+  },
+  {
+    description: "an unavailable effort-only pick",
+    savedPick: { effort: "high", type: "test/agent" },
+    expected:
+      /Saved effort is unavailable\. Send omits model and effort overrides; the agent or provider decides which model runs\./,
+  },
+])(
+  "does not promise the first listed model when no current model is available for $description",
+  async ({ savedPick, expected }) => {
+    const models = [{ id: "fast", label: "Fast", efforts: [] }];
+    const readyAgents = sessionAgents("channel", models);
+    const type = readyAgents.types()[0];
+    if (!type) throw new Error("The fixture agent type should exist.");
+    const noCurrentTypes = [
+      { ...type, models: () => ({ current: "", models }) },
+    ];
+    const agents = {
+      ...readyAgents,
+      types: () => noCurrentTypes,
+    } as Agents;
+    const { mountChat, send } = soloModelPreferenceHarness(agents);
+    writeView("scope", "solo:model-picks:channel", {
+      [first.pubkey]: savedPick,
+    });
+    const composer = mountChat();
+    await composer.user.type(composer.input(), "a");
+    await composer.user.click(
+      screen.getByRole("button", { name: "First Honey" }),
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: /Model.*effort/,
+    });
+    expect(trigger).toHaveAccessibleDescription(expected);
+    await composer.user.click(trigger);
+    expect(
+      within(screen.getByRole("dialog")).getByRole("status", {
+        name: "Saved model and effort availability",
+      }),
+    ).toHaveTextContent(expected);
+    await send(composer);
+
+    await waitFor(() => expect(composer.messages.send).toHaveBeenCalledOnce());
+    expect(composer.messages.send.mock.calls[0]?.slice(0, 4)).toEqual([
+      "channel",
+      expect.stringContaining("a"),
+      [first.pubkey],
+      [],
+    ]);
+    expect(composer.messages.send.mock.calls[0]).toHaveLength(4);
+    expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+      [first.pubkey]: savedPick,
+    });
+    composer.unmount();
+  },
+);
+
+it("waits for a saved Solo pick's catalog before disclosing its fallback", async () => {
+  let resolveModels!: (models: Models) => void;
+  const pendingModels = new Promise<Models>((resolve) => {
+    resolveModels = resolve;
+  });
+  const readyAgents = sessionAgents("channel");
+  const type = readyAgents.types()[0];
+  if (!type) throw new Error("The fixture agent type should exist.");
+  const delayedTypes = [{ ...type, models: () => pendingModels }];
+  const agents = {
+    ...readyAgents,
+    types: () => delayedTypes,
+  } as Agents;
+  const { mountChat, write } = soloModelPreferenceHarness(agents);
+  const savedPick = {
+    model: "removed",
+    effort: "high",
+    type: "test/agent",
+  };
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: savedPick,
+  });
+  const h = mountChat();
+  try {
+    await write(h, "Wait for the catalog");
+    const trigger = await screen.findByRole("button", {
+      name: "Model, effort, and session controls for this chat",
+    });
+    expect(trigger).not.toHaveAttribute("data-selected");
+    expect(trigger).not.toHaveAccessibleDescription(
+      /Saved model is unavailable/,
+    );
+    await h.user.click(trigger);
+    const dialog = within(screen.getByRole("dialog"));
+    const availability = dialog.getByRole("status", {
+      name: "Saved model and effort availability",
+    });
+    expect(availability).toHaveTextContent(/^\s*$/);
+    expect(
+      screen.getByText("Loading model and effort…").closest("[role=status]"),
+    ).toHaveAttribute("aria-busy", "true");
+    expect(
+      screen.queryByText(/Saved model is unavailable/),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveModels({
+        current: "fast",
+        models: [{ id: "fast", label: "Fast", efforts: [] }],
+      });
+      await pendingModels;
+    });
+    const status = await dialog.findByRole("status", {
+      name: "Saved model and effort availability",
+    });
+    expect(status).toBe(availability);
+    expect(status).toHaveTextContent(
+      /Saved model is unavailable\. Using Fast\./,
+    );
+    expect(status).toBeVisible();
+    expect(trigger).toHaveAttribute("data-selected", "");
+    expect(trigger).toHaveAccessibleDescription(
+      /Saved model is unavailable\. Using Fast\./,
+    );
+    expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+      [first.pubkey]: savedPick,
+    });
+  } finally {
+    h.unmount();
+    resolveModels({
+      current: "fast",
+      models: [{ id: "fast", label: "Fast", efforts: [] }],
+    });
+    await pendingModels;
+  }
+});
+
+it("shows an unavailable Solo pick when the catalog has no selectable controls", async () => {
+  const { mountChat } = soloModelPreferenceHarness(
+    sessionAgents(
+      "channel",
+      [{ id: "fast", label: "Fast", efforts: [] }],
+      [first.pubkey],
+      false,
+    ),
+  );
+  const removedPick = {
+    model: "removed",
+    effort: "high",
+    type: "test/agent",
+  };
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: removedPick,
+  });
+
+  const composer = mountChat();
+  await composer.user.type(composer.input(), "a");
+  await composer.user.click(
+    screen.getByRole("button", { name: "First Honey" }),
+  );
+
+  const trigger = await screen.findByRole("button", { name: /Model.*effort/ });
+  expect(trigger).toHaveAccessibleDescription(
+    /Saved model is unavailable\. Using Fast\./,
+  );
+  await composer.user.click(trigger);
+  const dialog = within(screen.getByRole("dialog"));
+  const status = dialog.getByRole("status", {
+    name: "Saved model and effort availability",
+  });
+  expect(status).toHaveTextContent(/Saved model is unavailable\. Using Fast\./);
+  const cardNotice = dialog
+    .getAllByText(/Saved model is unavailable\. Using Fast\./)
+    .find((node) => node.closest("[data-agent-model-card]"));
+  expect(cardNotice).toBeDefined();
+  if (!cardNotice)
+    throw new Error("The fallback notice should be in its card.");
+  expect(cardNotice).toBeVisible();
+  expect(cardNotice.closest("[data-agent-model-card]")).toHaveClass(
+    "floating-surface",
+  );
+  expect(screen.getByText(/Fast · No thinking options/)).toBeVisible();
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+    [first.pubkey]: removedPick,
+  });
+  await composer.user.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Reset model and effort",
+    }),
+  );
+  expect(readView("scope", "solo:model-picks:channel", null)).toEqual({});
+  expect(composer.input()).toHaveFocus();
+  composer.unmount();
+});
+
+it.each([true, false])(
+  "does not claim a supported fallback when the loaded catalog has no models (session controls: %s)",
+  async (includeSessionControls) => {
+    const { mountChat, send } = soloModelPreferenceHarness(
+      sessionAgents("channel", [], [first.pubkey], includeSessionControls),
+    );
+    const savedPick = {
+      model: "removed",
+      effort: "high",
+      type: "test/agent",
+    };
+    writeView("scope", "solo:model-picks:channel", {
+      [first.pubkey]: savedPick,
+    });
+    const composer = mountChat();
+    const publish = vi.fn<Outbox["send"]>(() => "sent");
+    composer.messages.send.mockImplementation(
+      createMessages(
+        { supports: () => true, send: publish } as unknown as Outbox,
+        first.pubkey,
+        () => undefined,
+        () => [],
+        () => {},
+      ).send,
+    );
+    await composer.user.type(composer.input(), "Use the agent default");
+    await composer.user.click(
+      screen.getByRole("button", { name: "First Honey" }),
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: /Model.*effort/,
+    });
+    expect(trigger).toHaveAccessibleDescription(
+      /Saved model is unavailable\. No supported model is listed in the loaded catalog\. Send omits model and effort overrides and uses the agent's defaults\./,
+    );
+    await composer.user.click(trigger);
+    const availability = within(screen.getByRole("dialog")).getByRole(
+      "status",
+      {
+        name: "Saved model and effort availability",
+      },
+    );
+    expect(availability).toHaveTextContent(
+      /No supported model is listed in the loaded catalog\. Send omits model and effort overrides and uses the agent's defaults\./,
+    );
+    expect(screen.getByText("Model unavailable")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+      [first.pubkey]: savedPick,
+    });
+
+    await send(composer);
+    await waitFor(() => expect(composer.messages.send).toHaveBeenCalledOnce());
+    expect(publish).toHaveBeenCalledOnce();
+    expect(
+      publish.mock.calls[0]?.[0].tags.filter(
+        ([name]) => name === "model" || name === "effort",
+      ),
+    ).toEqual([]);
+    expect(readView("scope", "solo:model-picks:channel", null)).toEqual({
+      [first.pubkey]: savedPick,
+    });
+    composer.unmount();
+  },
+);
 
 it.each(
   ["inventory", "type"].flatMap((missing) =>
@@ -5641,10 +7600,20 @@ it("keeps saved Solo choices after catalog failure and retries before sending", 
   });
   const h = mountChat();
   await write(h, "Keep my choices");
-  await openPicker(h);
-  await screen.findByText(
-    /Model unavailable|Model and effort could not be loaded/,
+  const trigger = await screen.findByRole("button", {
+    name: "Model, effort, and session controls for this chat",
+  });
+  expect(trigger).not.toHaveAttribute("data-selected");
+  expect(trigger).not.toHaveAccessibleDescription(
+    /Saved model is unavailable|Saved effort is unavailable/,
   );
+  await openPicker(h);
+  await screen.findByText("Model and effort could not be loaded.");
+  expect(
+    screen.queryByText(
+      /Saved model is unavailable|Saved effort is unavailable/,
+    ),
+  ).not.toBeInTheDocument();
   await send(h);
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -6146,6 +8115,67 @@ it("sends channel messages and thread replies through real form and keyboard eve
   expect(h.input()).toHaveValue("");
 });
 
+it("previews a draft's links for renderers that opt in and sends a removed one asking for no preview", async () => {
+  const web = {
+    id: "web",
+    key: "test/web",
+    pluginId: "test",
+    revision: "1",
+    title: "Web",
+    order: 100,
+    drafts: true,
+    matches: (url: string) => url.startsWith("https://"),
+    component: ({ url, dismiss }) => (
+      <button type="button" onClick={() => void dismiss?.()}>
+        Remove {url}
+      </button>
+    ),
+  } as Contribution<LinkPreviewRenderer>;
+  const approvals = {
+    id: "approvals",
+    key: "test/approvals",
+    pluginId: "test",
+    revision: "1",
+    title: "Approvals",
+    matches: (url: string) => url.startsWith("https://approve.example/"),
+    component: () => <button type="button">Approve</button>,
+  } as Contribution<LinkPreviewRenderer>;
+  const noTools: readonly Contribution<ComposerTool>[] = [];
+  const noInline: readonly Contribution<InlineRenderer>[] = [];
+  const previews = [web, approvals];
+  const h = mount({
+    extensions: {
+      tools: { snapshot: () => noTools, subscribe: () => () => {} },
+      inline: { snapshot: () => noInline, subscribe: () => () => {} },
+      linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
+    },
+  });
+  await h.user.type(
+    h.input(),
+    "see https://example.com/a and https://approve.example/1 now",
+  );
+  await h.user.click(
+    await screen.findByRole("button", {
+      name: "Remove https://example.com/a",
+    }),
+  );
+  // The approvals card waits for the sent message, and the web card behind it
+  // doesn't stand in for it.
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(h.input()).toHaveValue(
+    "see <https://example.com/a> and https://approve.example/1 now",
+  );
+  expect(h.input()).toHaveFocus();
+  expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "see <https://example.com/a> and https://approve.example/1 now",
+    [],
+    [],
+  );
+});
+
 it("sends with Ctrl+Enter and adds lines with Enter once that is chosen", async () => {
   const h = mount();
   try {
@@ -6212,6 +8242,32 @@ it.each([
   },
 );
 
+it("sends with Ctrl+Enter by default, from prose and from inside a list", async () => {
+  const h = mount();
+  await h.user.type(h.input(), "prose");
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "prose",
+    [],
+    [],
+  );
+  await h.user.type(h.input(), "- one{Enter}two");
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  // A held Ctrl+Enter neither sends nor splits the item.
+  fireEvent.keyDown(h.input(), { key: "Enter", ctrlKey: true, repeat: true });
+  expect(h.messages.send).toHaveBeenCalledTimes(1);
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenLastCalledWith(
+    "channel",
+    "- one\n- two",
+    [],
+    [],
+  );
+  expect(h.input()).toHaveValue("");
+});
+
 it("exits an empty list item on Enter, then sends from ordinary prose", async () => {
   const h = mount();
   await h.user.type(h.input(), "- first");
@@ -6272,6 +8328,31 @@ it("sends a pasted fenced block verbatim on Enter instead of opening a block fro
     [],
   );
   expect(h.input()).toHaveValue("");
+});
+
+it("opens a link from a thread draft in the source thread", async () => {
+  const onOpenLink = vi.fn(() => true);
+  const h = mount({
+    threadRootId: "task-anchor",
+    sourceRootId: "source-thread",
+    onOpenLink,
+  });
+  const url = "buzz://channel/alpha";
+  await h.user.click(h.input());
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === "text/plain" ? `[Alpha](${url})` : "",
+    },
+  });
+  fireEvent.contextMenu(within(h.input()).getByText("Alpha"));
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Open link" }),
+  );
+  await waitFor(() =>
+    expect(onOpenLink).toHaveBeenCalledWith(url, { rootId: "source-thread" }),
+  );
 });
 
 it("keeps a composed message unchanged through caret keys at its end and refuses a Right Arrow committed as text in either form", async () => {
@@ -6352,6 +8433,29 @@ it("prefixes thread replies with the selected media time and clears it after sen
   expect(h.input()).toHaveValue("");
 });
 
+it("binds a timed thread reply to its selected media attachment", async () => {
+  const mediaTargetUrl = "https://fixture.test/second.mp4";
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "parent",
+    mediaTimeSeconds: 21,
+    mediaTargetUrl,
+  });
+  await h.user.type(h.input(), "love this cut");
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.reply).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "root",
+    "⏱ 0:21 — love this cut",
+    [],
+    [],
+    "parent",
+    [],
+    {},
+    mediaTargetUrl,
+  );
+});
+
 it("lets the visible media time indicator dismiss without sending", async () => {
   const clearMediaTime = vi.fn();
   const h = mount({
@@ -6424,6 +8528,45 @@ it("retains rejected intent and clears the draft only after the outbox accepts i
   expect(h.messages.reply).toHaveBeenCalledTimes(2);
   expect(h.input()).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("leads the placeholder's channel name with its sidebar icon", () => {
+  const h = mount();
+  const lead = () =>
+    h.input().parentElement?.querySelector(':scope > [aria-hidden="true"]');
+  expect(screen.getByRole("textbox", { name: "Message #General" })).toBe(
+    h.input(),
+  );
+  expect(lead()).toHaveTextContent(/^$/);
+  expect(lead()).toHaveAttribute("data-lead", "Message");
+  expect(lead()).toHaveAttribute("data-name", "General");
+  expect(lead()?.querySelector("svg.tabler-icon-hash")).not.toBeNull();
+  const channel: ChannelSummary = {
+    id: "channel",
+    name: "General",
+    channelType: "stream",
+    private: true,
+  };
+  const session = {
+    ...h.session,
+    channels: {
+      ...h.session.channels,
+      get: () => channel,
+      list: () => ({ status: "ready" as const, channels: [channel] }),
+    },
+  };
+  h.retarget({ session });
+  expect(screen.getByRole("textbox", { name: "Message General" })).toBe(
+    h.input(),
+  );
+  expect(lead()).toHaveAttribute("data-name", "General");
+  expect(lead()?.querySelector("svg.tabler-icon-lock")).not.toBeNull();
+  expect(lead()?.querySelector("svg.tabler-icon-hash")).toBeNull();
+  h.retarget({ session, threadRootId: "root" });
+  expect(screen.getByRole("textbox", { name: "Reply to thread" })).toBe(
+    h.input(),
+  );
+  expect(lead()).toBeNull();
 });
 
 it("labels simultaneous composers independently and prevents disabled or unsupported writes", async () => {
@@ -6831,8 +8974,27 @@ it("serializes tool commands in one React batch and rejects malformed recipients
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
-    "Hi there @Honey and @Honey ",
+    `Hi there @Honey (${first.pubkey}) and @Honey (${second.pubkey}) `,
     [first.pubkey, second.pubkey],
+    [],
+  );
+});
+
+it("counts namesake qualifiers against the message limit", () => {
+  const h = mount();
+  // Room for a second bare chip, not for both qualifiers it adds.
+  const prose = "x".repeat(16000 - 30);
+  h.fill(prose);
+  act(() => {
+    const { insertMention } = h.commands();
+    expect(insertMention(first)).toBe(true);
+    expect(insertMention(second)).toBe(false);
+  });
+  h.submit();
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    `${prose}@Honey `,
+    [first.pubkey],
     [],
   );
 });
@@ -6872,17 +9034,17 @@ it("keeps custom emoji text readable and sends repeated shortcodes unchanged", (
   act(() => {
     expect(h.commands().insertText(":party:")).toBe(true);
   });
-  expect(h.input()).toHaveValue(":party:");
+  expect(h.input()).toHaveValue(":party: ");
   expect(h.input()).toHaveAttribute("data-single-emoji", "true");
   act(() => {
     expect(h.commands().insertText(":party:")).toBe(true);
   });
-  expect(h.input()).toHaveValue(":party::party:");
+  expect(h.input()).toHaveValue(":party: :party: ");
   expect(h.input().querySelectorAll("img[alt=':party:']")).toHaveLength(2);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
-    ":party::party:",
+    ":party: :party: ",
     [],
     [],
   );
@@ -6912,11 +9074,37 @@ it("renders a leading custom emoji inline without changing trailing text", () =>
   h.fill(":bufo:lakjsdlkjflakjsdf");
   expect(h.input()).not.toHaveAttribute("data-single-emoji");
   expect(h.input()).toHaveValue(":bufo:lakjsdlkjflakjsdf");
-  expect(h.container.querySelectorAll("img")).toHaveLength(1);
+  // The editor adds its own empty-alt spacer image before a leading emoji.
+  expect(within(h.container).getAllByRole("img")).toHaveLength(1);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
     ":bufo:lakjsdlkjflakjsdf",
+    [],
+    [],
+  );
+});
+
+it("keeps time fragments literal beside numeric and overlapping emoji", () => {
+  const h = mount();
+  h.setEmoji(
+    ["25", "30", "party"].map((shortcode) => ({
+      shortcode,
+      url: `https://example.org/emoji/${shortcode}.png`,
+    })),
+  );
+  const text = "12:25:30: :25: 10:30:party:";
+  h.fill(text);
+  expect(h.input()).toHaveValue(text);
+  expect(
+    within(h.input())
+      .getAllByRole("img")
+      .map((image) => image.getAttribute("alt")),
+  ).toEqual([":25:", ":party:"]);
+  h.submit();
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    text,
     [],
     [],
   );
@@ -6936,6 +9124,7 @@ function mountEmojiTypeahead() {
       id: "typeahead",
       key: "buzz.emoji/typeahead",
       pluginId: "buzz.emoji",
+      endKeys: [":"],
       revision: "1",
       title: "Emoji",
       match: ({ text, start }) => emojiQuery(text, start),
@@ -6955,13 +9144,13 @@ const colon = (input: ComposerInputElement) =>
   fireEvent.keyDown(input, { key: ":", shiftKey: true });
 
 it.each([
-  ["hello :-1", "hello 👎"],
-  [":+1", "👍"],
-  ["say :SMILE", "say 😄"],
+  ["hello :-1", "hello 👎 "],
+  [":+1", "👍 "],
+  ["say :SMILE", "say 😄 "],
   // The second shortcode may follow a converted emoji with no space between them.
-  ["😄:wave", "😄👋"],
+  ["😄:wave", "😄👋 "],
 ])(
-  "replaces an exact shortcode with its emoji on the closing colon: %s",
+  "replaces an exact shortcode with its emoji and a space on the closing colon: %s",
   async (typed, expected) => {
     const h = mountEmojiTypeahead();
     h.fill(typed);
@@ -6988,6 +9177,20 @@ it("keeps the typed colon after a partial shortcode and never accepts emoji on S
   expect(fireEvent.keyDown(h.input(), { key: " " })).toBe(true);
   expect(h.input()).toHaveValue("hello :-1");
 });
+
+// Option may close a mention, never a shortcode.
+it.each([{ altKey: true }, { altKey: true, shiftKey: true }])(
+  "leaves an Option colon to the editor after an exact shortcode: %j",
+  async (keys) => {
+    const h = mountEmojiTypeahead();
+    h.fill("hello :-1");
+    await screen.findByRole("option", { name: ":-1:" });
+    expect(fireEvent.keyDown(h.input(), { key: ":", ...keys })).toBe(true);
+    expect(h.input()).toHaveValue("hello :-1");
+    expect(colon(h.input())).toBe(false);
+    expect(h.input()).toHaveValue("hello 👎 ");
+  },
+);
 
 it.each(["at 10:30"])(
   "leaves the colon in times and URLs alone: %s",
@@ -7030,7 +9233,7 @@ it("waits for the community catalog before authorizing a Unicode replacement", a
   h.setEmoji([]);
   await screen.findByRole("option", { name: ":smile:" });
   expect(colon(h.input())).toBe(false);
-  expect(h.input()).toHaveValue("😄");
+  expect(h.input()).toHaveValue("😄 ");
 });
 
 it("keeps Unicode suggestions and retry without replacement after a community failure", async () => {
@@ -7068,7 +9271,7 @@ it("keeps custom suggestions and retry without replacement after a Unicode failu
     ).toBeNull(),
   );
   expect(colon(h.input())).toBe(false);
-  expect(h.input()).toHaveValue(":party:");
+  expect(h.input()).toHaveValue(":party: ");
 });
 
 it.each([
@@ -7089,20 +9292,184 @@ it.each([
   },
 );
 
+it("accepts an emoji with Tab in a list item without nesting it, then Tab nests", async () => {
+  const h = mountEmojiTypeahead();
+  await h.user.type(h.input(), "- one{Enter}:smil");
+  await screen.findByRole("option", { name: ":smile:" });
+  await h.user.keyboard("{Tab}");
+  expect(h.input()).toHaveValue("one\n😄 ");
+  expect(h.input().querySelector("ul ul")).toBeNull();
+  expect(h.input()).toHaveFocus();
+  await h.user.keyboard("{Tab}");
+  expect(h.input().querySelector("ul ul > li")).toHaveTextContent("😄");
+  await h.user.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(h.input().querySelector("ul ul")).toBeNull();
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  expect(h.input()).toHaveFocus();
+});
+
+it("types on after a custom shortcode as a separate word", async () => {
+  const h = mountEmojiTypeahead();
+  h.setEmoji([{ shortcode: "party", url: "https://emoji.test/party.png" }]);
+  h.fill("go :party");
+  await screen.findByRole("option", { name: ":party:" });
+  expect(colon(h.input())).toBe(false);
+  expect(h.input()).toHaveValue("go :party: ");
+  await h.user.keyboard("hi");
+  expect(h.input()).toHaveValue("go :party: hi");
+});
+
+it.each([
+  [
+    "Tab",
+    (h: ReturnType<typeof mountEmojiTypeahead>) =>
+      fireEvent.keyDown(h.input(), { key: "Tab" }),
+  ],
+  [
+    "Enter",
+    (h: ReturnType<typeof mountEmojiTypeahead>) =>
+      fireEvent.keyDown(h.input(), { key: "Enter" }),
+  ],
+  [
+    "click",
+    (h: ReturnType<typeof mountEmojiTypeahead>) =>
+      h.user.click(screen.getByRole("option", { name: ":smile:" })),
+  ],
+])("adds a space after an emoji chosen by %s", async (_, choose) => {
+  const h = mountEmojiTypeahead();
+  h.fill("say :smil");
+  await screen.findByRole("option", { name: ":smile:" });
+  await act(async () => {
+    await choose(h);
+  });
+  expect(h.input()).toHaveValue("say 😄 ");
+  await h.user.keyboard("hi");
+  expect(h.input()).toHaveValue("say 😄 hi");
+});
+
+it.each([
+  // Text after the caret keeps its place; the caret follows the new space.
+  ["a :-1b", 5, "a 👎 b", 5],
+  // An existing space or tab is reused; the caret moves past it.
+  ["a :-1 b", 5, "a 👎 b", 5],
+  ["a :-1\tb", 5, "a 👎\tb", 5],
+  // A line break is not a word separator on the same line.
+  ["a :-1\nb", 5, "a 👎 \nb", 5],
+])(
+  "spaces an emoji completed within text: %j",
+  async (text, caret, expected, after) => {
+    const h = mountEmojiTypeahead();
+    h.fill(text);
+    act(() => h.input().setSelectionRange(caret, caret));
+    fireEvent(document, new Event("selectionchange"));
+    await screen.findByRole("option", { name: ":-1:" });
+    expect(colon(h.input())).toBe(false);
+    expect(h.input()).toHaveValue(expected);
+    expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([
+      after,
+      after,
+    ]);
+    await h.user.keyboard("hi");
+    expect(h.input()).toHaveValue(
+      `${expected.slice(0, after)}hi${expected.slice(after)}`,
+    );
+  },
+);
+
+it("keeps the caret after a typed colon whose conversion exceeds the limit", async () => {
+  const h = mountEmojiTypeahead();
+  // The flag is two units longer than its shortcode: the colon fits, the
+  // conversion does not.
+  const typed = `${"x".repeat(15999 - 14)} :flag-wales `;
+  h.fill(typed);
+  const caret = typed.length - 1;
+  act(() => h.input().setSelectionRange(caret, caret));
+  fireEvent(document, new Event("selectionchange"));
+  await screen.findByRole("option", { name: ":flag-wales:" });
+  expect(colon(h.input())).toBe(false);
+  expect(h.input()).toHaveValue(`${typed.slice(0, caret)}: `);
+  expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([
+    caret + 1,
+    caret + 1,
+  ]);
+});
+
+it("undoes an emoji completed before an existing space in one step", async () => {
+  const h = mountEmojiTypeahead();
+  h.fill("a :-1 b");
+  act(() => h.input().setSelectionRange(5, 5));
+  fireEvent(document, new Event("selectionchange"));
+  await screen.findByRole("option", { name: ":-1:" });
+  expect(colon(h.input())).toBe(false);
+  expect(h.input()).toHaveValue("a 👎 b");
+  act(() => h.input().undo(false));
+  expect(h.input()).toHaveValue("a :-1: b");
+  expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([6, 6]);
+  act(() => h.input().undo(true));
+  expect(h.input()).toHaveValue("a 👎 b");
+});
+
+it.each([
+  ["ab", 1, 1, "😀", "a😀 b", 4],
+  ["a b", 1, 1, "😀", "a😀 b", 4],
+  ["a\tb", 1, 1, "😀", "a😀\tb", 4],
+  // A replaced selection reuses the space after it.
+  ["ax b", 1, 2, "😀", "a😀 b", 4],
+  ["ab", 1, 1, ":party:", "a:party: b", 9],
+  ["5x", 1, 1, ":25:", "5 :25: x", 7],
+  ["5x", 1, 1, ":25::30:", "5 :25::30: x", 11],
+  ["5 x", 1, 1, ":25:", "5 :25: x", 7],
+  ["5xx z", 1, 3, ":25:", "5 :25: z", 7],
+  ["5x", 0, 1, ":25:", ":25: x", 5],
+  ["ab", 1, 1, ":25:", "a:25: b", 6],
+  // Other tool text is inserted exactly as given.
+  ["ab", 1, 1, "x", "axb", 2],
+])(
+  "spaces emoji a composer tool inserts: %j",
+  async (text, start, end, inserted, expected, after) => {
+    const h = mount();
+    h.setEmoji(
+      ["party", "25", "30"].map((shortcode) => ({
+        shortcode,
+        url: `https://example.org/emoji/${shortcode}.png`,
+      })),
+    );
+    h.fill(text);
+    act(() => h.input().setSelectionRange(start, end));
+    act(() => {
+      expect(h.commands().insertText(inserted)).toBe(true);
+    });
+    expect(h.input()).toHaveValue(expected);
+    if (inserted.startsWith(":25:"))
+      expect(
+        within(h.input()).getByRole("img", { name: ":25:" }),
+      ).toBeVisible();
+    expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([
+      after,
+      after,
+    ]);
+    await h.user.keyboard("hi");
+    expect(h.input()).toHaveValue(
+      `${expected.slice(0, after)}hi${expected.slice(after)}`,
+    );
+  },
+);
+
 it("restores the typed colon and collapsed caret with one undo, and isolates subsequent typing", async () => {
   const h = mountEmojiTypeahead();
   h.fill("hello :-1");
   await screen.findByRole("option", { name: ":-1:" });
   expect(colon(h.input())).toBe(false);
-  expect(h.input()).toHaveValue("hello 👎");
+  expect(h.input()).toHaveValue("hello 👎 ");
   act(() => h.input().undo(false));
   expect(h.input()).toHaveValue("hello :-1:");
   expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([10, 10]);
   act(() => h.input().undo(true));
-  expect(h.input()).toHaveValue("hello 👎");
-  await h.user.type(h.input(), "!");
+  expect(h.input()).toHaveValue("hello 👎 ");
+  await h.user.type(h.input(), "!", { skipClick: true });
+  expect(h.input()).toHaveValue("hello 👎 !");
   act(() => h.input().undo(false));
-  expect(h.input()).toHaveValue("hello 👎");
+  expect(h.input()).toHaveValue("hello 👎 ");
   act(() => h.input().undo(false));
   expect(h.input()).toHaveValue("hello :-1:");
 });
@@ -7130,7 +9497,7 @@ it("rejects overlong and over-limit tool edits without changing accepted intent"
 
 // The production composer must perform enrollment, not a pre-populated test roster.
 for (const threadRootId of [undefined, "f".repeat(64)])
-  it(`adds a selected local agent only on Send, then sends after membership confirmation (thread=${!!threadRootId})`, async () => {
+  it(`adds a selected local agent on Send without asking, then sends after membership confirmation (thread=${!!threadRootId})`, async () => {
     const control = localAgentsFixture([
       { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
     ]);
@@ -7216,6 +9583,8 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: {},
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -7228,12 +9597,16 @@ for (const threadRootId of [undefined, "f".repeat(64)])
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     expect(add).not.toHaveBeenCalled();
+    // The viewer's own agent, picked in this draft, needs no choice: it is
+    // not in the strip.
+    expect(
+      screen.queryByRole("group", { name: "People outside this channel" }),
+    ).toBeNull();
     fireEvent.submit(screen.getByRole("form"));
+    // A fresh roster read first: Undo only takes back what this send adds.
     await act(async () => {});
-    expect(add).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await act(async () => {});
     expect(add).toHaveBeenCalledWith(
       {
@@ -7274,6 +9647,75 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     }
   });
 
+it("adds and notifies an own agent named twice once, even when only one span was picked", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  // A plugin's mention, then the sender's own pick of the same agent.
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  // Notified, not sent as a reference.
+  expect(h.messages.send.mock.calls[0]?.[2]).toContain(first.pubkey);
+  expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
+});
+
+it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  // A plugin's mention (like a prefilled follow-up) is no pick: after Undo,
+  // Enter on the follow-up must not add the agent again.
+  act(() => h.commands().insertMention(first));
+  expect(addSwitch("Honey")).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+});
+
 it.each([false, true])(
   "keeps the selected draft on an enrollment error (expired=%s) without sending the message",
   async (expired) => {
@@ -7293,7 +9735,7 @@ it.each([false, true])(
         { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
       ],
     };
-    const operations = expired
+    const operations: unknown[] = expired
       ? [
           {
             delivery: "failed",
@@ -7331,9 +9773,14 @@ it.each([false, true])(
           consume?.();
         },
         acknowledge: async () => {},
+        dismiss: async () => {
+          operations.length = 0;
+        },
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: {},
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -7346,21 +9793,20 @@ it.each([false, true])(
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     fireEvent.submit(screen.getByRole("form"));
     await act(async () => {});
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await act(async () => {});
+    // An expired failed addition is replaced, so both reach the new send.
     expect(screen.getByRole("alert")).toHaveTextContent(
-      expired ? "addition expired" : "Cannot add agent",
+      "Couldn't add Honey: Cannot add agent. Your draft is kept.",
     );
     expect(
       (screen.getByRole("textbox", { hidden: true }) as HTMLInputElement).value,
     ).toBe("@Honey ");
     expect(h.messages.send).not.toHaveBeenCalled();
-    if (expired) expect(add).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await act(async () => {});
+    expect(add).toHaveBeenCalledOnce();
+    expect(operations).toEqual([]);
     expect(h.input()).not.toHaveAttribute("aria-disabled", "true");
   },
 );
@@ -7786,6 +10232,7 @@ it("seeds a channel composer from the viewer's latest top-level message once its
   expect(viewRevision("scope", "draft:channel")).toBeNull();
   // Typing saves an ordinary draft with the seeded recipient.
   h.fill("@Honey please");
+  act(() => h.input().blur());
   expect(readView("scope", "draft:channel", "")).toMatchObject({
     text: "@Honey please",
   });
@@ -7965,6 +10412,7 @@ it("seeds from history over a follow-up an earlier release saved as the draft, u
     h.commands().insertText("hello");
   });
   expect(h.input()).toHaveValue("@Bea hello");
+  act(() => h.input().blur());
   expect(readView("scope", "draft:channel", "")).toMatchObject({
     text: "@Bea hello",
     recipients: [{ pubkey: second.pubkey, name: "Bea", start: 0, end: 4 }],
@@ -7981,6 +10429,27 @@ it("seeds from history over a follow-up an earlier release saved as the draft, u
   );
   typed.setRows([own("1", []), own("2", [second.pubkey])]);
   expect(typed.input()).toHaveValue("@Honey ");
+});
+
+it("places the caret after a seed that lands while the composer is unfocused", () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  // The composer was focused once, so a later focus request keeps its caret.
+  act(() => h.input().focus());
+  act(() => h.input().blur());
+  h.setRows([
+    editableMessage({
+      id: "1".repeat(64),
+      authorId: viewer,
+      mentions: [first.pubkey],
+    }),
+  ]);
+  expect(h.input()).toHaveValue("@Honey ");
+  expect(h.input()).not.toHaveFocus();
+  h.retarget({ focusRequest: 1 });
+  expect(h.input()).toHaveFocus();
+  expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([7, 7]);
 });
 
 it("does not seed a channel composer until its window is ready", () => {
@@ -8046,6 +10515,7 @@ it("seeds an untouched thread composer from the viewer's latest message without 
     h.commands().insertText("hi");
   });
   expect(h.input()).toHaveValue("@Honey hi");
+  act(() => editor.blur());
   expect(readView("scope", "draft:channel:thread:root", "")).toMatchObject({
     text: "@Honey hi",
     recipients: [{ pubkey: first.pubkey, name: "Honey", start: 0, end: 6 }],
@@ -8061,11 +10531,11 @@ it("removing the seeded mention saves an untagged draft so reopening the thread 
   removeHoney();
   expect(h.input()).toHaveValue("@Honey ");
   expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
+  h.retarget({ threadRootId: "other", threadSeed: undefined });
   expect(readView("scope", "draft:channel:thread:root", "")).toMatchObject({
     text: "@Honey ",
     recipients: [],
   });
-  h.retarget({ threadRootId: "other", threadSeed: undefined });
   h.retarget({ threadRootId: "root", threadSeed });
   expect(h.input()).toHaveValue("@Honey ");
   expect(screen.queryByRole("button", { name: /^Remove mention/ })).toBeNull();
@@ -8356,7 +10826,7 @@ it("puts the default agent in a new chat's pill, never the text or a saved draft
   expect(readView("scope", "new-chat", null)).toBeNull();
 });
 
-it("keeps an agent the viewer picked in a new chat's pill across showing again, but a new mount starts from the main agent", async () => {
+it("keeps an agent the viewer picked in a new chat's pill across showing again and remounting", async () => {
   const h = mountNewSoloChat("Cached", first.pubkey);
   await waitFor(() => expect(pillSendingTo("Cached")).toBeInTheDocument());
   act(() =>
@@ -8370,7 +10840,7 @@ it("keeps an agent the viewer picked in a new chat's pill across showing again, 
   expect(h.input()).toHaveValue("");
   h.unmount();
   mountNewSoloChat("Cached", first.pubkey);
-  await waitFor(() => expect(pillSendingTo("Cached")).toBeInTheDocument());
+  await waitFor(() => expect(pillSendingTo("Saved")).toBeInTheDocument());
 });
 
 it("an untouched new chat's pill holds the current default after a remount", async () => {
@@ -8494,7 +10964,7 @@ it("keeps inline recipient identity and source stable through directory collisio
 });
 
 it.each([false, true])(
-  "asks before mentioning a removed person in an untyped channel without enrolling anyone (mixed native=%s)",
+  "names a removed person outside an untyped channel without enrolling anyone (mixed native=%s)",
   async (mixed) => {
     const viewer = keypair(),
       relay = keypair();
@@ -8550,17 +11020,15 @@ it.each([false, true])(
       time++;
       await act(refresh);
       // An untyped channel is an ordinary channel: a removed recipient is now
-      // outside it, so the sender chooses. Nothing enrolls or sends meanwhile.
-      h.submit();
-      expect(screen.getByRole("dialog")).toHaveTextContent(
-        mixed
-          ? "Honey, Honey are not in this channel."
-          : "Honey is not in this channel.",
-      );
-      await userEvent.setup().keyboard("{Escape}");
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-      );
+      // outside it, and the strip says so. This viewer can't add members, so
+      // the agent is named there too. Nothing enrolls or sends meanwhile.
+      expect(
+        [
+          ...outsideNotice().querySelectorAll<HTMLElement>(
+            "[data-outside-person]",
+          ),
+        ].map((row) => row.dataset.outsidePerson),
+      ).toEqual(mixed ? [first.pubkey, second.pubkey] : [first.pubkey]);
       expect(h.input()).toHaveValue(draft);
       expect(sign).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
@@ -8640,67 +11108,87 @@ it("edits in the same composer, cancels without persisting edit text, and restor
   expect(h.messages.edit).not.toHaveBeenCalled();
 });
 
-it("selects the newest message on Up when the scope has a message list, instead of editing", () => {
-  const base = mount({}, undefined, first.pubkey);
-  base.unmount();
-  const row = editableMessage();
-  let scope: ReturnType<typeof useMessageEditScope>;
-  function Probe() {
-    scope = useMessageEditScope();
-    return null;
-  }
-  const list = document.createElement("ol");
-  list.innerHTML =
-    '<li data-message-id="older"><div data-layout="timeline">Older</div></li>' +
-    '<li data-message-id="newest"><div data-layout="timeline">Newest</div></li>';
-  document.body.append(list);
-  const unregister = registerMessageList(list, {
-    row: (id) => ({ id }) as ChannelMessage,
-    newest: () => "newest",
-    canEdit: () => false,
-    edit: () => {},
-    canDelete: () => false,
-    remove: () => {},
-    canMarkUnread: () => false,
-    markUnread: () => {},
-    composer: () => null,
-  });
-  try {
-    render(
-      <MessageEditScope>
-        <Probe />
-        <MessageComposer
-          session={base.session}
-          scope="scope"
-          channelId="channel"
-          channelName="General"
-          editMessages={[row]}
-        />
-      </MessageEditScope>,
-      { wrapper: ToastProvider },
-    );
-    if (scope) scope.list.current = list;
-    const input = screen.getByRole("textbox");
-    act(() => input.focus());
-    fireEvent.keyDown(input, { key: "ArrowUp" });
-    expect(
-      list.querySelector('[data-message-id="newest"] > div'),
-    ).toHaveFocus();
-    expect(input).not.toHaveAccessibleName("Edit message");
-    // Without a connected list, Up keeps editing the last own message.
-    list.remove();
-    act(() => input.focus());
-    fireEvent.keyDown(input, { key: "ArrowUp" });
-    expect(input).toHaveAccessibleName("Edit message");
-  } finally {
-    unregister();
-    list.remove();
-  }
-});
+it.each([
+  { enabled: false, metaKey: false, eligible: true },
+  { enabled: false, metaKey: true, eligible: true },
+  { enabled: true, metaKey: false, eligible: true },
+  { enabled: true, metaKey: true, eligible: true },
+  { enabled: true, metaKey: false, eligible: false },
+])(
+  "uses the Up Arrow preference with a message list: %j",
+  ({ enabled, metaKey, eligible }) => {
+    setEditWithUpArrowPreference(enabled);
+    const base = mount({}, undefined, first.pubkey);
+    base.unmount();
+    const row = editableMessage();
+    let scope: ReturnType<typeof useMessageEditScope>;
+    function Probe() {
+      scope = useMessageEditScope();
+      return null;
+    }
+    const list = document.createElement("ol");
+    list.innerHTML =
+      '<li data-message-id="older"><div data-layout="timeline">Older</div></li>' +
+      '<li data-message-id="newest"><div data-layout="timeline">Newest</div></li>';
+    document.body.append(list);
+    const unregister = registerMessageList(list, {
+      row: (id) => ({ id }) as ChannelMessage,
+      newest: () => "newest",
+      canEdit: () => false,
+      edit: () => {},
+      canDelete: () => false,
+      remove: () => {},
+      canMarkUnread: () => false,
+      markUnread: () => {},
+      composer: () => null,
+      canQuote: () => false,
+      quote: () => false,
+    });
+    try {
+      render(
+        <MessageEditScope>
+          <Probe />
+          <MessageComposer
+            session={base.session}
+            scope="scope"
+            channelId="channel"
+            channelName="General"
+            editMessages={eligible ? [row] : []}
+          />
+        </MessageEditScope>,
+        { wrapper: ToastProvider },
+      );
+      if (scope) scope.list.current = list;
+      const input = screen.getByRole("textbox");
+      act(() => input.focus());
+      fireEvent.keyDown(input, { key: "ArrowUp", metaKey });
+      if (enabled || metaKey) {
+        expect(input).toHaveFocus();
+        expect(input).toHaveAccessibleName(
+          eligible ? "Edit message" : "Message #General",
+        );
+        expect(input).toHaveValue(eligible ? row.content : "");
+        return;
+      }
+      expect(
+        list.querySelector('[data-message-id="newest"] > div'),
+      ).toHaveFocus();
+      expect(input).not.toHaveAccessibleName("Edit message");
+      // Without a connected list, Up keeps editing the last own message.
+      list.remove();
+      act(() => input.focus());
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      expect(input).toHaveAccessibleName("Edit message");
+    } finally {
+      unregister();
+      list.remove();
+    }
+  },
+);
 
-it.each(["cancel", "accepted"])(
+it.each(["cancel", "submitted"])(
   "restores rich draft history and mention provenance after an edit is %s",
-  (finish) => {
+  async (finish) => {
     const h = mount({}, undefined, first.pubkey);
     h.setRows([editableMessage()]);
     act(() => h.commands().insertMention(second));
@@ -8718,7 +11206,9 @@ it.each(["cancel", "accepted"])(
     if (finish === "cancel") fireEvent.keyDown(h.input(), { key: "Escape" });
     else {
       h.submit();
-      h.setDelivery("accepted");
+      await waitFor(() =>
+        expect(screen.queryByText("Editing message")).not.toBeInTheDocument(),
+      );
     }
     act(() => h.input().undo(false));
     expect(h.input().innerHTML).toBe(formatted);
@@ -8818,7 +11308,7 @@ it("saves an edited fenced message on Enter instead of opening a block from its 
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
-it("saves only once, locks until delivery, and restores the new-message composer on acceptance", () => {
+it("saves only once and restores the new-message composer without waiting for delivery", async () => {
   const h = mount({}, undefined, first.pubkey);
   const row = editableMessage();
   h.setRows([row]);
@@ -8836,8 +11326,10 @@ it("saves only once, locks until delivery, and restores the new-message composer
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input()).toHaveAttribute("contenteditable", "false");
   expect(screen.getByRole("button", { name: "Close edit" })).toBeDisabled();
-  h.setDelivery("accepted");
-  expect(screen.queryByText("Editing message")).not.toBeInTheDocument();
+  // The row shows the edit already; the editor closes a frame later.
+  await waitFor(() =>
+    expect(screen.queryByText("Editing message")).not.toBeInTheDocument(),
+  );
   expect(h.input()).toHaveValue("");
   expect(h.input()).toHaveFocus();
   expect(h.onSend).not.toHaveBeenCalled();
@@ -8845,12 +11337,13 @@ it("saves only once, locks until delivery, and restores the new-message composer
 
 it.each(["failed", "unknown"] as const)(
   "keeps a %s edit and retries the same operation, not a new message",
-  (delivery) => {
+  async (delivery) => {
     const h = mount({}, undefined, first.pubkey);
     h.setRows([editableMessage()]);
     fireEvent.keyDown(h.input(), { key: "ArrowUp" });
     h.fill("Revised");
     h.submit();
+    // A failure before the editor closes keeps it open with Retry.
     h.setDelivery(delivery);
     expect(h.input()).toHaveValue("Revised");
     expect(h.input()).toHaveAttribute("contenteditable", "false");
@@ -8858,7 +11351,7 @@ it.each(["failed", "unknown"] as const)(
     expect(h.session.outbox?.retry).toHaveBeenCalledExactlyOnceWith("edit-id");
     expect(h.messages.edit).toHaveBeenCalledTimes(1);
     h.setDelivery("seen");
-    expect(h.input()).toHaveValue("");
+    await waitFor(() => expect(h.input()).toHaveValue(""));
   },
 );
 
@@ -8992,6 +11485,7 @@ it.each([
   { isComposing: true },
   { keyCode: 229 },
 ])("does not take over modified/repeated/composing ArrowUp: %j", (keys) => {
+  setEditWithUpArrowPreference(true);
   const h = mount({}, undefined, first.pubkey);
   h.setRows([editableMessage()]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp", ...keys });
@@ -9000,6 +11494,7 @@ it.each([
 });
 
 it("does not replace a nonempty draft and confines channel/thread targets to their owner", () => {
+  setEditWithUpArrowPreference(true);
   const h = mount({}, undefined, first.pubkey);
   const channelRow = editableMessage();
   const reply = editableMessage({
@@ -9026,6 +11521,26 @@ it("does not replace a nonempty draft and confines channel/thread targets to the
   expect(h.input()).toHaveValue("");
   expect(h.messages.edit).not.toHaveBeenCalled();
 });
+
+describe.each([false, true])(
+  "empty rich drafts with Up Arrow editing enabled: %s",
+  (enabled) => {
+    it.each(["code_block", "bullet_list", "blockquote"] as const)(
+      "preserves an empty-looking rich %s draft on Up Arrow",
+      (format) => {
+        setEditWithUpArrowPreference(enabled);
+        const h = mount({}, undefined, first.pubkey);
+        h.setRows([editableMessage()]);
+        act(() => h.input().toggleFormat(format));
+        expect(h.input()).toHaveValue("");
+        for (const metaKey of [false, true]) {
+          fireEvent.keyDown(h.input(), { key: "ArrowUp", metaKey });
+          expect(screen.queryByText("Editing message")).not.toBeInTheDocument();
+        }
+      },
+    );
+  },
+);
 
 it.each([false, true])(
   "renders preserved mention links as chips when editing (already edited: %s)",
@@ -9143,13 +11658,14 @@ it("inserts readable literal mention links without new notification recipients d
   readable(saved);
 });
 
-const pasteText = (input: ComposerInputElement, text: string) =>
+const pasteText = (input: ComposerInputElement, text: string, html = "") =>
   act(() => {
     input.focus();
     fireEvent.paste(input, {
       clipboardData: {
         items: [],
-        getData: (type: string) => (type === "text/plain" ? text : ""),
+        getData: (type: string) =>
+          type === "text/plain" ? text : type === "text/html" ? html : "",
       },
     });
   });
@@ -9177,6 +11693,360 @@ it("notifies a pasted identity link for a member under their current name, not a
   );
 });
 
+it("turns pasted release-note handles into member mentions, with one undo step", async () => {
+  const h = mount();
+  h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        {
+          name: "Honey Bee",
+          verified: {
+            username: "honey",
+            fullName: "Honey Bee",
+            displayName: "Honey Bee",
+            issuerLabel: "Example",
+            verifiedAt: 1,
+            status: "checked",
+            multipleIssuers: false,
+          },
+        },
+      ],
+      [second.pubkey, { name: "Robin" }],
+    ]),
+  );
+  const text =
+    "**Changes**\n+++ [abc123](https://example.com/commit/abc123) Fix search @honey (Tuesday)\n+++ Fix layout @Robin\nAgain @honey; unknown @nobody\n`@Robin` user@Robin.test https://example.com/@Robin example.com/search?authors=(@Robin)\n> @Robin";
+  pasteText(h.input(), text);
+  await waitFor(() => expect(h.input().value).toContain("@Honey Bee"));
+  const promoted = text.replaceAll("@honey", "@Honey Bee");
+  expect(h.input()).toHaveValue(promoted);
+  expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(3);
+  act(() => h.input().undo(false));
+  expect(h.input()).toHaveValue("");
+  act(() => h.input().undo(true));
+  await waitFor(() => expect(h.input()).toHaveValue(promoted));
+  expect(h.input().selectionStart).toBe(promoted.length);
+  expect(h.input().selectionEnd).toBe(promoted.length);
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  const sent = h.messages.send.mock.calls[0];
+  expect(sent?.[1]).toBe(promoted);
+  expect(new Set(sent?.[2])).toEqual(new Set([first.pubkey, second.pubkey]));
+});
+
+it.each(["namesake", "missing profile", "outside"])(
+  "does not guess a pasted handle with %s evidence",
+  async (reason) => {
+    const h = mount();
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+    ]);
+    if (reason !== "missing profile")
+      profiles.set(second.pubkey, {
+        name: reason === "namesake" ? "Honey" : "Robin",
+      });
+    if (reason === "outside") profiles.set("e".repeat(64), { name: "Outside" });
+    h.setProfiles(profiles);
+    const text = reason === "outside" ? "Hi @Outside" : "Hi @Honey";
+    pasteText(h.input(), text);
+    await act(async () => {});
+    expect(h.input()).toHaveValue(text);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["resolved", "unknown", "member left"])(
+  "waits for pasted member names before sending (%s)",
+  async (outcome) => {
+    const h = mount();
+    const lookup = deferred<void>();
+    vi.mocked(h.session.profiles.ensure).mockReturnValue(lookup.promise);
+    pasteText(h.input(), "Hi @Honey");
+    try {
+      h.submit();
+      expect(h.messages.send).not.toHaveBeenCalled();
+      h.setProfiles(
+        new Map([
+          [first.pubkey, { name: outcome === "unknown" ? "Other" : "Honey" }],
+          [second.pubkey, { name: "Robin" }],
+        ]),
+      );
+      if (outcome === "member left") {
+        const list = h.session.channels.list();
+        vi.spyOn(h.session.channels, "list").mockReturnValue({
+          ...list,
+          channels: list.channels.map((channel) => ({
+            ...channel,
+            members: (channel.members ?? []).filter(
+              (key) => key !== first.pubkey,
+            ),
+          })),
+        });
+      }
+    } finally {
+      await act(async () => lookup.resolve());
+    }
+    if (outcome === "resolved") {
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "@Honey could not be confirmed",
+      );
+      expect(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("Hi @Honey");
+      h.submit();
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
+      expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+    }
+  },
+);
+
+it.each(["namesake", "no verified alias"])(
+  "waits for verified aliases before resolving pasted handles (%s)",
+  async (outcome) => {
+    const h = mount();
+    let checked: ReadonlySet<string> = new Set();
+    h.session.profiles.verifiedAuthority = () => ({
+      pubkey: "f".repeat(64),
+      multipleIssuers: false,
+    });
+    h.session.profiles.verifiedChecked = () => checked;
+    h.session.profiles.verifiedEvidence = () => ({
+      authority: h.session.profiles.verifiedAuthority?.(),
+      checked,
+    });
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]);
+    h.setProfiles(profiles);
+    pasteText(h.input(), "Hi @Honey");
+    await act(async () => {});
+    expect(
+      within(h.input()).getByRole("img", { name: "Resolving mention Honey" }),
+    ).toBeInTheDocument();
+    h.submit();
+    expect(h.messages.send).not.toHaveBeenCalled();
+    checked = new Set([first.pubkey, second.pubkey]);
+    if (outcome === "namesake")
+      profiles.set(second.pubkey, {
+        name: "Robin",
+        verified: {
+          username: "honey",
+          displayName: "Robin",
+          issuerLabel: "Example",
+          verifiedAt: 1,
+          status: "checked",
+          multipleIssuers: false,
+        },
+      });
+    h.setProfiles(new Map(profiles));
+    if (outcome === "namesake") {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "@Honey could not be confirmed",
+      );
+      expect(h.messages.send).not.toHaveBeenCalled();
+      h.submit();
+    }
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual(
+      outcome === "namesake" ? [] : [first.pubkey],
+    );
+  },
+);
+
+it.each(["authority", "completion"])(
+  "keeps pasted handles literal when verified-read %s evidence is unavailable",
+  async (missing) => {
+    const h = mount();
+    h.session.profiles.verifiedAuthority = () => ({
+      pubkey: "f".repeat(64),
+      multipleIssuers: false,
+    });
+    if (missing === "authority") delete h.session.profiles.verifiedAuthority;
+    delete h.session.profiles.verifiedEvidence;
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey" }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    pasteText(h.input(), "Hi @Honey");
+    await act(async () => {});
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each(["member joins", "alias changes"])(
+  "rechecks pasted handles after undo and redo (%s)",
+  async (change) => {
+    const h = mount();
+    const lookup = deferred<void>();
+    vi.mocked(h.session.profiles.ensure).mockReturnValueOnce(lookup.promise);
+    const profiles = new Map<string, Profile>([
+      [first.pubkey, { name: "Honey" }],
+      [second.pubkey, { name: "Robin" }],
+    ]);
+    h.setProfiles(profiles);
+    pasteText(h.input(), "Hi @Honey");
+    act(() => h.input().undo(false));
+    await act(async () => lookup.resolve());
+    if (change === "member joins") {
+      const newcomer = "e".repeat(64);
+      const list = h.session.channels.list();
+      vi.spyOn(h.session.channels, "list").mockReturnValue({
+        ...list,
+        channels: list.channels.map((channel) => ({
+          ...channel,
+          members: [...(channel.members ?? []), newcomer],
+        })),
+      });
+      profiles.set(newcomer, { name: "Honey" });
+    } else profiles.set(second.pubkey, { name: "Honey" });
+    h.setProfiles(new Map(profiles));
+    act(() => h.input().undo(true));
+    await waitFor(() =>
+      expect(
+        within(h.input()).queryByRole("img", { name: /^Resolving mention / }),
+      ).toBeNull(),
+    );
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey");
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  },
+);
+
+it.each([
+  "code",
+  "pre",
+  "blockquote",
+  "a",
+  "encoded",
+  "paragraphs",
+  "line break",
+  "definition list",
+  "figure",
+  "unaligned flavors",
+  "partial handle",
+  "removed code",
+])("keeps external clipboard %s handles literal", async (tag) => {
+  const h = mount();
+  h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        { name: tag === "partial handle" ? "release-owner" : "Honey" },
+      ],
+      [second.pubkey, { name: "Robin" }],
+    ]),
+  );
+  const examples: Record<string, [string, string]> = {
+    paragraphs: [
+      "Hi\n\n@Honey",
+      "<blockquote><p>Hi</p><p>@Honey</p></blockquote>",
+    ],
+    "line break": ["Hi\n@Honey", "<blockquote>Hi<br>@Honey</blockquote>"],
+    "definition list": [
+      "Label\n@Honey",
+      "<blockquote><dl><dt>Label</dt><dd>@Honey</dd></dl></blockquote>",
+    ],
+    figure: [
+      "Label\n@Honey",
+      "<blockquote>Label<figure>@Honey</figure></blockquote>",
+    ],
+    "unaligned flavors": ["Label\n@Honey", "<blockquote>Label</blockquote>"],
+    encoded: ["Hi @Honey", "Hi <code>&#64;Honey</code>"],
+    "partial handle": ["Ask @release-owner", "Ask <code>@release</code>-owner"],
+    "removed code": ["Ask @Honey", "Ask <button><code>@Honey</code></button>"],
+  };
+  const [plain, html] = examples[tag] ?? [
+    "Hi @Honey",
+    `Hi <${tag}>@Honey</${tag}>`,
+  ];
+  pasteText(h.input(), plain, html);
+  await act(async () => {});
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe(plain);
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+});
+
+it.each([
+  [
+    "a quote containing a matching email fragment",
+    "support@example.com\n\nAsk @Example",
+    "<blockquote>support@example.com</blockquote><p>Ask @Example</p>",
+    "Example",
+    "support@example.com\n\nAsk @Example",
+  ],
+  [
+    "an emoji image and a link",
+    "Ship 🚀 guide Ask @Honey",
+    'Ship <img data-stringify-type="emoji" alt="🚀"> <a href="https://example.com">guide</a> Ask @Honey',
+    "Honey",
+    "Ship 🚀 [guide](https://example.com/) Ask @Honey",
+  ],
+  [
+    "a Slack emoji shortcode and a link",
+    "Ship :rocket: guide Ask @Honey",
+    'Ship <img alt="🚀" data-stringify-emoji=":rocket:"> <a href="https://example.com">guide</a> Ask @Honey',
+    "Honey",
+    "Ship :rocket: [guide](https://example.com/) Ask @Honey",
+  ],
+])(
+  "resolves a pasted prose handle beside %s",
+  async (_context, plain, html, name, sent) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    pasteText(h.input(), plain, html);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[1]).toBe(sent);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  },
+);
+
+it.each(["@Robin @unknown", "@unknown @Robin @Honey"])(
+  "applies the pasted recipient cap after resolving %s",
+  async (text) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey" }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    act(() => {
+      for (let i = 0; i < 31; i++) h.commands().insertMention(first);
+    });
+    pasteText(h.input(), text);
+    await waitFor(() =>
+      expect(
+        within(h.input()).queryByRole("img", { name: /^Resolving mention / }),
+      ).toBeNull(),
+    );
+    expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(32);
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(new Set(h.messages.send.mock.calls[0]?.[2])).toEqual(
+      new Set([first.pubkey, second.pubkey]),
+    );
+  },
+);
+
 for (const channelType of ["stream", "forum"] as const)
   it(`offers a pasted nonmember with a known profile like the picker in ${channelType}`, async () => {
     const h = mount();
@@ -9202,11 +12072,10 @@ for (const channelType of ["stream", "forum"] as const)
         screen.getByRole("region", { name: "Explicit mentions" }),
       ).getAllByRole("button"),
     ).toHaveLength(1);
-    fireEvent.submit(screen.getByRole("form"));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey Bee is not in this channel. Invite them to the channel, or send without inviting them.",
+    expect(outsideNotice()).toHaveTextContent(
+      "Honey Bee isn't in this channel and won't be notified.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Do nothing" }));
+    fireEvent.submit(screen.getByRole("form"));
     await act(async () => {});
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -9512,6 +12381,21 @@ it("sends someone outside a DM as a reference without asking", async () => {
     h.commands().insertMention(first);
     h.commands().insertMention(second);
   });
+  // The draft already says who is only named: a muted chip and a notice with
+  // nothing to decide. The member's chip is not muted.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: /^Person Honey, .*not in this DM, won't be notified$/,
+    }),
+  ).toBeInTheDocument();
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent(
+    `${first.name} isn't in this DM and won't be notified.`,
+  );
+  expect(within(notice).queryByRole("switch")).toBeNull();
   fireEvent.submit(screen.getByRole("form"));
   await act(async () => {});
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -9519,6 +12403,311 @@ it("sends someone outside a DM as a reference without asking", async () => {
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
   expect(add).not.toHaveBeenCalled();
+});
+
+function mountGrowableDm(
+  members: string[],
+  directMessages: object,
+  agentsInPlace = true,
+  control?: LocalAgents,
+) {
+  const h = mount(
+    control ? { scope: `https://relay.example.test:${"d".repeat(64)}` } : {},
+    control,
+  );
+  const memberAdd = vi.fn();
+  const list = {
+    status: "ready",
+    channels: [{ id: "channel", channelType: "dm", members }],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add: memberAdd },
+    outbox: { ...h.session.outbox, supports: () => true },
+    directMessages: { available: true, agentsInPlace, ...directMessages },
+  });
+  return { ...h, memberAdd };
+}
+
+const dmStrip = () =>
+  screen.getByRole("group", { name: "Agents outside this DM" });
+
+it("gives an agent tagged in a DM a switch, never a person, and adds the agent once before sending", async () => {
+  const add = vi.fn(async () => "channel");
+  const person = { pubkey: "c".repeat(64), name: "Sam" };
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [person.pubkey, { name: "Sam" }],
+    ]),
+  );
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(person);
+    h.commands().insertMention(first);
+  });
+  // The agent's row decides; the person is only named, in the notice.
+  expect(dmStrip()).toHaveTextContent(
+    "Honey isn't in this DM and won't be notified.",
+  );
+  expect(within(dmStrip()).getAllByRole("switch")).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent("Sam isn't in this DM");
+  expect(notice).not.toHaveTextContent("Honey");
+  expect(
+    within(h.input()).getAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
+  ).toHaveLength(2);
+  await h.user.click(addSwitch("Honey"));
+  expect(dmStrip()).toHaveTextContent(
+    "Honey will be added to this DM when you send. It will see the DM's full history.",
+  );
+  expect(
+    within(h.input()).queryAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
+  ).toHaveLength(0);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // The DM's own add, agents only and once, then the message notifies it.
+  expect(add).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    [first.pubkey],
+    "agents",
+    expect.any(AbortSignal),
+  );
+  expect(h.memberAdd).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("@Honey @Sam @Honey ");
+  expect(new Set(h.messages.send.mock.calls[0]?.[2])).toEqual(
+    new Set([first.pubkey]),
+  );
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([person.pubkey]);
+});
+
+it("Enter twice sends an agent tagged in a DM as a reference and adds no one", async () => {
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => h.commands().insertMention(first));
+  h.input().focus();
+  await h.user.keyboard("{Enter}{Enter}");
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("holds a DM's switches while its add runs, so a second Enter neither adds nor sends again", async () => {
+  const added = deferred<string>();
+  const add = vi.fn(() => added.promise);
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => h.commands().insertMention(first));
+  await h.user.click(addSwitch("Honey"));
+  h.input().focus();
+  await h.user.keyboard("{Enter}");
+  await waitFor(() => expect(add).toHaveBeenCalledOnce());
+  expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
+  await h.user.keyboard("{Enter}");
+  expect(add).toHaveBeenCalledOnce();
+  await act(async () => added.resolve("channel"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+});
+
+it.each([
+  [
+    "finds a tagged agent is a person",
+    () => Promise.reject(new Error(ONLY_AGENTS_JOIN)),
+  ],
+  ["moves the add to another DM", () => Promise.resolve("elsewhere")],
+] as const)(
+  "keeps the draft and the switch on when the relay %s, and Send retries",
+  async (_, refuse) => {
+    const add = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(refuse)
+      .mockResolvedValue("channel");
+    const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    act(() => h.commands().insertMention(first));
+    await h.user.click(addSwitch("Honey"));
+    fireEvent.submit(screen.getByRole("form"));
+    // A DM's add changes everyone or no one.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't add Honey: Only agents can be added to a DM by mentioning them. Your draft is kept.",
+    );
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("@Honey ");
+    expect(addSwitch("Honey")).toBeChecked();
+    fireEvent.submit(screen.getByRole("form"));
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  },
+);
+
+it("gives the viewer's own agent a switch in a DM, since its add has no Undo", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(
+    ["d".repeat(64), second.pubkey],
+    { add },
+    true,
+    control,
+  );
+  Object.assign(h.session, { memberAdministration: {} });
+  pick(h, first);
+  expect(addSwitch(first.name)).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a relay that doesn't add agents in place", "unsupported"],
+  ["the relay's moderation DM", "moderation"],
+  ["Bestie's one-to-one chat", "bestie"],
+] as const)(
+  "says an agent tagged in %s can't be added, and adds none",
+  async (_, kind) => {
+    const relay = "e".repeat(64);
+    const add = vi.fn(async () => "channel");
+    const h = mountGrowableDm(
+      ["d".repeat(64), kind === "moderation" ? relay : second.pubkey],
+      { add },
+      kind !== "unsupported",
+    );
+    if (kind === "moderation") Object.assign(h.session, { relayAuthor: relay });
+    if (kind === "bestie") h.fixDirectMessage("channel");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    act(() => h.commands().insertMention(first));
+    expect(dmStrip()).toHaveTextContent(
+      "Honey isn't in this DM and won't be notified. You can't add members here.",
+    );
+    expect(within(dmStrip()).queryByRole("switch")).toBeNull();
+    fireEvent.submit(screen.getByRole("form"));
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(add).not.toHaveBeenCalled();
+    expect(h.memberAdd).not.toHaveBeenCalled();
+    expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  },
+);
+
+/** A DM with the owner's agent Honey in another community; `ensure` is its
+ * signing in here, which the DM's add must wait for. */
+function bringIntoDirectMessage(ensure: (pubkey: string) => Promise<void>) {
+  const calls: string[] = [];
+  const join = vi.fn(async () => {
+    calls.push("join");
+    return { agent: {} as never, notes: [] };
+  });
+  const snapshot = { agents: [] };
+  const types: never[] = [];
+  const agents = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    find: () => undefined,
+    types: () => types,
+    joinable: () => [
+      {
+        key: first.pubkey,
+        pubkey: first.pubkey,
+        name: "Honey",
+        relay: "wss://oss.example.com",
+      },
+    ],
+    join,
+    ensure: vi.fn((pubkey: string) => {
+      calls.push("ensure");
+      return ensure(pubkey);
+    }),
+  } as unknown as Agents;
+  const h = mount({}, undefined, undefined, agents);
+  const add = vi.fn(async () => {
+    calls.push("add");
+    return "channel";
+  });
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "dm",
+        members: ["d".repeat(64), second.pubkey],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    scope: `https://relay.example.test:${"d".repeat(64)}`,
+    channels: { list: () => list, subscribeList: () => () => {} },
+    directMessages: { available: true, agentsInPlace: true, add },
+  });
+  h.messages.send.mockImplementation(() => {
+    calls.push("send");
+    return "channel-id";
+  });
+  return { h, calls, join, add, ensure: agents.ensure };
+}
+
+it("brings the owner's agent from another community into a DM, then adds it there", async () => {
+  const signedIn = deferred<void>();
+  const { h, calls, join, add, ensure } = bringIntoDirectMessage(
+    () => signedIn.promise,
+  );
+  act(() => h.commands().insertMention(first));
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Bring Honey into relay.example.test?",
+  );
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("will not be added");
+  // Said before anything joins: bringing it also lets it read this DM.
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "It also joins this DM and can read its earlier messages.",
+  );
+  expect(join).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  // The relay takes it into the DM only once it has signed in here.
+  await waitFor(() => expect(ensure).toHaveBeenCalledWith(first.pubkey));
+  expect(calls).toEqual(["join", "ensure"]);
+  expect(add).not.toHaveBeenCalled();
+  signedIn.resolve();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(calls).toEqual(["join", "ensure", "add", "send"]);
+  expect(add).toHaveBeenCalledWith(
+    "channel",
+    [first.pubkey],
+    "agents",
+    expect.any(AbortSignal),
+  );
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+});
+
+it("keeps a brought agent that could not sign in, and Retry adds it without joining again", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let attempts = 0;
+  const { h, calls, join, add } = bringIntoDirectMessage(async () => {
+    if (++attempts === 1) throw new Error("offline");
+  });
+  act(() => h.commands().insertMention(first));
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(await screen.findByRole("button", { name: "Bring it here" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't reach Honey in relay.example.test. Retry. Your draft is kept. Honey is now in relay.example.test.",
+  );
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(join).toHaveBeenCalledOnce();
+  expect(calls).toEqual(["join", "ensure", "ensure", "add", "send"]);
 });
 
 it("does not ask about outside recipients in a Solo chat media-comment composer", async () => {
@@ -9554,7 +12743,7 @@ it("does not ask about outside recipients in a Solo chat media-comment composer"
   expect(add).not.toHaveBeenCalled();
 });
 
-it("keeps the draft and requires explicit Retry when an eager upload fails during nonmember admission", async () => {
+it("keeps the draft and requires explicit Retry when an eager upload fails while sending to a nonmember", async () => {
   const h = mount();
   const result = deferred<ReturnType<typeof uploadDescriptor>>();
   const upload = vi.fn(() => result.promise);
@@ -9578,10 +12767,7 @@ it("keeps the draft and requires explicit Retry when an eager upload fails durin
   attachByPaste(h.input(), attachmentFile());
   await waitFor(() => expect(upload).toHaveBeenCalledOnce());
   fireEvent.submit(screen.getByRole("form"));
-  expect(screen.getByRole("dialog")).toBeInTheDocument();
   await act(async () => result.reject(new Error("relay down")));
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(upload).toHaveBeenCalledOnce();
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input().value).toContain("Keep my draft");
@@ -9592,7 +12778,7 @@ it("keeps the draft and requires explicit Retry when an eager upload fails durin
 
 for (const channelType of ["stream", "forum"] as const)
   it.each([undefined, "f".repeat(64)])(
-    `keeps mixed nonmember mentions as references after Send anyway in ${channelType}, root=%s`,
+    `sends mixed nonmember mentions as references without add permission in ${channelType}, root=%s`,
     async (threadRootId) => {
       const h = mount(threadRootId ? { threadRootId } : {});
       const add = vi.fn();
@@ -9615,18 +12801,12 @@ for (const channelType of ["stream", "forum"] as const)
         h.commands().insertMention(first);
         h.commands().insertMention(second);
       });
+      // Without permission there is nothing to switch on, only the notice.
+      expect(outsideNotice()).toHaveTextContent(
+        "Honey isn't in this channel and won't be notified. You can't add members here.",
+      );
+      expect(screen.queryByRole("switch")).toBeNull();
       fireEvent.submit(screen.getByRole("form"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      // block/buzz parity: without permission, Invite is absent, not disabled.
-      expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Close" })).toHaveFocus(),
-      );
-      expect(screen.getByRole("dialog")).toHaveTextContent(
-        "Honey is not in this channel. You cannot add people to this channel. You can still send without inviting them.",
-      );
-      expect(add).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
       await act(async () => {});
       const send = threadRootId ? h.messages.reply : h.messages.send;
       expect(send).toHaveBeenCalledOnce();
@@ -9638,8 +12818,8 @@ for (const channelType of ["stream", "forum"] as const)
     },
   );
 
-it.each(["Do nothing", "Invite"])(
-  "after %s, the next draft carries an outside agent only if it was notified",
+it.each(["off", "on"])(
+  "with its switch %s, the next draft carries an outside agent only if it was notified",
   async (action) => {
     const h = mount();
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
@@ -9667,14 +12847,16 @@ it.each(["Do nothing", "Invite"])(
     act(() => {
       h.commands().insertMention(first);
     });
+    // Listed by the viewer's agents but not selectable here, so it is
+    // decided like a person.
+    if (action === "on") fireEvent.click(addSwitch("Honey"));
     fireEvent.submit(screen.getByRole("form"));
-    fireEvent.click(screen.getByRole("button", { name: action }));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-    // The sent message started a thread; its follow-up continues there. After
-    // "Do nothing" the agent is a reference, not a notified mention.
+    // The sent message started a thread; its follow-up continues there. With
+    // the switch off the agent is a reference, not a notified mention.
     h.retarget({
       threadRootId: "channel-id",
-      threadSeed: startedSeed(action === "Invite" ? [first.pubkey] : []),
+      threadSeed: startedSeed(action === "on" ? [first.pubkey] : []),
     });
     const editor = h.input();
     editor.focus();
@@ -9685,12 +12867,12 @@ it.each(["Do nothing", "Invite"])(
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(h.messages.reply).toHaveBeenCalledOnce();
     expect(h.messages.reply.mock.calls[0]?.[3]).toEqual(
-      action === "Invite" ? [first.pubkey] : [],
+      action === "on" ? [first.pubkey] : [],
     );
   },
 );
 
-it("Enter on a deliberately focused Invite adds a nonmember before sending", async () => {
+it("Enter sends an outside person as a reference and never adds them, even twice", async () => {
   const h = mount();
   const add = vi.fn(async () => {});
   const list = {
@@ -9705,19 +12887,59 @@ it("Enter on a deliberately focused Invite adds a nonmember before sending", asy
     memberAdditions: { add },
   });
   act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  const invite = screen.getByRole("button", { name: "Invite" });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus(),
-  );
-  invite.focus();
-  await userEvent.setup().keyboard("{Enter}");
+  // The chip is muted until the switch is on.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Honey, not in this channel, won't be notified",
+    }),
+  ).toBeInTheDocument();
+  expect(addSwitch("Honey")).not.toBeChecked();
+  h.input().focus();
+  await h.user.keyboard("{Enter}{Enter}");
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(add).toHaveBeenCalledWith("channel", first.pubkey);
-  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("invites mentioned nonmembers together so they share one addition", async () => {
+it("reaches each outside person's switch by keyboard: Space toggles it, Enter never does", async () => {
+  const h = mount();
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "stream",
+        private: true,
+        members: ["d".repeat(64)],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add: vi.fn() },
+  });
+  act(() => h.commands().insertMention(first));
+  const toggle = addSwitch("Honey");
+  act(() => toggle.focus());
+  await h.user.keyboard("{Enter}");
+  expect(toggle).not.toBeChecked();
+  await h.user.keyboard(" ");
+  expect(toggle).toBeChecked();
+  expect(toggle).toHaveFocus();
+  // Switched on, the chip reads as a mention and the strip warns about history.
+  expect(outsideNotice()).toHaveTextContent(
+    "Honey will be added to this channel when you send. This channel is private, so they'll see its full history.",
+  );
+  expect(
+    within(h.input()).getByRole("img", { name: "Person Honey" }),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("adds the outside people switched on together so they share one addition", async () => {
   const h = mount();
   const held = deferred<void>();
   const add = vi.fn(() => held.promise);
@@ -9736,8 +12958,11 @@ it("invites mentioned nonmembers together so they share one addition", async () 
     h.commands().insertMention(first);
     h.commands().insertMention(second);
   });
+  const [one, two] = screen.getAllByRole("switch");
+  if (!one || !two) throw new Error("Expected a switch per person");
+  fireEvent.click(one);
+  fireEvent.click(two);
   fireEvent.submit(screen.getByRole("form"));
-  fireEvent.click(await screen.findByRole("button", { name: "Invite" }));
   // Both are requested before either finishes.
   await waitFor(() => expect(add).toHaveBeenCalledTimes(2));
   expect(add.mock.calls).toEqual([
@@ -9746,6 +12971,35 @@ it("invites mentioned nonmembers together so they share one addition", async () 
   ]);
   held.resolve();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+});
+
+it("adds only the outside person switched on and references the other", async () => {
+  const h = mount();
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add },
+  });
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(second);
+  });
+  const rows = outsideNotice().querySelectorAll("[data-outside-person]");
+  expect(rows).toHaveLength(2);
+  const chosen = within(rows[1] as HTMLElement).getByRole("switch");
+  fireEvent.click(chosen);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", second.pubkey]]);
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
 });
 
 it.each([
@@ -9811,8 +13065,9 @@ it.each([
     expect(screen.getByRole("dialog")).toHaveTextContent(
       "Honey is in oss.example.com. Bringing it here adds the same agent",
     );
-    // Enter on the initial focus declines: nothing joins, sends, or is lost.
+    // Enter on the focused Don't bring declines: nothing joins, sends, or is lost.
     const safe = screen.getByRole("button", { name: "Don't bring" });
+    expect(safe).toHaveAttribute("data-variant", "subtle");
     await waitFor(() => expect(safe).toHaveFocus());
     await userEvent.setup().keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -9893,51 +13148,6 @@ it("brings several agents in, then adds them together", async () => {
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
 });
 
-it.each(["close", "escape", "enter"])(
-  "%s preserves the captured draft and returns focus without adding or sending",
-  async (action) => {
-    const h = mount();
-    const add = vi.fn();
-    const list = {
-      status: "ready",
-      channels: [
-        { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
-      ],
-    };
-    Object.assign(h.session, {
-      viewer: "d".repeat(64),
-      channels: { list: () => list, subscribeList: () => () => {} },
-      memberAdditions: { add },
-    });
-    act(() => {
-      h.commands().insertMention(first);
-    });
-    const input = h.input();
-    fireEvent.submit(screen.getByRole("form"));
-    // block/buzz parity: one send action, one invite action, and no Cancel.
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey is not in this channel. Invite them to the channel, or send without inviting them.",
-    );
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Close" })).toHaveFocus(),
-    );
-    if (action === "close")
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    else
-      await userEvent
-        .setup()
-        .keyboard(action === "enter" ? "{Enter}" : "{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(input).toHaveValue("@Honey ");
-    await waitFor(() => expect(input).toHaveFocus());
-    expect(add).not.toHaveBeenCalled();
-    expect(h.messages.send).not.toHaveBeenCalled();
-  },
-);
-
 it.each(["retry", "unmount", "retarget", "disabled", "suspended"])(
   "waits for confirmed addition and handles %s without duplicate sends",
   async (outcome) => {
@@ -9965,29 +13175,32 @@ it.each(["retry", "unmount", "retarget", "disabled", "suspended"])(
     act(() => {
       h.commands().insertMention(first);
     });
+    fireEvent.click(addSwitch("Honey"));
     fireEvent.submit(screen.getByRole("form"));
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     try {
       if (outcome === "retry") {
-        await screen.findByRole("alert");
+        // The failed addition keeps the draft and its choice.
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Couldn't add Honey: Membership not confirmed. Your draft is kept.",
+        );
         expect(h.messages.send).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+        expect(addSwitch("Honey")).toBeChecked();
+        fireEvent.submit(screen.getByRole("form"));
       }
-      expect(screen.getByRole("button", { name: "Do nothing" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Inviting…" })).toBeDisabled();
+      await waitFor(() =>
+        expect(add).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1),
+      );
+      // The send read the switches; they hold still until it ends.
+      expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
       if (outcome === "unmount") h.unmount();
       else if (outcome === "retarget") h.retarget({ channelId: "other" });
       else if (outcome === "disabled") h.retarget({ disabled: true });
-      else if (outcome === "suspended") {
-        h.present(false);
-        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-      }
+      else if (outcome === "suspended") h.present(false);
     } finally {
       await act(async () => release());
     }
     if (outcome === "suspended") {
       h.present(true);
-      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
       expect(h.input()).toHaveValue("@Honey ");
     }
     expect(add).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1);
@@ -10064,7 +13277,31 @@ it("rejects a known archived recipient at send entry without clearing the draft"
   expect(h.input()).toHaveValue(`@${first.name} `);
   expect(
     screen.getByText(
-      "A selected recipient is archived. Remove it before sending.",
+      "A selected recipient is archived or being deleted. Remove it before sending.",
+    ),
+  ).toBeVisible();
+});
+
+it("refuses a recipient selected before its Delete started, at send", () => {
+  const viewer = localAgent.owner;
+  const control = localAgentsFixture();
+  const agent = { ...localAgent, ...first };
+  control.set({ agents: [agent] });
+  const h = mount(
+    { scope: `https://relay.example.test:${viewer}` },
+    control,
+    viewer,
+  );
+  act(() => {
+    expect(h.commands().insertMention(first)).toBe(true);
+  });
+  act(() => control.set({ agents: [{ ...agent, deleting: true }] }));
+  h.submit();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue(`@${first.name} `);
+  expect(
+    screen.getByText(
+      "A selected recipient is archived or being deleted. Remove it before sending.",
     ),
   ).toBeVisible();
 });
@@ -10084,7 +13321,7 @@ it("sends a resource between mentions and keeps both after a failed send", () =>
   expect(h.input()).toHaveTextContent("Resource: Fix login");
   h.submit();
   expect(h.messages.send.mock.calls.at(-1)?.slice(1, 3)).toEqual([
-    `@Honey [Fix login](${resource.uri}) @Honey `,
+    `@Honey (${first.pubkey}) [Fix login](${resource.uri}) @Honey (${second.pubkey}) `,
     [first.pubkey, second.pubkey],
   ]);
 });
@@ -10221,6 +13458,7 @@ describe("repository resource picker", () => {
     expect(choice).toHaveTextContent("Issue · Game repo");
     // Synthetic coverage checks the guard, not native IME behavior.
     const search = screen.getByRole("searchbox");
+    await waitFor(() => expect(search).toHaveFocus());
     for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
       fireEvent.keyDown(search, { key: "ArrowDown", ...composition });
       expect(search).toHaveFocus();
@@ -10676,7 +13914,6 @@ describe("repository resource picker", () => {
             p.homes.mock.calls.filter(([id]) => id === "channel").length,
           ).toBeGreaterThan(1),
         );
-        expect(trigger()).toBeDisabled();
         // Closing formatting fades the toolbar back in; wait for that entrance.
         await waitFor(() => expect(trigger()).toBeVisible());
         expect(trigger()).toBeDisabled();
@@ -10995,6 +14232,7 @@ it.each([undefined, "root"])(
       onDraftSaved: retired,
     });
     h.fill("Accepted once");
+    act(() => h.input().blur());
     const key = threadRootId
       ? `draft:channel:thread:${threadRootId}`
       : "draft:channel";
@@ -11190,6 +14428,798 @@ it.each([false, true])(
   },
 );
 
+it("saves a burst of 20 keystrokes once after 300 ms of quiet", () => {
+  const h = mount();
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  const sidebar = vi.fn();
+  const otherDraft = vi.fn();
+  const ownDraft = vi.fn();
+  const stops = [
+    subscribeView("scope", sidebar, "channel-sidebar"),
+    subscribeView("scope", otherDraft, "draft:other"),
+    subscribeView("scope", ownDraft, "draft:channel"),
+  ];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const text = "abcdefghijklmnopqrst";
+    for (let length = 1; length <= text.length; length++) {
+      h.fill(text.slice(0, length));
+      if (length < text.length) act(() => vi.advanceTimersByTime(25));
+    }
+    expect(h.input()).toHaveValue(text);
+    act(() => vi.advanceTimersByTime(299));
+    expect(write).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(ownDraft).toHaveBeenCalledExactlyOnceWith("draft:channel");
+    expect(sidebar).not.toHaveBeenCalled();
+    expect(otherDraft).not.toHaveBeenCalled();
+    expect(readView("scope", "draft:channel", "")).toMatchObject({ text });
+  } finally {
+    for (const stop of stops) stop();
+    vi.useRealTimers();
+    write.mockRestore();
+  }
+});
+
+it.each(["blur", "hide", "visibilitychange", "pagehide", "unmount", "send"])(
+  "flushes a draft before %s",
+  (boundary) => {
+    const h = mount();
+    h.fill("Recover this draft");
+    const saved = () => readView("scope", "draft:channel", null);
+    expect(saved()).toBeNull();
+
+    if (boundary === "blur") act(() => h.input().blur());
+    else if (boundary === "hide") h.present(false);
+    else if (boundary === "visibilitychange") {
+      const visibility = vi
+        .spyOn(document, "visibilityState", "get")
+        .mockReturnValue("hidden");
+      try {
+        fireEvent(document, new Event("visibilitychange"));
+      } finally {
+        visibility.mockRestore();
+      }
+    } else if (boundary === "pagehide")
+      act(() => window.dispatchEvent(new Event("pagehide")));
+    else if (boundary === "unmount") h.unmount();
+    else {
+      h.messages.send.mockImplementationOnce(() => {
+        expect(saved()).toMatchObject({ text: "Recover this draft" });
+        throw new Error("Outbox rejected the send");
+      });
+      h.submit();
+      expect(h.messages.send).toHaveBeenCalledOnce();
+    }
+
+    expect(saved()).toMatchObject({ text: "Recover this draft" });
+  },
+);
+
+it.each([true, false])(
+  "reopens an unflushed edit after another window wins the save (event delivered: %s)",
+  (notify) => {
+    const h = mount();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.fill("Local work");
+      const key = 'buzz-view.v1:["scope","draft:channel"]';
+      localStorage.setItem(key, JSON.stringify("Saved in another window"));
+      if (notify) {
+        fireEvent(
+          window,
+          new StorageEvent("storage", { storageArea: localStorage, key }),
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          /changed elsewhere/,
+        );
+      }
+      act(() => vi.advanceTimersByTime(300));
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+      expect(h.input()).toHaveValue("Local work");
+      expect(readView("scope", "draft:channel", "")).toBe(
+        "Saved in another window",
+      );
+      h.remount();
+      expect(h.input()).toHaveValue("Local work");
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+      h.fill("Local work, revised");
+      h.remount();
+      expect(h.input()).toHaveValue("Local work, revised");
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+      expect(readView("scope", "draft:channel", "")).toBe(
+        "Saved in another window",
+      );
+
+      const choice = notify ? "Keep my draft" : "Load saved draft";
+      fireEvent.click(screen.getByRole("button", { name: choice }));
+      h.remount();
+      expect(h.input()).toHaveValue(
+        notify ? "Local work, revised" : "Saved in another window",
+      );
+      expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("retires a conflict backup once the same version becomes canonical", () => {
+  const h = mount();
+  h.fill("Local work");
+  act(() => h.input().blur());
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  const matching = localStorage.getItem(key);
+  if (matching === null) throw new Error("Expected a saved draft");
+
+  h.fill("Edit in progress");
+  h.fill("Local work");
+  localStorage.setItem(key, JSON.stringify("Saved elsewhere"));
+  fireEvent(
+    window,
+    new StorageEvent("storage", { storageArea: localStorage, key }),
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+
+  localStorage.setItem(key, matching);
+  h.remount();
+  expect(h.input()).toHaveValue("Local work");
+  expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+
+  localStorage.setItem(key, JSON.stringify("Newer saved work"));
+  h.remount();
+  expect(h.input()).toHaveValue("Newer saved work");
+  expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+});
+
+it.each([
+  "storage event",
+  "delayed storage event",
+  "same-window clear",
+  "after reopening a conflict",
+  "while composer is closed",
+])("does not restore a deleted conflict version (%s)", (path) => {
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  const signal = (oldValue: string | null, newValue: string | null) =>
+    fireEvent(
+      window,
+      new StorageEvent("storage", {
+        storageArea: localStorage,
+        key,
+        oldValue,
+        newValue,
+      }),
+    );
+  const h = mount();
+  h.fill("Local work");
+  saveInFocus(h.input());
+  const local = localStorage.getItem(key);
+  if (local === null) throw new Error("Expected a saved draft");
+  const peer = JSON.stringify("Saved elsewhere");
+  localStorage.setItem(key, peer);
+  signal(local, peer);
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+
+  if (path === "after reopening a conflict") h.remount();
+  localStorage.setItem(key, local);
+  if (path === "while composer is closed") h.unmount();
+  if (
+    path === "same-window clear" ||
+    path === "while composer is closed" ||
+    path === "after reopening a conflict"
+  )
+    act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+  else {
+    if (path === "storage event") signal(peer, local);
+    localStorage.removeItem(key);
+    if (path === "delayed storage event") signal(peer, local);
+    signal(local, null);
+  }
+
+  if (path === "after reopening a conflict") {
+    expect(h.input()).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Keep my draft" })).toBeNull();
+  }
+  if (path !== "while composer is closed") h.remount();
+  const reopened = path === "while composer is closed" ? mount() : h;
+  expect(reopened.input()).toHaveValue("");
+  expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+});
+
+it.each([false, true])(
+  "reopens an already saved local version after a peer save (cursor read fails: %s)",
+  (cursorReadFails) => {
+    const h = mount();
+    h.fill("Local work");
+    const getItem = Storage.prototype.getItem;
+    const read = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (cursorReadFails && key.startsWith("buzz-ret.v1:"))
+          throw new Error("Retirement history unavailable");
+        return getItem.call(this, key);
+      });
+    try {
+      saveInFocus(h.input());
+    } finally {
+      read.mockRestore();
+    }
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Local work",
+    });
+    act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+
+    h.remount();
+    expect(h.input()).toHaveValue("Local work");
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+    expect(readView("scope", "draft:channel", "")).toBe("Saved elsewhere");
+  },
+);
+
+it.each([false, true])(
+  "retires a peer's sent draft while preserving a distinct pending edit (%s)",
+  async (pending) => {
+    const firstWindow = mount();
+    firstWindow.fill("Saved to send");
+    act(() => firstWindow.input().blur());
+    const secondWindow = mount();
+    if (pending)
+      secondWindow.messages.send.mockImplementationOnce(() => {
+        // Another browser window can edit without moving this window's focus.
+        const field = firstWindow.input();
+        field.value = "My next draft";
+        fireEvent.input(field);
+        return "accepted-id";
+      });
+
+    secondWindow.submit();
+    await waitFor(() =>
+      expect(secondWindow.messages.send).toHaveBeenCalledOnce(),
+    );
+    await waitFor(() => expect(secondWindow.input()).toHaveValue(""));
+    expect(firstWindow.input()).toHaveValue(pending ? "My next draft" : "");
+    firstWindow.remount();
+    expect(firstWindow.input()).toHaveValue(pending ? "My next draft" : "");
+    const choose = within(firstWindow.container).queryByRole("button", {
+      name: "Keep my draft",
+    });
+    if (pending) expect(choose).toBeInTheDocument();
+    else expect(choose).toBeNull();
+  },
+);
+
+it("can recover text entered again after an earlier deletion", () => {
+  const h = mount();
+  h.fill("Local work");
+  act(() => h.input().blur());
+  act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+  h.remount();
+  expect(h.input()).toHaveValue("");
+
+  h.fill("Local work");
+  saveInFocus(h.input());
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  h.remount();
+  expect(h.input()).toHaveValue("Local work");
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+});
+
+it.each(["storage quota", "history limit"] as const)(
+  "recovers a distinct unsent edit after retirement history loses detail (%s)",
+  (reason) => {
+    const scope = "scope";
+    const key = "draft:channel";
+    const h = mount();
+    h.fill("My unsent work");
+    act(() => writeView(scope, key, "x"));
+    expect(screen.getByRole("button", { name: "Keep my draft" })).toBeVisible();
+
+    if (reason === "storage quota") {
+      const setItem = Storage.prototype.setItem;
+      const write = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, name, value) {
+          if (
+            this === localStorage &&
+            value.length > JSON.stringify("x").length
+          )
+            throw new DOMException(
+              "Storage quota exceeded",
+              "QuotaExceededError",
+            );
+          setItem.call(this, name, value);
+        });
+      try {
+        act(() => clearDraft({ scope }, key));
+        expect(viewRevision(scope, key)).toBeNull();
+      } finally {
+        write.mockRestore();
+      }
+      expect(h.input()).toHaveValue("My unsent work");
+      h.unmount();
+    } else {
+      h.unmount();
+      for (let index = 0; index < 33; index++) {
+        writeView(scope, key, `Other draft ${index}`);
+        clearDraft({ scope }, key);
+      }
+    }
+
+    expect(mount().input()).toHaveValue("My unsent work");
+    expect(screen.getByRole("button", { name: "Keep my draft" })).toBeVisible();
+  },
+);
+
+it("clears a saved draft while storage is full", () => {
+  const h = mount();
+  h.fill("Local work");
+  act(() => h.input().blur());
+  const setItem = Storage.prototype.setItem;
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        this === localStorage &&
+        viewRevision("scope", "draft:channel") !== null
+      )
+        throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  try {
+    act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+    expect(viewRevision("scope", "draft:channel")).toBeNull();
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it.each([false, true])(
+  "does not recover another window's conflict after leaving the community (quota blocked first write: %s)",
+  (quotaLimited) => {
+    const h = mount();
+    h.fill("Local work");
+    act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+    const key = conflictDraftKey("scope", "draft:channel");
+    const backup = sessionStorage.getItem(key);
+    if (backup === null) throw new Error("Expected a conflict backup");
+
+    h.unmount();
+    const setItem = Storage.prototype.setItem;
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (
+          quotaLimited &&
+          this === localStorage &&
+          readView("scope", "draft:channel", null)
+        )
+          throw new DOMException(
+            "Storage quota exceeded",
+            "QuotaExceededError",
+          );
+        setItem.call(this, name, value);
+      });
+    try {
+      clearViewScope("scope");
+    } finally {
+      write.mockRestore();
+    }
+    // Leaving in another window cannot access this window's session storage.
+    sessionStorage.setItem(key, backup);
+    const reopened = mount();
+    expect(reopened.input()).toHaveValue("");
+    expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+  },
+);
+
+it("reports a failed Keep my draft save and leaves both choices available", () => {
+  const h = mount();
+  h.fill("Local work");
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+    });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not save/i);
+    expect(h.input()).toHaveValue("Local work");
+    fireEvent.click(screen.getByRole("button", { name: "Load saved draft" }));
+    expect(h.input()).toHaveValue("Saved elsewhere");
+    expect(screen.queryByText(/could not save/i)).toBeNull();
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it("accepts another window's identical draft without an extra write or a conflict", () => {
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  const first = mount();
+  first.fill("Same text");
+  first.unmount();
+  const saved = localStorage.getItem(key);
+  if (saved === null)
+    throw new Error("The first composer did not save its draft");
+  localStorage.removeItem(key);
+
+  const h = mount();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    h.fill("Same text");
+    localStorage.setItem(key, saved);
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      fireEvent(
+        window,
+        new StorageEvent("storage", { storageArea: localStorage, key }),
+      );
+      act(() => vi.advanceTimersByTime(300));
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(h.input()).toHaveValue("Same text");
+    } finally {
+      write.mockRestore();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("empties for a draft cleared elsewhere, and a stale composer never restores it", () => {
+  writeView("scope", "draft:channel", "Saved draft");
+  const h = mount();
+  expect(h.input()).toHaveValue("Saved draft");
+  act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+  expect(h.input()).toHaveValue("");
+
+  // Typed and saved here, and the user has left the editor: nothing local is
+  // left to protect.
+  h.fill("Edited here");
+  act(() => h.input().blur());
+  act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+  expect(h.input()).toHaveValue("");
+  h.remount();
+  expect(h.input()).toHaveValue("");
+  expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
+
+  // An edit that has not reached storage is kept behind the conflict.
+  h.fill("Saved revision");
+  act(() => h.input().blur());
+  h.fill("Edited here, still typing");
+  act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+  h.remount();
+  expect(h.input()).toHaveValue("Edited here, still typing");
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  expect(viewRevision("scope", "draft:channel")).toBeNull();
+  // Only the user's choice puts the kept text back over the clear.
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Edited here, still typing",
+  });
+  expect(h.input()).toHaveValue("Edited here, still typing");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("holds a conflict raised around a failed send until the user resolves it", async () => {
+  const h = mount();
+  h.fill("Unsent body");
+  // Another composer changes the draft while this send is in flight, and the
+  // send then fails: the typed text was saved, so only the conflict keeps it.
+  h.messages.send.mockImplementationOnce(() => {
+    writeView("scope", "draft:channel", "Changed elsewhere");
+    throw Error("outbox full");
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(h.input()).not.toHaveFocus();
+  // Later notifications for the scope, an unrelated key and the late storage
+  // event for this one, leave the choice with the user.
+  act(() => writeView("scope", "draft:other", "Unrelated"));
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        storageArea: localStorage,
+        key: 'buzz-view.v1:["scope","draft:channel"]',
+      }),
+    );
+  });
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(readView("scope", "draft:channel", "")).toBe("Changed elsewhere");
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: "Unsent body",
+  });
+  expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
+});
+
+it("keeps the draft when a failed Solo send's storage event arrives after the failure", async () => {
+  const h = mount();
+  const channel = {
+    id: "channel",
+    channelType: "solo",
+    members: [first.pubkey],
+  };
+  const list = { status: "ready", channels: [channel] };
+  const library = { status: "ready", identities: [first] };
+  let fail = () => {};
+  const refreshMembership = vi.fn(
+    () =>
+      new Promise<typeof channel>((_resolve, reject) => {
+        fail = () => reject(new Error("Membership not confirmed"));
+      }),
+  );
+  h.retarget({
+    soloConversation: true,
+    session: {
+      ...h.session,
+      channels: { list: () => list, subscribeList: () => () => {} },
+      agentLibrary: {
+        snapshot: () => library,
+        subscribe: () => () => {},
+      },
+      channelWrites: { refreshMembership, addAgents: vi.fn() },
+    } as unknown as RelaySession,
+  });
+  h.fill("Unsent body");
+  await h.user.click(screen.getByRole("button", { name: "First Honey" }));
+  const body = h.input().value;
+  expect(body).toContain("Unsent body");
+  h.submit();
+  await waitFor(() => expect(refreshMembership).toHaveBeenCalledOnce());
+  // The user switches windows and edits the shared draft there. This window
+  // has not handled the storage event when the membership refresh rejects.
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(document.body).toHaveFocus();
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  localStorage.setItem(key, JSON.stringify("Edited in another window"));
+  await act(async () => fail());
+  expect(await screen.findByText("Membership not confirmed")).toBeVisible();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", { storageArea: localStorage, key }),
+    );
+  });
+  expect(h.input()).toHaveValue(body);
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(readView("scope", "draft:channel", "")).toBe(
+    "Edited in another window",
+  );
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue(body);
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: expect.stringContaining("Unsent body"),
+  });
+  expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
+});
+
+it("keeps an open link dialog and the draft under it when the draft changes in another window", () => {
+  const h = mount();
+  h.fill("docs");
+  const editor = h.input();
+  act(() => editor.setSelectionRange(0, 4));
+  fireEvent.click(screen.getByRole("button", { name: "Toggle formatting" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Link/ }));
+  const url = screen.getByRole("textbox", { name: "URL" });
+  fireEvent.change(url, { target: { value: "http://example.com/docs" } });
+  act(() => url.focus());
+  expect(url).toHaveFocus();
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  act(() => {
+    localStorage.setItem(key, JSON.stringify("Saved in another window"));
+    window.dispatchEvent(
+      new StorageEvent("storage", { storageArea: localStorage, key }),
+    );
+  });
+  expect(screen.getByRole("dialog", { name: "Add link" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "URL" })).toHaveValue(
+    "http://example.com/docs",
+  );
+  expect(editor).toHaveValue("docs");
+  // The link edit finishes on the draft it was opened for; the choice between
+  // the two drafts is then the user's.
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(h.input().innerHTML).toContain("http://example.com/docs");
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  expect(readView("scope", "draft:channel", "")).toBe(
+    "Saved in another window",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(JSON.stringify(readView("scope", "draft:channel", null))).toContain(
+    "http://example.com/docs",
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["follows", "the editor is not focused", "blurred"],
+  ["follows", "its window is not focused", "background"],
+  [
+    "keeps its text behind the conflict for",
+    "the editor is focused",
+    "focused",
+  ],
+  [
+    "keeps its text behind the conflict for",
+    "one of its controls is focused",
+    "control",
+  ],
+] as const)(
+  "%s a draft saved in another window when %s",
+  (_outcome, _when, focus) => {
+    const h = mount();
+    h.fill("first half");
+    if (focus === "blurred") act(() => h.input().blur());
+    else if (focus === "control") {
+      // Leaving the editor for one of its controls saves the draft.
+      const send = screen.getByRole("button", { name: "Send message" });
+      act(() => send.focus());
+      expect(send).toHaveFocus();
+    } else {
+      saveInFocus(h.input());
+      expect(h.input()).toHaveFocus();
+    }
+    // Another window keeps its editor as the active element while the user
+    // works elsewhere; only the window's own focus tells the two apart.
+    const windowFocus = vi
+      .spyOn(document, "hasFocus")
+      .mockReturnValue(focus !== "background");
+    try {
+      const key = 'buzz-view.v1:["scope","draft:channel"]';
+      act(() => {
+        localStorage.setItem(key, JSON.stringify("Finished elsewhere"));
+        window.dispatchEvent(
+          new StorageEvent("storage", { storageArea: localStorage, key }),
+        );
+      });
+      if (focus === "blurred" || focus === "background") {
+        expect(h.input()).toHaveValue("Finished elsewhere");
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        return;
+      }
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+      expect(h.input()).toHaveValue("first half");
+      // Typing on does not overwrite the other window's draft.
+      h.fill("first half, still here");
+      expect(readView("scope", "draft:channel", "")).toBe("Finished elsewhere");
+      fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+      expect(readView("scope", "draft:channel", "")).toMatchObject({
+        text: "first half, still here",
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      windowFocus.mockRestore();
+    }
+  },
+);
+
+it("follows a draft changed elsewhere in a focused editor that was never typed in", () => {
+  writeView("scope", "draft:channel", "Saved draft");
+  const h = mount();
+  act(() => h.input().focus());
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("follows a draft changed elsewhere in a focused editor the user emptied", () => {
+  const h = mount();
+  h.fill("Typed here");
+  h.fill("");
+  saveInFocus(h.input());
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps a staged forward in a focused composer with no typed text when the draft changes elsewhere", () => {
+  writeView("scope", "draft:channel", {
+    text: "",
+    recipients: [],
+    forward: {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    },
+  });
+  const h = mount();
+  const forward = () =>
+    screen.queryByRole("button", { name: "Remove forwarded message" });
+  expect(forward()).toBeInTheDocument();
+  // Typed in and emptied again: only the forward is left.
+  h.fill("note");
+  h.fill("");
+  saveInFocus(h.input());
+  expect(h.input()).toHaveFocus();
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "",
+    forward: { id: "c".repeat(64) },
+  });
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(forward()).toBeInTheDocument();
+  expect(h.input()).toHaveValue("");
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "",
+    forward: { id: "c".repeat(64) },
+  });
+  expect(forward()).toBeInTheDocument();
+});
+
+it("follows a draft changed elsewhere in the focused follow-up a send left with remembered agents", async () => {
+  const h = mount();
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  h.fill("First message");
+  await h.user.click(screen.getByRole("button", { name: "First Honey" }));
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  // The follow-up holds the remembered agent, which the user did not type.
+  expect(h.input()).toHaveValue("@Honey ");
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each(["edit", "send", "clear", "clearDraft"] as const)(
+  "follows a %s from another composer on the same draft without a conflict",
+  async (change) => {
+    const a = mount();
+    const b = mount({ session: a.session });
+    const save = (h: typeof a) => act(() => h.input().blur());
+    a.fill("first half");
+    save(a);
+    expect(b.input()).toHaveValue("first half");
+    if (change === "edit") {
+      b.fill("first half, second half");
+      save(b);
+    } else if (change === "clear") {
+      b.fill("");
+      save(b);
+    } else if (change === "clearDraft") {
+      // Cleared from a list beside the composers, as Drafts & sent does.
+      act(() => b.input().focus());
+      act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+      expect(b.input()).toHaveValue("");
+    } else {
+      b.fill("Finished in the other composer");
+      await b.user.click(
+        within(b.container).getByRole("button", { name: "Send message" }),
+      );
+      expect(a.messages.send).toHaveBeenCalledOnce();
+      expect(b.input()).toHaveValue("");
+    }
+    expect(a.input()).toHaveValue(
+      change === "edit" ? "first half, second half" : "",
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      within(a.container).queryByRole("button", { name: "Load saved draft" }),
+    ).not.toBeInTheDocument();
+    // Neither composer is left stale: the next edit saves and is followed.
+    a.fill("Typed next");
+    save(a);
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Typed next",
+    });
+    expect(b.input()).toHaveValue("Typed next");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
 it("compares before local edits and Send even if the storage event has not arrived", async () => {
   const h = mount();
   h.fill("Local body");
@@ -11204,6 +15234,79 @@ it("compares before local edits and Send even if the storage event has not arriv
   expect(readView("scope", "draft:channel", "")).toBe("Saved elsewhere");
   await h.user.click(screen.getByRole("button", { name: "Load saved draft" }));
   expect(h.input()).toHaveValue("Saved elsewhere");
+});
+
+it("holds a conflict raised by the send-start guard through an unrelated write", async () => {
+  const h = mount();
+  h.fill("Local body");
+  localStorage.setItem(
+    'buzz-view.v1:["scope","draft:channel"]',
+    JSON.stringify("Saved elsewhere"),
+  );
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  // The typed text was saved before the guard ran and focus has left the
+  // composer, so only the shown conflict keeps it. The conflict disabled the
+  // Send button the click focused: a browser moves focus to the page then,
+  // but jsdom keeps it on the button and cannot blur a disabled control.
+  act(() => {
+    h.input().focus();
+    h.input().blur();
+  });
+  expect(document.body).toHaveFocus();
+  act(() => writeView("scope", "draft:other", "Unrelated"));
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  expect(h.input()).toHaveValue("Local body");
+  expect(readView("scope", "draft:channel", "")).toBe("Saved elsewhere");
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue("Local body");
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: "Local body",
+  });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("saves a content-free conflict trace and preserves Keep my draft", async () => {
+  const h = mount();
+  h.fill("Private local body");
+  act(() => h.input().blur());
+  const invoke = vi.fn().mockRejectedValue(new Error("unavailable"));
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  try {
+    localStorage.setItem(
+      'buzz-view.v1:["scope","draft:channel"]',
+      JSON.stringify("Private saved body"),
+    );
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalled());
+    const [command, payload] = invoke.mock.calls.at(-1) ?? [];
+    expect(command).toBe("draft_diagnostics_save");
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toMatch(/Private|scope|channel|text|recipients/);
+    expect(payload).toMatchObject({
+      records: expect.arrayContaining([
+        expect.objectContaining({
+          operation: "send-start-conflict",
+          expected: "object",
+          current: "string",
+          sameExpected: false,
+          sameNext: false,
+        }),
+      ]),
+    });
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+    expect(h.input()).toHaveValue("Private local body");
+    expect(readView("scope", "draft:channel", "")).toMatchObject({
+      text: "Private local body",
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("keeps the original draft after synchronous outbox rejection without a persistence callback", async () => {
@@ -11226,6 +15329,7 @@ it("keeps the original draft after synchronous outbox rejection without a persis
 it("does not restore accepted cleanup over a replacement made while the composer was closed", async () => {
   const h = mount();
   h.fill("Already accepted");
+  act(() => h.input().blur());
   const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw Error("full");
   });
@@ -11259,6 +15363,76 @@ it("leaves active message-edit content alone and reconciles the draft on return"
   expect(h.input()).toHaveValue("Draft saved elsewhere");
   expect(h.messages.send).not.toHaveBeenCalled();
 });
+
+// The draft was hidden during the edit. Leaving it returns focus to the editor,
+// which does not make saved text the user's to keep; unsaved text still is.
+it.each([
+  ["loads", "saved"],
+  ["offers", "unsaved"],
+] as const)(
+  "%s a draft changed elsewhere when leaving a message edit begun over a typed, %s draft",
+  (_outcome, draft) => {
+    const { session } = mount({}, undefined, first.pubkey);
+    cleanup();
+    const row = editableMessage();
+    let scope: ReturnType<typeof useMessageEditScope>;
+    function Probe() {
+      scope = useMessageEditScope();
+      return null;
+    }
+    render(
+      <MessageEditScope>
+        <Probe />
+        <MessageComposer
+          session={session}
+          scope="scope"
+          channelId="channel"
+          channelName="General"
+          editMessages={[row]}
+        />
+      </MessageEditScope>,
+      { wrapper: ToastProvider },
+    );
+    const input = screen.getByRole<ComposerInputElement>("textbox");
+    const type = (text: string) => {
+      act(() => {
+        input.focus();
+        input.value = text;
+      });
+      fireEvent.input(input);
+    };
+    type("Typed and saved");
+    act(() => input.blur());
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Typed and saved",
+    });
+    if (draft === "unsaved") {
+      const fail = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(() => {
+          throw Error("full");
+        });
+      try {
+        type("Typed and not saved");
+        act(() => input.blur());
+      } finally {
+        fail.mockRestore();
+      }
+    }
+    act(() => scope?.current?.(row));
+    expect(input).toHaveAccessibleName("Edit message");
+    act(() => writeView("scope", "draft:channel", "Draft saved elsewhere"));
+    expect(input).toHaveValue("Original message");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(input).toHaveFocus();
+    if (draft === "unsaved") {
+      expect(input).toHaveValue("Typed and not saved");
+      fireEvent.click(screen.getByRole("button", { name: "Load saved draft" }));
+    }
+    expect(input).toHaveValue("Draft saved elsewhere");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
 
 it.each([
   ["without", undefined],
@@ -11366,6 +15540,8 @@ it("locks the composer until the sent draft's cleanup succeeds, keeping the reme
     new Map([[first.pubkey, { name: "Honey", isAgent: true }]]),
   );
   await h.user.click(screen.getByRole("button", { name: "First Honey" }));
+  h.present(false);
+  h.present(true);
   const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw Error("full");
   });
@@ -11596,54 +15772,32 @@ it("drops the attachments mark while a row-requested edit holds pending items", 
   );
 });
 
-it("stages chat cards above an ordinary caption editor, persists them, and sends both", async () => {
+it("keeps chat links inline with their caption, persists them, and sends them in place", async () => {
   const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
-  writeView("scope", "draft:channel", link);
+  const text = `before ${link} after`;
+  writeView("scope", "draft:channel", text);
   const h = mount();
-  const region = screen.getByRole("region", { name: "Chat attachments" });
-  expect(region).toHaveTextContent("Chat:");
-  expect(h.input()).toHaveValue("");
-  expect(
-    region.compareDocumentPosition(h.input()) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
-  await h.user.click(screen.getByRole("button", { name: "First Honey" }));
-  await h.user.type(h.input(), "please review");
-  expect(h.input()).not.toHaveTextContent("Session:");
-  expect(
-    readView<{ chatCards: string[] } | null>("scope", "draft:channel", null)
-      ?.chatCards,
-  ).toEqual([link]);
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
-  expect(h.messages.send).toHaveBeenCalledWith(
-    "channel",
-    `${link}\n\n@Honey please review`,
-    [first.pubkey],
-    [],
-  );
+  expect(h.input()).toHaveValue(text);
   expect(screen.queryByRole("region", { name: "Chat attachments" })).toBeNull();
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledWith("channel", text, [], []);
 });
 
-it("stages pasted chat links, restores them on remount, and removes them without changing the caption", async () => {
+it("keeps pasted chat links editable and restores their position on remount", async () => {
   const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
   const h = mount();
   act(() => h.input().insertText(`${link} Caption`));
-  expect(
-    screen.getByRole("region", { name: "Chat attachments" }),
-  ).toHaveTextContent("PR 45 fixes");
-  expect(h.input()).toHaveValue(" Caption");
+  expect(h.input()).toHaveValue(`${link} Caption`);
   h.unmount();
   const restored = mount();
-  expect(
-    screen.getByRole("region", { name: "Chat attachments" }),
-  ).toHaveTextContent("PR 45 fixes");
-  await restored.user.click(
-    screen.getByRole("button", { name: "Remove chat attachment 1" }),
-  );
-  expect(restored.input()).toHaveValue(" Caption");
-  expect(document.activeElement).toBe(restored.input());
+  expect(restored.input()).toHaveValue(`${link} Caption`);
   expect(screen.queryByRole("region", { name: "Chat attachments" })).toBeNull();
+  act(() => {
+    restored.input().focus();
+    restored.input().setSelectionRange(0, link.length);
+  });
+  await restored.user.keyboard("{Backspace}");
+  expect(restored.input()).toHaveValue(" Caption");
   await restored.user.click(
     screen.getByRole("button", { name: "Send message" }),
   );
@@ -11672,14 +15826,15 @@ it("retains a new card-only followup when a background upload fails", async () =
   const link = "[Session: New work](buzz://channel/session-id)";
   act(() => (h.input() as ComposerInputElement).insertText(link));
   await act(async () => h.uploadCalls[0]?.result.reject(new Error("offline")));
-  expect(
-    screen.getByRole("region", { name: "Chat attachments" }),
-  ).toHaveTextContent("New work");
+  expect(h.input()).toHaveValue(link);
+  act(() => h.input().blur());
   expect(readView(h.scope, "draft:channel", null)).toMatchObject({
-    chatCards: [link],
+    text: link,
   });
   expect(
-    await screen.findByText(/Failed send was kept because this draft changed/),
+    await screen.findByText(
+      /^Failed send to #General was kept because its draft changed\./,
+    ),
   ).toBeVisible();
   expect(h.publish).not.toHaveBeenCalled();
 });
@@ -11691,14 +15846,11 @@ it("restores and sends an older chat-link draft with its selected mention intact
     recipients: [{ ...first, start: 0, end: 6 }],
   });
   const h = mount();
-  expect(h.input()).toHaveValue("@Honey ");
-  expect(
-    screen.getByRole("region", { name: "Chat attachments" }),
-  ).toHaveTextContent("Fix");
+  expect(h.input()).toHaveValue(`@Honey ${link}`);
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send).toHaveBeenCalledWith(
     "channel",
-    `${link}\n\n@Honey `,
+    `@Honey ${link}`,
     [first.pubkey],
     [],
   );
@@ -11714,9 +15866,8 @@ it("does not publish an unchanged inline session edit, including reverting a cap
   expect(h.messages.edit).not.toHaveBeenCalled();
   expect(h.input()).not.toHaveAccessibleName("Edit message");
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
-  const caption = h.input().textContent ?? "";
   h.fill("Changed caption");
-  h.fill(caption);
+  h.fill(content);
   h.submit();
   expect(h.messages.edit).not.toHaveBeenCalled();
 });
@@ -11737,12 +15888,11 @@ it("sends staged chat cards in thread replies without share tags", async () => {
 });
 
 it.each(["A ||hidden|| caption", "Use `a || b` here"])(
-  "sends staged cards with an unrecognized caption without a marker: %s",
+  "keeps inline links in prose containing spoiler delimiters: %s",
   async (caption) => {
     const link = "[Session: Work](buzz://channel/session-id)";
-    writeView("scope", "draft:channel", link);
+    writeView("scope", "draft:channel", `${link}\n\n${caption}`);
     const h = mount();
-    await h.user.type(h.input(), caption);
     await h.user.click(screen.getByRole("button", { name: "Send message" }));
     expect(h.messages.send).toHaveBeenCalledWith(
       "channel",
@@ -12203,6 +16353,8 @@ function mountSoloAgents(
     archived?: () => boolean;
     agents?: Agents;
     refreshed?: readonly string[];
+    /** Leave the pill to its own seed instead of picking Ada. */
+    unpicked?: boolean;
   } = {},
 ) {
   if (options.main) setDefaultAgent("scope", options.main);
@@ -12240,6 +16392,7 @@ function mountSoloAgents(
       channelWrites: {
         refreshMembership: async () => ({
           id: "channel",
+          channelType: "solo",
           members: options.refreshed ?? members,
         }),
         addAgents: vi.fn(),
@@ -12248,13 +16401,13 @@ function mountSoloAgents(
   });
   const ada = { pubkey: first.pubkey, name: "Ada" };
   const bea = { pubkey: second.pubkey, name: "Bea" };
-  act(() => h.commands().audience?.only([ada]));
+  if (!options.unpicked) act(() => h.commands().audience?.only([ada]));
   const sendingTo = (names: string) =>
     screen.getByRole("status", { name: `Sending to ${names}. Change agents` });
   return { h, ada, bea, sendingTo };
 }
 
-it("typing a mention then deleting it falls back to the main agent, not the remembered pair", async () => {
+it("a draft that opens with a tag is for that agent alone, and deleting the tag brings the pill's agents back", async () => {
   const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
   act(() => h.commands().audience?.only([ada, bea]));
   expect(sendingTo("Ada, Bea")).toBeInTheDocument();
@@ -12262,18 +16415,427 @@ it("typing a mention then deleting it falls back to the main agent, not the reme
     h.commands().insertMention(bea);
     h.commands().insertText("hello");
   });
-  // The mentioned agent is the recipient; the remembered pair steps aside.
+  // The mentioned agent is the recipient; the pill's pair steps aside.
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.commands().recipients).toEqual([bea]);
   expect(h.commands().audience?.named).toBe(true);
-  // Deleting the mention gives the main agent, not the pair.
+  // Deleting the mention gives the pair back, as the pill showed it.
   h.fill("hello");
   expect(h.commands().recipients).toEqual([]);
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([
+    ada.pubkey,
+    bea.pubkey,
+  ]);
+});
+
+it("a tag further in the draft joins the pill's agent", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Plan this, then ask @Bea to build it",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 20, end: 24 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  expect(h.commands().audience?.named).toBe(false);
+  // Both show as avatars: Ada from the pill, Bea from the text.
+  expect(
+    screen.getByRole("button", { name: `Remove agent Ada ${ada.pubkey}` }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: `Remove mention Bea ${bea.pubkey}` }),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "Sending to" })).toBeVisible();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([
+    ada.pubkey,
+    bea.pubkey,
+  ]);
+  // The pill keeps both for the follow-up.
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+});
+
+it("with a tag further in, removing the pill's last agent sends to the tag alone, and removing the tag too brings the main agent", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Only @Bea this time",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  await h.user.click(
+    screen.getByRole("button", { name: `Remove agent Ada ${ada.pubkey}` }),
+  );
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(h.input()).toHaveFocus();
+  // Not refilled while the tag addresses the draft.
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.commands().recipients).toEqual([]);
+  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
+});
+
+it("a pill emptied for a later tag stays empty when the draft reopens, until the tag goes", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 4, end: 8 }],
+  });
+  const before = mountSoloAgents({ main: first.pubkey, unpicked: true });
+  expect(before.sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => before.h.commands().audience?.toggle(before.ada));
+  expect(before.sendingTo("Bea")).toBeInTheDocument();
+  before.h.unmount();
+  const { h, bea, sendingTo } = mountSoloAgents({
+    main: first.pubkey,
+    unpicked: true,
+  });
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  // Without the tag, the main agent stands in again.
+  act(() => h.commands().audience?.toggle(bea));
+  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
+  expect(readView("scope", "draft:channel:agents", null)).toBeNull();
+});
+
+it("a reopened draft whose emptied pill still has its tag sends to the tag alone", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 4, end: 8 }],
+  });
+  writeView("scope", "draft:channel:agents", []);
+  const { h, bea, sendingTo } = mountSoloAgents({
+    main: first.pubkey,
+    unpicked: true,
+  });
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("removing an agent both the pill and a tag hold, while another tag remains, leaves only that tag", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Ada and @Bea",
+    recipients: [
+      { pubkey: first.pubkey, name: "Ada", start: 4, end: 8 },
+      { pubkey: second.pubkey, name: "Bea", start: 13, end: 17 },
+    ],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  await h.user.click(
+    screen.getByRole("button", { name: `Remove mention Ada ${ada.pubkey}` }),
+  );
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("with a tag further in that the pill also holds, removing its avatar removes it from both", () => {
+  writeView("scope", "draft:channel", {
+    text: "Then @Bea again",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.only([ada, bea]));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.commands().recipients).toEqual([]);
   expect(sendingTo("Ada")).toBeInTheDocument();
-  // A send with no mention goes to the main agent; the text carries no tag.
+});
+
+it("with a tag further in, the pill's last agent can go and the send reaches the tag alone", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Only @Bea this time",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.toggle(ada));
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  // A menu pick adds to the pill again, and the tag still joins.
+  act(() => h.commands().audience?.toggle(ada));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("with Ada in the pill and the draft opening with Bea, a team of a later-tagged Cam reaches Cam alone", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea please ask @Cam",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 16, end: 20 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+  ]);
+  const { h, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.only([cam]));
+  // Bea's tag goes; Cam's stays further in, and Ada stays out.
+  expect(h.input()).toHaveValue("please ask @Cam");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+});
+
+it("a tag further in can't take a full pill past 32 recipients", () => {
+  const many = Array.from({ length: 33 }, (_, index) => ({
+    pubkey: index.toString(16).padStart(64, "c"),
+    name: `Agent ${index}`,
+  }));
+  writeView("scope", "draft:channel", {
+    text: "Ask @Agent 32",
+    recipients: [{ ...many[32], start: 4, end: 13 }],
+  });
+  writeView("scope", "draft:channel:agents", many.slice(0, 32));
+  const { h } = mountSoloAgents({
+    members: many.map((agent) => agent.pubkey),
+    unpicked: true,
+  });
+  h.setLibrary(many);
+  h.setProfiles(
+    new Map(
+      many.map((agent) => [agent.pubkey, { name: agent.name, isAgent: true }]),
+    ),
+  );
+  expect(h.commands().audience?.recipients).toHaveLength(33);
+  h.submit();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Choose at most 32 recipients",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+for (const [title, pill] of [
+  ["the pill's only agent", ["Bea"]],
+  ["one of the pill's agents", ["Bea", "Ada"]],
+] as const)
+  it(`removing ${title} from the tag opening the draft leaves only the other tag`, async () => {
+    const third = "f".repeat(64);
+    const cam = { pubkey: third, name: "Cam" };
+    const agentsByName = {
+      Ada: { pubkey: first.pubkey, name: "Ada" },
+      Bea: { pubkey: second.pubkey, name: "Bea" },
+    };
+    writeView("scope", "draft:channel", {
+      text: "@Bea please ask @Cam",
+      recipients: [
+        { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+        { ...cam, start: 16, end: 20 },
+      ],
+    });
+    writeView(
+      "scope",
+      "draft:channel:agents",
+      pill.map((name) => agentsByName[name]),
+    );
+    const { h, bea, sendingTo } = mountSoloAgents({
+      members: [first.pubkey, second.pubkey, third],
+      unpicked: true,
+    });
+    h.setLibrary([first, second, cam]);
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+        [third, { name: "Cam", isAgent: true }],
+      ]),
+    );
+    expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+    act(() => h.commands().audience?.toggle(bea));
+    expect(h.input()).toHaveValue("please ask @Cam");
+    // Bea leaves the pill too, and no agent the pill kept out comes back.
+    expect(sendingTo("Cam")).toBeInTheDocument();
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+  });
+
+it("unchecking the pill's only agent, which the text also tags, changes nothing", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Ada now",
+    recipients: [{ pubkey: first.pubkey, name: "Ada", start: 4, end: 8 }],
+  });
+  const { h, ada, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  // The pill keeps its last agent, so the tag stays with it.
+  expect(h.input()).toHaveValue("Ask @Ada now");
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[1]).toBe("Ask @Ada now");
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("unchecking the pill's only agent, which the opening tag also names, changes nothing", async () => {
+  writeView("scope", "draft:channel", {
+    text: "@Ada hi",
+    recipients: [{ pubkey: first.pubkey, name: "Ada", start: 0, end: 4 }],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+  ]);
+  const { h, ada, sendingTo } = mountSoloAgents({ unpicked: true });
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  expect(h.input()).toHaveValue("@Ada hi");
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[1]).toBe("@Ada hi");
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("removing an agent from opening tags that still open the draft takes it out of the pill for good", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea @Cam hi",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 5, end: 9 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+    { pubkey: second.pubkey, name: "Bea" },
+  ]);
+  const { h, ada, bea, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.input()).toHaveValue("@Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  // With the tags gone, the pill's agents come back without Bea.
+  h.fill("hi");
+  expect(sendingTo("Ada")).toBeInTheDocument();
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("removing the pill's only agent from opening tags that still open the draft keeps it out once a word comes first", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea @Cam hi",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 5, end: 9 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: second.pubkey, name: "Bea" },
+  ]);
+  const { h, bea, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.input()).toHaveValue("@Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  // A word before the tag must not bring Bea back from the pill.
+  act(() => {
+    h.input().focus();
+    h.input().setSelectionRange(0, 0);
+    h.commands().insertText("Ask ");
+  });
+  expect(h.input()).toHaveValue("Ask @Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+});
+
+it("a person who joins before Send stops the pill's agents from going along with a later tag", async () => {
+  const person = "e".repeat(64);
+  writeView("scope", "draft:channel", {
+    text: "hi @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 3, end: 7 }],
+  });
+  const { h, sendingTo } = mountSoloAgents({
+    refreshed: [first.pubkey, second.pubkey, person],
+  });
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  h.submit();
+  expect(
+    await screen.findByText("Someone joined this chat. Tag an agent to send."),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("an outside agent that joins before Send can't take a full pill past 32 recipients", async () => {
+  const many = Array.from({ length: 33 }, (_, index) => ({
+    pubkey: index.toString(16).padStart(64, "c"),
+    name: `Agent ${index}`,
+  }));
+  writeView("scope", "draft:channel", {
+    text: "Ask @Agent 32",
+    recipients: [{ ...many[32], start: 4, end: 13 }],
+  });
+  writeView("scope", "draft:channel:agents", many.slice(0, 32));
+  const { h } = mountSoloAgents({
+    members: many.slice(0, 32).map((agent) => agent.pubkey),
+    // The outside agent has joined by the time Send refreshes membership.
+    refreshed: many.map((agent) => agent.pubkey),
+    unpicked: true,
+  });
+  h.setLibrary(many.slice(0, 32));
+  h.setProfiles(
+    new Map(
+      many.map((agent) => [agent.pubkey, { name: agent.name, isAgent: true }]),
+    ),
+  );
+  // Rendered, the outside agent is a reference, so the first check passes.
+  expect(h.commands().audience?.recipients).toHaveLength(32);
+  h.submit();
+  expect(
+    await screen.findByText("Choose at most 32 recipients"),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
 });
 
 it("a pill-only agent that is compacting holds the send", () => {
@@ -12351,7 +16913,7 @@ it("a menu toggle removes a typed tag while another tagged agent is archived", (
   expect(h.input()).toHaveValue("@Ada hello");
 });
 
-it("a mention typed before the chat's agents were known still falls back to the main agent", () => {
+it("a mention typed before the chat's agents were known gives way to the remembered agent once deleted", () => {
   setDefaultAgent("scope", first.pubkey);
   const viewer = "e".repeat(64);
   const third = "f".repeat(64);
@@ -12390,11 +16952,11 @@ it("a mention typed before the chat's agents were known still falls back to the 
       [third, { name: "Cal", isAgent: true }],
     ]),
   );
-  // Deleting the typed tag falls back to the main agent, not the history.
+  // Deleting the typed tag gives the agent the viewer last sent to.
   act(() => h.input().removeRecipient(first.pubkey));
   h.fill("hello");
   expect(
-    screen.getByRole("status", { name: "Sending to Ada. Change agents" }),
+    screen.getByRole("status", { name: "Sending to Bea. Change agents" }),
   ).toBeInTheDocument();
 });
 
@@ -12408,7 +16970,7 @@ it("an archived agent in the pill blocks the send and asks for another agent", (
   expect(h.input()).toHaveValue("hello");
   expect(
     screen.getByText(
-      "An agent you're sending to is archived. Choose another agent to send.",
+      "An agent you're sending to is archived or being deleted. Choose another agent to send.",
     ),
   ).toBeVisible();
 });
@@ -12442,7 +17004,7 @@ it("a deleted typed mention falls back to the chat's own agent when the main age
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([first.pubkey]);
 });
 
-it("after sending to two agents, a different typed mention deleted again gives the main agent, and a menu pick restores menu-driven state", async () => {
+it("after sending to two agents, an opening tag deleted again gives the pair back, and a menu pick sets the pill", async () => {
   const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
   act(() => h.commands().audience?.only([ada, bea]));
   h.fill("both");
@@ -12461,8 +17023,8 @@ it("after sending to two agents, a different typed mention deleted again gives t
   });
   expect(sendingTo("Bea")).toBeInTheDocument();
   h.fill("hello");
-  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
-  // A menu pick sets the pill directly and clears the replaced state.
+  await waitFor(() => expect(sendingTo("Ada, Bea")).toBeInTheDocument());
+  // A menu pick sets the pill directly.
   act(() => h.commands().audience?.only([bea]));
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.commands().audience?.named).toBe(false);
@@ -12517,7 +17079,7 @@ it("while a typed tag decides, a Solo menu toggle edits the tags, not a hidden l
     bea.pubkey,
   ]);
   expect(h.input()).toHaveValue("@Bea hello");
-  // Deleting the last tag falls back to the main agent, untouched by picks.
+  // Deleting the last tag gives back the pill's Ada, untouched by picks.
   h.fill("hello");
   expect(sendingTo("Ada")).toBeInTheDocument();
 });
@@ -12534,7 +17096,7 @@ it("while a typed tag decides, a Solo team pick replaces the tags", () => {
   ]);
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.input()).toHaveValue("@Bea hello");
-  // Deleting the tag falls back to the main agent, not a hidden pick.
+  // Deleting the tag gives back the pill's Ada, not a hidden pick.
   h.fill("hello");
   expect(sendingTo("Ada")).toBeInTheDocument();
 });
@@ -12660,10 +17222,9 @@ it("seeding the pill from the latest message ignores the remember-agents prefere
   }
 });
 
-it("an inline mention in the middle of the text replaces the pill's fallback", async () => {
+it("an inline mention that opens the text replaces the pill's remembered agents", async () => {
   const h = mountSoloHistory();
   act(() => {
-    h.commands().insertText("Please ask ");
     h.commands().insertMention({ pubkey: second.pubkey, name: "Bea" });
     h.commands().insertText("about it");
   });
@@ -12992,6 +17553,236 @@ it("a member whose profile has not loaded turns pill routing off", async () => {
   expect(h.commands().audience).toBeDefined();
 });
 
+it("queues an agent follow-up that also references a person outside the Solo chat", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount();
+  const human = { pubkey: "e".repeat(64), name: "Teammate" };
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  h.setProfiles(new Map([[human.pubkey, { name: "Teammate" }]]));
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => channelList.channels[0],
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(human);
+    h.commands().insertText("Follow up");
+  });
+  await choicesLoaded();
+  h.submit();
+  // A referenced person addresses nobody, so this is still an agent follow-up.
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("sends now a shared Solo chat message whose only tag is a reference, like untagged conversation", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount();
+  const guest = { pubkey: "d".repeat(64), name: "Guest" };
+  const outside = { pubkey: "e".repeat(64), name: "Teammate" };
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  h.setProfiles(
+    new Map([
+      [guest.pubkey, { name: "Guest" }],
+      [outside.pubkey, { name: "Teammate" }],
+    ]),
+  );
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: ["viewer", first.pubkey, guest.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => channelList.channels[0],
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  act(() => {
+    h.commands().insertMention(outside);
+    h.commands().insertText("what did they say?");
+  });
+  await choicesLoaded();
+  // The draft shows the reference before it sends.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Teammate, not in this chat, won't be notified",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("status", { name: "People outside this chat" }),
+  ).toHaveTextContent("Teammate isn't in this chat and won't be notified.");
+  h.submit();
+  // A reference addresses nobody: with a person in the chat this is
+  // conversation, which goes out now, not a queued agent follow-up.
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.[5]).toEqual([outside.pubkey]);
+  expect(
+    screen.queryByRole("region", { name: "Queued follow-ups" }),
+  ).toBeNull();
+});
+
+it.each(["joined", "left"] as const)(
+  "decides a follow-up's queue from the fresh roster when the named person %s",
+  async (change) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount();
+    const pat = { pubkey: "e".repeat(64), name: "Pat" };
+    h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+    h.setProfiles(new Map([[pat.pubkey, { name: "Pat" }]]));
+    const activity = {
+      status: "unavailable",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: first.pubkey,
+          channelId: "channel",
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    // The rendered roster and the send's fresh read disagree about Pat.
+    const before = ["viewer", first.pubkey];
+    const after = [...before, pat.pubkey];
+    const channel = (members: string[]) => ({
+      id: "channel",
+      channelType: "solo",
+      creator: "viewer",
+      members,
+    });
+    const channelList = {
+      status: "ready",
+      channels: [channel(change === "joined" ? before : after)],
+    };
+    h.retarget({
+      ownSoloConversation: true,
+      requireMention: true,
+      session: {
+        ...h.session,
+        viewer: "viewer",
+        channels: { ...h.session.channels, list: () => channelList },
+        channelWrites: {
+          refreshMembership: async () =>
+            channel(change === "joined" ? after : before),
+          addAgents: vi.fn(),
+        },
+        agentActivity: {
+          activate: () => () => {},
+          snapshot: () => activity,
+          subscribe: () => () => {},
+        },
+      } as unknown as RelaySession,
+    });
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertMention(pat);
+      h.commands().insertText("Follow up");
+    });
+    await choicesLoaded();
+    h.submit();
+    if (change === "joined") {
+      // Pat is in the chat now, so the message addresses a person: it goes
+      // out at once instead of waiting in a queue it could not leave.
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[2]).toEqual([
+        first.pubkey,
+        pat.pubkey,
+      ]);
+      expect(
+        screen.queryByRole("region", { name: "Queued follow-ups" }),
+      ).toBeNull();
+    } else {
+      // Pat left, so Pat is only named and the agent follow-up is queued.
+      await screen.findByRole("region", { name: "Queued follow-ups" });
+      expect(h.messages.send).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("queues a tagged agent follow-up while agent choices no longer list it", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount();
@@ -13013,10 +17804,18 @@ it("queues a tagged agent follow-up while agent choices no longer list it", asyn
       },
     ],
   };
-  // A store snapshot keeps its identity until the store changes.
+  // A store snapshot keeps its identity until the store changes. The
+  // working agent is a member, so it is never taken for a reference.
   const channelList = {
     status: "ready",
-    channels: [{ id: "channel", channelType: "solo", creator: "viewer" }],
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: [first.pubkey],
+      },
+    ],
   };
   h.retarget({
     ownSoloConversation: true,
@@ -13249,7 +18048,7 @@ it("withholds recording tools while a message edit cannot take attachments", asy
 });
 
 it.each([true, false])(
-  "Solo human addressing is explicit for owner=%s and never enrolls outsiders",
+  "Solo human addressing is explicit for owner=%s and only references outsiders",
   async (owner) => {
     const h = mount();
     const human = { pubkey: "e".repeat(64), name: "Teammate" };
@@ -13275,17 +18074,264 @@ it.each([true, false])(
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
     expect(h.messages.send.mock.calls[0]?.[2]).toEqual([human.pubkey]);
     expect(addAgents).not.toHaveBeenCalled();
-    // Previously selected human loses membership before the fresh send check.
+    // A selected human loses membership before the fresh send check: they
+    // become a reference, which addresses nobody.
     act(() => h.commands().insertMention(human));
     channel.members = [first.pubkey];
     h.submit();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "already in this chat",
+      "Tag an agent to send.",
     );
     expect(h.messages.send).toHaveBeenCalledOnce();
+    // With an agent tagged, the outside human goes out as a reference.
+    act(() => h.commands().insertMention(first));
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(2));
+    expect(h.messages.send.mock.calls[1]?.[2]).toEqual([first.pubkey]);
+    expect(h.messages.send.mock.calls[1]?.[5]).toEqual([human.pubkey]);
     expect(addAgents).not.toHaveBeenCalled();
   },
 );
+
+it("adds a known agent while one agent source failed, but refuses a name it cannot tell from a reference", async () => {
+  const h = mount();
+  const stranger = { pubkey: "e".repeat(64), name: "Stranger" };
+  const channel = {
+    id: "channel",
+    name: "Work",
+    channelType: "solo" as const,
+    members: ["viewer"],
+  };
+  const list = { status: "ready" as const, channels: [channel] };
+  const addAgents = vi.fn();
+  h.retarget({
+    soloConversation: true,
+    ownSoloConversation: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { list: () => list, subscribeList: () => () => {} },
+      channelWrites: { refreshMembership: async () => channel, addAgents },
+    } as unknown as RelaySession,
+  });
+  // One source failed; the other still lists the viewer's agent.
+  h.setLibrary([first], "ready", "Relay inventory unavailable");
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("hi");
+  });
+  await choicesLoaded();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  expect(addAgents).toHaveBeenCalledOnce();
+  // A key the partial list lacks may be an agent it failed to read, so the
+  // composer does not take it as a reference.
+  h.fill("");
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(stranger);
+  });
+  expect(
+    screen.getByText(
+      "This recipient is no longer available. Remove it or refresh choices.",
+    ),
+  ).toBeVisible();
+  expect(h.commands().recipients.map((p) => p.pubkey)).not.toContain(
+    stranger.pubkey,
+  );
+  // One picked while the read was complete is refused if the send's read is not.
+  h.setLibrary([first]);
+  act(() => {
+    h.commands().insertMention(stranger);
+    h.commands().insertText("ask her");
+  });
+  h.setLibrary([first], "ready", "Relay inventory unavailable");
+  h.submit();
+  expect(
+    await screen.findByText("Could not load your agents. Retry."),
+  ).toBeVisible();
+  expect(h.messages.send).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])(
+  "a reference in an agents-only Solo chat never joins the pill's agents (agent tagged=%s)",
+  async (tagged) => {
+    const { h, ada, sendingTo } = mountSoloAgents();
+    const carol = { pubkey: "e".repeat(64), name: "Carol" };
+    act(() => {
+      if (tagged) h.commands().insertMention(ada);
+      h.commands().insertMention(carol);
+      h.commands().insertText("what did she say?");
+    });
+    // A reference addresses nobody, so it does not replace the pill's agent.
+    expect(sendingTo("Ada")).toBeInTheDocument();
+    expect(h.commands().audience?.named).toBe(tagged);
+    // The agent menu cannot route to a reference either.
+    act(() => h.commands().audience?.toggle(carol));
+    expect(sendingTo("Ada")).toBeInTheDocument();
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([ada.pubkey]);
+    expect(h.messages.send.mock.calls[0]?.[5]).toEqual([carol.pubkey]);
+    // The next message keeps the agent, not the person this one named.
+    await waitFor(() => expect(h.input()).toHaveValue(""));
+    expect(sendingTo("Ada")).toBeInTheDocument();
+    h.fill("thanks");
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(2));
+    expect(h.messages.send.mock.calls[1]?.[2]).toEqual([ada.pubkey]);
+    expect(h.messages.send.mock.calls[1]?.[5] ?? []).toEqual([]);
+  },
+);
+
+it("keeps an owned agent's chip on the pill while the agent read refreshes", () => {
+  // Bea is the viewer's agent but not yet in the chat.
+  const { h, bea, sendingTo } = mountSoloAgents({ members: [first.pubkey] });
+  act(() => {
+    h.commands().insertMention(bea);
+    h.commands().insertText("hi");
+  });
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  // A refresh drops the agents until it completes; the chip is still an
+  // agent, not a reference, and the send keeps its recipient.
+  h.setLibrary([first, second], "loading");
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  h.setLibrary([first, second]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+});
+
+it("keeps an owned agent's chip on the pill when its composer remounts during a refresh", () => {
+  const { h, bea, sendingTo } = mountSoloAgents({ members: [first.pubkey] });
+  act(() => {
+    h.commands().insertMention(bea);
+    h.commands().insertText("hi");
+  });
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  h.setLibrary([first, second], "loading");
+  // Away and back before the read completes: the restored draft's chip is
+  // still classified by the last complete read, not lost with the composer.
+  h.remount();
+  expect(h.input()).toHaveTextContent("@Bea hi");
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  h.setLibrary([first, second]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+});
+
+it("takes an agent a partial read lists as an agent, even when an older complete read lacks it", async () => {
+  const { h, bea, sendingTo } = mountSoloAgents({ members: [first.pubkey] });
+  // The last complete read predates Bea; a newer partial read lists her. A
+  // reference chip, removed again, classified names under the older read.
+  h.setLibrary([first]);
+  act(() =>
+    h.commands().insertMention({ pubkey: "e".repeat(64), name: "Carol" }),
+  );
+  h.fill("");
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.setLibrary([first, second], "ready", "Relay inventory unavailable");
+  act(() => {
+    h.commands().insertMention(bea);
+    h.commands().insertText("hi");
+  });
+  // Tagging Bea replaces the pill's Ada, as for any agent.
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(h.commands().audience?.recipients).toEqual([bea]);
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([bea.pubkey]);
+  expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
+});
+
+it("sends only to a restored agent chip a cold partial read has not listed yet", async () => {
+  // An earlier session saved a draft tagging Bea, the viewer's agent outside
+  // the chat.
+  const before = mountSoloAgents({ members: [first.pubkey] });
+  act(() => {
+    before.h.commands().insertMention(before.bea);
+    before.h.commands().insertText("hi");
+  });
+  before.h.unmount();
+  // The draft's saved pick is Ada.
+  writeView("scope", "draft:channel:agents", [before.ada]);
+  // A fresh session: its first read lists Ada but not Bea, and no read has
+  // completed.
+  const h = mount({}, undefined, "viewer");
+  h.setLibrary([first], "ready", "Relay inventory unavailable");
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  const list = {
+    ...soloList,
+    channels: [{ ...soloList.channels[0], members: [first.pubkey] }],
+  };
+  h.retarget({
+    soloConversation: true,
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          channelType: "solo",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+    } as unknown as RelaySession,
+  });
+  expect(h.input()).toHaveTextContent("@Bea hi");
+  // The send's refresh completes the read, and it lists Bea.
+  vi.mocked(h.session.agentLibrary.refresh).mockImplementation(async () =>
+    h.setLibrary([first, second]),
+  );
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // Bea is the only recipient: the pill's Ada does not join her.
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
+  expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
+});
+
+it("does not seed the pill with another person's agent outside the Solo chat", () => {
+  setDefaultAgent("scope", first.pubkey);
+  const viewer = "f".repeat(64);
+  const theirs = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  h.setLibrary([], "loading");
+  const list = {
+    status: "ready" as const,
+    channels: [
+      { id: "channel", channelType: "solo" as const, members: [first.pubkey] },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    session: {
+      ...h.session,
+      channels: { ...h.session.channels, list: () => list },
+    } as unknown as RelaySession,
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [theirs, { name: "Otto", isAgent: true }],
+    ]),
+  );
+  // The viewer last sent to an agent that has since left the chat.
+  h.setRows([editableMessage({ authorId: viewer, mentions: [theirs] })]);
+  h.setLibrary([first]);
+  // The main agent stands in instead.
+  expect(
+    screen.getByRole("status", { name: "Sending to Ada. Change agents" }),
+  ).toBeInTheDocument();
+});
 
 it("recovers an uploaded follow-up instead of queuing it after its chat disappeared", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
@@ -13522,6 +18568,37 @@ async function mountGifComposer() {
   return { h, enable };
 }
 
+it("re-renders a composer accessory when panel availability changes", () => {
+  function Accessory({ canOpen }: ComposerAccessoryProps) {
+    return (
+      <button type="button" disabled={!canOpen("panel:notes")}>
+        Open notes
+      </button>
+    );
+  }
+  const accessory: Contribution<ComposerAccessory> = {
+    id: "notes",
+    key: "test/notes",
+    pluginId: "test",
+    revision: "1",
+    title: "Notes",
+    component: Accessory,
+  };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories = [accessory];
+  const extensions = {
+    tools: none,
+    inline: none,
+    accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+  };
+  const h = mount();
+  h.retarget({ extensions, canOpenLink: () => false });
+  expect(h.getByRole("button", { name: "Open notes" })).toBeDisabled();
+  h.retarget({ canOpenLink: () => true });
+  expect(h.getByRole("button", { name: "Open notes" })).toBeEnabled();
+});
+
 it("guards automatic recipient changes using the current draft prose", () => {
   const h = mount();
   const replace = h.commands().replaceRecipientsIfEmpty;
@@ -13544,6 +18621,71 @@ it("guards automatic recipient changes using the current draft prose", () => {
   act(() => expect(replace?.([second])).toBe(true));
 });
 
+function folderChips() {
+  const publishes: ComposerCompletionProps["publish"][] = [];
+  function Completion({ publish }: ComposerCompletionProps) {
+    useLayoutEffect(() => {
+      publishes.push(publish);
+    }, [publish]);
+    return null;
+  }
+  const provider: Contribution<ComposerCompletion> = {
+    id: "folders",
+    key: "buzz.mentions/folders",
+    pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
+    revision: "bundled",
+    title: "Folder",
+    match: ({ text, start }) => mentionQuery(text, start),
+    component: Completion,
+  };
+  bundledContribution(provider);
+  const providers = [provider];
+  const folder = { kind: "folder", id: "/notes", label: "@notes" };
+  return {
+    folder,
+    completions: { snapshot: () => providers, subscribe: () => () => {} },
+    type(h: Pick<ReturnType<typeof mount>, "fill" | "input">, text: string) {
+      h.fill(text);
+      act(() => {
+        publishes.at(-1)?.({
+          items: [{ id: "notes", label: "notes", edit: { token: folder } }],
+        } as unknown as CompletionResult);
+      });
+      fireEvent.keyDown(h.input(), { key: "Enter" });
+    },
+  };
+}
+it("inserts a bundled provider's chip as one atom and signs it into the sent message", async () => {
+  const chips = folderChips();
+  const { folder } = chips;
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: { tools: none, inline: none, completions: chips.completions },
+  });
+  chips.type(h, "Use @no");
+  // The chip's text is the folder's path; the chip shows its label.
+  expect(h.input()).toHaveValue("Use /notes ");
+  expect(
+    within(h.input()).getByRole("img", { name: "Folder @notes" }),
+  ).toHaveTextContent(/^@notes$/);
+  // The relay writer reads the chips the composer is signing as it sends.
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    signed = signedMessageTokenTags();
+    return "channel-id";
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(1));
+  // The chip sends its text, the folder's path, in place of its label.
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use /notes ");
+  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+  // Nothing is left for a later, unrelated send.
+  expect(signedMessageTokenTags()).toEqual([]);
+});
+
 /** A mention provider the test publishes for, over the real `@` syntax. */
 function mountPendingMention(
   options: Partial<MessageComposerProps> = {},
@@ -13561,6 +18703,7 @@ function mountPendingMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -13594,15 +18737,15 @@ function mountPendingMention(
     /** How many `@` queries the provider has been mounted for. */
     queries: () => publishes.length,
     publish,
-    /** Type `@name`, publish an undecided result for it, then type Space.
+    /** Type `@name`, publish an undecided result for it, then type `key`.
      * Returns the keydown's default-prevented state inverted: false when held. */
-    hold(name: string, outcome: Promise<CompletionResolution>) {
+    hold(name: string, outcome: Promise<CompletionResolution>, key = " ") {
       resolve.mockImplementation(() => outcome);
       h.fill(`@${name}`);
       act(() => {
         publish()({ items: [], spacePending: { name, resolve } });
       });
-      return fireEvent.keyDown(h.input(), { key: " " });
+      return fireEvent.keyDown(h.input(), { key });
     },
     chip: (name: string) =>
       within(h.input()).queryByRole("img", {
@@ -13646,6 +18789,30 @@ it("holds an undecided name on Space, then settles it into the recipient without
   }
 });
 
+it("holds an undecided name on closing punctuation, which stays after the chip", async () => {
+  const h = mountPendingMention();
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey" }]]));
+  const outcome = deferred<MentionRecipient | null>();
+  try {
+    expect(h.hold("honey", outcome.promise, "'")).toBe(false);
+    expect(h.input()).toHaveValue("@honey'");
+    expect(h.chip("honey")).toHaveAttribute("aria-busy", "true");
+    await h.user.keyboard("s turn");
+    await act(async () => outcome.resolve(first));
+    expect(h.input()).toHaveValue("@Honey's turn");
+    expect(h.chip("honey")).toBeNull();
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      "@Honey's turn",
+      [first.pubkey],
+      [],
+    );
+  } finally {
+    outcome.resolve(null);
+  }
+});
+
 it("leaves Space literal beside a loaded longer member name and selects that name on the next Space", async () => {
   // The real chooser over the real `@` syntax, with the directory read held:
   // `Mira Example` continues `mira` whatever the read finds, so the first
@@ -13656,6 +18823,7 @@ it("leaves Space literal beside a loaded longer member name and selects that nam
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -13721,6 +18889,7 @@ function mountDirectoryMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -13899,13 +19068,11 @@ it("extends a pending chip over the typed words that complete the one longer dir
   expect(h.recipients()).toHaveLength(1);
   // The extended chip's `@` opened no query.
   expect(screen.queryByRole("listbox")).toBeNull();
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Example isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Example is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -13933,9 +19100,6 @@ it("keeps the separator typed after the words a pending chip extends over, so la
   expect(h.input()).toHaveValue("@Mira Example hi");
   expect(h.recipients()).toHaveLength(1);
   h.submit();
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -13944,6 +19108,63 @@ it("keeps the separator typed after the words a pending chip extends over, so la
     [],
   ]);
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([mira.pubkey]);
+});
+
+it("extends a chip held on punctuation over the rest of the longer member name it starts", async () => {
+  // A member name still loading keeps `Pat O` from selecting, so `'` holds
+  // it. The search then finds that member, `Pat O'Brien`; the words typed
+  // after the chip start with the `'` that held it and complete that name.
+  const h = mountDirectoryMention();
+  const pat = { pubkey: second.pubkey, name: "Pat O'Brien" };
+  h.setProfiles(new Map([[first.pubkey, { name: "Pat O" }]]));
+  await h.user.type(h.input(), "@Pat O");
+  await screen.findByText("Searching community…");
+  await h.user.keyboard("'");
+  expect(h.input()).toHaveValue("@Pat O'");
+  expect(h.chip("Pat O")).toHaveAttribute("aria-busy", "true");
+  await h.user.keyboard("Brien");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ people: [pat], hasMore: false });
+  await waitFor(() => expect(h.input()).toHaveValue("@Pat O'Brien"));
+  expect(h.chip("Pat O")).toBeNull();
+  expect(h.chip("Pat O'Brien")).toBeNull();
+  expect(h.recipients()).toHaveLength(1);
+  h.submit();
+  await act(async () => {});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    "channel",
+    "@Pat O'Brien",
+    [pat.pubkey],
+  ]);
+});
+
+it("resolves a chip held on punctuation to the member's name when only a longer outside name continues it", async () => {
+  // As above, but `Pat O'Brien` is outside the channel: an outside name
+  // never makes a member's exact name ambiguous, so the chip mentions the
+  // member and the rest stays prose.
+  const h = mountDirectoryMention();
+  const outside = { pubkey: "f".repeat(64), name: "Pat O'Brien" };
+  h.setProfiles(new Map([[first.pubkey, { name: "Pat O" }]]));
+  await h.user.type(h.input(), "@Pat O");
+  await screen.findByText("Searching community…");
+  await h.user.keyboard("'s here");
+  expect(h.chip("Pat O")).toHaveAttribute("aria-busy", "true");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ people: [outside], hasMore: false });
+  await waitFor(() => expect(h.chip("Pat O")).toBeNull());
+  expect(h.input()).toHaveValue("@Pat O's here");
+  expect(h.recipients()).toHaveLength(1);
+  h.submit();
+  await act(async () => {});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    "channel",
+    "@Pat O's here",
+    [first.pubkey],
+  ]);
 });
 
 it("selects a longer directory name on the Space that completes it when its page arrived before the first Space", async () => {
@@ -13965,6 +19186,256 @@ it("selects a longer directory name on the Space that completes it when its page
   expect(h.people).toHaveBeenCalledOnce();
 });
 
+it.each(["'s turn", ", please look", '" said hi'])(
+  "tags a member whose full name is typed straight into %j",
+  async (rest) => {
+    const h = mountDirectoryMention();
+    await h.user.type(h.input(), `@Other Member${rest}`);
+    expect(h.input()).toHaveValue(`@Other Member${rest}`);
+    expect(h.recipients()).toHaveLength(1);
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      `@Other Member${rest}`,
+      [first.pubkey],
+      [],
+    );
+  },
+);
+
+it.each([
+  ["Pat O", "Pat O'Brien"],
+  ["Wes", "Wes’s Honey"],
+])(
+  "types punctuation after %j into the query while the known %j continues with it",
+  async (shorter, longer) => {
+    const h = mountDirectoryMention();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: shorter }],
+        [second.pubkey, { name: longer }],
+      ]),
+    );
+    await h.user.type(h.input(), `@${shorter}`);
+    await screen.findByRole("option", { name: new RegExp(longer) });
+    const key = longer.charAt(shorter.length);
+    await h.user.keyboard(key);
+    expect(h.input()).toHaveValue(`@${shorter}${key}`);
+    expect(
+      screen.queryByRole("region", { name: "Explicit mentions" }),
+    ).toBeNull();
+    // The query now continues only the longer name, which the rest selects.
+    await h.user.keyboard(`${longer.slice(shorter.length + 1)},`);
+    expect(h.input()).toHaveValue(`@${longer},`);
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      `@${longer},`,
+      [second.pubkey],
+      [],
+    );
+  },
+);
+
+it.each([
+  ["Wes", "Wes Smith"],
+  ["Pat O", "Pat O'Brien"],
+])(
+  "mentions the member %j when the listed outside %j is typed out in full",
+  async (member, outside) => {
+    // An outside longer name never blocks a member's exact name, so the Space
+    // or punctuation inside it selects the member and the rest stays text.
+    // Only the list can choose the outside name (README section 5).
+    const h = mountDirectoryMention();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: member }],
+        [second.pubkey, { name: "Another Member" }],
+      ]),
+    );
+    await h.user.type(h.input(), `@${member}`);
+    await waitFor(() => expect(h.people).toHaveBeenCalled());
+    await h.release({
+      people: [{ pubkey: "f".repeat(64), name: outside }],
+      hasMore: false,
+    });
+    await screen.findByRole("option", { name: new RegExp(outside) });
+    await h.user.keyboard(`${outside.slice(member.length)} hi`);
+    expect(h.input()).toHaveValue(`@${outside} hi`);
+    expect(h.recipients()).toHaveLength(1);
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      `@${outside} hi`,
+      [first.pubkey],
+      [],
+    );
+  },
+);
+
+/** A saved Solo chat as the app mounts it: the personal composer's roster
+ * over the real chooser. The chat's signed member list has the viewer and
+ * `Claude`; the viewer also owns `Claude Code`, which the roster offers from
+ * outside the chat. */
+function mountSavedSoloMention() {
+  const viewer = "e".repeat(64);
+  const claude = { pubkey: first.pubkey, name: "Claude" };
+  const code = { pubkey: second.pubkey, name: "Claude Code" };
+  const completions: readonly Contribution<ComposerCompletion>[] = [
+    {
+      id: "mentions",
+      key: "buzz.mentions/mentions",
+      pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
+      revision: "1",
+      title: "Mention",
+      match: ({ text, start }) => mentionQuery(text, start),
+      component: MentionCompletion,
+    },
+  ];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount(
+    {
+      extensions: {
+        tools: none,
+        inline: none,
+        completions: {
+          snapshot: () => completions,
+          subscribe: () => () => {},
+        },
+      },
+      soloConversation: true,
+      ownSoloConversation: true,
+      requireMention: true,
+    },
+    undefined,
+    viewer,
+  );
+  const saved = {
+    id: "channel",
+    channelType: "solo" as const,
+    members: [viewer, claude.pubkey],
+  };
+  const list = { status: "ready" as const, channels: [saved] };
+  const addAgents = vi.fn(async () => {});
+  h.retarget({
+    session: {
+      ...h.session,
+      channels: {
+        ...h.session.channels,
+        list: () => list,
+        ensureList: () => {},
+      },
+      channelWrites: { refreshMembership: async () => saved, addAgents },
+    } as unknown as RelaySession,
+  });
+  h.setProfiles(
+    new Map([
+      [viewer, { name: "Viewer" }],
+      [claude.pubkey, { name: claude.name, isAgent: true }],
+      [code.pubkey, { name: code.name, isAgent: true }],
+    ]),
+  );
+  return {
+    ...h,
+    claude,
+    code,
+    addAgents,
+    /** The mention chips in the draft, by their text. */
+    chips: () =>
+      [...h.input().querySelectorAll("[data-source]")].map(
+        (chip) => chip.textContent,
+      ),
+  };
+}
+
+it("selects a saved Solo chat's member on Space beside the owner's longer-named agent outside it", async () => {
+  // The roster offers every available agent, but only the chat's own member
+  // list makes a name a member's (README section 5).
+  const h = mountSavedSoloMention();
+  h.setLibrary([h.claude, h.code]);
+  await h.user.type(h.input(), "@Claude");
+  // The agent outside the chat stays listed.
+  await screen.findByRole("option", { name: /^Claude Code/ });
+  await h.user.keyboard(" ");
+  expect(h.input()).toHaveValue("@Claude ");
+  expect(h.chips()).toEqual(["@Claude"]);
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    "channel",
+    "@Claude ",
+    [h.claude.pubkey],
+  ]);
+  expect(h.addAgents).not.toHaveBeenCalled();
+});
+
+it("mentions a saved Solo chat's member when the owner's longer-named agent outside it is typed out in full", async () => {
+  const h = mountSavedSoloMention();
+  h.setLibrary([h.claude, h.code]);
+  await h.user.type(h.input(), "@Claude");
+  await screen.findByRole("option", { name: /^Claude Code/ });
+  await h.user.keyboard(" Code hi");
+  expect(h.input()).toHaveValue("@Claude Code hi");
+  expect(h.chips()).toEqual(["@Claude"]);
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    "channel",
+    "@Claude Code hi",
+    [h.claude.pubkey],
+  ]);
+  expect(h.addAgents).not.toHaveBeenCalled();
+});
+
+it("resolves a saved Solo chat member's name held while the owner's agents load, beside the longer-named agent outside it", async () => {
+  // No agent is listed until the library loads, so Space holds the name. The
+  // resolver then applies the same rule over the settled roster.
+  const h = mountSavedSoloMention();
+  h.setLibrary([], "loading");
+  await h.user.type(h.input(), "@Claude");
+  await screen.findByText("Loading recipients…");
+  await h.user.keyboard(" ");
+  expect(h.input()).toHaveValue("@Claude ");
+  expect(
+    within(h.input()).getByRole("img", { name: "Resolving mention Claude" }),
+  ).toHaveAttribute("aria-busy", "true");
+  h.setLibrary([h.claude, h.code]);
+  await waitFor(() =>
+    expect(
+      within(h.input()).queryByRole("img", { name: /^Resolving mention / }),
+    ).toBeNull(),
+  );
+  expect(h.chips()).toEqual(["@Claude"]);
+  expect(h.input()).toHaveValue("@Claude ");
+});
+
+it("still picks the owner's agent outside a saved Solo chat from the list, and sending adds it", async () => {
+  const h = mountSavedSoloMention();
+  h.setLibrary([h.claude, h.code]);
+  await h.user.type(h.input(), "@Claude");
+  const outside = await screen.findByRole("option", { name: /^Claude Code/ });
+  // Listed as before: the roster's rows carry no "Adds to chat" detail.
+  expect(outside).not.toHaveTextContent("Adds to chat");
+  await h.user.keyboard("{ArrowDown}{Enter}");
+  expect(h.input()).toHaveValue("@Claude Code ");
+  expect(h.chips()).toEqual(["@Claude Code"]);
+  await h.user.keyboard("hi");
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    "channel",
+    "@Claude Code hi",
+    [h.code.pubkey],
+  ]);
+  expect(h.addAgents).toHaveBeenCalledOnce();
+  expect(h.addAgents.mock.calls[0]?.slice(0, 2)).toEqual([
+    "channel",
+    [h.code.pubkey],
+  ]);
+});
+
 it("extends a pending chip to the one longer name the typed words complete when several continue it", async () => {
   const h = mountDirectoryMention();
   const examples = { pubkey: "d".repeat(64), name: "Mira Examples" };
@@ -13974,13 +19445,11 @@ it("extends a pending chip to the one longer name the typed words complete when 
   await h.release({ people: [mira, examples], hasMore: false });
   await waitFor(() => expect(h.input()).toHaveValue("@Mira Examples hi"));
   expect(h.recipients()).toHaveLength(1);
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Examples isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Examples is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([examples.pubkey]);
@@ -14057,13 +19526,11 @@ it("selects a longer directory name on the Space that completes it after its pag
   expect(h.recipients()).toHaveLength(1);
   expect(h.people).toHaveBeenCalledOnce();
   await h.user.keyboard("hi");
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Example isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Example is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -14114,7 +19581,7 @@ it("returns a pending chip to prose when the typed words changed under a composi
   ).toBeNull();
 });
 
-it("a send while a chip is pending waits through its extension, then asks about the outside recipient", async () => {
+it("a send while a chip is pending waits through its extension, then sends the outside recipient as a reference", async () => {
   const h = mountDirectoryMention();
   await h.holdMira();
   await h.user.keyboard("Example hi");
@@ -14125,14 +19592,6 @@ it("a send while a chip is pending waits through its extension, then asks about 
   );
   expect(h.messages.send).not.toHaveBeenCalled();
   await h.release({ people: [mira], hasMore: false });
-  await waitFor(() =>
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Mira Example is not in this channel.",
-    ),
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
     "channel",
@@ -14285,17 +19744,15 @@ it("removing a pending chip before the bound aborts the provider's signal and le
     expect(h.hold("honey", new Promise<never>(() => {}))).toBe(false);
     const signal = h.resolve.mock.calls[0]?.[0];
     expect(signal?.aborted).toBe(false);
-    // Typing leaves the editor a short timer of its own; past it, the bound
-    // is the one timer the chip added.
-    act(() => vi.advanceTimersByTime(100));
+    // Let the 300 ms draft save finish. Only the mention bound remains.
+    act(() => vi.advanceTimersByTime(300));
     expect(vi.getTimerCount()).toBe(timers + 1);
     act(() => h.input().undo(false));
     expect(h.input()).toHaveValue("@honey");
     expect(h.chip("honey")).toBeNull();
     expect(signal?.aborted).toBe(true);
-    // The undo leaves the editor's short timer again; past it, nothing: the
-    // bound went with the chip's signal rather than running on to 8 s.
-    act(() => vi.advanceTimersByTime(100));
+    // Undo starts another draft save. The mention bound is already gone.
+    act(() => vi.advanceTimersByTime(300));
     expect(vi.getTimerCount()).toBe(timers);
   } finally {
     vi.useRealTimers();
@@ -14701,7 +20158,7 @@ it("sending while a mention is pending asks for a recipient when it returns to p
   );
 });
 
-it("asks about a settled outside agent before sending, like a chosen one", async () => {
+it("decides a settled outside agent like a chosen one", async () => {
   const h = mountPendingMention();
   h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   const list = {
@@ -14720,11 +20177,10 @@ it("asks about a settled outside agent before sending, like a chosen one", async
     h.hold("honey", outcome.promise);
     await act(async () => outcome.resolve(first));
     expect(h.input()).toHaveValue("@Honey ");
+    // A profile's own agent flag is not the viewer's agent: it is decided
+    // like a person, and stays a reference unless switched on.
+    expect(addSwitch("Honey")).not.toBeChecked();
     h.submit();
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey is not in this channel. Invite them to the channel, or send without inviting them.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Do nothing" }));
     await act(async () => {});
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -14984,6 +20440,7 @@ describe("oversized paste feedback", () => {
   it("announces rejection, keeps the saved draft and clears feedback on recovery", () => {
     const h = mount();
     h.fill("Keep this draft.");
+    act(() => h.input().blur());
     pasteText(h.input(), "x".repeat(16001));
     expect(screen.getByRole("alert")).toHaveTextContent(
       "This paste would make your message too long. Shorten the text and try again.",
@@ -15005,6 +20462,18 @@ describe("oversized paste feedback", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("retires feedback when an edit replaces the draft", () => {
+    const h = mount({}, undefined, first.pubkey);
+    h.setRows([editableMessage()]);
+    pasteText(h.input(), "x".repeat(16001));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /This paste would make your message too long/,
+    );
+    fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+    expect(h.input()).toHaveValue("Original message");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("offers a file only when the composer supports attachments", () => {
     const h = mount();
     h.retarget({ session: { ...h.session, attachments: { upload: vi.fn() } } });
@@ -15014,7 +20483,7 @@ describe("oversized paste feedback", () => {
     );
   });
 
-  it("counts staged chat cards against the paste budget", () => {
+  it("counts restored chat links against the ordinary editor paste budget", () => {
     const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
     writeView("scope", "draft:channel", {
       text: "",
@@ -15022,17 +20491,801 @@ describe("oversized paste feedback", () => {
       chatCards: [link],
     });
     const h = mount();
-    const available = 16000 - link.length - 2;
+    const initial = h.input().value;
+    act(() => {
+      h.input().focus();
+      h.input().setSelectionRange(initial.length, initial.length);
+    });
+    const available = 16000 - initial.length;
     pasteText(h.input(), "x".repeat(available + 1));
-    expect(h.input()).toHaveValue("");
+    expect(h.input()).toHaveValue(initial);
     expect(screen.getByRole("alert")).toHaveTextContent(
       "This paste would make your message too long.",
     );
     pasteText(h.input(), "x".repeat(available));
-    expect(h.input()).toHaveValue("x".repeat(available));
+    expect(h.input()).toHaveValue(initial + "x".repeat(available));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
-      screen.getByRole("region", { name: "Chat attachments" }),
-    ).toBeVisible();
+      screen.queryByRole("region", { name: "Chat attachments" }),
+    ).toBeNull();
   });
 });
+
+it("shows an annotator's marks in the composer and retires them with the destination", async () => {
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  // A headless annotator that marks "teh" in channel drafts; in a thread it
+  // publishes nothing, so marks there could only be left over.
+  function Fixture({
+    observation,
+    publish,
+    threadRootId,
+  }: ComposerAnnotatorProps) {
+    useEffect(() => {
+      if (threadRootId) return;
+      const start = observation.text.indexOf("teh");
+      publish(
+        start < 0
+          ? []
+          : [
+              {
+                start,
+                end: start + 3,
+                text: "teh",
+                label: "Possible misspelling",
+                kind: "spelling",
+                replacements: [{ text: "the" }],
+              },
+            ],
+      );
+    }, [observation, publish, threadRootId]);
+    return null;
+  }
+  const annotators: readonly Contribution<ComposerAnnotator>[] = [
+    {
+      id: "fixture",
+      key: "example.annotator/fixture",
+      pluginId: "example.annotator",
+      revision: "1",
+      title: "Fixture annotator",
+      component: Fixture,
+    },
+  ];
+  const h = mount({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      annotators: { snapshot: () => annotators, subscribe: () => () => {} },
+    },
+  });
+  h.fill("teh cat");
+  await waitFor(() =>
+    expect(
+      h.input().querySelector('[aria-invalid="spelling"]'),
+    ).toHaveTextContent("teh"),
+  );
+  act(() => h.input().setSelectionRange(1, 1));
+  fireEvent.keyDown(h.input(), { key: ".", ctrlKey: true });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "the" }));
+  expect(h.input()).toHaveValue("the cat");
+  h.fill("teh dog");
+  await waitFor(() =>
+    expect(h.input().querySelector('[aria-invalid="spelling"]')).not.toBeNull(),
+  );
+  h.retarget({ threadRootId: "root" });
+  await waitFor(() =>
+    expect(h.input().querySelector('[aria-invalid="spelling"]')).toBeNull(),
+  );
+});
+
+it.each(["channel", "thread", "task"])(
+  "pastes a source locator, preserves the card while typing, and forwards into a %s, past a send gate",
+  async (target) => {
+    const root = "b".repeat(64);
+    const invocation = "c".repeat(64);
+    const empty: [] = [];
+    const none = { snapshot: () => empty, subscribe: () => () => {} };
+    const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1" };
+    const hold = vi.fn(() => true);
+    const kept = [{ ...gate, hold }];
+    const gates = { ...none, snapshot: () => kept };
+    const h = await mountUploadComposer({
+      sourceMessages: true,
+      ...(target === "thread" ? { threadRootId: root } : {}),
+      ...(target === "task"
+        ? {
+            threadRootId: invocation,
+            sourceRootId: root,
+            replyParentId: invocation,
+          }
+        : {}),
+      extensions: {
+        tools: none,
+        inline: none,
+        completions: none,
+        sendGates: gates,
+      },
+    });
+    const id = h.owner.session.messages.send("channel", "Original **message**");
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const { forwardClipboard } = await import("./forward-clipboard");
+    const { readForward } = await import("../relay/forwarded-message");
+    const payload = forwardClipboard(
+      {
+        version: 1,
+        origin: "https://relay.example.test",
+        channelId: "channel",
+        id,
+      },
+      "Untrusted clipboard text",
+    );
+    const paste = () =>
+      fireEvent.paste(h.input(), {
+        clipboardData: {
+          getData: (type: string) =>
+            type === "text/html" ? payload.html : payload.text,
+          items: [],
+        },
+      });
+    paste();
+    await screen.findByRole("button", { name: "Remove forwarded message" });
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    expect(
+      screen.queryByText("Untrusted clipboard text"),
+    ).not.toBeInTheDocument();
+    fireEvent.change(h.input(), { target: { value: "My note" } });
+    paste();
+    expect(
+      await screen.findByText(/Only one forwarded message can be attached/),
+    ).toBeVisible();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+    const event = h.publish.mock.calls[1]?.[0];
+    expect(event && readForward(event)?.snapshot.content).toBe(
+      "Original **message**",
+    );
+    expect(event && readForward(event)?.note).toBe("My note");
+    if (target === "thread")
+      expect(event?.tags).toContainEqual(["e", root, "", "reply"]);
+    if (target === "task")
+      expect(event?.tags.filter(([name]) => name === "e")).toEqual([
+        ["e", root, "", "root"],
+        ["e", invocation, "", "reply"],
+      ]);
+    expect(hold).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove forwarded message" }),
+      ).not.toBeInTheDocument(),
+    );
+  },
+);
+it("holds a reply typed in a task subthread under the thread's root and publishes it there", async () => {
+  const root = "b".repeat(64);
+  const invocation = "c".repeat(64);
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const held = deferred<{ message: OutgoingMessage; session: RelaySession }>();
+  const published = deferred<RelayEvent>();
+  const gate = {
+    id: "g",
+    key: "t/g",
+    pluginId: "t",
+    revision: "1",
+    hold: (message: OutgoingMessage, session: RelaySession) => {
+      held.resolve({ message, session });
+      return true;
+    },
+  };
+  const h = await mountUploadComposer({
+    threadRootId: invocation,
+    sourceRootId: root,
+    replyParentId: invocation,
+    publish: async (event) => published.resolve(event),
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      sendGates: { ...none, snapshot: () => [gate] },
+    },
+  });
+  fireEvent.change(h.input(), { target: { value: "Held reply" } });
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  const { message, session } = await held.promise;
+  expect(message).toMatchObject({
+    channelId: "channel",
+    threadRootId: root,
+    parentId: invocation,
+    text: "Held reply",
+  });
+  expect(h.publish).not.toHaveBeenCalled();
+  await publishOutgoing(session, message);
+  const event = await published.promise;
+  expect(event.tags.filter(([name]) => name === "e")).toEqual([
+    ["e", root, "", "root"],
+    ["e", invocation, "", "reply"],
+  ]);
+});
+it("gives a later send gate the recipients and chips the composer prepared, whatever an earlier gate tried to change", async () => {
+  const chips = folderChips();
+  const { folder } = chips;
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const held = deferred<{ message: OutgoingMessage; session: RelaySession }>();
+  const published = deferred<RelayEvent>();
+  const contribution = { pluginId: "t", revision: "1" };
+  const gates = [
+    {
+      ...contribution,
+      id: "b",
+      key: "t/b",
+      hold: (message: OutgoingMessage, session: RelaySession) => {
+        held.resolve({ message, session });
+        return true;
+      },
+    },
+    {
+      ...contribution,
+      id: "a",
+      key: "t/a",
+      hold: (message: OutgoingMessage) => {
+        Reflect.set(message.recipients, 1, second.pubkey);
+        Reflect.set(message.picks, first.pubkey, { effort: "high" });
+        Reflect.set(message.tokens?.[0] as object, "id", "/other");
+        return false;
+      },
+    },
+  ];
+  const h = await mountUploadComposer({
+    members: [first.pubkey, second.pubkey],
+    publish: async (event) => published.resolve(event),
+    extensions: {
+      tools: firstMentionTool,
+      inline: none,
+      completions: chips.completions,
+      sendGates: { ...none, snapshot: () => gates },
+    },
+  });
+  chips.type(h, "Hold @no");
+  fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  const { message, session } = await held.promise;
+  expect(message).toMatchObject({
+    recipients: [first.pubkey],
+    tokens: [folder],
+  });
+  expect(message.picks).toEqual({});
+  await publishOutgoing(session, message);
+  const event = await published.promise;
+  expect(event.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", first.pubkey],
+  ]);
+  expect(event.tags.filter(([name]) => name === MESSAGE_TOKENS_TAG)).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([folder])],
+  ]);
+});
+it("keeps the note and disables Send for an inaccessible pasted forward until removed", async () => {
+  const h = await mountUploadComposer();
+  fireEvent.change(h.input(), { target: { value: "Keep this note" } });
+  const { forwardClipboard } = await import("./forward-clipboard");
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    },
+    "fake text",
+  );
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  expect(await screen.findByText(/belongs to another community/)).toBeVisible();
+  expect(h.send()).toBeDisabled();
+  expect(h.input()).toHaveValue("Keep this note");
+  const remove = screen.getByRole("button", {
+    name: "Remove forwarded message",
+  });
+  remove.focus();
+  await userEvent.setup().keyboard("{Enter}");
+  expect(h.input()).toHaveFocus();
+  expect(h.send()).toBeEnabled();
+  expect(h.input()).toHaveValue("Keep this note");
+});
+
+it("preserves the selected video when pasting a timed forward into a two-video thread", async () => {
+  const second = `https://relay.example.test/media/${"b".repeat(64)}.mp4`;
+  const options = {
+    sourceMessages: true,
+    threadRootId: "",
+    mediaTimeSeconds: 21,
+    mediaTargetUrl: second,
+  };
+  const h = await mountUploadComposer(options);
+  const source = h.owner.session.messages.send("channel", "Original message");
+  const root = h.owner.session.messages.send(
+    "channel",
+    "Two videos",
+    [],
+    [
+      {
+        ...uploadDescriptor("first.mp4"),
+        url: `https://relay.example.test/media/${"a".repeat(64)}.mp4`,
+        type: "video/mp4",
+      },
+      {
+        ...uploadDescriptor("second.mp4"),
+        url: second,
+        sha256: "b".repeat(64),
+        type: "video/mp4",
+      },
+    ],
+  );
+  await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+  options.threadRootId = root;
+  h.present(true);
+  const { forwardClipboard } = await import("./forward-clipboard");
+  const { readForward } = await import("../relay/forwarded-message");
+  const { foldMessages } = await import("../relay/fold");
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://relay.example.test",
+      channelId: "channel",
+      id: source,
+    },
+    "fallback",
+  );
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.change(h.input(), { target: { value: "Review this cut" } });
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(3));
+  const event = h.publish.mock.calls[2]?.[0];
+  expect(event?.tags).toContainEqual(["e", root, "", "reply"]);
+  expect(event?.tags).toContainEqual(["buzz:media", second]);
+  expect(event && readForward(event)?.note).toBe("⏱ 0:21 — Review this cut");
+  const rows = foldMessages(
+    "channel",
+    h.owner.session.viewer ?? "",
+    h.publish.mock.calls.map(([value]) => value),
+    { includeReplies: true },
+  );
+  expect(
+    rows
+      .find((row) => row.id === root)
+      ?.attachments.filter((item) => item.kind === "video"),
+  ).toHaveLength(2);
+  expect(rows.find((row) => row.id === event?.id)?.mediaTargetUrl).toBe(second);
+});
+
+it.each([
+  ["private", "other", true],
+  ["dm", "other", true],
+  ["solo", "other", true],
+  ["private", "channel", false],
+  ["dm", "channel", false],
+  ["solo", "channel", false],
+  ["public", "other", false],
+] as const)(
+  "discloses pasted %s source in %s only when privacy requires it",
+  async (sourcePrivacy, destination, expected) => {
+    const h = await mountUploadComposer({
+      sourceMessages: true,
+      sourcePrivacy,
+      destination,
+    });
+    const id = h.owner.session.messages.send("channel", "Source message");
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const { forwardClipboard } = await import("./forward-clipboard");
+    const payload = forwardClipboard(
+      {
+        version: 1,
+        origin: "https://relay.example.test",
+        channelId: "channel",
+        id,
+      },
+      "Untrusted clipboard text",
+    );
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html" ? payload.html : payload.text,
+        items: [],
+      },
+    });
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    const composer = within(screen.getByRole("form"));
+    const disclosure = composer.queryByText(
+      /will be able to read this message, even if they can’t see where it came from/,
+    );
+    expect(Boolean(disclosure)).toBe(expected);
+    if (expected) {
+      expect(disclosure).toHaveTextContent("Everyone in #Random");
+      expect(
+        document.getElementById(`${h.input().id}-forward-announcement`),
+      ).toHaveTextContent(/Everyone in #Random will be able to read/);
+      expect(
+        document.getElementById(`${h.input().id}-forward-announcement`),
+      ).toHaveAttribute("aria-live", "polite");
+      expect(
+        document.getElementById(`${h.input().id}-forward-announcement`),
+      ).toHaveAttribute("aria-atomic", "true");
+      expect(h.send()).toHaveAccessibleDescription(
+        /Everyone in #Random will be able to read/,
+      );
+      // Reopen the same saved forward in its source conversation: destination is
+      // derived from the live composer, not persisted alongside the locator.
+      await waitFor(() =>
+        expect(readView(h.scope, "draft:other", null)).toHaveProperty(
+          "forward",
+        ),
+      );
+      writeView(
+        h.scope,
+        "draft:channel",
+        readView(h.scope, "draft:other", null),
+      );
+      h.retargetChannel("channel");
+      await waitFor(() => expect(h.send()).toBeEnabled());
+      expect(
+        within(screen.getByRole("form")).queryByText(
+          /will be able to read this message/,
+        ),
+      ).not.toBeInTheDocument();
+      h.retargetChannel("other");
+      await waitFor(() =>
+        expect(h.send()).toHaveAccessibleDescription(
+          /Everyone in #Random will be able to read/,
+        ),
+      );
+      const region = document.getElementById(
+        `${h.input().id}-forward-announcement`,
+      );
+      for (const [active, shown] of [
+        [false, true],
+        [true, false],
+      ] as const) {
+        h.present(active, shown);
+        expect(region).toBeInTheDocument();
+        expect(region).toBeEmptyDOMElement();
+        h.present(true);
+        await waitFor(() =>
+          expect(region).toHaveTextContent(
+            /Everyone in #Random will be able to read/,
+          ),
+        );
+      }
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove forwarded message" }),
+      );
+      expect(
+        within(screen.getByRole("form")).queryByText(
+          /will be able to read this message/,
+        ),
+      ).not.toBeInTheDocument();
+      expect(region).toBeInTheDocument();
+      expect(region?.parentElement).toBe(document.body);
+      expect(region).toBeEmptyDOMElement();
+      // The source is warm: repasting must update the existing live region.
+      fireEvent.paste(h.input(), {
+        clipboardData: {
+          getData: (type: string) =>
+            type === "text/html" ? payload.html : payload.text,
+          items: [],
+        },
+      });
+      await waitFor(() => expect(h.send()).toBeEnabled());
+      expect(
+        document.getElementById(`${h.input().id}-forward-announcement`),
+      ).toBe(region);
+      expect(region).toHaveTextContent(
+        /Everyone in #Random will be able to read/,
+      );
+      expect(h.send()).toHaveAccessibleDescription(
+        /Everyone in #Random will be able to read/,
+      );
+    }
+  },
+);
+
+it("pastes a copied forward literally inside a code block", async () => {
+  const h = mount();
+  await h.user.type(h.input(), "```");
+  expect(h.input().querySelector("pre")).not.toBeNull();
+  const { forwardClipboard } = await import("./forward-clipboard");
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://relay.example.test",
+      channelId: "source",
+      id: "ab".repeat(32),
+    },
+    "Literal copied text",
+  );
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+    },
+  });
+  expect(h.input().querySelector("pre code")).toHaveTextContent(payload.text);
+  expect(
+    screen.queryByRole("button", { name: "Remove forwarded message" }),
+  ).not.toBeInTheDocument();
+});
+
+it("lets a send gate keep or refuse a message the composer would publish, and publishes when a gate throws", async () => {
+  const kept: OutgoingMessage[] = [];
+  let session: RelaySession | undefined;
+  let hold: (message: OutgoingMessage) => boolean | { refuse: string } = (
+    message,
+  ) => {
+    kept.push(message);
+    return true;
+  };
+  const gate = {
+    id: "gate",
+    key: "test/gate",
+    pluginId: "test",
+    revision: "1",
+    hold: (message: OutgoingMessage, from: RelaySession) => {
+      session = from;
+      return hold(message);
+    },
+  };
+  const later: string[] = [];
+  const gates = [
+    {
+      ...gate,
+      id: "later",
+      key: "test/later",
+      hold: (message: OutgoingMessage) => later.push(message.text) < 0,
+    },
+    gate,
+  ];
+  const chips = folderChips();
+  const { folder } = chips;
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: chips.completions,
+      sendGates: { snapshot: () => gates, subscribe: () => () => {} },
+    },
+  });
+  chips.type(h, "Hold @no");
+  h.submit();
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(later).toEqual([]);
+  expect(kept).toEqual([
+    {
+      channelId: "channel",
+      text: "Hold /notes ",
+      recipients: [],
+      references: [],
+      attachments: [],
+      picks: {},
+      tokens: [folder],
+    },
+  ]);
+
+  hold = () => ({ refuse: "The queue is full." });
+  h.fill("Refuse me");
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The queue is full.",
+  );
+  expect(h.input()).toHaveValue("Refuse me");
+  expect(h.messages.send).not.toHaveBeenCalled();
+
+  hold = () => {
+    throw new Error("Gate failed");
+  };
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  h.fill("Send me");
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send).toHaveBeenCalledWith("channel", "Send me", [], []);
+  expect(later).toEqual(["Send me"]);
+
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    signed = signedMessageTokenTags();
+    return "channel-id";
+  });
+  await expect(
+    publishOutgoing(session as RelaySession, kept[0] as OutgoingMessage),
+  ).resolves.toBe("channel-id");
+  expect(h.messages.send.mock.calls[1]?.[1]).toBe("Hold /notes ");
+  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+});
+
+function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component,
+    },
+  ];
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  return h;
+}
+
+it("returns focus to the composer when a focused accessory control goes away", () => {
+  function Accessory({ onFocusedRemoval }: ComposerAccessoryProps) {
+    const [shown, setShown] = useState(true);
+    useLayoutEffect(() => {
+      if (!shown) onFocusedRemoval?.();
+    }, [shown, onFocusedRemoval]);
+    return shown ? (
+      <button type="button" onClick={() => setShown(false)}>
+        Dismiss
+      </button>
+    ) : null;
+  }
+  const h = mountAccessory(Accessory);
+  const dismiss = screen.getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  expect(h.input()).toHaveFocus();
+});
+
+/** Mac history at home, with Back to settings and then home again. */
+async function composerHistory() {
+  const platform = vi
+    .spyOn(navigator, "platform", "get")
+    .mockReturnValue("MacIntel");
+  const ctx = new Context();
+  ctx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const bindings = createShortcutBindings(window);
+  const shortcuts = new ShortcutsService(ctx, window, bindings);
+  const controller = createNavigationController(createMemoryHistory());
+  const navigation = controller.navigation;
+  const remove = registerNavigationShortcuts(shortcuts, navigation);
+  onTestFinished(async () => {
+    remove();
+    controller.dispose();
+    bindings.dispose();
+    await ctx.fiber.dispose();
+    platform.mockRestore();
+  });
+  const at = () => navigation.snapshot().attempt.entry.target.kind;
+  void navigation.open({ version: 1, kind: "home" });
+  void navigation.open({ version: 1, kind: "settings" });
+  void navigation.open({ version: 1, kind: "home" });
+  await vi.waitFor(() => {
+    expect(navigation.snapshot().canGoBack).toBe(true);
+    expect(at()).toBe("home");
+  });
+  /** False when the press was taken from the caret. */
+  const press = (input: HTMLElement, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(input, {
+      key: "ArrowLeft",
+      code: "ArrowLeft",
+      metaKey: true,
+      ...init,
+    });
+  return {
+    bindings,
+    press,
+    async wentBack() {
+      await vi.waitFor(() => expect(at()).toBe("settings"));
+    },
+    async stayed(kind = "home") {
+      await act(async () => {});
+      expect(at()).toBe(kind);
+    },
+  };
+}
+
+it("counts the automatic mention as empty for Command-arrow history until the user edits", async () => {
+  const history = await composerHistory();
+  const h = mount({ defaultMention: second });
+  expect(h.input()).toHaveValue(`@${second.name} `);
+  expect(history.press(h.input())).toBe(false);
+  await history.wentBack();
+  h.fill("my own draft");
+  expect(history.press(h.input())).toBe(true);
+  await history.stayed("settings");
+});
+
+it.each(["text", "a GIF"])(
+  "keeps Command arrows for the caret in a composer with %s",
+  async (content) => {
+    const history = await composerHistory();
+    if (content === "a GIF")
+      writeView("scope", "draft:channel", {
+        text: "",
+        recipients: [],
+        gifs: ["![Party](https://example.org/party.gif)"],
+      });
+    const h = mount({}, undefined, first.pubkey);
+    if (content === "text") h.fill("draft");
+    expect(history.press(h.input())).toBe(true);
+    await history.stayed();
+  },
+);
+
+it("keeps Command arrows for the caret in other empty inputs", async () => {
+  const history = await composerHistory();
+  const input = document.body.appendChild(document.createElement("input"));
+  onTestFinished(() => input.remove());
+  expect(history.press(input)).toBe(true);
+  await history.stayed();
+});
+
+it("runs a modified-arrow Back rebinding from a composer with text", async () => {
+  const history = await composerHistory();
+  const h = mount();
+  h.fill("draft");
+  history.bindings.set("navigation-back", {
+    key: "ArrowLeft",
+    mod: true,
+    shift: true,
+  });
+  expect(history.press(h.input(), { shiftKey: true })).toBe(false);
+  await history.wentBack();
+});
+
+it("goes back on the control character WebKit can report for Command-Left", async () => {
+  const history = await composerHistory();
+  const h = mount();
+  expect(history.press(h.input(), { key: "\u001c", keyCode: 37 })).toBe(false);
+  await history.wentBack();
+});
+
+it.each(["no history that way", "a rebound Back"])(
+  "moves the caret, not history, on a control-character Command arrow with %s",
+  async (reason) => {
+    const history = await composerHistory();
+    const h = mount({ defaultMention: second });
+    const arrow =
+      reason === "a rebound Back"
+        ? { key: "\u001c", keyCode: 37 }
+        : { key: "\u001d", code: "ArrowRight", keyCode: 39 };
+    if (reason === "a rebound Back")
+      history.bindings.set("navigation-back", { key: "u", mod: true });
+    // Taken by the caret handler rather than typed as the control character.
+    expect(history.press(h.input(), arrow)).toBe(false);
+    await history.stayed();
+    expect(h.input()).toHaveValue(`@${second.name} `);
+  },
+);

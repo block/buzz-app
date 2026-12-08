@@ -8,6 +8,7 @@ import { createAgentLibrary } from "../agents/library";
 import { createRelaySession } from "../relay/session";
 import {
   bounds,
+  cachedRoster,
   flush,
   keypair,
   message,
@@ -32,7 +33,10 @@ vi.mock("./TypingIndicator", () => ({
 vi.mock("./use-reading", () => ({
   useReading: vi.fn(),
   readingPositioned: vi.fn(),
+  readingDocumentActive: () => true,
 }));
+// Reply-hold release positioning has its own browser journey.
+vi.mock("./reply-hold", () => ({ useReplyHold: () => ({ held: false }) }));
 const hooks = vi.hoisted(() => ({
   refs: [] as { current: unknown }[],
   states: [] as unknown[],
@@ -129,11 +133,14 @@ function setup({
   status = "ready" as ChannelWindow["status"],
   blocked = undefined as boolean | undefined,
   session = undefined as RelaySession | undefined,
+  continuityKey = undefined as string | undefined,
   historyControl = "button" as "button" | "scroll",
   hasMore = false,
+  hasNewer = false,
   loadingOlder = false,
   historyLimited = false,
   error = undefined as string | undefined,
+  recovering = false,
   initial = undefined as unknown,
   mounted = [] as { id: string; y: number }[],
   initialRows = undefined as ChannelMessage[] | undefined,
@@ -166,6 +173,12 @@ function setup({
     return frameId;
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  // Idle callbacks run with the frames.
+  vi.stubGlobal("requestIdleCallback", (callback: () => void) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.stubGlobal("cancelIdleCallback", (id: number) => frames.delete(id));
   const observers = new Map<() => void, Set<unknown>>();
   vi.stubGlobal(
     "ResizeObserver",
@@ -220,6 +233,7 @@ function setup({
     clientHeight: 668,
     scrollHeight: 3706,
     scrollTop: 2388,
+    style: { getPropertyValue: () => "" },
     ownerDocument: Object.assign(new EventTarget(), {
       defaultView: new EventTarget(),
     }),
@@ -230,6 +244,7 @@ function setup({
       mounted.map(({ id, y }) => ({
         dataset: { messageId: id },
         getBoundingClientRect: () => ({ top: y, bottom: y + 100 }),
+        closest: () => null,
         querySelector: () => ({
           getBoundingClientRect: () => ({ top: y + 32, bottom: y + 80 }),
         }),
@@ -254,6 +269,7 @@ function setup({
     freshness,
     rows,
     hasMore,
+    ...(hasNewer ? { hasNewer } : {}),
     loadingOlder: loadingOlder || accepted,
     historyLimited,
     error,
@@ -264,15 +280,26 @@ function setup({
       olderReads();
     }
   });
-  const queries =
+  const loadNewer = vi.fn();
+  const attach = vi.fn();
+  let queries =
     session ??
     ({
-      channels: { loadOlder, window: snapshot },
+      channels: { loadOlder, loadNewer, attach, window: snapshot },
       profiles: {},
       agentChoices: createAgentLibrary(undefined).queries,
       // Geometry fixtures are read-only; reading behavior has its own boundary tests.
       unread: { sync: () => ({ capability: "unsupported" }) },
       media: () => undefined,
+      recovery: {
+        snapshot: () => ({
+          recovering,
+          attempt: 0,
+          shown: false,
+          reauthorized: 0,
+        }),
+        subscribe: () => () => {},
+      },
     } as unknown as RelaySession);
   let rows = initialRows ?? [timelineMessage("first"), timelineMessage("last")];
   type Section = ReactElement<{
@@ -304,6 +331,7 @@ function setup({
       historyControl,
       scope: "scope",
       queries,
+      continuityKey,
       window: session?.channels.window(channelId) ?? {
         channelId,
         status,
@@ -311,6 +339,7 @@ function setup({
         error,
         rows,
         hasMore,
+        ...(hasNewer ? { hasNewer } : {}),
         loadingOlder,
         historyLimited,
       },
@@ -328,10 +357,24 @@ function setup({
       });
     }
     key = scoped.key;
-    section = (scoped.type as (props: typeof scoped.props) => Section)(
-      scoped.props,
-    );
+    // The feed renders inside the list's message context menu host, before
+    // the trailing sheet.
+    const [menus] = (
+      scoped.type as (props: typeof scoped.props) => ReactElement<{
+        children: [ReactElement<{ children: Section }>, unknown];
+      }>
+    )(scoped.props).props.children;
+    section = menus.props.children;
     section.props.ref.current = element;
+    const edge = section.props.children[0] as ReactElement<{
+      ref: { current: unknown };
+    }>;
+    edge.props.ref.current = {
+      get clientWidth() {
+        return element.clientWidth;
+      },
+      getBoundingClientRect: () => ({ height: 0 }),
+    };
     const virtualizer = section.props.children.find(
       (child) =>
         !!child &&
@@ -372,6 +415,8 @@ function setup({
       return virtualizer.props.keepMounted;
     },
     loadOlder,
+    loadNewer,
+    attach,
     olderReads,
     flush,
     render,
@@ -395,6 +440,7 @@ function setup({
       if ("error" in patch) error = patch.error;
       if ("loadingOlder" in patch) loadingOlder = !!patch.loadingOlder;
       if ("hasMore" in patch) hasMore = !!patch.hasMore;
+      if ("hasNewer" in patch) hasNewer = !!patch.hasNewer;
       if ("historyLimited" in patch) historyLimited = !!patch.historyLimited;
       render();
     },
@@ -403,6 +449,38 @@ function setup({
         children: ReactElement[];
       }>;
       return edge.props.children.some((child) => child?.type === Button);
+    },
+    /** The edge's alert text, if any. */
+    alert() {
+      const edge = section.props.children[0] as ReactElement<{
+        children: ReactElement<{ role?: string; children: unknown }>[];
+      }>;
+      return edge.props.children.find(
+        (child) => child?.type === "span" && child.props.role === "alert",
+      )?.props.children;
+    },
+    /** The edge's history button label, if any. */
+    historyButton() {
+      const edge = section.props.children[0] as ReactElement<{
+        children: ReactElement<{ children: unknown }>[];
+      }>;
+      return edge.props.children.find((child) => child?.type === Button)?.props
+        .children;
+    },
+    /** The edge's plain caption text, if any (not its alert or status). */
+    caption() {
+      const edge = section.props.children[0] as ReactElement<{
+        children: ReactElement<{ role?: string; children: unknown }>[];
+      }>;
+      return edge.props.children.find(
+        (child) => child?.type === "span" && !child.props.role,
+      )?.props.children;
+    },
+    /** Replaces the session, as reconnecting does under a stable continuityKey. */
+    swap(next: RelaySession) {
+      session = next;
+      queries = next;
+      render();
     },
     retry() {
       const edge = section.props.children[0] as ReactElement<{
@@ -485,6 +563,17 @@ function setup({
       // The feed carries the same state for the composer-context edge.
       expect(section.props["data-jump-visible"]).toBe(visible || undefined);
       return visible;
+    },
+    /** The new-message count Jump to latest shows. */
+    jumpCount() {
+      const button = section.props.children.find(
+        (child) =>
+          !!child &&
+          typeof child === "object" &&
+          "type" in child &&
+          child.type === JumpToLatestButton,
+      ) as ReactElement<{ newMessageCount: number }> | undefined;
+      return button?.props.newMessageCount;
     },
     unmount() {
       for (const effect of hooks.effects) effect.cleanup?.();
@@ -627,12 +716,137 @@ it("reader input retires a pending jump so a live append cannot pull the reader 
   expect(h.hasJumpToLatest()).toBe(true);
   h.unmount();
 });
+it("a detached window's end is not followed, and Jump to latest attaches it", () => {
+  const h = setup({ hasNewer: true });
+  // The reader at the window's end reads the rows above it.
+  h.element.scrollTop = 3038;
+  h.scroll();
+  expect(h.loadNewer).toHaveBeenCalledExactlyOnceWith("channel");
+  h.handle.scrollToIndex.mockClear();
+  h.append();
+  h.render();
+  expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
+  expect(h.hasJumpToLatest()).toBe(true);
+  // The rows read in are history, not new messages.
+  expect(h.jumpCount()).toBe(0);
+  h.jumpToLatest();
+  expect(h.attach).toHaveBeenCalledExactlyOnceWith("channel");
+  h.unmount();
+});
+it("a detached window reads newer rows only near its end", () => {
+  const h = setup({ hasNewer: true });
+  h.element.scrollHeight = 20_000;
+  h.element.scrollTop = 10_000;
+  h.scroll();
+  expect(h.loadNewer).not.toHaveBeenCalled();
+  h.element.scrollTop = 17_000;
+  h.scroll();
+  expect(h.loadNewer).toHaveBeenCalledExactlyOnceWith("channel");
+  h.unmount();
+});
 it("loads older rows at the current DOM threshold despite a stale far-away virtualizer offset", () => {
   const h = setup({ hasMore: true });
   h.handle.scrollOffset = 3300;
   h.scroll();
-  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("channel");
+  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    expect.any(Number),
+  );
   h.unmount();
+});
+it.each([
+  { height: 2000, rows: 34 },
+  { height: 4675, rows: 20 },
+  { height: 4676, rows: undefined },
+])(
+  "reads ahead for a reader settled at the bottom of $height px",
+  ({ height, rows }) => {
+    const h = setup({ hasMore: true });
+    // 40 rows of `height / 40` px, at the bottom of a 668px viewport.
+    Object.assign(h.element, { scrollHeight: height, scrollTop: height - 668 });
+    h.setRows(
+      Array.from({ length: 40 }, (_, i) => timelineMessage(`row ${i}`)),
+    );
+    // A first page sized to the prefetch distance until 6 screens (4008px)
+    // sit above the reader, then no more.
+    if (rows)
+      expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+        "channel",
+        rows,
+        true,
+      );
+    else expect(h.loadOlder).not.toHaveBeenCalled();
+    h.unmount();
+  },
+);
+it("sizes the older page to a fast upward scroll", () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+  try {
+    const h = setup({ hasMore: true });
+    // 400 rows of 100px.
+    h.setRows(
+      Array.from({ length: 400 }, (_, i) => timelineMessage(`row ${i}`)),
+    );
+    h.element.scrollHeight = 40_000;
+    h.element.scrollTop = 30_000;
+    h.dispatchScroll();
+    h.gesture(true);
+    h.element.scrollTop = 20_000;
+    h.dispatchScroll();
+    expect(h.loadOlder).not.toHaveBeenCalled();
+    // 18,000px upward in 100ms reaches the top within one round trip.
+    now.mockReturnValue(10_100);
+    h.element.scrollTop = 2000;
+    h.dispatchScroll();
+    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("channel", 200);
+    h.unmount();
+  } finally {
+    now.mockRestore();
+  }
+});
+it("sizes the next older page to the last page's round trip", () => {
+  const now = vi.spyOn(performance, "now");
+  // After a page that took `ms` to land, the same scroll asks for `rows`.
+  const nextRead = (ms: number, rows: number) => {
+    now.mockReturnValue(10_000);
+    const h = setup({ hasMore: true });
+    // 400 rows of 100px; a slow reader near the top reads the base page.
+    h.setRows(
+      Array.from({ length: 400 }, (_, i) => timelineMessage(`row ${i}`)),
+    );
+    h.element.scrollHeight = 40_000;
+    h.element.scrollTop = 30_000;
+    h.dispatchScroll();
+    h.gesture(true);
+    h.element.scrollTop = 2000;
+    h.dispatchScroll();
+    expect(h.loadOlder).toHaveBeenLastCalledWith("channel", 20);
+    h.update({ loadingOlder: true });
+    now.mockReturnValue(10_000 + ms);
+    h.setRows(
+      Array.from({ length: 600 }, (_, i) => timelineMessage(`row ${i}`)),
+    );
+    h.element.scrollHeight = 60_000;
+    h.element.scrollTop = 22_000;
+    h.update({ loadingOlder: false });
+    // Then 1000px upward in 100ms.
+    now.mockReturnValue(20_000);
+    h.element.scrollTop = 4000;
+    h.dispatchScroll();
+    now.mockReturnValue(20_100);
+    h.element.scrollTop = 3000;
+    h.dispatchScroll();
+    expect(h.loadOlder).toHaveBeenCalledTimes(2);
+    expect(h.loadOlder).toHaveBeenLastCalledWith("channel", rows);
+    h.unmount();
+  };
+  try {
+    // Smoothed round trips of 260ms and 1000ms: 2 × 10px/ms of reach each.
+    nextRead(20, 74);
+    nextRead(1500, 200);
+  } finally {
+    now.mockRestore();
+  }
 });
 it("does not load older rows when only the old virtualizer position is inside the threshold", () => {
   const h = setup({ hasMore: true });
@@ -953,7 +1167,10 @@ it("a user gesture at a restored top pages without needing a DOM scroll event", 
   h.element.scrollTop = 0;
   expect(h.loadOlder).not.toHaveBeenCalled();
   h.gesture();
-  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("channel");
+  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    expect.any(Number),
+  );
   h.unmount();
 });
 
@@ -985,42 +1202,34 @@ it("keeps bottom restoration through repeated late list measurements without ano
   h.measureRows();
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
 });
-it("ignores non-height list styles and coalesces measured height changes", () => {
+it("ignores non-height list styles and follows a measured height change before paint", () => {
   const h = setup();
   h.handle.scrollToIndex.mockClear();
   h.scrollStyle();
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
+  // A row that grows while the reader follows the latest message must not
+  // paint pushed down for a frame before the follow scroll lands.
   h.measureRows(false);
-  h.measureRows(false);
-  h.flush();
   expect(h.handle.scrollToIndex).toHaveBeenCalledExactlyOnceWith(1, {
     align: "end",
   });
   h.handle.scrollToIndex.mockClear();
   h.scrollStyle(); // The new height has already been consumed.
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
-  h.measureRows(false);
   h.unmount();
-  h.flush();
-  expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
 });
-it.each([false, true])(
-  "a new gesture cancels late bottom reflow, including queued=%s",
-  (queued) => {
-    const h = setup();
-    h.element.scrollTop = 3038;
-    h.scroll();
-    h.element.clientWidth = 650;
-    h.resize();
-    h.handle.scrollToIndex.mockClear();
-    if (queued) h.measureRows(false);
-    h.gesture();
-    if (queued) h.flush();
-    else h.measureRows();
-    expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
-    h.unmount();
-  },
-);
+it("a new gesture cancels late bottom reflow", () => {
+  const h = setup();
+  h.element.scrollTop = 3038;
+  h.scroll();
+  h.element.clientWidth = 650;
+  h.resize();
+  h.handle.scrollToIndex.mockClear();
+  h.gesture();
+  h.measureRows();
+  expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
+  h.unmount();
+});
 it("late measurements restore the reading anchor instead of converting it to bottom follow", () => {
   const h = setup({ mounted: [{ id: "last", y: 42 }] });
   h.scroll();
@@ -1033,21 +1242,18 @@ it("late measurements restore the reading anchor instead of converting it to bot
     offset: -42,
   });
   h.handle.scrollToIndex.mockClear();
-  h.measureRows(false);
   h.gesture();
-  h.flush();
   h.measureRows();
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
   h.unmount();
 });
-it("prepending retires the preceding bottom-reflow observer and its queued frame", () => {
+it("prepending retires the preceding bottom-reflow observer", () => {
   const h = setup();
   h.element.scrollTop = 3038;
   h.scroll();
   h.element.clientWidth = 650;
   h.resize();
   h.handle.scrollToIndex.mockClear();
-  h.measureRows(false);
   h.prepend();
   h.measureRows();
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
@@ -1221,7 +1427,8 @@ it("rechecks current geometry before honoring the cached gesture", () => {
   const h = setup({ hasMore: true, freshness: "cached" });
   h.element.scrollTop = 0;
   h.gesture();
-  h.element.scrollTop = 4000;
+  // Past the read-ahead's reach as well as the paging boundary.
+  h.element.scrollTop = 9000;
   h.update({ freshness: "verified" });
   h.element.scrollTop = 0;
   h.update({ freshness: "verified" });
@@ -1399,6 +1606,111 @@ it.each(["held head", "live handoff", "disconnected"])(
   },
 );
 
+it("offline top-edge input reads nothing, and the connected session pages once it verifies", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const event = message(viewer, "channel", "saved", 20);
+  const head = [
+    event,
+    bounds(relay, "channel", "head", {
+      has_more: true,
+      next_cursor: { created_at: 20, id: event.id },
+    }),
+  ];
+  const saved = {
+    read: async () => [
+      { channelId: "channel", savedAt: Date.now(), events: head, profiles: [] },
+    ],
+    write: async () => {},
+    retain: async () => {},
+    remove: async () => {},
+    clear: async () => {},
+    close: () => {},
+  };
+  // Both sessions share one transport, so every older read is counted here.
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const older = () =>
+    scripted.pending.filter((read) => read.filters[0]?.until !== undefined);
+  const offline = createRelaySession(scripted.transport, {
+    prepared: true,
+    cachedOnly: true,
+    persistence: {
+      ...saved,
+      roster: cachedRoster(relay.pubkey, [
+        roster(relay, "channel", [viewer.pubkey]),
+        metadata(relay, "channel", "Channel"),
+      ]),
+    },
+  });
+  let online: ReturnType<typeof createRelaySession> | undefined;
+  await offline.restore();
+  offline.session.channels.ensure("channel");
+  await vi.waitFor(() =>
+    expect(offline.session.channels.window("channel")).toMatchObject({
+      status: "ready",
+      freshness: "cached",
+      hasMore: true,
+    }),
+  );
+  const h = setup({
+    session: offline.session,
+    continuityKey: "relay:1",
+    historyControl: "scroll",
+    initial: { offset: 0, bottom: false },
+  });
+  h.element.scrollTop = 0;
+  try {
+    h.gesture();
+    h.render();
+    expect(h.caption()).toBe(
+      "You can load older messages once Buzz reconnects.",
+    );
+    await flush();
+    expect(older()).toHaveLength(0);
+    online = createRelaySession(
+      {
+        ...scripted.transport,
+        subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
+      },
+      { prepared: true, persistence: saved },
+    );
+    const channels = online.session.channels;
+    channels.ensureList();
+    scripted
+      .next()
+      .respond([
+        roster(relay, "channel", [viewer.pubkey]),
+        metadata(relay, "channel", "Channel"),
+      ]);
+    await flush();
+    channels.ensure("channel");
+    await vi.waitFor(() =>
+      expect(channels.window("channel").freshness).toBe("cached"),
+    );
+    const held = scripted.next();
+    // A handoff to a cached head is not verification: the gesture waits.
+    h.swap(online.session);
+    expect(h.caption()).toBeUndefined();
+    expect(older()).toHaveLength(0);
+    held.respond(head);
+    await vi.waitFor(() =>
+      expect(channels.window("channel").freshness).toBe("verified"),
+    );
+    h.render();
+    await vi.waitFor(() => expect(older()).toHaveLength(1));
+    expect(older()[0]?.filters[0]).toMatchObject({
+      until: 20,
+      before_id: event.id,
+    });
+    h.render();
+    expect(older()).toHaveLength(1);
+  } finally {
+    h.unmount();
+    offline.dispose();
+    online?.dispose();
+  }
+});
+
 it("cached rerenders do not reissue a blocked attempt", () => {
   const h = setup({ hasMore: true, freshness: "cached" });
   h.element.scrollTop = 0;
@@ -1499,26 +1811,22 @@ it("membership append retains bottom intent across intermediate scroll geometry 
   expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "a reader gesture cancels membership late-follow, queued=%s",
-  (queued) => {
-    const first = membershipRow("first", 1);
-    const h = setup({ initialRows: [first] });
-    h.element.scrollTop = 3038;
-    h.scroll();
-    h.setRows([first, membershipRow("second", 2)]);
-    h.handle.scrollToIndex.mockClear();
-    if (queued) h.measureRows(false);
-    h.gesture();
-    h.element.scrollTop = 2000;
-    h.scroll();
-    h.measureRows();
-    h.setRows([first, membershipRow("second", 2), membershipRow("third", 3)]);
-    expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
-    h.unmount();
-    expect(h.saved().bottom).toBe(false);
-  },
-);
+it("a reader gesture cancels membership late-follow", () => {
+  const first = membershipRow("first", 1);
+  const h = setup({ initialRows: [first] });
+  h.element.scrollTop = 3038;
+  h.scroll();
+  h.setRows([first, membershipRow("second", 2)]);
+  h.handle.scrollToIndex.mockClear();
+  h.gesture();
+  h.element.scrollTop = 2000;
+  h.scroll();
+  h.measureRows();
+  h.setRows([first, membershipRow("second", 2), membershipRow("third", 3)]);
+  expect(h.handle.scrollToIndex).not.toHaveBeenCalled();
+  h.unmount();
+  expect(h.saved().bottom).toBe(false);
+});
 
 it.each([false, true])(
   "a restored membership anchor survives delayed group growth until a gesture=%s",
@@ -1740,9 +2048,9 @@ it("virtualizer correction plus native shrink clamping retains bottom follow", (
   // then Virtua applies its own resize correction before native scroll delivery.
   h.element.scrollHeight -= 640;
   h.element.scrollTop -= 1279;
+  h.handle.scrollToIndex.mockClear();
   h.measureRows(false);
   h.dispatchScroll();
-  h.handle.scrollToIndex.mockClear();
   h.flush();
   expect(h.handle.scrollToIndex).toHaveBeenCalledExactlyOnceWith(2, {
     align: "end",
@@ -1825,10 +2133,10 @@ it("records a measured shrink before an append hides its queued native scroll cl
   h.append();
   h.element.scrollHeight -= 200;
   h.element.scrollTop -= 200;
+  h.handle.scrollToIndex.mockClear();
   h.measureRows(false); // Mutation delivery precedes the queued native scroll.
   h.element.scrollHeight += 300; // A new event arrives before that scroll.
   h.dispatchScroll();
-  h.handle.scrollToIndex.mockClear();
   h.flush();
   expect(h.handle.scrollToIndex).toHaveBeenCalledExactlyOnceWith(2, {
     align: "end",
@@ -1900,11 +2208,39 @@ it.each([false, true])(
   },
 );
 
+it.each(["button", "scroll"] as const)(
+  "leaves a failed read's reason to the recovery notice but keeps its retry (%s)",
+  (historyControl) => {
+    const failed = setup({
+      hasMore: true,
+      historyControl,
+      error: "Read failed",
+    });
+    expect(failed.alert()).toBe("Read failed");
+    expect(failed.historyButton()).toBe("Retry older messages");
+    failed.unmount();
+    // Recovery does not retry older history, and paging stops on a failed
+    // read, so hiding Retry would strand paging until recovery settles.
+    const recovering = setup({
+      hasMore: true,
+      historyControl,
+      error: "Read failed",
+      recovering: true,
+    });
+    expect(recovering.alert()).toBeUndefined();
+    expect(recovering.historyButton()).toBe("Retry older messages");
+    recovering.unmount();
+  },
+);
+
 it("pages Solo chat history on scroll without an initial button and keeps error recovery", () => {
   const h = setup({ hasMore: true, historyControl: "scroll" });
   expect(h.hasHistoryButton()).toBe(false);
   h.scroll();
-  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("channel");
+  expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    expect.any(Number),
+  );
   h.unmount();
   const failed = setup({
     hasMore: true,

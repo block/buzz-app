@@ -8,21 +8,44 @@ const composer = (page, name) =>
 
 export async function settle(page, scroller = history(page)) {
   // Wait for geometry to stop moving, rather than assuming a fixed animation delay.
+  // Each read follows two rendering updates: a DOM write lands before the
+  // frame whose ResizeObserver measures it, and Linux WebKit can go longer
+  // than the stable window without rendering, so unpaced reads can mistake an
+  // unmeasured estimate for settled geometry. Playwright's clock fakes
+  // requestAnimationFrame, so a paused clock would stop rAF pacing; a new
+  // ResizeObserver's first notification comes from the real rendering update.
   let previous;
   let stable = 0;
   await expect
     .poll(
       async () => {
-        const value = await scroller.evaluate((element) =>
-          JSON.stringify([
+        const value = await scroller.evaluate(async (element) => {
+          const rendered = () =>
+            new Promise((resolve) => {
+              const observer = new ResizeObserver(() => {
+                observer.disconnect();
+                // Leave the delivery loop before observing again; a same-depth
+                // observation added inside it is skipped and reported as a loop error.
+                const channel = new MessageChannel();
+                channel.port1.onmessage = () => {
+                  channel.port1.close();
+                  resolve();
+                };
+                channel.port2.postMessage(null);
+              });
+              observer.observe(document.documentElement);
+            });
+          await rendered();
+          await rendered();
+          return JSON.stringify([
             element.scrollTop,
             element.scrollHeight,
             element.clientHeight,
             ...Array.from(element.querySelectorAll("[data-message-id]")).map(
               (row) => [row.dataset.messageId, row.getBoundingClientRect().y],
             ),
-          ]),
-        );
+          ]);
+        });
         stable = value === previous ? stable + 1 : 0;
         previous = value;
         return stable;
@@ -153,11 +176,27 @@ export async function edge(page, direction, scroller = history(page)) {
       direction,
     );
   await scroller.hover();
-  // Send one real gesture for the actual distance, not an arbitrary 100,000px
+  // Send real gestures for the actual distance, not an arbitrary 100,000px
   // overshoot. At the boundary, retain input so production can initiate paging.
-  const remaining = await distance();
-  if (remaining >= 4) await wheel(page, direction * remaining, scroller);
-  else await page.mouse.wheel(0, direction * Math.max(1, remaining));
+  let remaining = await distance();
+  if (remaining < 4)
+    await page.mouse.wheel(0, direction * Math.max(1, remaining));
+  // A gesture can end short of the edge: Linux WebKit moves one about 1.5k px
+  // at most. Each further gesture must make real progress, so an immobile
+  // timeline still fails.
+  // A page landing beyond the edge adds height, not lost progress.
+  const height = () => scroller.evaluate((element) => element.scrollHeight);
+  for (let gesture = 0; remaining >= 4 && gesture < 40; gesture++) {
+    const before = remaining;
+    const grown = await height();
+    await wheel(page, direction * remaining, scroller);
+    remaining = await distance();
+    if (remaining >= 4)
+      expect(
+        remaining - Math.max(0, (await height()) - grown),
+        "edge gesture moves toward the edge",
+      ).toBeLessThan(before);
+  }
   await expect
     .poll(distance, { message: "wheel reaches timeline edge" })
     .toBeLessThan(4);
@@ -166,15 +205,110 @@ export async function edge(page, direction, scroller = history(page)) {
     4,
   );
 }
+/** Scroll up to the next older read, then on to the top. Gestures stop once
+ * the app's reach starts that read. A fast wheel reaches up to a whole page
+ * ahead, tens of thousands of px, and Linux WebKit covers about 1,000px a
+ * gesture, so a held read that waited out that trip would pass the app's 10s
+ * read deadline and fail. Going on to the top is therefore only for a reader
+ * who starts with little history above them, as `open` with `hold` leaves
+ * them. With `top` false, a read the app's read-ahead starts, before the call
+ * or during a gesture, is the next read where the reader is. */
+export async function toOlder(
+  page,
+  app,
+  { top = true } = {},
+  scroller = history(page),
+) {
+  await scroller.hover();
+  for (let gesture = 0; !app.pending.length && gesture < 40; gesture++) {
+    const offset = await scroller.evaluate((element) => element.scrollTop);
+    if (offset < 4) break;
+    await wheel(page, -offset, scroller);
+  }
+  if (top && app.pending.length)
+    expect(
+      await scroller.evaluate(
+        (element) =>
+          element.scrollTop - Math.max(3000, element.clientHeight * 4),
+      ),
+      "a held read does not wait out a long scroll to the top",
+    ).toBeLessThan(0);
+  if (top || !app.pending.length) await edge(page, -1, scroller);
+  await expect.poll(() => app.pending.length).toBe(1);
+}
 export async function end(page) {
   await edge(page, 1);
 }
-export async function open(page, app) {
+// `cold` stays on the Messages the app opens to instead of navigating, for journeys that need conversations
+// unread by the app: search previews the results it highlights on the way.
+export async function open(page, app, { cold = false, hold = false } = {}) {
   await page.goto(app.origin);
-  await openPage(page, "Messages");
+  if (!cold) await openPage(page, "Messages");
   await composer(page, "Alpha").waitFor();
   await expect(history(page).locator(rowSelector).first()).toBeVisible();
   await settle(page);
+  return readAhead(page, app, { hold });
+}
+/** Opening reads older history ahead of a reader at the bottom. Release it
+ * until the reader has the prefetch distance or the channel's first message
+ * above them, or a read fails, so a journey's baseline starts after it.
+ * `hold` leaves the first read pending for a journey that lands it itself.
+ * Returns the reads it released. */
+export async function readAhead(page, app, { hold = false } = {}) {
+  const channel = await history(page).evaluate(
+    (element) =>
+      element.closest("[data-channel-timeline]").dataset.channelTimeline,
+  );
+  const rows = app.histories
+    .get(`primary/${channel}`)
+    .filter((event) => event.kind === 9);
+  const first = Math.min(...rows.map((event) => event.created_at));
+  const start = rows
+    .filter((event) => event.created_at === first)
+    .map((event) => event.id);
+  const done = () =>
+    history(page).evaluate(
+      (element, start) =>
+        element.scrollTop >= Math.max(3000, element.clientHeight * 6) ||
+        start.every((id) =>
+          element.querySelector(`[data-message-id="${id}"]`),
+        ) ||
+        !!element.querySelector('[role="alert"]'),
+      start,
+    );
+  const released = [];
+  // At most the visit's five fill pages.
+  for (let read = 0; read < 5; read++) {
+    if (hold) {
+      await expect
+        .poll(async () => app.pending.length > 0 || (await done()), {
+          message: "opening reads ahead or has history above the reader",
+        })
+        .toBe(true);
+      return released;
+    }
+    // A read-ahead starts once the opening is idle, within 500ms; none starts
+    // when the loaded history is all there is.
+    await expect
+      .poll(async () => app.pending.length > 0 || (await done()), {
+        timeout: 2000,
+      })
+      .toBe(true)
+      .catch(() => {});
+    // The app's own reach can take one page more than `done` (Linux WebKit
+    // did): give that read its start window too, so none is left held.
+    if (!app.pending.length)
+      await expect
+        .poll(() => app.pending.length, { timeout: 1000 })
+        .toBeGreaterThan(0)
+        .catch(() => {});
+    const pending = app.pending.shift();
+    if (!pending) return released;
+    pending.release();
+    released.push(pending);
+    await settle(page);
+  }
+  return released;
 }
 export async function upper(page) {
   await end(page);
@@ -235,11 +369,27 @@ export async function frames(page, count = 2) {
 // Hover a row's element with one raw pointer move. Locator.hover retries by
 // scrolling the timeline, and each scroll restarts Virtua's pointer-event
 // hold; a hover rest (Base UI's PreviewCard) starts only on a move over the
-// element, so arrive once the list hit-tests again. A late re-measure can
-// still scroll between the measurement and the move.
+// element, so arrive once its centre hit-tests again. Geometry quiescence has
+// no terminal signal: a later re-measure can still scroll between this check
+// and the move, or after the move. The preview assertion must still catch it.
 export async function hoverRow(page, locator, scroller = history(page)) {
   await expect(scroller.locator("ol")).toHaveCSS("pointer-events", "auto");
   await expect(locator).toBeInViewport();
+  await expect
+    .poll(
+      () =>
+        locator.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            ),
+          );
+        }),
+      { message: "timeline hover target hit-tests at its centre" },
+    )
+    .toBe(true);
   const box = await locator.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 }

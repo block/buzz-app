@@ -67,7 +67,7 @@ describe("page decoration validation", () => {
     return snapshot;
   }
 
-  it.each([undefined, "sidebar", "topbar", "toolbar"])(
+  it.each([undefined, "sidebar", "dock", "topbar", "toolbar"])(
     "preserves placement %j without changing the primary opt-in",
     async (placement) => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -89,7 +89,7 @@ describe("page decoration validation", () => {
       expect(page).toMatchObject({ key: "example/main", primary: true, icon });
       expect(page).not.toHaveProperty("placement");
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        "Ignoring page placement for example/main: expected sidebar, topbar, or toolbar",
+        "Ignoring page placement for example/main: expected sidebar or dock",
       );
     },
   );
@@ -207,4 +207,39 @@ describe("page decoration validation", () => {
     expect(typeof pages.snapshot()[0]?.preview).toBe("function");
     await root.fiber.dispose();
   });
+});
+
+it("validates search supplements and removes them with their plugin", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const pages = new PagesService(root);
+  const scope = root.extend({
+    pluginOwner: { id: "example", revision: "one" },
+  });
+  const search = () => ({ items: [] });
+  const fiber = scope.plugin((ctx) => {
+    const base = { id: "tasks", title: "Tasks", search };
+    for (const invalid of [
+      { ...base, id: "Bad id" },
+      { ...base, title: " " },
+      { ...base, search: "search" },
+      { ...base, subscribe: {} },
+    ])
+      expect(() =>
+        ctx.pages.registerSearchSupplement?.(invalid as never),
+      ).toThrow();
+    ctx.pages.registerSearchSupplement?.({ ...base, title: " Tasks " });
+  });
+  await fiber.await();
+  expect(
+    pages.searchSupplements
+      .snapshot()
+      .map(({ key, title, pluginId }) => [key, title, pluginId]),
+  ).toEqual([["example/tasks", "Tasks", "example"]]);
+  await fiber.dispose();
+  expect(pages.searchSupplements.snapshot()).toEqual([]);
+  await root.fiber.dispose();
 });

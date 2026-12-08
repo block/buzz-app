@@ -1,5 +1,6 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import {
+  activityRow,
   openSettings,
   selectSettingsSection,
   chooseColorMode,
@@ -7,6 +8,7 @@ import {
 } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
+import { animationsSettled } from "./animations.mjs";
 
 // Browser-only contract: a real pointer resting on the sidebar row opens the
 // card, which sits just past the row, and its row navigates without opening
@@ -66,8 +68,7 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
   app.relay.publish("primary", solo, { requireSubscriber: false });
   app.relay.publish("primary", shared, { requireSubscriber: false });
   await open(page, app);
-  const pages = page.getByRole("navigation", { name: "Pages", exact: true });
-  const inboxRow = pages.getByRole("button", { name: "Activity", exact: true });
+  const inboxRow = activityRow(page);
   const card = page.getByRole("dialog", { name: "Activity", exact: true });
   const rows = card.getByRole("list", { name: "Recent activity" });
   // Beside the row, inside the window, in both themes, at an intermediate
@@ -126,11 +127,7 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
     expect(geometry.contextY).toBeGreaterThan(geometry.previewY);
     expect(geometry.tailRight).toBeLessThanOrEqual(geometry.rowRight);
     // Measure after the open transition, which offsets the card while it runs.
-    await card.evaluate((element) =>
-      Promise.all(
-        element.getAnimations().map((animation) => animation.finished),
-      ),
-    );
+    await animationsSettled(card);
     const row = await inboxRow.boundingBox();
     const box = await card.boundingBox();
     // Where there is room the card sits 6px past the row's hover background,
@@ -139,8 +136,14 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
     if (width >= 1280) {
       const header = await card.locator("header").boundingBox();
       expect(Math.abs(box.x - (row.x + row.width + 6))).toBeLessThanOrEqual(1);
+      // The first sidebar row can be too high for header-line alignment; the
+      // card then keeps an 8px gutter below the window header instead.
+      const workspaceTop = await page
+        .locator(".shell-workspace")
+        .evaluate((element) => element.getBoundingClientRect().top);
+      const alignedTop = row.y - (header.y - box.y) - header.height + 1;
       expect(
-        Math.abs(header.y + header.height - 1 - row.y),
+        Math.abs(box.y - Math.max(workspaceTop + 8, alignedTop)),
       ).toBeLessThanOrEqual(1);
     } else
       expect(box.y >= row.y + row.height || box.x >= row.x + row.width).toBe(
@@ -199,7 +202,7 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
   await expect(
     page.getByRole("region", { name: "Thread messages", exact: true }),
   ).toBeVisible();
-  await expect(inboxRow).not.toHaveAttribute("aria-current", "page");
+  await expect(inboxRow).not.toHaveAttribute("aria-current");
   await expect(
     page.getByRole("region", { name: "Activity", exact: true }),
   ).toHaveCount(0);
@@ -213,4 +216,54 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
       .getByRole("region", { name: "Activity", exact: true })
       .getByRole("switch", { name: "Unread", exact: true }),
   ).not.toBeChecked();
+  // The selected row's label is visible, so hovering it shows nothing: no
+  // card and no system title hint.
+  await page.mouse.move(1200, 880);
+  await inboxRow.hover();
+  await expect(inboxRow).not.toHaveAttribute("title");
+  await expect(card).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("selected-inbox-row.png"),
+  });
+});
+
+test("hover turns a preview row's unread dot into Mark as read, which reads it in place", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await open(page, app);
+  const card = page.getByRole("dialog", { name: "Activity", exact: true });
+  const rows = card.getByRole("list", { name: "Recent activity" });
+  await activityRow(page).hover();
+  await expect(card.getByText("Checking recent activity…")).toHaveCount(0);
+  const row = rows.getByRole("listitem").filter({ hasText: "Unread reply 1" });
+  const dot = row.getByRole("img", { name: "Unread" });
+  const markRead = row.getByRole("button", { name: /^Mark as read / });
+  const date = row.locator("[data-inbox-date]");
+  await expect(dot).toBeVisible();
+  await expect(markRead.locator("xpath=..")).toHaveCSS("opacity", "0");
+  const center = async (locator) => {
+    const { x, y, width, height } = await locator.boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const [actionCenter, dotCenter] = [await center(markRead), await center(dot)];
+  expect(Math.abs(actionCenter.x - dotCenter.x)).toBeLessThan(1);
+  expect(Math.abs(actionCenter.y - dotCenter.y)).toBeLessThan(1);
+  // The action's hover fill clears the date, which stays.
+  const [action, stamp] = [
+    await markRead.boundingBox(),
+    await date.boundingBox(),
+  ];
+  expect(stamp.x + stamp.width).toBeLessThanOrEqual(action.x);
+  await row.hover();
+  await expect(markRead.locator("xpath=..")).toHaveCSS("opacity", "1");
+  await expect(dot).toHaveCSS("opacity", "0");
+  await expect(date).toHaveCSS("opacity", "1");
+  await markRead.click();
+  // The row stays, read, and the card stays open.
+  await expect(dot).toHaveCount(0);
+  await expect(markRead).toHaveCount(0);
+  await expect(row).toHaveCount(1);
+  await expect(card).toBeVisible();
 });

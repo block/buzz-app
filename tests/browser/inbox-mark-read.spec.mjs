@@ -79,21 +79,39 @@ test("Activity filter choices combine, persist, and hold menu focus through row 
 
   await expect(trigger).toHaveAccessibleName("From anyone");
   await expect(rows).toHaveCount(1);
-  // The unread row's ✓ waits for hover, where it takes the date's place.
+  // The unread dot is the row's ✓: hover turns the dot into the check, in the
+  // dot's place, and the date stays.
   const check = rows.getByRole("button", { name: /^Mark as read / });
+  const dot = rows.getByRole("img", { name: "Unread" });
+  const date = rows.locator("[data-inbox-date]");
   await page.mouse.move(0, 0);
   await expect(check.locator("xpath=..")).toHaveCSS("opacity", "0");
+  await expect(dot).toHaveCSS("opacity", "1");
+  const center = async (locator) => {
+    const { x, y, width, height } = await locator.boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const [checkCenter, dotCenter] = [await center(check), await center(dot)];
+  expect(Math.abs(checkCenter.x - dotCenter.x)).toBeLessThan(1);
+  expect(Math.abs(checkCenter.y - dotCenter.y)).toBeLessThan(1);
+  // The check's hover fill clears the date.
+  const [checkBox, dateBox] = [
+    await check.boundingBox(),
+    await date.boundingBox(),
+  ];
+  expect(dateBox.x + dateBox.width).toBeLessThanOrEqual(checkBox.x);
   await rows.hover();
   await expect(check.locator("xpath=..")).toHaveCSS("opacity", "1");
+  await expect(dot).toHaveCSS("opacity", "0");
+  await expect(date).toHaveCSS("opacity", "1");
 
   await choose(page, inbox, "Activity type", "Mentions");
   await choose(page, inbox, "Sender", "Agents");
   await unreadSwitch(inbox).click();
   await rows.getByRole("button", { name: /^Open / }).focus();
   await page.keyboard.press("Shift+F10");
-  await expect(
-    page.getByRole("menuitem", { name: "Mark unread", exact: true }),
-  ).toBeDisabled();
+  // An unread row offers only Mark as read.
+  await expect(page.getByRole("menuitem")).toHaveText(["Mark as read"]);
   await page
     .getByRole("menuitem", { name: "Mark as read", exact: true })
     .click();
@@ -263,13 +281,16 @@ test("the toolbar keeps tabs, From and Unread on one row in a 540px list and wra
     const narrow = await layout();
     const [tabs, from, unread] = narrow.controls;
     // Unread wraps first, to the start of the next line under "All"; once From
-    // wraps too, it starts that line instead and Unread follows it.
+    // wraps too, it starts that line instead and Unread follows it. Beside the
+    // dock, a 280px window is too narrow for both, so Unread takes a third line.
     expect(unread.top).toBeGreaterThanOrEqual(tabs.bottom - 1);
     if (from.top < tabs.bottom)
       expect(Math.abs(narrow.unreadText - narrow.tabText)).toBeLessThan(1);
     else {
       expect(Math.abs(from.left - narrow.tabText)).toBeLessThan(1);
-      expect(Math.abs(middle(from) - middle(unread))).toBeLessThan(2);
+      if (unread.top < from.bottom)
+        expect(Math.abs(middle(from) - middle(unread))).toBeLessThan(2);
+      else expect(Math.abs(narrow.unreadText - narrow.tabText)).toBeLessThan(1);
     }
     expect(from.left).toBeGreaterThanOrEqual(narrow.toolbar.left);
     narrow.controls.forEach((control, index) => {

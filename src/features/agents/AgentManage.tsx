@@ -1,6 +1,6 @@
 // Owner actions on an agent that every surface showing it offers: the
 // Agents Build view and the profile panel.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -46,9 +46,14 @@ export function AgentDelete({
   onRemoved(): void;
   trigger?: (open: () => void) => ReactNode;
 }) {
+  const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
+  // Removing it from Buzz without its provider.
+  const [dropping, setDropping] = useState(false);
+  const busy = removing || dropping;
   const [error, setError] = useState("");
+  const alert = error || agent.strandedError;
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
   const memberships =
@@ -69,6 +74,18 @@ export function AgentDelete({
     } catch (reason) {
       setError(message(reason));
       setRemoving(false);
+    }
+  };
+  const removeFromBuzz = async () => {
+    setDropping(true);
+    setError("");
+    try {
+      await agents.removeFromBuzz(agent.key);
+      setConfirming(false);
+      onRemoved();
+    } catch (reason) {
+      setError(message(reason));
+      setDropping(false);
     }
   };
   const forget = async (key: string) => {
@@ -104,24 +121,36 @@ export function AgentDelete({
       <Dialog
         size="compact"
         open={confirming}
-        onOpenChange={setConfirming}
+        initialFocus={cancel}
+        onOpenChange={(open) => {
+          setConfirming(open);
+          if (!open) setError("");
+        }}
         title={`Delete ${agent.name}?`}
         description={
           agent.place === "hosted"
-            ? "Its provider deletes it and its key, then it leaves every channel and is archived so it no longer appears in member lists or mention suggestions. It can't be undone."
+            ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
             : several
-              ? "It stops in every community it's in. In each one it leaves every channel and is archived so it no longer appears in member lists or mention suggestions, then its key is deleted from this device. It can't be undone."
-              : "It stops, leaves every channel and is archived so it no longer appears in member lists or mention suggestions, then its key is deleted from this device. It can't be undone."
+              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device. This can't be undone.`
+              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can't be undone.`
         }
-        preventClose={removing}
+        preventClose={busy}
         actions={
           <>
-            <Button onClick={() => setConfirming(false)} disabled={removing}>
+            <Button
+              ref={cancel}
+              onClick={() => {
+                setConfirming(false);
+                setError("");
+              }}
+              disabled={busy}
+            >
               Cancel
             </Button>
             <Button
               variant="destructive"
               loading={removing}
+              disabled={dropping}
               onClick={() => void remove()}
             >
               Delete
@@ -129,7 +158,7 @@ export function AgentDelete({
           </>
         }
       >
-        {several || error || unreachable.length || forgot ? (
+        {several || alert || unreachable.length || forgot ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -152,7 +181,7 @@ export function AgentDelete({
                         size="compact"
                         variant="outline"
                         aria-label={`Forget it in ${hostOf(membership.origin)}`}
-                        disabled={removing}
+                        disabled={busy}
                         onClick={() => void forget(membership.key)}
                       >
                         Forget
@@ -162,15 +191,34 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
-            {error ? (
+            {alert ? (
               <p role="alert" className="m-0 text-body-sm text-danger">
-                {error}
+                {alert}
               </p>
             ) : null}
+            {agent.strandedError && (
+              <>
+                <p className="m-0 text-body-sm text-secondary">
+                  Remove from Buzz anyway removes it from this community and
+                  this app without deleting it remotely.
+                </p>
+                <div>
+                  <Button
+                    size="compact"
+                    variant="destructive"
+                    loading={dropping}
+                    disabled={removing}
+                    onClick={() => void removeFromBuzz()}
+                  >
+                    Remove from Buzz anyway
+                  </Button>
+                </div>
+              </>
+            )}
             {unreachable.length > 0 && (
               <p className="m-0 text-body-sm text-secondary">
-                Forget deletes it from this device without reaching that
-                community, so it may stay in its channels there.
+                Forget removes it from this device without updating that
+                community, so it may still appear in channels there.
               </p>
             )}
             {forgot &&
@@ -178,7 +226,7 @@ export function AgentDelete({
               // A Delete marks every membership; a Remove only its own.
               memberships.every((membership) => membership.deleting) && (
                 <p className="m-0 text-body-sm text-secondary">
-                  Delete again to finish here.
+                  Try deleting again to finish.
                 </p>
               )}
             {!several && unreachable[0] && (
@@ -187,7 +235,7 @@ export function AgentDelete({
                   size="compact"
                   // Its last key goes with it.
                   variant="destructive"
-                  disabled={removing}
+                  disabled={busy}
                   onClick={() => void forget(unreachable[0]?.key ?? "")}
                 >
                   Forget it
@@ -215,6 +263,7 @@ export function AgentRemoveHere({
   onRemoved(): void;
   trigger: (open: () => void) => ReactNode;
 }) {
+  const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
@@ -237,13 +286,18 @@ export function AgentRemoveHere({
       <Dialog
         size="compact"
         open={confirming}
+        initialFocus={cancel}
         onOpenChange={setConfirming}
         title={`Remove ${agent.name} from ${place}?`}
         description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
         preventClose={removing}
         actions={
           <>
-            <Button onClick={() => setConfirming(false)} disabled={removing}>
+            <Button
+              ref={cancel}
+              onClick={() => setConfirming(false)}
+              disabled={removing}
+            >
               Cancel
             </Button>
             <Button

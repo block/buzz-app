@@ -2,13 +2,13 @@
 pub(crate) mod agent;
 mod huddle;
 use crate::federated_identity::{
-    assertion::{Authorization, HEADER},
+    assertion::{Authorization, HEADER, SIGNED_OUT},
     FederatedIdentity,
 };
 use crate::identity::{EventTemplate, IdentityHost};
 pub(crate) use agent::{
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve,
+    relay_agent_control, relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
+    relay_agent_observer, relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
@@ -31,7 +31,10 @@ pub(crate) use channel_writes::{
 };
 pub(crate) use kit::relay_kit_sign;
 mod media_blocks;
-mod media_preparation;
+mod media_cache;
+pub(crate) use media_cache::MediaCache;
+pub(crate) use media_cache::DIR as MEDIA_CACHE_DIR;
+pub(crate) mod media_preparation;
 mod media_spool;
 mod reminders;
 pub(crate) use reminders::{relay_decode_reminders, relay_sign_reminder};
@@ -61,6 +64,12 @@ fn template(event: &serde_json::Value, error: &str) -> Result<EventTemplate> {
 }
 
 pub(crate) fn origin(value: &str) -> Result<Url> {
+    crate::relay_policy::allowed(value)?;
+    parse_origin(value)
+}
+
+// Advertised admin hosts are subordinate endpoints, not community destinations.
+pub(crate) fn parse_origin(value: &str) -> Result<Url> {
     let url = Url::parse(value).map_err(|_| "Invalid relay origin")?;
     if value.len() > 2048
         || url.scheme() != "https"
@@ -78,12 +87,13 @@ pub(crate) fn origin(value: &str) -> Result<Url> {
 
 fn request_url(community: &str, path: &str, method: &str) -> Result<Url> {
     let allowed = match method {
-        "GET" => matches!(path, "/" | "/api/join-policy"),
+        "GET" => matches!(path, "/" | "/api/join-policy") || invite_list(path),
         "POST" => matches!(
             path,
             "/query"
                 | "/events"
                 | "/api/invites"
+                | "/api/invites/revoke"
                 | "/api/invites/claim"
                 | "/api/invites/accept-policy"
                 | "/gifs/search"
@@ -97,6 +107,27 @@ fn request_url(community: &str, path: &str, method: &str) -> Result<Url> {
     origin(community)?
         .join(path)
         .map_err(|_| "Invalid relay path".into())
+}
+
+/// `GET /api/invites`, optionally with the relay's `<micros>_<uuid>` cursor.
+fn invite_list(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/invites") else {
+        return false;
+    };
+    let Some(cursor) = rest.strip_prefix("?before=") else {
+        return rest.is_empty();
+    };
+    cursor.split_once('_').is_some_and(|(micros, id)| {
+        (1..=20).contains(&micros.len())
+            && micros.bytes().all(|b| b.is_ascii_digit())
+            && workflow_uuid(id)
+    })
+}
+
+/// Whether `relay_http` signs a request: every write, and the invite list,
+/// which is an owner/admin-only read.
+fn signed_http(method: &str, path: &str) -> bool {
+    method == "POST" || invite_list(path)
 }
 
 fn workflow_uuid(value: &str) -> bool {
@@ -313,9 +344,12 @@ pub(crate) async fn relay_sign(
     {
         return Err("Relay event is too large".into());
     }
-    if coordinate_delete
-        .is_some_and(|coordinate| coordinate.split(':').nth(1) != signed["pubkey"].as_str())
-    {
+    // Canonical workflow deletes may target an agent owned by the signer.
+    // The relay authorizes ownership; other coordinate deletes remain author-only.
+    if coordinate_delete.is_some_and(|coordinate| {
+        !coordinate.starts_with("30620:")
+            && coordinate.split(':').nth(1) != signed["pubkey"].as_str()
+    }) {
         return Err("Only the author can delete this event".into());
     }
     Ok(signed)
@@ -348,7 +382,10 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
             return Err("Relay authentication does not match this community".into());
         }
     } else if event.kind == 5 {
-        if !valid_message_deletion(event) && !valid_managed_agent_deletion(event) {
+        if !valid_message_deletion(event)
+            && !valid_reaction_deletion(event)
+            && !valid_managed_agent_deletion(event)
+        {
             validate_workflow_template(event)?;
         }
     } else if matches!(event.kind, 30620 | 46020) {
@@ -366,6 +403,7 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
             return Err("Malformed Canvas save".into());
         }
     } else if event.kind == 28936 {
+        crate::relay_policy::removable(community)?;
         // A NIP-43 leave request revokes the signer's own membership: empty
         // content and exactly the NIP-70 protected tag, nothing else.
         if !event.content.is_empty() || event.tags != vec![vec!["-".to_string()]] {
@@ -389,6 +427,39 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         if !event.content.is_empty() || !scoped {
             return Err("Invalid typing indicator".into());
         }
+    } else if event.kind == 48103 {
+        let body = serde_json::from_str::<serde_json::Value>(&event.content).ok();
+        let room = body
+            .as_ref()
+            .and_then(|body| body.get("ephemeral_channel_id"))
+            .and_then(|id| id.as_str());
+        let tags: Vec<_> = event
+            .tags
+            .iter()
+            .filter(|tag| !matches!(tag.first().map(String::as_str), Some("client-id" | "ms")))
+            .collect();
+        let valid = event
+            .tags
+            .iter()
+            .all(|tag| match tag.first().map(String::as_str) {
+                Some("client-id") => {
+                    matches!(tag.as_slice(), [_, id] if uuid::Uuid::parse_str(id).is_ok())
+                }
+                Some("ms") => {
+                    matches!(tag.as_slice(), [_, ms] if ms.parse::<u16>().is_ok_and(|ms| ms < 1000))
+                }
+                _ => true,
+            })
+            && matches!(tags.as_slice(), [tag] if matches!(tag.as_slice(), [name, parent]
+            if name == "h" && uuid::Uuid::parse_str(parent).is_ok()
+                && room.is_some_and(|room| room != parent && uuid::Uuid::parse_str(room).is_ok())))
+            && body
+                .as_ref()
+                .and_then(|body| body.as_object())
+                .is_some_and(|body| body.len() == 1);
+        if !valid {
+            return Err("Invalid Huddle ending".into());
+        }
     } else if event.kind == 20003 {
         // Owner presence for agents: a status and one `p` tag per agent; the
         // relay keeps only the agents the signer owns.
@@ -401,6 +472,10 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
                 .all(|tag| matches!(tag.as_slice(), [name, key] if name == "p" && hex_key(key)))
         {
             return Err("Invalid agent presence".into());
+        }
+    } else if matches!(event.kind, 40010 | 40011) {
+        if !valid_pin_command(event) {
+            return Err("Invalid pin command".into());
         }
     } else if matches!(event.kind, 9030..=9032) {
         if !valid_member_command(event) {
@@ -499,6 +574,57 @@ fn valid_managed_agent_deletion(event: &EventTemplate) -> bool {
         && parts.next().is_some_and(hex_key)
         && parts.next().is_some_and(hex_key)
         && parts.next().is_none()
+}
+
+/** One reaction outside any channel, such as a star on a shared agent. Like
+ * every kind-5 without `h`, the relay derives scope from the single target and
+ * deletes it only for its author. */
+fn valid_reaction_deletion(event: &EventTemplate) -> bool {
+    event.kind == 5
+        && event.content.is_empty()
+        && event.created_at <= 9_007_199_254_740_991
+        && event
+            .tags
+            .iter()
+            .all(|tag| tag.len() == 2 && tag[1].len() <= 256)
+        && event
+            .tags
+            .iter()
+            .all(|tag| matches!(tag[0].as_str(), "e" | "k" | "client-id"))
+        && ["e", "k"]
+            .iter()
+            .all(|name| event.tags.iter().filter(|tag| tag[0] == *name).count() == 1)
+        && event
+            .tags
+            .iter()
+            .filter(|tag| tag[0] == "client-id")
+            .count()
+            <= 1
+        && event.tags.iter().any(|tag| tag[0] == "k" && tag[1] == "7")
+        && event
+            .tags
+            .iter()
+            .any(|tag| tag[0] == "e" && hex_key(&tag[1]))
+}
+
+/** A pin (40010) or unpin (40011): one channel and one message, as the
+ * broker's `validPinCommand`; the relay decides who may pin what. */
+fn valid_pin_command(event: &EventTemplate) -> bool {
+    let tag = |name: &str| {
+        event
+            .tags
+            .iter()
+            .filter(|tag| tag.first().map(String::as_str) == Some(name))
+            .collect::<Vec<_>>()
+    };
+    event.content.is_empty()
+        && event
+            .tags
+            .iter()
+            .all(|tag| tag.len() == 2 && matches!(tag[0].as_str(), "h" | "e" | "client-id"))
+        && matches!(tag("h").as_slice(), [h] if !h[1].is_empty() && h[1].len() <= 256)
+        && matches!(tag("e").as_slice(), [e] if hex_key(&e[1]))
+        && tag("client-id").len() <= 1
 }
 
 /** Keep the shared kind-5 writer aligned with the broker's channel-local deletion shape. */
@@ -673,6 +799,73 @@ pub(crate) async fn relay_publish_read_state(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ThreadFollowsIntent {
+    slot: String,
+    created_at: u64,
+    payload: serde_json::Value,
+}
+
+#[tauri::command]
+pub(crate) async fn relay_decode_thread_follows(
+    host: tauri::State<'_, IdentityHost>,
+    community: String,
+    events: Vec<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    origin(&community)?;
+    host.decode_thread_follows(events).await
+}
+
+#[tauri::command]
+pub(crate) async fn relay_sign_thread_follows(
+    host: tauri::State<'_, IdentityHost>,
+    community: String,
+    intent: ThreadFollowsIntent,
+) -> Result<serde_json::Value> {
+    origin(&community)?;
+    host.sign_thread_follows(intent.slot, intent.created_at, intent.payload)
+        .await
+}
+
+/// The exact body of a bounded own thread-follows event this host can read back.
+pub(crate) async fn readable_own_follows(
+    host: &IdentityHost,
+    event: serde_json::Value,
+) -> Result<String> {
+    let body = serde_json::to_string(&event).map_err(|_| "Invalid thread-follows event")?;
+    if body.len() > 64 * 1024 {
+        return Err("Invalid thread-follows event".into());
+    }
+    if host.decode_thread_follows(vec![event]).await?[0]["payload"].is_null() {
+        return Err("Invalid thread-follows event".into());
+    }
+    Ok(body)
+}
+
+/// Like read-state publication: forward only an exact, readable own
+/// thread-follows coordinate, never through the general event writer.
+#[tauri::command]
+pub(crate) async fn relay_publish_thread_follows(
+    host: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    community: String,
+    event: serde_json::Value,
+) -> Result<RelayResponse> {
+    let url = request_url(&community, "/events", "POST")?;
+    let body = readable_own_follows(host.inner(), event).await?;
+    send(
+        host.inner(),
+        Some(fi.inner()),
+        url,
+        "POST",
+        Some(body),
+        true,
+        MAX_RESPONSE,
+    )
+    .await
+}
+
 #[derive(Serialize)]
 pub(crate) struct RelayResponse {
     status: u16,
@@ -830,6 +1023,16 @@ fn read_cancels() -> &'static Uploads {
     CANCELS.get_or_init(Uploads::default)
 }
 
+/// The relay narrows `kind` to `u16`, so 94472 would alias 28936 there:
+/// refuse anything that is not an integer in range instead of comparing raw.
+pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
+    event
+        .get("kind")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|kind| u16::try_from(kind).ok())
+        .ok_or_else(|| "Invalid event kind".into())
+}
+
 #[tauri::command]
 pub(crate) async fn relay_http(
     host: tauri::State<'_, IdentityHost>,
@@ -851,8 +1054,11 @@ pub(crate) async fn relay_http(
         let event: serde_json::Value =
             serde_json::from_str(body.as_deref().ok_or("Invalid relay request body")?)
                 .map_err(|_| "Invalid relay request body")?;
-        let kind = event.get("kind").and_then(serde_json::Value::as_u64);
-        if matches!(kind, Some(41010)) {
+        let kind = Some(u64::from(event_kind(&event)?));
+        if kind == Some(28936) {
+            crate::relay_policy::removable(&community)?;
+        }
+        if matches!(kind, Some(41010 | 41011)) {
             return Err("Choose between one and eight other people.".into());
         }
         if kind == Some(30078) {
@@ -881,7 +1087,7 @@ pub(crate) async fn relay_http(
         url,
         &method,
         body,
-        method == "POST",
+        signed_http(&method, &path),
         MAX_RESPONSE,
     );
     cancellable(id.as_deref(), &method, &path, request).await
@@ -966,24 +1172,109 @@ async fn send(
     authenticated: bool,
     response_limit: usize,
 ) -> Result<RelayResponse> {
-    let assertion = if authenticated {
-        evidence(host, fi, &url).await?
-    } else {
-        None
-    };
-    send_authorized(
-        host,
-        AuthorizationContext {
-            fi,
-            assertion: assertion.as_ref(),
+    let community = url.clone();
+    let result = async {
+        let assertion = if authenticated {
+            evidence(host, fi, &url).await?
+        } else {
+            None
+        };
+        send_authorized(
+            host,
+            AuthorizationContext {
+                fi,
+                assertion: assertion.as_ref(),
+            },
+            url,
+            method,
+            body,
+            authenticated,
+            response_limit,
+        )
+        .await
+    }
+    .await;
+    // Only a request sent as the signed-in user speaks for their session: a
+    // native plugin's read or publish goes without federated evidence, so an
+    // FI-gated community refusing it says nothing about the user's sign-in.
+    if authenticated && fi.is_some() {
+        observe_refusal(&community, &result);
+    }
+    result
+}
+
+/// The relay's NIP-FI denial of an assertion it was sent (buzz-auth
+/// `nip_fi/denial.rs`), as opposed to one it was not sent.
+const EVIDENCE_REJECTED: &str = "evidence rejected\n";
+
+/// What the whole community refused, as `http-admission.ts` reads it: the
+/// relay's exact NIP-FI denial bodies (buzz-auth `nip_fi/denial.rs`), a
+/// community without NIP-FI refusing a key that isn't a member or is banned
+/// (buzz-relay `api/mod.rs` `admit_member`, and its media routes'
+/// `membership_denial`), and the sign-in this device no longer has. Anything
+/// else stays with its caller.
+fn community_refusal(result: &Result<RelayResponse>) -> Option<&'static str> {
+    match result {
+        Ok(response) => match (response.status, response.body.as_str()) {
+            (401, "authentication required\n") | (403, EVIDENCE_REJECTED) => Some("sign-in"),
+            (403, "authorization denied\n") => Some("access"),
+            (403, body) => serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .filter(|body| {
+                    matches!(
+                        body["error"].as_str(),
+                        Some(
+                            "relay_membership_required"
+                                | "relay membership required"
+                                | "blocked: you are banned from this community"
+                        )
+                    )
+                })
+                .map(|_| "access"),
+            _ => None,
         },
-        url,
-        method,
-        body,
-        authenticated,
-        response_limit,
-    )
-    .await
+        Err(error) if error == SIGNED_OUT => Some("sign-in"),
+        Err(_) => None,
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Refusal {
+    community: String,
+    refusal: &'static str,
+}
+
+fn refusals() -> &'static tokio::sync::broadcast::Sender<Refusal> {
+    static REFUSALS: OnceLock<tokio::sync::broadcast::Sender<Refusal>> = OnceLock::new();
+    REFUSALS.get_or_init(|| tokio::sync::broadcast::channel(16).0)
+}
+
+/// Every signed relay request passes here, so a community's refusal reaches
+/// the window whichever command met it first.
+fn observe_refusal(url: &Url, result: &Result<RelayResponse>) {
+    if let Some(refusal) = community_refusal(result) {
+        let _ = refusals().send(Refusal {
+            community: url.origin().ascii_serialization(),
+            refusal,
+        });
+    }
+}
+
+/// Tells the window `relay-refusal` for each community refusal.
+pub(crate) fn watch_refusals<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    use tauri::Emitter as _;
+    let mut refused = refusals().subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match refused.recv().await {
+                Ok(refusal) => {
+                    let _ = app.emit_to("main", "relay-refusal", refusal);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 async fn send_authorized(
@@ -1068,7 +1359,21 @@ async fn send_authorized(
         {
             return Err(reason.into());
         }
-        read_response(response, response_limit).await
+        let response = read_response(response, response_limit).await?;
+        // The relay refused this assertion itself (NIP-FI `evidence
+        // rejected`): drop it, so the next try is issued a fresh one instead
+        // of sending it again.
+        if (response.status, response.body.as_str()) == (403, EVIDENCE_REJECTED) {
+            if let (Some(fi), Some(assertion)) = (
+                authorization.fi,
+                authorization
+                    .assertion
+                    .and_then(|authorization| authorization.assertion.as_ref()),
+            ) {
+                fi.reject_assertion(assertion).await;
+            }
+        }
+        Ok(response)
     };
     if let (Some(fi), Some(assertion)) = (authorization.fi, authorization.assertion) {
         fi.during_admitted_operation(host, assertion, mutation, operation)
@@ -1462,20 +1767,28 @@ async fn upload_file(
     (size, hash): (usize, String),
     progress: Option<UploadProgress>,
 ) -> Result<RelayResponse> {
-    let assertion = evidence(host, fi, &url).await?;
-    upload_file_authorized(
-        host,
-        AuthorizationContext {
-            fi,
-            assertion: assertion.as_ref(),
-        },
-        url,
-        kind,
-        path,
-        (size, hash),
-        progress,
-    )
-    .await
+    let community = url.clone();
+    let result = async {
+        let assertion = evidence(host, fi, &url).await?;
+        upload_file_authorized(
+            host,
+            AuthorizationContext {
+                fi,
+                assertion: assertion.as_ref(),
+            },
+            url,
+            kind,
+            path,
+            (size, hash),
+            progress,
+        )
+        .await
+    }
+    .await;
+    if fi.is_some() {
+        observe_refusal(&community, &result);
+    }
+    result
 }
 
 async fn upload_file_authorized(
@@ -1491,8 +1804,7 @@ async fn upload_file_authorized(
     let kind = kind
         .filter(|kind| valid_type(kind))
         .unwrap_or("application/octet-stream");
-    let file = std::fs::File::open(path)
-        .map_err(|_| "Media preparation could not access temporary storage")?;
+    let file = std::fs::File::open(path).map_err(upload_spool::storage_error)?;
     let auth = blossom_auth(
         host,
         &url,
@@ -1608,12 +1920,10 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
         .state::<FederatedIdentity>()
         .inner()
         .clone();
+    let cache = ctx.app_handle().state::<MediaCache>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let response = match media_request(&request) {
-            Ok((url, Some((start, end)))) => {
-                media_blocks::read(&host, Some(&fi), &url, start, end, WHOLE_VIDEO_MAX).await
-            }
-            Ok((url, None)) => fetch_media(&host, Some(&fi), url, None).await,
+            Ok(request) => serve_media_request(&cache, &host, Some(&fi), request).await,
             Err(status) => Err(status),
         };
         let mut response = response.unwrap_or_else(|status| {
@@ -1631,6 +1941,123 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
     });
 }
 
+async fn serve_media_request(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    request: MediaRequest,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let MediaRequest {
+        url,
+        channel,
+        range,
+        cacheable,
+    } = request;
+    if cacheable && range.is_none() {
+        return cached_media(cache, host, fi, url, channel).await;
+    }
+    let (_, mut response) = serve_media(host, fi, url, range).await?;
+    if !cacheable {
+        response.headers_mut().insert(
+            tauri::http::header::CACHE_CONTROL,
+            tauri::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    Ok(response)
+}
+
+/// A whole image from disk, or from the relay and then saved to disk, with
+/// the channel whose message showed it, if any. Ranged reads (video and audio)
+/// and other types are never stored.
+async fn cached_media(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    channel: Option<String>,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let read = cache.clone();
+    let (key, from) = (url.clone(), channel.clone());
+    if let Ok(Some((kind, body))) =
+        tauri::async_runtime::spawn_blocking(move || read.get(&key, from.as_deref())).await
+    {
+        return media_headers(kind, false)
+            .status(200)
+            .body(body)
+            .map_err(|_| 502);
+    }
+    let ticket = cache.ticket();
+    let (_, response) = serve_media(host, fi, url.clone(), None).await?;
+    if let Some(kind) = saved_kind(&response) {
+        let cache = cache.clone();
+        let body = response.body().clone();
+        // A full or unwritable disk only costs the next launch a refetch.
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = cache.put(&url, channel.as_deref(), ticket, &kind, &body);
+        });
+    }
+    Ok(response)
+}
+
+/// The type to save a relay response under: only a complete image that renders
+/// inline and fits an entry. Attachments, including SVG, are never saved.
+fn saved_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
+    if response.status() != 200
+        || response.headers().contains_key("content-disposition")
+        || response.body().len() > media_cache::ENTRY_MAX
+    {
+        return None;
+    }
+    response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .filter(|kind| kind.starts_with("image/"))
+        .map(str::to_owned)
+}
+
+/// Forgets the images this device saved from some of a community's channels.
+#[tauri::command]
+pub(crate) async fn media_cache_forget(
+    cache: tauri::State<'_, MediaCache>,
+    community: String,
+    channels: media_cache::Channels,
+) -> Result<()> {
+    let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cache.forget(&origin, channels))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Couldn't forget saved media: {error}"))
+}
+
+/// Forgets the images this device saved for one community.
+#[tauri::command]
+pub(crate) async fn media_cache_clear(
+    cache: tauri::State<'_, MediaCache>,
+    community: String,
+) -> Result<()> {
+    let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cache.clear(&origin))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Couldn't clear saved media: {error}"))
+}
+
+/// Bytes of images this device saved for one community.
+#[tauri::command]
+pub(crate) async fn media_cache_usage(
+    cache: tauri::State<'_, MediaCache>,
+    community: String,
+) -> Result<u64> {
+    let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cache.usage(&origin))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The serialized origin of a window's page (`tauri://localhost`,
 /// `http://tauri.localhost`, or the dev server). Pages without a host get none.
 fn window_origin(url: &Url) -> Option<tauri::http::HeaderValue> {
@@ -1642,8 +2069,9 @@ fn window_origin(url: &Url) -> Option<tauri::http::HeaderValue> {
     tauri::http::HeaderValue::from_str(&format!("{}://{host}{port}", url.scheme())).ok()
 }
 
-/// Decode only the custom scheme URLs emitted by convertFileSrc. The media URL
-/// is independently checked before any authenticated request is made.
+/// Decode only the custom scheme URLs emitted by convertFileSrc, optionally
+/// with the image's cache policy. The media URL is independently
+/// checked before any authenticated request is made.
 pub(crate) fn download_target(source: &str) -> Option<Url> {
     let url = Url::parse(source).ok()?;
     let host_ok = match url.scheme() {
@@ -1655,7 +2083,9 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query().is_some()
+        || url
+            .query_pairs()
+            .any(|(key, value)| key != "channel" && (key != "cache" || value != "no-store"))
         || url.fragment().is_some()
     {
         return None;
@@ -1996,8 +2426,69 @@ pub(crate) async fn media_copy_image<R: tauri::Runtime>(
     crate::clipboard::write_image(&app, pixels.0, pixels.1, pixels.2).await
 }
 
+/// Lifts the subject out of relay image media as a transparent PNG. As for Copy
+/// image, the host owns authenticated media access; the webview gets only the
+/// result.
+#[tauri::command]
+pub(crate) async fn media_lift_subject(
+    host: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    source: String,
+) -> Result<tauri::ipc::Response> {
+    crate::subject_lift::supported()?;
+    let url = download_target(&source).ok_or("Invalid media URL")?;
+    let response = fetch_media_bounded(
+        host.inner(),
+        Some(fi.inner()),
+        url,
+        None,
+        crate::subject_lift::MAX_SOURCE_BYTES,
+    )
+    .await
+    .map_err(|_| "Could not fetch image")?;
+    if !response
+        .headers()
+        .get("Content-Type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("image/") && kind != "image/svg+xml")
+    {
+        return Err("Choose an image".into());
+    }
+    let png = tauri::async_runtime::spawn_blocking(move || {
+        crate::subject_lift::lift_subject(response.body())
+    })
+    .await
+    .map_err(|_| "Could not lift the subject".to_owned())??;
+    Ok(tauri::ipc::Response::new(png))
+}
+
+/// The relay URL and saved name of an attachment this window may download.
+/// The Huddle window may only name attachments its main owner supplied.
+pub(crate) fn download_request<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    webview: &tauri::Webview<R>,
+    source: &str,
+    name: &str,
+) -> Result<(Url, String)> {
+    use tauri::Manager as _;
+    let allowed = match webview.label() {
+        "main" => true,
+        "huddle" => app
+            .try_state::<crate::huddle_window::HuddleWindow>()
+            .is_some_and(|host| host.permits_download(source, name)),
+        _ => false,
+    };
+    if !allowed {
+        return Err("This attachment is no longer available in this window".into());
+    }
+    let url = download_target(source).ok_or("Invalid media URL")?;
+    let filename = download_name(name, &url).to_owned();
+    Ok((url, filename))
+}
+
 /// Persist an authenticated bounded response without replacing an existing file.
-/// The host, not the webview, owns the save path and collision policy.
+/// The host, not the webview, owns the save path and collision policy, and
+/// records the path so the attachment can open its saved copy.
 #[tauri::command]
 pub(crate) async fn media_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2008,30 +2499,36 @@ pub(crate) async fn media_download<R: tauri::Runtime>(
     name: String,
 ) -> Result<()> {
     use tauri::Manager as _;
-    let allowed = match webview.label() {
-        "main" => true,
-        "huddle" => app
-            .try_state::<crate::huddle_window::HuddleWindow>()
-            .is_some_and(|host| host.permits_download(&source, &name)),
-        _ => false,
-    };
-    if !allowed {
-        return Err("This attachment is no longer available in this window".into());
-    }
-    let url = download_target(&source).ok_or("Invalid media URL")?;
-    let filename = download_name(&name, &url).to_owned();
+    let (url, filename) = download_request(&app, &webview, &source, &name)?;
+    let key = crate::saved_downloads::key(&url, &filename);
     let directory = app
         .path()
         .download_dir()
         .map_err(|_| "Downloads unavailable")?;
-    let response = fetch_media(host.inner(), Some(fi.inner()), url, None)
+    let path = save_media(host.inner(), Some(fi.inner()), url, directory, &name).await?;
+    tauri::async_runtime::spawn_blocking(move || crate::saved_downloads::recorded(&app, key, path))
+        .await
+        .map_err(|_| "Media download interrupted".to_owned())
+}
+
+/// Fetches relay media `url` as `buzz-media` serves it and saves it to
+/// `directory` as `name`, or else the name of the blob that served it,
+/// numbered if taken, returning where.
+pub(crate) async fn save_media(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    directory: std::path::PathBuf,
+    name: &str,
+) -> Result<std::path::PathBuf> {
+    let (url, response) = serve_media(host, fi, url, None)
         .await
         .map_err(|_| "Media download failed")?;
+    let filename = download_name(name, &url).to_owned();
     let body = response.into_body();
     tauri::async_runtime::spawn_blocking(move || save_download(&directory, &filename, &body))
         .await
-        .map_err(|_| "Media download interrupted".to_owned())??;
-    Ok(())
+        .map_err(|_| "Media download interrupted".to_owned())?
 }
 
 /// Saves an agent snapshot the app built to Downloads as media is saved, and
@@ -2077,9 +2574,18 @@ pub(crate) async fn file_download<R: tauri::Runtime>(
 
 /// `buzz-media://localhost/<percent-encoded relay media URL>`, the shape of
 /// `convertFileSrc(url, "buzz-media")` on every desktop platform.
+struct MediaRequest {
+    url: Url,
+    /// The channel whose message shows the image (`?channel=`).
+    channel: Option<String>,
+    range: Option<(u64, u64)>,
+    /// Draft previews have no channel to evict from (`?cache=no-store`).
+    cacheable: bool,
+}
+
 fn media_request(
     request: &tauri::http::Request<Vec<u8>>,
-) -> std::result::Result<(Url, Option<(u64, u64)>), u16> {
+) -> std::result::Result<MediaRequest, u16> {
     if request.method() != tauri::http::Method::GET {
         return Err(405);
     }
@@ -2092,7 +2598,56 @@ fn media_request(
         None => None,
         Some(value) => Some(media_range(value.to_str().map_err(|_| 416u16)?).ok_or(416u16)?),
     };
-    Ok((url, range))
+    let mut query = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes());
+    let channel = query
+        .clone()
+        .find(|(key, _)| key == "channel")
+        .map(|(_, value)| value.into_owned())
+        .filter(|channel| !channel.is_empty());
+    Ok(MediaRequest {
+        url,
+        channel,
+        range,
+        cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
+    })
+}
+
+/// `url`'s blob, or an older upload's `.thumb.jpg` for its missing
+/// `.thumb.webp`, with the URL that served it.
+async fn serve_media(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    range: Option<(u64, u64)>,
+) -> std::result::Result<(Url, tauri::http::Response<Vec<u8>>), u16> {
+    match (
+        serve_blob(host, fi, url.clone(), range).await,
+        jpeg_thumb(&url),
+    ) {
+        (Err(404), Some(jpeg)) => Ok((jpeg.clone(), serve_blob(host, fi, jpeg, range).await?)),
+        (response, _) => Ok((url, response?)),
+    }
+}
+
+async fn serve_blob(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    range: Option<(u64, u64)>,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    match range {
+        Some((start, end)) => media_blocks::read(host, fi, &url, start, end, WHOLE_VIDEO_MAX).await,
+        None => fetch_media(host, fi, url, None).await,
+    }
+}
+
+/// Relays before WebP thumbnails, and images uploaded before them, have only
+/// the `.thumb.jpg` that every relay writes.
+fn jpeg_thumb(url: &Url) -> Option<Url> {
+    let stem = url.path().strip_suffix(".thumb.webp")?;
+    let mut url = url.clone();
+    url.set_path(&format!("{stem}.thumb.jpg"));
+    Some(url)
 }
 
 /// Only relay-hosted blobs on an HTTPS origin; never an arbitrary URL.
@@ -2296,3 +2851,63 @@ fn media_type(value: Option<&str>) -> (String, bool) {
 }
 #[cfg(test)]
 mod tests;
+
+/// A native plugin's relay read (NIP-11, or one filter), on the same bounded,
+/// authenticated HTTP client as other native relay reads.
+pub(crate) async fn plugin_read(
+    host: &IdentityHost,
+    community: &str,
+    filter: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let (path, method) = if filter.is_some() {
+        ("/query", "POST")
+    } else {
+        ("/", "GET")
+    };
+    let url = request_url(community, path, method)?;
+    let body = filter.map(|filter| serde_json::json!([filter]).to_string());
+    let response = send(
+        host,
+        None,
+        url,
+        method,
+        body,
+        method == "POST",
+        MAX_RESPONSE,
+    )
+    .await?;
+    if !(200..300).contains(&response.status) {
+        return Err("Relay read failed".into());
+    }
+    serde_json::from_str(&response.body).map_err(|_| "Invalid relay response".into())
+}
+
+/// Publishes an event the signed-in identity already signed, for a native
+/// plugin's host adapter; it never signs or publishes arbitrary events.
+pub(crate) async fn plugin_publish(
+    host: &IdentityHost,
+    community: &str,
+    event: serde_json::Value,
+) -> Result<()> {
+    verify_owned_event(host, &event).await?;
+    let url = request_url(community, "/events", "POST")?;
+    let response = send(
+        host,
+        None,
+        url,
+        "POST",
+        Some(event.to_string()),
+        true,
+        MAX_RESPONSE,
+    )
+    .await?;
+    let receipt: serde_json::Value =
+        serde_json::from_str(&response.body).map_err(|_| "Invalid publication receipt")?;
+    if !(200..300).contains(&response.status)
+        || receipt["accepted"] != true
+        || receipt["event_id"] != event["id"]
+    {
+        return Err("Relay did not accept the publication".into());
+    }
+    Ok(())
+}

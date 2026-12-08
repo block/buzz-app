@@ -7,9 +7,10 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { useNamesRevision } from "../identity-names/react";
 import { useListedChannel } from "../relay/listed-channel";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
+import { avatarMedia } from "../../shared/avatar-source";
 import type { ConversationExtensions } from "../conversation/contracts";
 import type { Profile } from "../relay/contracts";
-import type { CustomEmoji } from "../relay/emoji";
+import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import type { ComposerSession } from "./composer-session";
 import { profileKey } from "../profiles/target";
 import { scanMarkdown } from "../relay/message-content";
@@ -21,6 +22,7 @@ import {
   composerMarkdownContext,
 } from "./composer-document";
 import { messageLinkParts } from "./message-link-parts";
+import { parseBuzzLink } from "../navigation/buzz-links";
 import { messageReferences } from "./message-references";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
 
@@ -78,19 +80,29 @@ const TokenChip = memo(function TokenChip({
   kind,
   id,
   label,
+  avatar,
   qualifier,
   reveal,
+  muted,
 }: {
   kind: "agent" | "person";
   id: string;
   label: string;
+  avatar: string | undefined;
   qualifier: string | undefined;
   reveal: boolean;
+  /** Why the chip is muted, read after the name; absent when it is not. */
+  muted: string | undefined;
 }) {
   return (
     <InlineChip
       address={{ kind, id }}
-      face={{ label, loading: false, resolved: true }}
+      face={{
+        label,
+        avatarUrl: avatar ?? null,
+        loading: false,
+        resolved: true,
+      }}
       qualifier={
         qualifier
           ? {
@@ -100,6 +112,7 @@ const TokenChip = memo(function TokenChip({
             }
           : undefined
       }
+      muted={muted}
       interactive={false}
     />
   );
@@ -113,6 +126,8 @@ export function RichComposerInput({
   channelId,
   extensions,
   emoji,
+  muted,
+  mutedPlace = "channel",
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -121,6 +136,10 @@ export function RichComposerInput({
   channelId: string;
   extensions: ConversationExtensions | undefined;
   emoji: readonly CustomEmoji[];
+  /** Recipients outside the channel who would be sent as references. */
+  muted?: readonly string[] | undefined;
+  /** What those recipients are outside of. */
+  mutedPlace?: "channel" | "DM" | "chat" | undefined;
 }) {
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -215,11 +234,22 @@ export function RichComposerInput({
     () => emoji.filter((entry) => !!session.media(entry.url)),
     [emoji, session],
   );
+  const emojiByShortcode = useMemo(
+    () => new Map(renderableEmoji.map((entry) => [entry.shortcode, entry])),
+    [renderableEmoji],
+  );
   // The normalizer, the render and the token reconcile decorate the same
   // document in one keystroke; parse its Markdown once.
   const scanned = useRef<{
     text: string;
     scan: ReturnType<typeof scanMarkdown>;
+  }>(undefined);
+  // Channel references scan every channel name against the text; reuse them
+  // until the text or the directory changes.
+  const referenced = useRef<{
+    text: string;
+    inputs: unknown[];
+    references: ReturnType<typeof messageReferences>;
   }>(undefined);
   useLayoutEffect(() => {
     previous.current = labels;
@@ -322,23 +352,41 @@ export function RichComposerInput({
       profileLinks.set(start, { pubkey, label: label.replace(/^@/, "") });
       add(start, end, undefined, true);
     }
-    messageLinkParts(context.text, undefined, (start, end) =>
-      add(start, end, undefined, true),
-    );
-    for (const reference of messageReferences(
+    // A labeled channel link is one chip, like a mention: editing never
+    // exposes its Markdown or separates its label from its channel.
+    messageLinkParts(
       context.text,
-      [],
-      profiles,
-      directory.named,
-      directory.agents,
-    ))
-      add(reference.start, reference.end, undefined, true);
-    const shortcodes = new Set(
-      renderableEmoji.map((entry) => entry.shortcode.toLowerCase()),
+      (start, end, _label, url) => {
+        const link = parseBuzzLink(url);
+        add(
+          start,
+          end,
+          undefined,
+          !(link?.format === "legacy" && !link.messageId),
+        );
+      },
+      (start, end) => add(start, end, undefined, true),
     );
-    for (const match of context.text.matchAll(/:([a-z0-9_-]{1,64}):/gi))
-      if (shortcodes.has(match[1]?.toLowerCase() ?? ""))
-        add(match.index, match.index + match[0].length);
+    const inputs = [profiles, directory.named, directory.agents];
+    if (
+      referenced.current?.text !== context.text ||
+      referenced.current.inputs.some((input, i) => input !== inputs[i])
+    )
+      referenced.current = {
+        text: context.text,
+        inputs,
+        references: messageReferences(
+          context.text,
+          [],
+          profiles,
+          directory.named,
+          directory.agents,
+        ),
+      };
+    for (const reference of referenced.current.references)
+      add(reference.start, reference.end, undefined, true);
+    for (const match of emojiMatches(context.text, emojiByShortcode))
+      add(match.start, match.end);
     for (const [start, { end }] of gifPreviews)
       if (!ranges.some((range) => start < range.end && end > range.start))
         ranges.push({ start, end });
@@ -370,8 +418,17 @@ export function RichComposerInput({
               }
               id={identity}
               label={faceLabel}
+              avatar={avatarMedia(
+                directory.profiles.get(identity)?.picture,
+                session.media,
+              )}
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
+              muted={
+                mention && muted?.includes(mention)
+                  ? `not in this ${mutedPlace}, won't be notified`
+                  : undefined
+              }
             />
           ) : (
             <TokenMarkdown

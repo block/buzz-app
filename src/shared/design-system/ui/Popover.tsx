@@ -2,6 +2,15 @@ import { Popover as BasePopover } from "@base-ui/react/popover";
 import type { ComponentProps } from "react";
 import { useFinalFocusUnlessMoved } from "./finalFocus";
 import { hoverOpenTiming, type HoverOpen } from "./hoverIntent";
+import {
+  bool,
+  derive,
+  node,
+  oneOf,
+  pluginProps,
+  str,
+  valueFn,
+} from "../plugin-props";
 
 export const PopoverRoot = BasePopover.Root;
 
@@ -41,6 +50,7 @@ type PopoverPopupProps = Omit<
     | "align"
     | "sideOffset"
     | "alignOffset"
+    | "collisionBoundary"
     | "collisionPadding"
     | "collisionAvoidance"
     | "anchor"
@@ -48,10 +58,13 @@ type PopoverPopupProps = Omit<
   > & {
     /** Preserve an explicitly themed surface across the portal. */
     colorMode?: "light" | "dark" | undefined;
-    /** Compact account/action surfaces use 8px corners as well as a narrower width. */
-    size?: "compact" | "default" | "wide";
+    /** Compact account/action surfaces use 8px corners as well as a narrower width.
+     * Fit takes the width its content asks for, up to the space available. */
+    size?: "compact" | "default" | "wide" | "fit";
     /** Embedded pickers own their internal spacing. */
     padding?: "content" | "list" | "none";
+    /** Overlay lifts a surface above the whole app, such as a tour. */
+    elevation?: "default" | "overlay";
   };
 
 export function PopoverPopup({
@@ -59,12 +72,14 @@ export function PopoverPopup({
   align = "start",
   sideOffset = 8,
   alignOffset,
+  collisionBoundary,
   collisionPadding = 8,
   collisionAvoidance,
   anchor,
   sticky,
   size = "default",
   padding = "content",
+  elevation = "default",
   colorMode,
   finalFocus,
   ref,
@@ -79,6 +94,7 @@ export function PopoverPopup({
         align={align}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
+        collisionBoundary={collisionBoundary}
         collisionPadding={collisionPadding}
         collisionAvoidance={collisionAvoidance}
         anchor={anchor}
@@ -91,6 +107,7 @@ export function PopoverPopup({
           data-buzz-ui=""
           data-size={size}
           data-padding={padding}
+          data-elevation={elevation}
           data-color-mode={colorMode}
           className={`buzz-popover-popup text-body ${colorMode ?? ""}`}
         />
@@ -117,3 +134,46 @@ export function PopoverDescription(
     />
   );
 }
+
+/** Whether a title or description renders anything. */
+const shown = (value: unknown): boolean => {
+  const content = node(value);
+  if (Array.isArray(content)) return content.some(shown);
+  if (typeof content === "string") return content.trim() !== "";
+  return (
+    content !== undefined && content !== null && typeof content !== "boolean"
+  );
+};
+
+/**
+ * A plugin's popover: its root's state and its popup. The adapter makes the
+ * trigger from `label`, `aria-label`, `icon` and `disabled`.
+ */
+export const plugin = pluginProps<
+  ComponentProps<typeof PopoverRoot> & PopoverPopupProps
+>()({
+  open: bool,
+  defaultOpen: bool,
+  onOpenChange: valueFn,
+  side: oneOf("top", "right", "bottom", "left").or("bottom"),
+  align: oneOf("start", "center", "end").or("start"),
+  size: oneOf("compact", "default", "wide", "fit").or("default"),
+  // A title names the popup itself; otherwise it takes the trigger's name.
+  "aria-label": derive(["title", "label", "aria-label"], (props) =>
+    shown(props.title)
+      ? undefined
+      : (str(props["aria-label"]) ?? str(props.label)),
+  ),
+  children: derive(["title", "description", "children"], (props) => {
+    const { title, description } = props;
+    return (
+      <>
+        {shown(title) && <PopoverTitle>{node(title)}</PopoverTitle>}
+        {shown(description) && (
+          <PopoverDescription>{node(description)}</PopoverDescription>
+        )}
+        {node(props.children)}
+      </>
+    );
+  }),
+});

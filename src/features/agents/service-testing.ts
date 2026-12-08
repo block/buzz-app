@@ -1,3 +1,5 @@
+import type { IdentityAttest } from "../relay/identity-archives";
+import type { OwnerProof } from "./relay-removal";
 // The agents service's relay, communities and native fakes, shared by its
 // tests. `steps` records the order of cleanup steps the fakes take.
 import { vi } from "vitest";
@@ -20,6 +22,10 @@ export const other = "b".repeat(64);
 export const bot = "c".repeat(64);
 export const sibling = "d".repeat(64);
 export const channel = "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d";
+/** A public channel the owner is in and the agent is not. */
+export const lobby = "1c9f3b4d-2e5a-4b6c-9d7e-8f9a0b1c2d3e";
+/** A public channel neither is in. */
+export const plaza = "2d0a4c5e-3f6b-4c7d-8e8f-9a0b1c2d3e4f";
 export const dm = "dm-with-bot";
 export const groupDm = "dm-with-bot-and-other";
 export const event = (id: string, patch: Partial<RelayEvent> = {}) =>
@@ -40,18 +46,27 @@ export function fakeRelay(origin = "https://relay.example.test") {
   const replays = new Set<LiveListener>();
   const changes = new Set<() => void>();
   const rosterChanges = new Set<() => void>();
+  const attended = new Set<readonly string[]>();
   // The agent is in `channel`, `dm` and `groupDm`; `private` is the owner's
   // alone, and `dm-others` and `dm-unknown` are DMs it is not known to be in
   // (discovery emits an empty roster, never a missing one). `saved` has only a
-  // roster loaded from disk, not yet confirmed by the relay.
+  // roster loaded from disk, not yet confirmed by the relay. `lobby` is
+  // public, and the agent is not in it.
   const rows: {
     id: string;
     name?: string;
-    channelType?: "dm";
+    channelType?: "dm" | "stream";
+    visibility?: "public";
     members: string[];
     cached?: true;
   }[] = [
-    { id: channel, name: "general", members: [viewer, bot] },
+    { id: lobby, name: "lobby", visibility: "public", members: [viewer] },
+    {
+      id: channel,
+      name: "general",
+      channelType: "stream",
+      members: [viewer, bot],
+    },
     { id: "private", name: "private", members: [viewer] },
     { id: dm, channelType: "dm", members: [viewer, bot] },
     { id: groupDm, channelType: "dm", members: [viewer, other, bot] },
@@ -64,7 +79,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
     archived,
     /** The last read did not finish, as when its session closed. */
     unknown: false,
-    /** The community has no archives at all. */
+    /** The community advertises no archive authority. */
     unavailable: false,
     snapshot() {
       return { status: this.unavailable ? "unavailable" : "ready" };
@@ -83,15 +98,34 @@ export function fakeRelay(origin = "https://relay.example.test") {
       return archived.has(pubkey) ? "archived" : "not-archived";
     },
     writable: true,
-    request: vi.fn(async (action: string, pubkey: string) => {
-      steps.push(action);
-      if (action === "archive") archived.add(pubkey);
-      else archived.delete(pubkey);
-    }),
+    request: vi.fn(
+      async (
+        action: string,
+        pubkey: string,
+        _signal?: AbortSignal,
+        _issue?: OwnerProof,
+        _attest?: IdentityAttest,
+      ) => {
+        steps.push(action);
+        if (action === "archive") archived.add(pubkey);
+        else archived.delete(pubkey);
+      },
+    ),
   };
   let status = "connected";
+  /** Where the viewer's channel discovery is. */
+  let listStatus: "loading" | "ready" = "ready";
+  /** Channels the session does not know yet, attended or not. */
+  const pending = new Set<string>();
+  /** Not an event of a channel the session does not know yet. */
+  const known = ({ tags }: RelayEvent) =>
+    !tags.some(([key, value]) => key === "h" && pending.has(value ?? ""));
   /** Channels of the list live does not route. */
   const unrouted = new Set<string>();
+  /** Channels it knows only from agents' lookups. */
+  const learned = new Set<string>();
+  /** Channels the viewer has open, live as the list's are. */
+  const opened = new Set<string>();
   const statuses = new Set<() => void>();
   /** The viewer's kind 30177 records the community returns. */
   const listed: RelayEvent[] = [];
@@ -117,29 +151,78 @@ export function fakeRelay(origin = "https://relay.example.test") {
         filters.some((filter) => !filter.kinds?.length && !filter.ids?.length)
       )
         throw new Error("Relay reads need valid kinds or event IDs");
-      // A catch-up read is bounded on both sides; it may ask for any kinds.
-      return filters[0]?.kinds?.includes(9) ||
-        (filters[0]?.since !== undefined && filters[0]?.until !== undefined)
-        ? page(history, filters[0])
+      // The session drops a channel's events until it knows the channel.
+      return filters[0]?.kinds?.includes(9)
+        ? page(history, filters[0]).filter(known)
         : [...listed];
     }),
+    // Catch-up pages only through this: the relay's own page.
     readRemote: vi.fn(async (filters: readonly ReadFilter[]) => {
-      const ids = filters[0]?.ids ?? [];
-      return history.filter((event) => ids.includes(event.id));
+      const [filter] = filters;
+      // The session drops a channel's events while it knows its roster only
+      // from disk.
+      if (filter?.ids)
+        return history.filter(
+          (event) =>
+            filter.ids?.includes(event.id) &&
+            !rows.some(
+              (row) =>
+                row.cached &&
+                event.tags.some(
+                  ([key, value]) => key === "h" && value === row.id,
+                ),
+            ),
+        );
+      // As the session's reader refuses it.
+      if (!filter?.kinds?.length)
+        throw new Error("Relay reads need valid kinds or event IDs");
+      // A catch-up read is bounded on both sides; it may ask for any kinds.
+      // The session drops a channel's events until it knows the channel.
+      return filter.kinds.includes(9) ||
+        (filter.since !== undefined && filter.until !== undefined)
+        ? page(history, filter).filter(known)
+        : [];
     }),
     channelWrites: {
       starting: (_id: string): Promise<void> | undefined => undefined,
     },
     channels: {
       list: () => ({
-        status: "ready",
+        status: listStatus,
         channels: rows.map((row) => ({ ...row })),
+      }),
+      // An exact read confirms a saved roster as it is.
+      resolve: vi.fn(async (ids: readonly string[]) => {
+        for (const row of rows) if (ids.includes(row.id)) delete row.cached;
       }),
       subscribeList(listener: () => void) {
         rosterChanges.add(listener);
         return () => rosterChanges.delete(listener);
       },
+      // Public, and neither the owner nor the agent is in it.
+      get: (id: string) =>
+        id === plaza
+          ? {
+              id,
+              name: id,
+              visibility: "public",
+              readOnly: true,
+              members: [other],
+            }
+          : undefined,
     },
+    /** Each list of channels an `attend` keeps live, while it does. */
+    attend: vi.fn((ids: readonly string[]) => {
+      attended.add(ids);
+      return () => attended.delete(ids);
+    }),
+    attendPending: (id: string) => pending.has(id),
+    // The list's channels are the viewer's; attended ones live only for agents.
+    unattended: (id: string, live: boolean) =>
+      rows.some((row) => row.id === id) ||
+      opened.has(id) ||
+      (!learned.has(id) &&
+        (!live || ![...attended].some((ids) => ids.includes(id)))),
     live: {
       // Each channel of the list is live while connected, unless `unrouted`.
       snapshot: () => ({
@@ -173,6 +256,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
         ___: AbortSignal,
       ) => true,
     ),
+    presence: { remoteRuntimes: vi.fn<(keys: Iterable<string>) => void>() },
   } as unknown as RelaySession;
   let snapshot: RelaySnapshot = {
     status: "ready",
@@ -183,6 +267,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
     session,
   };
   const connected_ = snapshot;
+  let communityId: string | undefined;
   return {
     relay: {
       snapshot: () => snapshot,
@@ -195,7 +280,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
     /** Drops the connection, or restores it with a new session. */
     connect(connected: boolean) {
       snapshot = connected
-        ? { ...connected_, session: { ...session } as RelaySession }
+        ? {
+            ...connected_,
+            session: { ...session } as RelaySession,
+            ...(communityId ? { communityId } : {}),
+          }
         : { status: "disconnected", generation: 2, session };
       for (const listener of changes) listener();
     },
@@ -214,10 +303,29 @@ export function fakeRelay(origin = "https://relay.example.test") {
       snapshot = { status: "error", generation: 4, session, error: "down" };
       for (const listener of changes) listener();
     },
+    /** Reloads in place, as Cmd+R does: connecting, then failing if asked
+     * (for good unless `retrying`), still reloading until `connect`. */
+    reload(failure?: { denied?: true; retrying?: true }) {
+      snapshot = failure
+        ? {
+            status: "error",
+            generation: 5,
+            session,
+            error: "down",
+            reloading: true,
+            ...failure,
+          }
+        : { status: "connecting", generation: 5, session, reloading: true };
+      for (const listener of changes) listener();
+    },
     /** Replaces the session, as after the transport was lost. */
     reconnecting() {
       snapshot = { status: "connecting", generation: 3, session };
       for (const listener of changes) listener();
+    },
+    /** The NIP-11 community ID the next connected session's transport reads. */
+    readsCommunity(id: string | undefined) {
+      communityId = id;
     },
     /** Drops and restores the socket inside the same session, as live.ts does. */
     recover() {
@@ -230,6 +338,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
       for (const listener of batch.replay ? replays : [...live, ...replays])
         listener(batch);
     },
+    /** Sets where channel discovery is, as startup moves it. */
+    listing(next: "loading" | "ready") {
+      listStatus = next;
+      for (const listener of rosterChanges) listener();
+    },
     /** The relay confirms channel `id`'s roster, with these members. */
     confirm(id: string, members: string[]) {
       const index = rows.findIndex((row) => row.id === id);
@@ -237,8 +350,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
       for (const listener of rosterChanges) listener();
     },
     archives,
+    attended,
     listed,
     unrouted,
+    pending,
+    learned,
+    opened,
     history,
     memories,
     session,
@@ -263,6 +380,10 @@ export function page(events: readonly RelayEvent[], filter: ReadFilter) {
         (!filter["#h"] ||
           event.tags.some(
             ([key, value]) => key === "h" && value === filter["#h"]?.[0],
+          )) &&
+        (!filter["#p"] ||
+          event.tags.some(
+            ([key, value]) => key === "p" && value === filter["#p"]?.[0],
           )),
     )
     .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
@@ -490,8 +611,11 @@ export function fakeNative(identities: AgentIdentity[] = []) {
           tags: (template.tags ?? []).map((tag) => [...tag]),
         }),
     ),
-    publishProfile: vi.fn(async (_: Membership) => {}),
+    publishProfile: vi.fn(async (_: Membership, _force?: boolean) => {}),
     query: vi.fn<AgentsNative["query"]>(async () => []),
+    effectiveEdit: vi.fn<AgentsNative["effectiveEdit"]>(async () => {
+      throw new Error("No effective edit fixture");
+    }),
     searchProfiles: vi.fn(async () => undefined),
     upload: vi.fn(async () => ({ url: "", sha256: "", size: 0, type: "" })),
     media: vi.fn(async () => ({ path: "", type: "", size: 0 })),

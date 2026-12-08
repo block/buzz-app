@@ -1,3 +1,4 @@
+import { LEGACY_PLUGIN_ID, PLUGIN_ID } from "../bundled/docs/links";
 import { migrateAgentFlag } from "./migrate-agent-flag";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
@@ -47,6 +48,10 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
           )
         ) {
           Object.assign(flags, value.enabled);
+          if (flags[LEGACY_PLUGIN_ID] !== undefined) {
+            flags[PLUGIN_ID] ??= flags[LEGACY_PLUGIN_ID];
+            delete flags[LEGACY_PLUGIN_ID];
+          }
           if (value.version === 2) {
             migrateAgentFlag(flags);
           }
@@ -55,7 +60,7 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
       for (const plugin of catalog.plugins) {
         const id = plugin.manifest.id;
         flags[id] ??=
-          plugin.enabled ||
+          (plugin.enabled && !(existing && id === "buzz.bestie")) ||
           (existing && (id === "buzz.reminders" || id === "buzz.workflows"));
         plugin.enabled = flags[id];
       }
@@ -71,6 +76,9 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
   }
   async function getCatalog(): Promise<StorageResult> {
     return desktop ? invoke("plugin_catalog") : webCatalog();
+  }
+  async function refreshManaged(): Promise<StorageResult> {
+    return desktop ? invoke("plugin_managed_refresh") : webCatalog();
   }
   async function changePlugin(
     action: ManagementAction,
@@ -120,25 +128,32 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
 
   const imports: PluginImports | undefined = desktop
     ? {
-        folder: () => invoke("plugin_import_folder"),
+        folder: (path) =>
+          invoke("plugin_import_folder", path ? { path } : undefined),
+        checkPath: (path) =>
+          invoke("plugin_import_folder", { path, checkOnly: true }),
         checkFolder: (id) => invoke("plugin_update_check", { id }),
         previewFolder: (id) => invoke("plugin_update_preview", { id }),
         files: (source, files) =>
           invoke("plugin_import_folder", { upload: { source, files } }),
-        git: (repository, reference, authorization, commit) =>
+        git: (repository, reference, authorization, scope) =>
           invoke("plugin_import_git", {
             repository,
             reference,
             authorization,
-            commit,
+            commit: scope?.commit,
+            path: scope?.path,
           }),
-        checkGit: (repository, reference, authorization) =>
+        checkGit: (repository, reference, authorization, scope) =>
           invoke("plugin_import_git", {
             repository,
             reference,
             authorization,
+            commit: scope?.commit,
+            path: scope?.path,
             checkOnly: true,
           }),
+        url: (url, sha256) => invoke("plugin_import_url", { url, sha256 }),
         install: (token, path) =>
           invoke("plugin_import_install", { token, path }),
         discard: (token) => invoke("plugin_import_discard", { token }),
@@ -150,12 +165,14 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
     recoverSettings,
     readModule,
     reloadPlugin,
+    refreshManaged,
     imports,
   };
 }
 export type PluginStorage = Omit<
   ReturnType<typeof createPluginStorage>,
-  "imports"
+  "imports" | "refreshManaged"
 > & {
   imports?: PluginImports | undefined;
+  refreshManaged?: (() => Promise<StorageResult>) | undefined;
 };

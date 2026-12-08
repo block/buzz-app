@@ -1,4 +1,32 @@
+import {
+  isTextSource,
+  snapshotJSON,
+  writeJSON,
+} from "../../features/agent-protection/json-stream";
+import {
+  claudeServers,
+  type McpList,
+  mcpFailureNote,
+  mcpValues,
+  reportMcpFailures,
+  untilMcpSettled,
+} from "../../features/agents/mcp-servers";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
+import type { ClaudeSnapshot } from "./inherited";
+import { until } from "./native";
+import {
+  type Attribution,
+  customHeaders,
+  ineligible,
+  FOREIGN,
+  HEADERS,
+  MASKED,
+  readSettings,
+  SHARED,
+  STALE,
+  UNAPPLIED,
+  UNREADABLE,
+} from "./attribution";
 // One `claude` process driven over its stream-json protocol: the protocol the
 // Claude Agent SDK speaks to the same binary, so no Node runtime is needed. The
 // process stays alive between turns; messages sent while it works are folded
@@ -6,6 +34,7 @@ import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
 // same pipe, as the SDK serves an in-process MCP server, so the process holds
 // no Buzz key.
 import { MESSAGE_TOOLS } from "../../buzz-mcp/session-tools";
+import { ContextMeter } from "../../features/agent-harness/context-meter";
 import { limited } from "../../features/agents/session-usage";
 import type {
   HostProcess,
@@ -15,15 +44,23 @@ import {
   PROTECTED_CLAUDE_ROOT,
   protectedRuntime,
   protectionSources,
+  retainProtectionHistory,
   type ClaudeProtection,
 } from "./security";
 
 export type ActivityReceipt = Readonly<{
+  /** The harness acknowledged this input, whether or not it has message activity. */
+  delivered?: () => void;
   /** Presentation destination; channel-shared sessions may handle several threads. */
   activityScope?: string;
-  step?: (tool: string, target?: string) => void;
-  acknowledged?: () => void;
+  step?: (tool: string, target?: string, origin?: "buzz") => void;
+  action?: (eventId: string) => void;
+  acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
+  accepted?: () => void;
   superseded?: () => void;
+  /** Told the message's id once Claude has taken it: the id its transcript
+   * gives the prompt. A message Claude never took has none. */
+  submitted?: (uuid: string) => void;
 }>;
 
 export type Spawn = (
@@ -36,6 +73,15 @@ export type ClaudeLaunch = Readonly<{
   cwd: string;
   /** Folders besides `cwd` that the session may work in and stay in. */
   directories?: readonly string[];
+  /** Reads Claude Code's own MCP servers for a folder; undefined when they
+   * can't be read. */
+  nativeMcp?: (cwd: string) => Promise<ClaudeSnapshot | undefined>;
+  /** Writes an `--mcp-config` file only the user can read, giving its path
+   * and a way to remove it: for definitions that may hold secrets, which
+   * the command line would show. */
+  mcpFile?: (
+    config: Readonly<Record<string, unknown>>,
+  ) => Promise<Readonly<{ path: string; remove(): Promise<void> }>>;
   /** Read-only catalog probe, without workspace customizations or tools. */
   discovery?: boolean;
   /** Runs the protected release, as the host verified it, without protection
@@ -43,15 +89,21 @@ export type ClaudeLaunch = Readonly<{
   pinned?: boolean;
   /** Native validation for a temporary review's structured result. */
   outputSchema?: Readonly<Record<string, unknown>>;
-  /** A security review's own Claude folder (absolute) and `claude
-   * setup-token` sign-in, in place of `~/.claude`, which contained agents
-   * can write. */
-  review?: Readonly<{ home: string; token: string }>;
+  /** A security review's own Claude folder (absolute), in place of
+   * `~/.claude`, which contained agents can write, and the environment it
+   * authenticates with (`ClaudeAuth.review`). */
+  review?: Readonly<{
+    home: string;
+    env: Readonly<Record<string, string | null>>;
+  }>;
   /** Appended to Claude's own system prompt. */
   systemPrompt: string;
   model?: string;
   /** The session's own effort level; absent is Claude's default. */
   effort?: string;
+  /** The context size, in tokens, it compacts at; absent is Claude's
+   * default. A protected session never compacts. */
+  compactAt?: number;
   /** A saved session to continue. */
   resume?: string;
   /** The id a new session takes, so it is known before its first turn. */
@@ -59,6 +111,16 @@ export type ClaudeLaunch = Readonly<{
   /** The in-process MCP server's tools. */
   tools?: ToolServer;
   hook?: ClaudeHook;
+  /** The agent it works for: the `buzz` it runs acts as that agent. */
+  agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Whether the env it starts with sets custom headers (the host's
+   * presence-only check); absent where the host has none. */
+  inheritedHeaders?: () => Promise<boolean>;
+  /** The computer as `uname -sm` names it, for the protected release. */
+  platform?: () => Promise<string>;
+  /** The agent's own MCP servers, and the names of servers from Claude's own
+   * config it turns on. A security review takes neither. */
+  mcp?: McpList;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -68,6 +130,11 @@ export type ToolServer = (
   message: unknown,
   /** Aborts when the process stops, so a stopped turn's tool does not act. */
   signal: AbortSignal,
+  /** Checks the exact active work that issued a native tool request. */
+  check?: () => void,
+  /** The session's context size when it called: the tokens of its last
+   * model call; undefined when unknown. */
+  contextTokens?: number,
 ) => Promise<unknown>;
 /** Its tools are `mcp__buzz__<name>`. */
 export const TOOL_SERVER = "buzz";
@@ -104,15 +171,15 @@ export type Settled = Readonly<{
 
 const STDERR_LIMIT = 4_000;
 /** What `claude` is started with: as the SDK starts it, reporting when it is
- * idle, signed in as `claude auth login` left it, and never as part of a
- * Claude session that started the app. */
+ * idle, and never as part of a Claude session that started the app. Its
+ * credentials come from `ClaudeAuth`. */
 export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
   CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
   // Buzz keeps its own copy current; Claude must not install itself elsewhere.
   DISABLE_AUTOUPDATER: "1",
-  // A key in the shell that launched the app would outrank the sign-in; the
-  // interactive CLI asks before using one, but stream-json mode uses it silently.
+  // Only `ClaudeAuth` gives a key: one in the shell that launched the app
+  // would outrank it, and stream-json mode uses it without asking.
   ANTHROPIC_API_KEY: null,
   CLAUDECODE: null,
   CLAUDE_CODE_SESSION_ID: null,
@@ -124,7 +191,29 @@ export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_PID: null,
 };
 
+/** How long the inherited-headers check may take. */
+const INHERITED_CHECK_MS = 15_000;
+/** How long a turn or compaction waits on one attribution control call
+ * before going on unattributed. */
+const ATTRIBUTION_CALL_MS = 5_000;
+
+/** What `check` says of the env Claude starts with; undefined when it fails
+ * or there is none. */
+async function setsInheritedHeaders(check?: () => Promise<boolean>) {
+  if (!check) return undefined;
+  return until(check(), undefined, INHERITED_CHECK_MS).catch(() => undefined);
+}
+
 export class ClaudeProcess {
+  /** Claude Code's own MCP servers as this process loaded them, at spawn,
+   * with the folder it read them for. Never replaced. */
+  nativeMcp:
+    | Readonly<{
+        folder: string;
+        on: readonly string[];
+        print: Promise<string | undefined>;
+      }>
+    | undefined;
   private protection: ClaudeProtection | undefined;
   private protectionLifetime = new AbortController();
   private protectedInstructions = "";
@@ -141,11 +230,15 @@ export class ClaudeProcess {
       throw new Error("The security model returned no structured result");
     return JSON.stringify(this.reviewOutput);
   }
-  protectionContext() {
-    return structuredClone({
-      transcript: this.protectedHistory,
-      events: this.protectedEvents,
-    });
+  captureProtectionContext() {
+    const release = retainProtectionHistory(this.protectedHistory);
+    return {
+      value: snapshotJSON({
+        transcript: this.protectedHistory,
+        events: this.protectedEvents,
+      }),
+      release,
+    };
   }
   /** Its session, known once the first turn starts (or at once when resuming). */
   sessionId: string | undefined;
@@ -155,6 +248,10 @@ export class ClaudeProcess {
   private pending = 0;
   /** It has begun a turn, so its session loaded. */
   private began = false;
+  /** The agent's own MCP servers it started, for whose failures it reports. */
+  mcp?: Readonly<{ agent: string; list: McpList }>;
+  private mcpFailed: Readonly<Record<string, string>> = {};
+  private mcpChecked = false;
   /** The model the session reported when it began. */
   private reported: string | undefined;
   private waiters: ((settled: Settled) => void)[] = [];
@@ -169,15 +266,29 @@ export class ClaudeProcess {
   private stopping = false;
   /** Claude ended a turn aborted while the owner was stopping it. */
   private stopped = false;
+  /** Aborts when the owner stops the work. The next turn, sent or its own,
+   * starts anew, so a stopped turn's tool calls stay stopped. */
+  private workLifetime = new AbortController();
+  private callEpoch = 0;
+  private turnLifetime = new AbortController();
+  /** The owner's Stop awaiting Claude's answer, for the work it stopped;
+   * another Stop of that work shares it. */
+  private stopRequest:
+    | Readonly<{ work: AbortController; done: Promise<void> }>
+    | undefined;
   /** It reports idle; an older `claude` that does not is settled per result. */
   private reportsState = false;
   /** It runs a turn of its own, such as one a finished background task starts. */
   private working = false;
   /** Its live background tasks that are activity, as Claude last listed them. */
   private tasks = 0;
+  private taskIds = new Set<string>();
+  /** A completion notification queues its own turn after the task disappears. */
+  private continuation: "waiting" | "running" | undefined;
   /** Called when it was active and is no longer. */
   onActivity: (() => void) | undefined;
   onQuiet?: () => void;
+  private readonly idleWaiters = new Set<() => void>();
   private requests = 0;
   /** Control requests awaiting Claude's answer, by request id. */
   private calls = new Map<string, (response: Message) => void>();
@@ -190,6 +301,17 @@ export class ClaudeProcess {
   /** The session's own effort, read before the first change to restore it. */
   private ownEffort: string | undefined;
   private readingEffort: Promise<void> | undefined;
+  /** Whether its inherited env sets custom headers; undefined if unknown. */
+  private inherited: () => Promise<boolean | undefined> = async () => undefined;
+  /** The provider `initialize` reported, such as "firstParty". */
+  private provider: Promise<string | undefined> = Promise.resolve(undefined);
+  /** The custom headers Buzz last applied; undefined while none of its
+   * are in effect, null when a change may or may not have taken. */
+  private attributed: string | null | undefined;
+  /** Buzz has written its headers to this process at least once. */
+  private wrote = false;
+  /** Its flag env held something before Buzz's first write. */
+  private foreign = false;
   readonly exited: Promise<number | null>;
 
   private constructor(
@@ -236,144 +358,195 @@ export class ClaudeProcess {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
     const pinned =
-      security || launch.pinned ? await protectedRuntime(spawn) : undefined;
+      security || launch.pinned
+        ? await protectedRuntime(launch.platform)
+        : undefined;
     let claude: ClaudeProcess | undefined;
     const early: string[] = [];
     const earlyErrors: string[] = [];
-    const process = await spawn(pinned ?? "claude", {
-      args: [
-        "--output-format",
-        "stream-json",
-        "--input-format",
-        "stream-json",
-        "--verbose",
-        "--replay-user-messages",
-        // Recent models return empty thinking unless asked for summaries.
-        "--thinking-display",
-        "summarized",
-        // Settings files can set env, hooks and apiKeyHelper, and a contained
-        // worker can write them: no pinned launch reads them. Claude still
-        // reads its folder's sign-in and cached managed settings: a review's
-        // own folder (`review`), and `~/.claude` for protected runs.
-        ...(pinned ? ["--setting-sources", ""] : []),
-        ...(security
-          ? [
-              "--system-prompt",
-              launch.systemPrompt ?? "",
-              "--strict-mcp-config",
-              "--disable-slash-commands",
-            ]
-          : []),
-        ...(launch.discovery
-          ? [
-              "--safe-mode",
-              "--tools",
-              "",
-              "--strict-mcp-config",
-              "--no-session-persistence",
-            ]
-          : ["--permission-mode", "bypassPermissions"]),
-        ...(launch.directories ?? []).flatMap((folder) => [
-          "--add-dir",
-          folder,
-        ]),
-        ...(launch.model ? ["--model", launch.model] : []),
-        ...(launch.outputSchema
-          ? ["--json-schema", JSON.stringify(launch.outputSchema)]
-          : []),
-        ...(launch.effort ? ["--effort", launch.effort] : []),
-        ...(launch.resume ? ["--resume", launch.resume] : []),
-        ...(!launch.resume && launch.sessionId
-          ? ["--session-id", launch.sessionId]
-          : []),
-        ...(launch.tools
-          ? [
-              "--mcp-config",
-              JSON.stringify({
-                mcpServers: {
-                  // Its tools load on search, but for those it marks with
-                  // `_meta["anthropic/alwaysLoad"]`.
-                  [TOOL_SERVER]: { type: "sdk", name: TOOL_SERVER },
-                },
-              }),
-            ]
-          : []),
-      ],
-      cwd: launch.cwd,
-      env: {
-        ...ENV,
-        ...(launch.discovery
+    const mcp = security || launch.discovery ? undefined : launch.mcp;
+    // The slots of the servers in its `--mcp-config` that have values, which
+    // Claude expands from its environment.
+    const mcpSlots =
+      launch.tools && mcp
+        ? mcp.servers
+            .filter((s) => (s.transport === "stdio" ? s.env : s.headers).length)
+            .map((s) => s.slot.toUpperCase())
+        : [];
+    // Read as Claude Code loads its config: when it starts.
+    const native =
+      security || launch.discovery || launch.pinned
+        ? undefined
+        : launch.nativeMcp?.(launch.cwd).catch(() => undefined);
+    // Every launch is strict: of Claude's own servers, only those the agent
+    // turned on start, copied as its config has them, `${VAR}`s and all.
+    const on = mcp?.enabledInherited.length
+      ? Object.fromEntries(
+          Object.entries((await native)?.definitions ?? {}).filter(([name]) =>
+            mcp.enabledInherited.includes(name),
+          ),
+        )
+      : {};
+    const file =
+      Object.keys(on).length && launch.mcpFile
+        ? await launch.mcpFile({ mcpServers: on })
+        : undefined;
+    let process: HostProcess;
+    try {
+      process = await spawn(pinned ?? "claude", {
+        args: [
+          "--output-format",
+          "stream-json",
+          "--input-format",
+          "stream-json",
+          "--verbose",
+          "--replay-user-messages",
+          // A resumed session takes the system prompt it is launched with, not
+          // the one its session file saved when it began.
+          "--system-prompt-snapshot",
+          "off",
+          // Recent models return empty thinking unless asked for summaries.
+          "--thinking-display",
+          "summarized",
+          // Settings files can set env, hooks and apiKeyHelper, and a contained
+          // worker can write them: no pinned launch reads them. Claude still
+          // reads its folder's sign-in and cached managed settings: a review's
+          // own folder (`review`), and `~/.claude` for protected runs.
+          ...(pinned ? ["--setting-sources", ""] : []),
+          ...(security
+            ? [
+                "--system-prompt",
+                launch.systemPrompt ?? "",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+              ]
+            : []),
+          ...(!security && !launch.discovery ? ["--strict-mcp-config"] : []),
+          ...(file ? ["--mcp-config", file.path] : []),
+          ...(launch.discovery
+            ? [
+                "--safe-mode",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+              ]
+            : ["--permission-mode", "bypassPermissions"]),
+          ...(launch.directories ?? []).flatMap((folder) => [
+            "--add-dir",
+            folder,
+          ]),
+          ...(launch.model ? ["--model", launch.model] : []),
+          ...(launch.outputSchema
+            ? ["--json-schema", JSON.stringify(launch.outputSchema)]
+            : []),
+          ...(launch.effort ? ["--effort", launch.effort] : []),
+          ...(launch.resume ? ["--resume", launch.resume] : []),
+          ...(!launch.resume && launch.sessionId
+            ? ["--session-id", launch.sessionId]
+            : []),
+          ...(launch.tools
+            ? [
+                "--mcp-config",
+                JSON.stringify({
+                  mcpServers: {
+                    ...(mcp && claudeServers(mcp)),
+                    // Its tools load on search, but for those it marks with
+                    // `_meta["anthropic/alwaysLoad"]`.
+                    [TOOL_SERVER]: { type: "sdk", name: TOOL_SERVER },
+                  },
+                }),
+              ]
+            : []),
+        ],
+        cwd: launch.cwd,
+        ...(mcpSlots.length && { mcpSlots }),
+        // A spare is started before the agent it serves is known.
+        agentCredential: !launch.discovery,
+        env: {
+          ...ENV,
+          ...(launch.discovery
+            ? {
+                CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+                CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+                CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+                CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+              }
+            : {}),
+          ...(launch.compactAt && !security
+            ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(launch.compactAt) }
+            : {}),
+          ...(security
+            ? {
+                CLAUDE_CODE_EAGER_FLUSH: "1",
+                DISABLE_COMPACT: "1",
+                CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+                ANTHROPIC_BETAS: null,
+                CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+                CLAUDE_CODE_DISABLE_REFUSAL_RETRY: "1",
+                CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+                CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+                CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+                CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+                CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+                CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+                CLAUDE_CODE_DISABLE_CRON: "1",
+                BASH_ENV: null,
+                ENV: null,
+                DYLD_INSERT_LIBRARIES: null,
+                DYLD_LIBRARY_PATH: null,
+                DYLD_FRAMEWORK_PATH: null,
+                LD_PRELOAD: null,
+                LD_LIBRARY_PATH: null,
+              }
+            : {}),
+          ...(launch.review
+            ? {
+                CLAUDE_CONFIG_DIR: launch.review.home,
+                // What would pick other credentials or an endpoint over them:
+                // the pinned release's variables as read from 2.1.312's
+                // strings, as hygiene for the person's own environment. Never
+                // set CLAUDE_CODE_SIMPLE, which ignores an OAuth token.
+                ANTHROPIC_AUTH_TOKEN: null,
+                ANTHROPIC_BASE_URL: null,
+                CLAUDE_CODE_API_BASE_URL: null,
+                CLAUDE_CODE_SIMPLE: null,
+                ANTHROPIC_UNIX_SOCKET: null,
+                CLAUDE_CODE_REMOTE_SESSION_ID: null,
+                CLAUDE_CODE_USE_BEDROCK: null,
+                CLAUDE_CODE_USE_VERTEX: null,
+                CLAUDE_CODE_USE_FOUNDRY: null,
+                CLAUDE_CODE_USE_GATEWAY: null,
+                CLAUDE_CODE_USE_MANTLE: null,
+                CLAUDE_CODE_USE_ANTHROPIC_AWS: null,
+                CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: null,
+                ...launch.review.env,
+              }
+            : {}),
+        },
+        // Contained, so the host runs its verified copy, never the folder's.
+        ...(pinned
           ? {
-              CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
-              CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-              CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-              CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+              protection: {
+                readOnlyPaths: [
+                  ...(security?.gate.processProtection.readOnlyPaths ?? []),
+                  PROTECTED_CLAUDE_ROOT,
+                ],
+                hiddenPaths: security?.gate.processProtection.hiddenPaths ?? [],
+              },
             }
           : {}),
-        ...(security
-          ? {
-              CLAUDE_CODE_EAGER_FLUSH: "1",
-              DISABLE_COMPACT: "1",
-              CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
-              ANTHROPIC_BETAS: null,
-              CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
-              CLAUDE_CODE_DISABLE_REFUSAL_RETRY: "1",
-              CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
-              CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
-              CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-              CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
-              CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-              CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-              CLAUDE_CODE_DISABLE_CRON: "1",
-              BASH_ENV: null,
-              ENV: null,
-              DYLD_INSERT_LIBRARIES: null,
-              DYLD_LIBRARY_PATH: null,
-              DYLD_FRAMEWORK_PATH: null,
-              LD_PRELOAD: null,
-              LD_LIBRARY_PATH: null,
-            }
-          : {}),
-        ...(launch.review
-          ? {
-              CLAUDE_CONFIG_DIR: launch.review.home,
-              CLAUDE_CODE_OAUTH_TOKEN: launch.review.token,
-              // What would pick another sign-in or endpoint over that one:
-              // the pinned release's variables as read from 2.1.312's
-              // strings, as hygiene for the person's own environment. Never
-              // set CLAUDE_CODE_SIMPLE, which ignores the token.
-              ANTHROPIC_AUTH_TOKEN: null,
-              ANTHROPIC_BASE_URL: null,
-              CLAUDE_CODE_API_BASE_URL: null,
-              CLAUDE_CODE_SIMPLE: null,
-              ANTHROPIC_UNIX_SOCKET: null,
-              CLAUDE_CODE_REMOTE_SESSION_ID: null,
-              CLAUDE_CODE_USE_BEDROCK: null,
-              CLAUDE_CODE_USE_VERTEX: null,
-              CLAUDE_CODE_USE_FOUNDRY: null,
-              CLAUDE_CODE_USE_GATEWAY: null,
-              CLAUDE_CODE_USE_MANTLE: null,
-              CLAUDE_CODE_USE_ANTHROPIC_AWS: null,
-              CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: null,
-            }
-          : {}),
-      },
-      // Contained, so the host runs its verified copy, never the folder's.
-      ...(pinned
-        ? {
-            protection: {
-              readOnlyPaths: [
-                ...(security?.gate.processProtection.readOnlyPaths ?? []),
-                PROTECTED_CLAUDE_ROOT,
-              ],
-              hiddenPaths: security?.gate.processProtection.hiddenPaths ?? [],
-            },
-          }
-        : {}),
-      onStdout: (data) => (claude ? claude.read(data) : early.push(data)),
-      onStderr: (data) =>
-        claude ? claude.readError(data) : earlyErrors.push(data),
-    });
+        onStdout: (data) => (claude ? claude.read(data) : early.push(data)),
+        onStderr: (data) =>
+          claude ? claude.readError(data) : earlyErrors.push(data),
+      });
+    } catch (error) {
+      await file?.remove().catch(() => undefined);
+      throw error;
+    }
+    // Claude reads the file as it starts; it goes once the process does.
+    if (file)
+      void process.exited.then(() => file.remove().catch(() => undefined));
     claude = new ClaudeProcess(
       process,
       launch.resume ?? launch.sessionId,
@@ -382,6 +555,20 @@ export class ClaudeProcess {
       launch.hook,
     );
     claude.protection = launch.protection;
+    if (mcp?.servers.length && launch.agent)
+      claude.mcp = { agent: launch.agent.pubkey, list: mcp };
+    if (native)
+      claude.nativeMcp = {
+        folder: launch.cwd,
+        on: mcp?.enabledInherited ?? [],
+        print: native.then((snapshot) =>
+          snapshot?.print(mcp?.enabledInherited ?? []),
+        ),
+      };
+    // Checked once, only when Buzz first attributes this process.
+    let inherited: Promise<boolean | undefined> | undefined;
+    claude.inherited = () =>
+      (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
@@ -394,9 +581,16 @@ export class ClaudeProcess {
   async initialize(
     launch: Pick<
       ClaudeLaunch,
-      "systemPrompt" | "tools" | "protection" | "hook"
+      "systemPrompt" | "tools" | "protection" | "hook" | "agent"
     >,
   ) {
+    if (launch.agent)
+      // An inherited token that acts for nobody fails every `buzz` call, so a
+      // process that cannot act as its agent is stopped, as other harnesses do.
+      await this.process.actAs?.(launch.agent).catch((error: unknown) => {
+        void this.kill();
+        throw error;
+      });
     try {
       if (launch.tools) this.tools = launch.tools;
       this.hook = launch.protection ? undefined : launch.hook;
@@ -481,6 +675,18 @@ export class ClaudeProcess {
             )
           : [];
       });
+      // Claude's resolved provider, which its process env can pick too.
+      this.provider = answer.then(
+        (response) => {
+          const account = (response.response as Message | undefined)?.account as
+            | Message
+            | undefined;
+          return typeof account?.apiProvider === "string"
+            ? account.apiProvider
+            : undefined;
+        },
+        () => undefined,
+      );
     } catch (error) {
       await this.kill();
       await this.exited;
@@ -496,7 +702,30 @@ export class ClaudeProcess {
   }
   /** Busy, in a turn of its own, or running background work that may call back. */
   get active() {
-    return this.busy || this.working || this.tasks > 0;
+    return (
+      this.busy ||
+      this.working ||
+      this.tasks > 0 ||
+      this.continuation !== undefined
+    );
+  }
+  /** Includes background tasks that can start tool-using continuations. */
+  idle(): Promise<void> {
+    if (!this.alive || !this.active) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.add(resolve));
+  }
+  /** Reports the activity change since `active`, its earlier state. */
+  private edge(active: boolean) {
+    if (!this.active) this.stopping = false;
+    if (active !== this.active) this.onActivity?.();
+    if (active && !this.active) {
+      this.onQuiet?.();
+      this.releaseIdle();
+    }
+  }
+  private releaseIdle() {
+    for (const resolve of this.idleWaiters) resolve();
+    this.idleWaiters.clear();
   }
   get started() {
     return this.began;
@@ -525,12 +754,112 @@ export class ClaudeProcess {
     return this.reported;
   }
 
+  /** Sets the custom headers the turns sent after it carry: `attribution`'s
+   * over the person's current own when Claude's current endpoint is the
+   * gateway's, else removes Buzz's. A steer into a running turn keeps the turn's. Resolves with
+   * why the turn isn't attributed, as a notice; never throws, so a failure
+   * never stops the turn. */
+  async attribute(
+    attribution: Attribution | undefined,
+  ): Promise<string | undefined> {
+    if (!attribution && this.attributed === undefined) return;
+    // Read fresh each time: Claude reloads its settings files while it runs.
+    const [read, inherited] = await Promise.all([
+      this.attributionCall({ subtype: "get_settings" }).then(readSettings),
+      this.inherited(),
+    ]);
+    if (!read) return this.attributed === undefined ? UNREADABLE : STALE;
+    // Before Buzz's first write the flag env isn't Buzz's; after it, any
+    // other key there would be erased by Buzz's next write.
+    if (!this.wrote && read.flag.any) this.foreign = true;
+    if (this.wrote && read.flag.others)
+      return this.attributed === undefined ? FOREIGN : SHARED;
+    const reason =
+      attribution &&
+      (this.foreign
+        ? FOREIGN
+        : ineligible(
+            { ...read, inherited },
+            attribution.origin,
+            await this.provider,
+          ));
+    const headers =
+      attribution && !reason
+        ? customHeaders(attribution.profile, read.headers, attribution.headers)
+        : undefined;
+    // Settings can't show what Claude still sends, so Buzz's own record
+    // decides; unknown (null) is always written again.
+    if (headers === this.attributed) return reason;
+    if (headers !== undefined) {
+      this.wrote = true;
+      const ok = await this.applyEnv({ [HEADERS]: headers });
+      this.attributed = ok ? headers : null;
+      return ok ? reason : UNAPPLIED;
+    }
+    // Removal first sets the person's current headers, or none: with no
+    // settings value to fall back on, Claude would keep sending Buzz's.
+    // Then it clears the flag env, so later settings changes take effect.
+    if (!(await this.applyEnv({ [HEADERS]: read.headers ?? "" }))) {
+      this.attributed = null;
+      return UNAPPLIED;
+    }
+    if (!(await this.applyEnv({}))) {
+      this.attributed = null;
+      return MASKED;
+    }
+    this.attributed = undefined;
+    return reason;
+  }
+
+  /** Replaces the flag layer's env (Claude replaces `env` whole, though it
+   * merges top-level flag keys such as effort one by one); whether Claude
+   * confirmed it. A late answer leaves Buzz's record unknown, since it may
+   * undo a newer write. */
+  private async applyEnv(env: Record<string, string>) {
+    const answer = await this.attributionCall(
+      { subtype: "apply_flag_settings", settings: { env } },
+      () => {
+        this.attributed = null;
+      },
+    );
+    return answer.subtype === "success";
+  }
+
+  /** A control call attribution makes, answered as an error when it fails or
+   * Claude takes longer than `ATTRIBUTION_CALL_MS`, so it never holds up the
+   * turn or compaction waiting on it. A late answer is dropped, after
+   * `late` runs. */
+  private attributionCall(
+    request: Message,
+    late?: () => void,
+  ): Promise<Message> {
+    const { id, written, answer } = this.request(request);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Message>((resolve) => {
+      timer = setTimeout(() => {
+        if (late) this.calls.set(id, late);
+        else this.calls.delete(id);
+        resolve({ subtype: "error", error: "timed out" });
+      }, ATTRIBUTION_CALL_MS);
+    });
+    return Promise.race([
+      written.then(
+        () => answer,
+        (): Message => {
+          this.calls.delete(id);
+          return { subtype: "error" };
+        },
+      ),
+      expired,
+    ]).finally(() => clearTimeout(timer));
+  }
+
   /** Sends one user message. Resolves when it, and anything sent after it, has
    * been answered and the session is idle again. A new turn runs with the
    * picked model and effort, or the session's own without them; a message
    * folded into a running turn changes only what it asks for. */
   send(
-    text: string,
+    text: import("../../features/agent-protection/json-stream").ReviewText,
     { model, effort, ...activity }: TurnPick & ActivityReceipt = {},
   ): Promise<Settled> {
     if (!this.alive)
@@ -541,6 +870,8 @@ export class ClaudeProcess {
     // The model first: effort applies to whichever model runs.
     this.setModel(model !== undefined || !this.busy ? model : this.pickedModel);
     this.setEffort(effort !== undefined || !this.busy ? effort : this.effort);
+    // A message folded into a running turn shares its lifetime.
+    if (!this.busy && !this.working) this.renew();
     const uuid = crypto.randomUUID();
     this.receipts.set(uuid, activity);
     this.pending++;
@@ -548,26 +879,43 @@ export class ClaudeProcess {
     const settled = new Promise<Settled>((resolve) =>
       this.waiters.push(resolve),
     );
+    activity.accepted?.();
     this.write({
       type: "user",
       uuid,
       message: { role: "user", content: text },
       parent_tool_use_id: null,
       session_id: "",
-    }).catch((error) =>
-      this.settle({
-        ok: false,
-        error: `Claude did not take the message: ${error}`,
-      }),
+    }).then(
+      () => activity.submitted?.(uuid),
+      (error) =>
+        this.settle({
+          ok: false,
+          error: `Claude did not take the message: ${error}`,
+        }),
     );
     return settled;
   }
 
   /** Stops the running turn, as the SDK's `interrupt` does; messages folded
    * into it end with it. The turn then settles as Claude ends it. */
-  async interrupt() {
+  interrupt() {
+    // One answer for every Stop of the same work, so one's failure cannot
+    // revive work another stopped; newer work is stopped anew.
+    const work = this.workLifetime;
+    if (this.stopRequest?.work === work) return this.stopRequest.done;
+    const done: Promise<void> = this.stop().finally(() => {
+      if (this.stopRequest?.done === done) this.stopRequest = undefined;
+    });
+    this.stopRequest = { work, done };
+    return done;
+  }
+  private async stop() {
     if (!this.alive || !this.active) return;
     this.stopping = true;
+    const work = this.workLifetime;
+    const fresh = !work.signal.aborted;
+    work.abort(new Error("The owner stopped the turn"));
     if (this.protection) {
       this.protectionLifetime.abort();
       this.stopped = true;
@@ -576,10 +924,19 @@ export class ClaudeProcess {
       return;
     }
     const answer = await this.call({ subtype: "interrupt" });
+    // The turn goes on, and so do its calls, unless an earlier Stop stopped it.
     if (answer.subtype === "error" && this.alive) {
-      this.stopping = false;
+      if (fresh && this.workLifetime === work) {
+        this.stopping = false;
+        this.workLifetime = new AbortController();
+      }
       throw new Error(`Claude did not stop: ${String(answer.error)}`);
     }
+  }
+
+  private renew() {
+    if (this.workLifetime.signal.aborted)
+      this.workLifetime = new AbortController();
   }
 
   kill() {
@@ -588,7 +945,7 @@ export class ClaudeProcess {
   }
 
   private write(message: Message) {
-    return this.process.write(`${JSON.stringify(message)}\n`);
+    return writeJSON(this.process, message);
   }
   /** Writes a control request: `written` settles with the write, `answer`
    * with Claude's response. */
@@ -602,12 +959,58 @@ export class ClaudeProcess {
       request_id: id,
       request,
     });
-    return { written, answer };
+    return { id, written, answer };
   }
   /** Sends a control request and resolves with Claude's response. */
   private call(request: Message): Promise<Message> {
     const { written, answer } = this.request(request);
     return written.then(() => answer);
+  }
+  /** How the agent's MCP servers started, reporting those that failed:
+   * only each one's name, state and error, never its `config`, which
+   * carries its header values. */
+  private async mcpStarted() {
+    if (!this.mcp || !this.alive) return [];
+    const answer = await this.call({ subtype: "mcp_status" });
+    // An error, or an exit, says nothing of how they started.
+    if (answer.subtype !== "success" || !this.alive) return [];
+    const listed = (answer.response as Message | undefined)?.mcpServers;
+    const servers = (Array.isArray(listed) ? listed : []).map((s: Message) => ({
+      name: String(s?.name),
+      status: String(s?.status),
+      error: typeof s?.error === "string" ? s.error : String(s?.status),
+    }));
+    const failed = Object.fromEntries(
+      servers
+        .filter((s) => s.status === "failed" || s.status === "needs-auth")
+        .map((s) => [s.name, s.error]),
+    );
+    const { agent, list } = this.mcp;
+    // Only a failure's reason is read against the agent's values.
+    const values = Object.keys(failed).length ? await mcpValues(agent) : {};
+    // A process retired while they were read reports nothing.
+    if (!this.alive) return [];
+    this.mcpFailed = reportMcpFailures(agent, list, failed, values);
+    return servers;
+  }
+  /** What a new turn says of the agent's MCP servers that failed to start.
+   * The first waits, briefly, while one is still starting and the turn is
+   * `wanted`. */
+  async mcpNote(wanted: () => boolean = () => true) {
+    if (!this.mcp) return "";
+    if (!this.mcpChecked) {
+      const own = new Set(this.mcp.list.servers.map((s) => s.name));
+      await untilMcpSettled(
+        async () =>
+          wanted() &&
+          (await this.mcpStarted()).some(
+            (s) => own.has(s.name) && s.status === "pending",
+          ),
+      ).catch(() => undefined);
+      // A turn given up checks again with the next.
+      this.mcpChecked = wanted() && this.alive;
+    }
+    return mcpFailureNote(this.mcpFailed);
   }
   /** Switches model without restarting, as the SDK's `setModel` does. Back to
    * the session's own is the model it was launched with, or the default. A
@@ -667,7 +1070,14 @@ export class ClaudeProcess {
     this.stopping = false;
     this.stopped = false;
     this.compacting = false;
+    this.endTurn();
     for (const resolve of this.waiters.splice(0)) resolve(settled);
+    if (!this.alive) this.releaseIdle();
+  }
+  private endTurn() {
+    this.callEpoch++;
+    this.turnLifetime.abort(new Error("The Claude turn has ended"));
+    this.turnLifetime = new AbortController();
   }
 
   private readError(data: string) {
@@ -694,7 +1104,10 @@ export class ClaudeProcess {
   // prompt text or tool-result user messages. Only the latest acknowledged
   // request gets steps; settling ends all requests, not just the latest one.
   private readonly receipts = new Map<string, ActivityReceipt>();
+  /** The session's context size, from its model calls' usage. */
+  private context = new ContextMeter();
   private readonly activeReceipts = new Map<string, ActivityReceipt>();
+  private readonly actions = new Set<string>();
   private handle(message: Message) {
     // The CLI may emit a tool callback before its asynchronous transcript write.
     // Keep native protocol evidence alongside persisted history, without replacing it.
@@ -704,10 +1117,21 @@ export class ClaudeProcess {
       this.reviewOutput = message.structured_output;
       if (typeof message.result === "string") this.reviewText = message.result;
     }
-    if (typeof message.session_id === "string" && message.session_id)
+    if (typeof message.session_id === "string" && message.session_id) {
+      // Another session's calls say nothing of this one's size.
+      if (this.sessionId && message.session_id !== this.sessionId)
+        this.context = new ContextMeter();
       this.sessionId = message.session_id;
+    }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
+      // Only states here: a server that failed late is asked about.
+      const listed = message.mcp_servers;
+      if (
+        Array.isArray(listed) &&
+        listed.some((s) => (s as Message)?.status !== "connected")
+      )
+        void this.mcpStarted().catch(() => undefined);
       // A picked model is not the session's own.
       if (typeof message.model === "string" && this.pickedModel === undefined)
         this.reported = message.model;
@@ -729,11 +1153,24 @@ export class ClaudeProcess {
     ) {
       this.reportsState = true;
       const active = this.active;
+      const starts = !this.working && !this.busy && message.state !== "idle";
       this.working = message.state !== "idle";
-      if (!this.working && this.pending) this.done();
-      if (!this.active) this.stopping = false;
-      if (active !== this.active) this.onActivity?.();
-      if (active && !this.active) this.onQuiet?.();
+      if (this.working && this.continuation === "waiting")
+        this.continuation = "running";
+      if (!this.working && (this.continuation === "running" || this.stopping))
+        this.continuation = undefined;
+      // A turn of its own, such as a background task's, is new work.
+      if (starts) this.renew();
+      if (!this.working) this.done();
+      this.edge(active);
+      return;
+    }
+    if (
+      message.type === "system" &&
+      message.subtype === "task_notification" &&
+      this.taskIds.has(String(message.task_id))
+    ) {
+      this.continuation = this.working ? "running" : "waiting";
       return;
     }
     // The whole set each time; ambient tasks, such as watchers, are not activity.
@@ -743,12 +1180,18 @@ export class ClaudeProcess {
       Array.isArray(message.tasks)
     ) {
       const active = this.active;
-      this.tasks = message.tasks.filter(
+      const tasks = message.tasks.filter(
         (task) => !(task as Message | null)?.ambient,
-      ).length;
-      if (!this.active) this.stopping = false;
-      if (active !== this.active) this.onActivity?.();
-      if (active && !this.active) this.onQuiet?.();
+      );
+      this.tasks = tasks.length;
+      this.taskIds = new Set(
+        tasks.flatMap((task) => {
+          const id =
+            (task as Message | null)?.task_id ?? (task as Message | null)?.id;
+          return typeof id === "string" ? [id] : [];
+        }),
+      );
+      this.edge(active);
       return;
     }
     // `/compact` ends in a successful result even when compacting failed.
@@ -772,21 +1215,48 @@ export class ClaudeProcess {
       const receipt = this.receipts.get(message.uuid);
       if (receipt) {
         this.receipts.delete(message.uuid);
+        receipt.delivered?.();
+        const steering = this.activeReceipts.size > 0;
         // Watches/timers have no message activity: they must not hide a mention.
         if (receipt.step) {
           const scope = receipt.activityScope ?? "conversation";
           this.activeReceipts.get(scope)?.superseded?.();
           this.activeReceipts.set(scope, receipt);
-          receipt.acknowledged?.();
+          receipt.acknowledged?.(steering ? { steering: true } : undefined);
         }
       }
       return;
     }
     if (message.type === "assistant") {
+      // Each model call's usage, repeated on each of its content blocks. A
+      // subagent's calls have their own context.
+      if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      const content = (message.message as { content?: unknown } | undefined)
+        ?.content;
+      // Child events can outlive the request that started them.
+      if (
+        !message.parent_tool_use_id &&
+        message.isReplay !== true &&
+        Array.isArray(content)
+      ) {
+        for (const block of content) {
+          const id =
+            block?.type === "tool_use" && typeof block.id === "string"
+              ? `tool:${block.id}`
+              : (block?.type === "text" || block?.type === "thinking") &&
+                  typeof message.uuid === "string"
+                ? `message:${message.uuid}`
+                : undefined;
+          if (typeof id !== "string" || !id || this.actions.has(id)) continue;
+          this.actions.add(id);
+          if (this.activeReceipts.size === 1 && !this.stopping)
+            this.activeReceipts.values().next().value?.action?.(id);
+        }
+      }
       const step = stepLabel(message);
       if (step)
         for (const receipt of this.activeReceipts.values())
-          receipt.step?.(step.tool, step.target);
+          receipt.step?.(step.tool, step.target, step.origin);
       return;
     }
     if (message.type !== "result") return;
@@ -809,9 +1279,15 @@ export class ClaudeProcess {
         typeof message.result === "string" && message.result
           ? message.result
           : `Claude stopped (${String(message.subtype)})`;
-    if (!this.reportsState && this.pending) this.done();
+    if (!this.reportsState) {
+      const active = this.active;
+      this.continuation = undefined;
+      this.done();
+      this.edge(active);
+    }
   }
   private done() {
+    if (!this.pending) return this.endTurn();
     const error = this.lastError;
     this.settle(
       error
@@ -833,19 +1309,36 @@ export class ClaudeProcess {
       response,
     });
     let response: Message;
-    if (request.subtype === "mcp_message" && this.tools)
+    if (request.subtype === "mcp_message" && this.tools) {
+      const work = this.workLifetime;
+      const epoch = this.callEpoch;
       response = success({
         mcp_response: await this.tools(
           this.conversation,
           request.message,
-          this.protectionLifetime.signal,
+          AbortSignal.any([
+            this.protectionLifetime.signal,
+            work.signal,
+            this.turnLifetime.signal,
+          ]),
+          () => {
+            work.signal.throwIfAborted();
+            if (
+              !this.alive ||
+              !this.active ||
+              this.workLifetime !== work ||
+              this.callEpoch !== epoch
+            )
+              throw new Error("The Claude turn has ended");
+          },
+          this.context.tokens,
         ).catch((error) => ({
           jsonrpc: "2.0",
           id: (request.message as Message | undefined)?.id ?? 0,
           error: { code: -32603, message: String(error?.message ?? error) },
         })),
       });
-    else if (
+    } else if (
       request.subtype === "hook_callback" &&
       this.protection &&
       [
@@ -855,6 +1348,7 @@ export class ClaudeProcess {
         "security-session",
       ].includes(String(request.callback_id))
     ) {
+      let releaseHistory = () => {};
       try {
         const input = request.input as Message;
         if (
@@ -917,7 +1411,12 @@ export class ClaudeProcess {
               return [];
             throw error;
           });
-        this.protectedHistory = structuredClone(history);
+        releaseHistory = retainProtectionHistory(history);
+        if (isTextSource(this.protectedHistory))
+          (this.protectedHistory as { dispose?: () => void }).dispose?.();
+        this.protectedHistory = isTextSource(history)
+          ? history
+          : structuredClone(history);
         const content = {
           ...(tool
             ? { title: input.tool_name, arguments: input.tool_input }
@@ -948,10 +1447,15 @@ export class ClaudeProcess {
                   value: this.protectedInstructions,
                 },
               },
-              ...[
-                ...(Array.isArray(history) ? history : [history]),
-                ...this.protectedEvents,
-              ].flatMap((value) => protectionSources(value)),
+              ...(Array.isArray(history)
+                ? history.flatMap((value) => protectionSources(value))
+                : (["context", "tool-result"] as const).map((phase) => ({
+                    kind: phase,
+                    content: { source: "message", value: history.phase(phase) },
+                  }))),
+              ...this.protectedEvents.flatMap((value) =>
+                protectionSources(value),
+              ),
               ...protectionSources(
                 incoming,
                 "hook",
@@ -1000,6 +1504,8 @@ export class ClaudeProcess {
         await this.process.kill();
         await this.exited;
         return;
+      } finally {
+        releaseHistory();
       }
     } else if (request.subtype === "can_use_tool")
       response = success({
@@ -1050,10 +1556,31 @@ export class ClaudeProcess {
   }
 }
 
-/** The last content block of an assistant message as the tool it names and its target. */
+/** A model call's size, from an assistant message's usage: everything it
+ * read, cached or not, and what it wrote. */
+export function callSize(message: Message) {
+  const usage = (message.message as { usage?: Record<string, unknown> })?.usage;
+  if (!usage) return undefined;
+  let total = 0;
+  for (const field of [
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+  ]) {
+    const value = usage[field];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+      total += value;
+  }
+  return total;
+}
+
+/** The last content block of an assistant message as the tool it names and
+ * its target. `origin` marks a call to the `buzz` MCP server, the only place
+ * the server in `mcp__<server>__<tool>` survives. */
 export function stepLabel(
   message: Message,
-): { tool: string; target?: string } | undefined {
+): { tool: string; target?: string; origin?: "buzz" } | undefined {
   const content = (message.message as { content?: unknown } | undefined)
     ?.content;
   if (!Array.isArray(content)) return undefined;
@@ -1065,6 +1592,9 @@ export function stepLabel(
   if (block?.type === "tool_use" && typeof block.name === "string") {
     const tool = block.name.split("__").at(-1);
     if (!tool) return undefined;
+    const origin = block.name.startsWith("mcp__buzz__")
+      ? { origin: "buzz" as const }
+      : {};
     const input = block.input ?? {};
     const target = [
       "description",
@@ -1077,7 +1607,9 @@ export function stepLabel(
     ]
       .map((key) => input[key])
       .find((value): value is string => typeof value === "string" && !!value);
-    return target ? { tool, target: shortTarget(target) } : { tool };
+    return target
+      ? { tool, target: shortTarget(target), ...origin }
+      : { tool, ...origin };
   }
   if (block?.type === "thinking") return { tool: "Thinking" };
   if (block?.type === "text") return { tool: "Writing reply" };

@@ -1,8 +1,11 @@
+import { readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
 import { validatedBlurhash } from "./blurhash";
 import { threadReference } from "./thread-reference";
-import { agentAudience } from "./audience";
+import { messageAudience } from "./audience";
+import { relayedFromClaim, relayNotice } from "./relayed-from";
+import { threadTitleClaim } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
@@ -11,6 +14,7 @@ import { newer } from "./events";
 import type { EventData } from "./events";
 import {
   MAX_ATTACHMENT_DURATION_SECONDS,
+  MEDIA_TARGET_TAG,
   type Attachment,
   type ChannelMessage,
 } from "./contracts";
@@ -27,7 +31,9 @@ import {
   channelRowKind,
   membershipChange,
 } from "./membership";
+import { reactionTarget } from "./reaction-target";
 import { compareMessages, eventMs } from "./message-order";
+import { freezeArray } from "../../shared/freeze-array.ts";
 const HEX64 = /^[0-9a-f]{64}$/;
 
 function isLegacyVoiceNote(mime: string | undefined, name: string | undefined) {
@@ -72,7 +78,9 @@ function attachmentName(url: string): string | undefined {
   }
 }
 
-export function imetaAttachmentUrls(event: EventData): ReadonlySet<string> {
+export function imetaAttachmentUrls(event: {
+  tags: readonly (readonly string[])[];
+}): ReadonlySet<string> {
   const urls = new Set<string>();
   for (const entry of event.tags) {
     if (entry[0] !== "imeta") continue;
@@ -172,13 +180,24 @@ export function parseAttachments(
   return result;
 }
 
+/** Whether `after` differs from `before` only by links rewritten to `<url>`,
+ * the edit a dismissed link preview publishes; it does not mark a message as
+ * edited. */
+function onlyPreviewsRemoved(before: string, after: string) {
+  const plain = (text: string) =>
+    text
+      .replace(/<([a-z][a-z\d+.-]*:[^\s<>]*)>/gi, "$1")
+      .replace(/\[([a-z][a-z\d+.-]*:[^\s\]]*)\]\(\1\)/gi, "$1");
+  return plain(before) === plain(after);
+}
+
 function parseSummary(
   event: EventData | undefined,
 ): Pick<ChannelMessage, "replyCount" | "participants"> {
-  if (!event) return { replyCount: 0, participants: Object.freeze([]) };
+  if (!event) return { replyCount: 0, participants: freezeArray([]) };
   try {
     const body = objectBody(event.content);
-    if (!body) return { replyCount: 0, participants: Object.freeze([]) };
+    if (!body) return { replyCount: 0, participants: freezeArray([]) };
     const replyCount =
       typeof body.descendant_count === "number" &&
       Number.isInteger(body.descendant_count) &&
@@ -197,10 +216,10 @@ function parseSummary(
       : [];
     return {
       replyCount,
-      participants: Object.freeze([...new Set(participants)]),
+      participants: freezeArray([...new Set(participants)]),
     };
   } catch {
-    return { replyCount: 0, participants: Object.freeze([]) };
+    return { replyCount: 0, participants: freezeArray([]) };
   }
 }
 
@@ -282,12 +301,10 @@ export function foldMessages(
   const replies = new Map<string, EventData[]>();
   for (const event of events) {
     if (channelRowKind(event.kind)) {
+      // Most callers pass no pending replies; skip the tag scan for them.
+      if (!pendingReplies?.has(event.id)) continue;
       const rootId = threadReference(event)?.rootId;
-      if (
-        rootId &&
-        pendingReplies?.has(event.id) &&
-        channelRowChannel(event) === channelId
-      ) {
+      if (rootId && channelRowChannel(event) === channelId) {
         const list = replies.get(rootId) ?? [];
         list.push(event);
         replies.set(rootId, list);
@@ -300,7 +317,9 @@ export function foldMessages(
         summaries.set(target, newer(summaries.get(target), event));
       continue;
     }
-    for (const entry of event.tags) {
+    const references =
+      event.kind === 7 ? [["e", reactionTarget(event)]] : event.tags;
+    for (const entry of references) {
       if (entry[0] !== "e" || !entry[1]) continue;
       const list = overlays.get(entry[1]) ?? [];
       list.push(event);
@@ -369,11 +388,11 @@ export function foldMessages(
             createdAtMs: eventMs(event),
             content: "",
             membership,
-            mentions: Object.freeze([]),
-            attachments: Object.freeze([]),
-            reactions: Object.freeze([]),
+            mentions: freezeArray([]),
+            attachments: freezeArray([]),
+            reactions: freezeArray([]),
             replyCount: 0,
-            participants: Object.freeze([]),
+            participants: freezeArray([]),
           }),
         );
       continue;
@@ -400,14 +419,21 @@ export function foldMessages(
         ? projectMarkdownAttachments(content, imetaUrls)
         : {
             content,
-            seams: Object.freeze([] as number[]),
-            urls: Object.freeze([] as string[]),
-            names: Object.freeze([]),
+            seams: freezeArray([] as number[]),
+            urls: freezeArray([] as string[]),
+            names: freezeArray([]),
           };
     const attachmentNames = new Map<string, string>();
     for (const { url, name } of projected.names)
       if (!attachmentNames.has(url)) attachmentNames.set(url, name);
     const authorId = messageAuthor(event, signingAuthority);
+    const mediaTargets = event.tags.filter(
+      (tag) => tag.length === 2 && tag[0] === MEDIA_TARGET_TAG,
+    );
+    const mediaTargetUrl =
+      mediaTargets.length === 1
+        ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
+        : undefined;
     const pluginRequest = pluginRequestId(event);
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
@@ -423,12 +449,16 @@ export function foldMessages(
         ? reply.pubkey
         : author;
     });
+    const forward = readForward({ ...event, content });
+    const audience = messageAudience(event);
+    const relayed = relayedFromClaim(event);
     rows.push(
       Object.freeze({
         id: event.id,
         channelId,
         threadRootId: threadReference(event)?.rootId,
         replyParentId: threadReference(event)?.parentId,
+        ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
         sentFromThread: (() => {
           const tag = event.tags.find(
             ([name, id]) =>
@@ -449,10 +479,58 @@ export function foldMessages(
         createdAt: event.created_at,
         createdAtMs: eventMs(event),
         content: projected.content,
+        ...(forward ? { forward } : {}),
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
-        ...(agentAudience(event) ? { audience: "agents" as const } : {}),
+        ...(audience ? { audience } : {}),
+        // Only the signer's own agent: an attributed author signed nothing here.
+        ...(relayed && relayed.agent !== event.pubkey
+          ? {
+              relayedFrom: Object.freeze({
+                ...relayed,
+                ...(() => {
+                  const notice = relayNotice(event.content);
+                  return notice ? { notice } : {};
+                })(),
+                verified:
+                  authorId === event.pubkey &&
+                  agentOwner?.(relayed.agent) === event.pubkey,
+              }),
+            }
+          : {}),
+        ...(threadTitleClaim(event) ? { threadTitle: true as const } : {}),
+        ...(() => {
+          // One exact id, or none: conflicting claims bind no request.
+          const ids = new Set(
+            event.tags
+              .filter(([name]) => name === "buzz:request")
+              .map(([, id]) => id),
+          );
+          const [request] = ids;
+          return ids.size === 1 && request && HEX64.test(request)
+            ? { request }
+            : {};
+        })(),
+        ...(event.kind === 9 &&
+        event.tags.some(
+          (tag) =>
+            tag.length === 2 &&
+            tag[0] === "buzz:notice" &&
+            tag[1] === "execution-failure",
+        )
+          ? { notice: "execution-failure" as const }
+          : {}),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
+        ...(() => {
+          const source = edits[0] ?? event;
+          if (source.pubkey !== event.pubkey) return {};
+          const data = source.tags.filter(
+            (tag) => tag.length === 2 && tag[0] === "message-data",
+          );
+          return data.length === 1 && data[0]?.[1]
+            ? { messageData: data[0][1] }
+            : {};
+        })(),
         ...(event.kind === 40008
           ? {
               diff: Object.freeze({
@@ -468,9 +546,21 @@ export function foldMessages(
               }),
             }
           : {}),
-        ...(edits.length ? { edited: true as const } : {}),
+        ...(edits.some((edit, index) => {
+          const shown = (item: EventData) => {
+            if (event.kind !== 40002) return item.content;
+            const body = objectBody(item.content)?.content;
+            return typeof body === "string" ? body : item.content;
+          };
+          const before = shown(edits[index + 1] ?? event);
+          const after = shown(edit);
+          return after === before || !onlyPreviewsRemoved(before, after);
+        })
+          ? { edited: true as const }
+          : {}),
+        ...(edits[0] ? { editId: edits[0].id } : {}),
         ...(projected.seams.length ? { attachmentSeams: projected.seams } : {}),
-        mentionReferences: Object.freeze([
+        mentionReferences: freezeArray([
           ...new Set(
             event.tags.flatMap((tag) =>
               tag.length === 2 &&
@@ -482,7 +572,7 @@ export function foldMessages(
             ),
           ),
         ]),
-        mentions: Object.freeze([
+        mentions: freezeArray([
           ...new Set(
             event.tags.flatMap(([name, value]) =>
               name === "p" && value && HEX64.test(value) ? [value] : [],
@@ -492,7 +582,7 @@ export function foldMessages(
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),
-        attachments: Object.freeze(
+        attachments: freezeArray(
           parseAttachments(attachmentEvent, projected.urls, attachmentNames),
         ),
         emoji: emojiTags(
@@ -505,7 +595,7 @@ export function foldMessages(
         replyCount: summary.replyCount + pending.length,
         // Pending repliers lead, returning ones included, so they stay within
         // the visible avatar stack.
-        participants: Object.freeze([
+        participants: freezeArray([
           ...new Set([...repliers, ...summary.participants]),
         ]),
       }),
@@ -557,7 +647,7 @@ export function groupReactions(
       );
     groups.set(key, group);
   }
-  return Object.freeze(
+  return freezeArray(
     [...groups.values()]
       .filter((group) => group.events.length > 0)
       .sort(
@@ -567,7 +657,7 @@ export function groupReactions(
         Object.freeze({
           content,
           ...(emoji ? { emoji } : {}),
-          events: Object.freeze(events),
+          events: freezeArray(events),
         }),
       ),
   );

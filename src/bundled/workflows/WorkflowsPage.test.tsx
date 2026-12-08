@@ -27,6 +27,7 @@ import {
   createWorkflowFixture,
   fixtureChannel,
   fixtureDefinition,
+  fixtureRun,
   fixtureViewer,
   fixtureYaml,
 } from "./fixtures";
@@ -43,9 +44,9 @@ function mount(
   initialYaml = fixtureYaml,
   owner = fixtureViewer,
   save = true,
-  identity: Partial<Pick<RelaySession, "profiles" | "names">> = {},
+  identity: Partial<Pick<RelaySession, "profiles" | "names" | "media">> = {},
 ) {
-  const fixture = createWorkflowFixture();
+  const fixture = createWorkflowFixture(identity.profiles);
   fixture.definitions.update({
     status: "ready",
     data: {
@@ -94,8 +95,42 @@ function detailPane() {
   return within(screen.getByRole("region", { name: "Workflow details" }));
 }
 
-it("shows the owner's identity in the row and detail and follows profile updates", async () => {
+const savedDate = new Date(
+  fixtureDefinition.createdAt * 1000,
+).toLocaleDateString();
+
+/** The owner line of a card or of the detail hero reads avatar, name, then
+ * date, with no separator between them. The avatar is decorative, so the name
+ * is exposed once. "Owner" is spoken but never shown: the only text reading it
+ * is visually hidden, directly before the name. Returns the avatar. */
+function ownerAvatar(scope: HTMLElement, name: string) {
+  const date = within(scope).getByText(savedDate);
+  const line = date.parentElement as HTMLElement;
+  const label = within(line).getByText(name);
+  const avatar = line.querySelector("[data-avatar-shape]") as HTMLElement;
+  expect(avatar).toHaveAttribute("aria-hidden", "true");
+  expect(
+    avatar.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    label.compareDocumentPosition(date) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  // getByText fails on a second match, so no other text in the line says it.
+  const spoken = within(line).getByText(/Owner/);
+  expect(spoken).toHaveClass("sr-only");
+  expect(spoken.textContent).toBe("Owner: ");
+  expect(spoken.nextElementSibling).toBe(label);
+  expect(line).not.toHaveTextContent("·");
+  return avatar;
+}
+
+it("shows the owner's avatar, name and date in the row and detail and follows profile updates", async () => {
   const owner = keypair();
+  const keyLabel = formatPublicKey(owner.pubkey) as string;
+  const picture = "data:image/png;base64,AAAA";
+  const card = () =>
+    screen.getByRole("button", { name: /^Open Message helper:/ });
+  const detail = () => screen.getByRole("region", { name: "Workflow details" });
   let releaseRead: (events: readonly RelayEvent[]) => void = () => {};
   const pendingRead = new Promise<readonly RelayEvent[]>((resolve) => {
     releaseRead = resolve;
@@ -135,30 +170,44 @@ it("shows the owner's identity in the row and detail and follows profile updates
       screen.getByRole("radio", { name: "All channel workflows" }),
     );
     await waitFor(() => expect(read).toHaveBeenCalledOnce());
-    await waitFor(() =>
-      expect(
-        screen.getByText(`Owner: ${formatPublicKey(owner.pubkey)}`),
-      ).toBeVisible(),
+    await waitFor(() => expect(screen.getByText(keyLabel)).toBeVisible());
+    // No profile yet: the shortened key beside the default avatar.
+    expect(ownerAvatar(card(), keyLabel).querySelector("img")).toBeNull();
+    await act(async () =>
+      releaseRead([profile(owner, { name: "Salman", picture })]),
     );
-    await act(async () => releaseRead([profile(owner, { name: "Salman" })]));
-    expect(screen.getByText("Owner: Salman")).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: /^Open Message helper:/ }),
+    expect(ownerAvatar(card(), "Salman").querySelector("img")).toHaveAttribute(
+      "src",
+      picture,
     );
-    expect(detailPane().getByText("Owner: Salman")).toBeVisible();
+    fireEvent.click(card());
+    expect(
+      ownerAvatar(detail(), "Salman").querySelector("img"),
+    ).toHaveAttribute("src", picture);
+    expect(ownerAvatar(detail(), "Salman")).toHaveAttribute(
+      "data-avatar-shape",
+      "circle",
+    );
     act(() =>
       profiles.accept([
-        profile(owner, { name: "Updated name" }, 1_700_000_001),
+        profile(owner, { name: "Updated name", is_agent: true }, 1_700_000_001),
       ]),
     );
-    expect(detailPane().getByText("Owner: Updated name")).toBeVisible();
-    expect(screen.queryByText("Owner: Salman")).toBeNull();
+    // The hero is an inset surface, so its default avatar is panel-colored.
+    const updated = ownerAvatar(detail(), "Updated name");
+    expect(updated).toHaveAttribute("data-avatar-shape", "squircle");
+    expect(updated).toHaveAttribute("data-fallback-surface", "panel");
+    expect(ownerAvatar(card(), "Updated name")).toHaveAttribute(
+      "data-fallback-surface",
+      "subtle",
+    );
+    expect(screen.queryByText("Salman")).toBeNull();
     act(() => {
       alias = "Local owner alias";
       renamed();
     });
-    expect(screen.getAllByText("Owner: Local owner alias")).toHaveLength(2);
-    expect(screen.queryByText("Owner: Updated name")).toBeNull();
+    expect(screen.getAllByText("Local owner alias")).toHaveLength(2);
+    expect(screen.queryByText("Updated name")).toBeNull();
   } finally {
     await act(async () => releaseRead([]));
     cleanup();
@@ -168,10 +217,50 @@ it("shows the owner's identity in the row and detail and follows profile updates
   }
 });
 
+it("loads a remote owner picture through the session's media path, never the raw URL", async () => {
+  const owner = keypair();
+  const picture = "https://example.org/a.png";
+  const resolved = `media:small:${picture}`;
+  const profiles = createProfileDirectory({
+    read: async () => [profile(owner, { name: "Salman", picture })],
+  });
+  const card = () =>
+    screen.getByRole("button", { name: /^Open Message helper:/ });
+  try {
+    mount(fixtureYaml, owner.pubkey, true, {
+      profiles: profiles.queries,
+      media: (url, size) => `media:${size}:${url}`,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Owner: My workflows" }),
+    );
+    fireEvent.click(
+      screen.getByRole("radio", { name: "All channel workflows" }),
+    );
+    await waitFor(() =>
+      expect(
+        ownerAvatar(card(), "Salman").querySelector("img"),
+      ).toHaveAttribute("src", resolved),
+    );
+    fireEvent.click(card());
+    expect(
+      ownerAvatar(
+        screen.getByRole("region", { name: "Workflow details" }),
+        "Salman",
+      ).querySelector("img"),
+    ).toHaveAttribute("src", resolved);
+    expect(document.querySelector(`img[src="${picture}"]`)).toBeNull();
+  } finally {
+    cleanup();
+    profiles.dispose();
+  }
+});
+
 it.each(["{}", "malformed JSON"])(
   "uses an abbreviated public key for a nameless profile: %s",
   async (content) => {
     const owner = keypair();
+    const keyLabel = formatPublicKey(owner.pubkey) as string;
     const namesake = keypair();
     const profiles = createProfileDirectory({
       read: async () => [signed(owner, { kind: 0, content, tags: [] })],
@@ -213,20 +302,12 @@ it.each(["{}", "malformed JSON"])(
           profiles.queries.snapshot().get(owner.pubkey)?.nameIsFallback,
         ).toBe(true),
       );
-      await waitFor(() =>
-        expect(
-          screen.getByText(`Owner: ${formatPublicKey(owner.pubkey)}`),
-        ).toBeVisible(),
-      );
+      await waitFor(() => expect(screen.getByText(keyLabel)).toBeVisible());
       fireEvent.click(
         screen.getByRole("button", { name: /^Open Message helper:/ }),
       );
-      expect(
-        detailPane().getByText(`Owner: ${formatPublicKey(owner.pubkey)}`),
-      ).toBeVisible();
-      expect(
-        screen.queryByText(`Owner: ${owner.pubkey.slice(0, 10)}`),
-      ).toBeNull();
+      expect(detailPane().getByText(keyLabel)).toBeVisible();
+      expect(screen.queryByText(owner.pubkey.slice(0, 10))).toBeNull();
     } finally {
       cleanup();
       names.dispose();
@@ -266,7 +347,7 @@ it("hydrates distinct displayed workflow owners in one batched profile query", a
       screen.getByRole("radio", { name: "All channel workflows" }),
     );
     await waitFor(() =>
-      expect(screen.getAllByText(/^Owner: Owner \d$/)).toHaveLength(4),
+      expect(screen.getAllByText(/^Owner \d$/)).toHaveLength(4),
     );
     expect(read).toHaveBeenCalledOnce();
   } finally {
@@ -294,9 +375,9 @@ it("lengthens fallback key suffixes when visible owners share one", async () => 
   );
   fireEvent.click(screen.getByRole("button", { name: "Owner: My workflows" }));
   fireEvent.click(screen.getByRole("radio", { name: "All channel workflows" }));
-  expect(await screen.findByText("Owner: npub…rcaj")).toBeVisible();
-  expect(screen.getByText("Owner: npub…vcaj")).toBeVisible();
-  expect(screen.queryByText("Owner: npub…caj")).toBeNull();
+  expect(await screen.findByText("npub…rcaj")).toBeVisible();
+  expect(screen.getByText("npub…vcaj")).toBeVisible();
+  expect(screen.queryByText("npub…caj")).toBeNull();
 });
 
 it("delivers a late webhook secret on the landing page after confirmed navigation", async () => {
@@ -335,29 +416,43 @@ it("delivers a late webhook secret on the landing page after confirmed navigatio
   );
 });
 
-it("labels landing controls as configuration and retains the runtime caveat in detail", async () => {
-  mount();
+it("labels the landing switch Enabled and shows the in-progress caveat in the detail only while a run is unfinished", async () => {
+  const caveat = "Disabling won’t cancel runs already in progress.";
+  const fixture = mount();
   expect(
     await screen.findByRole("switch", {
-      name: "Enabled in configuration: Message helper",
+      name: "Enabled: Message helper",
     }),
   ).not.toBeChecked();
   expect(screen.queryByText("Configuration: Off")).not.toBeInTheDocument();
-  expect(
-    screen.getByText(/Turning off does not confirm runs have stopped/),
-  ).toBeVisible();
   fireEvent.click(
     screen.getByRole("button", { name: /^Open Message helper:/ }),
   );
+  const paneToggle = detailPane().getByRole("switch", { name: "Enabled" });
+  // The detail's only run has completed.
+  await detailPane().findByText("completed");
+  expect(paneToggle).not.toHaveAccessibleDescription();
+  act(() =>
+    fixture.runViews.at(-1)?.update({
+      status: "ready",
+      data: { runs: [{ ...fixtureRun, status: "running" }], next: null },
+    }),
+  );
+  expect(paneToggle).toHaveAccessibleDescription(caveat);
+  expect(detailPane().getByText(caveat)).toBeVisible();
+  // The list rows carry no caveat: it sits beside the detail's switch.
+  expect(screen.getAllByText(/runs already in progress/)).toHaveLength(1);
   fireEvent.click(detailPane().getByRole("button", { name: "Edit workflow" }));
   expect(
     await screen.findByRole("region", { name: "Workflow editor" }),
   ).toBeVisible();
+  // The editor reads run history only in its Runs tab, which replaces the
+  // switch, so it has nothing to base the caveat on.
+  const dialog = within(screen.getByRole("dialog", { name: "Message helper" }));
   expect(
-    within(screen.getByRole("dialog", { name: "Message helper" })).getByText(
-      /Turning off does not confirm runs have stopped/,
-    ),
-  ).toBeVisible();
+    dialog.getByRole("switch", { name: "Enabled" }),
+  ).not.toHaveAccessibleDescription();
+  expect(dialog.queryByText(/runs already in progress/)).toBeNull();
 });
 
 it("explains another author's disabled controls from the landing through the read-only dialog", async () => {
@@ -368,7 +463,7 @@ it("explains another author's disabled controls from the landing through the rea
     screen.getByRole("radio", { name: "All channel workflows" }),
   );
   const toggle = await screen.findByRole("switch", {
-    name: "Enabled in configuration: Message helper",
+    name: "Enabled: Message helper",
   });
   expect(toggle).toHaveAttribute("aria-disabled", "true");
   expect(toggle).toHaveAccessibleDescription(
@@ -383,7 +478,7 @@ it("explains another author's disabled controls from the landing through the rea
   );
   const pane = detailPane();
   const paneToggle = pane.getByRole("switch", {
-    name: "Enabled in configuration",
+    name: "Enabled",
   });
   expect(paneToggle).toHaveAttribute("aria-disabled", "true");
   expect(paneToggle).toHaveAccessibleDescription(
@@ -396,7 +491,7 @@ it("explains another author's disabled controls from the landing through the rea
   const dialog = screen.getByRole("dialog", { name: "Message helper" });
   const controls = within(dialog);
   const enable = controls.getByRole("switch", {
-    name: "Enabled in configuration",
+    name: "Enabled",
   });
   expect(enable).toHaveAttribute("aria-disabled", "true");
   expect(enable).toHaveAccessibleDescription(
@@ -430,7 +525,7 @@ it("explains a pending toggle until exact readback and then shows the saved stat
   const user = userEvent.setup();
   const fixture = mount();
   const toggle = await screen.findByRole("switch", {
-    name: "Enabled in configuration: Message helper",
+    name: "Enabled: Message helper",
   });
   await user.click(toggle);
   await user.click(screen.getByRole("button", { name: "Turn on" }));
@@ -442,7 +537,7 @@ it("explains a pending toggle until exact readback and then shows the saved stat
   expect(toggle).not.toBeChecked();
   await act(async () => fixture.finish("succeeded"));
   const savedToggle = screen.getByRole("switch", {
-    name: "Enabled in configuration: Message helper",
+    name: "Enabled: Message helper",
   });
   expect(savedToggle).not.toHaveAttribute("aria-disabled", "true");
   expect(savedToggle).toBeChecked();
@@ -475,7 +570,7 @@ it("shows valid omitted-enabled configuration as on", async () => {
   mount(fixtureYaml.replace("enabled: false\n", ""));
   expect(
     await screen.findByRole("switch", {
-      name: "Enabled in configuration: Message helper",
+      name: "Enabled: Message helper",
     }),
   ).toBeChecked();
 });
@@ -701,6 +796,164 @@ async function confirmDeletion(from: "grid" | "detail" = "grid") {
   );
 }
 
+it.each(["grid", "detail"] as const)(
+  "deletes an owned agent's workflow from %s while keeping edits and runs read-only",
+  async (from) => {
+    const author = keypair().pubkey;
+    const profiles = createProfileDirectory({ read: async () => [] });
+    const listeners = new Set<() => void>();
+    let owned = false;
+    const fixture = mount(fixtureYaml, author, true, {
+      profiles: {
+        ...profiles.queries,
+        owner: (key) => (owned && key === author ? fixtureViewer : undefined),
+        subscribe: (fn) => {
+          listeners.add(fn);
+          return () => {
+            listeners.delete(fn);
+          };
+        },
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Owner: My workflows" }),
+    );
+    await user.click(
+      screen.getByRole("radio", { name: "All channel workflows" }),
+    );
+    const card = (
+      await screen.findByRole("button", { name: /^Open Message helper:/ })
+    ).closest("article");
+    if (!card) throw new Error("Missing workflow card");
+    await user.click(
+      within(card).getByRole("button", { name: "Actions for Message helper" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Delete workflow" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByRole("menuitem", { name: "Delete workflow" }),
+    ).toHaveAccessibleDescription(
+      "Only the author or their verified agent owner can delete this workflow.",
+    );
+    act(() => {
+      owned = true;
+      for (const fn of listeners) fn();
+    });
+    expect(
+      screen.getByRole("menuitem", { name: "Delete workflow" }),
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    expect(
+      within(card).getByRole("button", { name: "Run now: Message helper" }),
+    ).toBeDisabled();
+    if (from === "detail") {
+      await user.click(
+        within(card).getByRole("button", { name: /^Open Message helper:/ }),
+      );
+      await user.click(
+        detailPane().getByRole("button", { name: "View workflow" }),
+      );
+      expect(screen.queryByRole("button", { name: /^Run now$/ })).toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: "Workflow actions" }),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Delete workflow" }),
+      );
+      const dialog = await screen.findByRole("alertdialog", {
+        name: "Delete this workflow?",
+      });
+      await user.click(
+        within(dialog).getByRole("button", { name: "Delete workflow" }),
+      );
+    } else await confirmDeletion();
+    expect(fixture.calls.delete).toBe(1);
+    expect(fixture.capability.operations.snapshot()[0]).toMatchObject({
+      action: "delete",
+      workflow: { owner: author },
+      outcome: "pending",
+    });
+    profiles.dispose();
+  },
+);
+
+it.each(["landing", "detail"])(
+  "reports ownership lost during %s deletion confirmation",
+  async (from) => {
+    const author = keypair().pubkey;
+    const profiles = createProfileDirectory({ read: async () => [] });
+    let owned = true;
+    const fixture = mount(fixtureYaml, author, true, {
+      profiles: {
+        ...profiles.queries,
+        owner: () => (owned ? fixtureViewer : undefined),
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Owner: My workflows" }),
+    );
+    await user.click(
+      screen.getByRole("radio", { name: "All channel workflows" }),
+    );
+    if (from === "detail") {
+      await user.click(
+        await screen.findByRole("button", { name: /^Open Message helper:/ }),
+      );
+      await user.click(
+        detailPane().getByRole("button", { name: "View workflow" }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Workflow actions" }),
+      );
+    } else {
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Actions for Message helper",
+        }),
+      );
+    }
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Delete workflow" }),
+    );
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Delete this workflow?",
+    });
+    owned = false;
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete workflow" }),
+    );
+    expect(fixture.calls.delete).toBe(0);
+    expect(
+      screen.queryByRole("alertdialog", { name: "Delete this workflow?" }),
+    ).toBeNull();
+    expect(
+      await screen.findByText(
+        "You no longer have permission to delete this workflow. Refresh and try again.",
+      ),
+    ).toBeVisible();
+    if (from === "detail") {
+      expect(
+        screen.getByRole("dialog", { name: "Message helper" }),
+      ).toBeVisible();
+      await user.click(
+        screen.getByRole("button", { name: "Workflow actions" }),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Delete workflow" }),
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        screen.getByText(
+          "Only the author or their verified agent owner can delete this workflow.",
+        ),
+      ).toBeVisible();
+    } else expect(screen.getByText("Couldn't start deletion")).toBeVisible();
+    profiles.dispose();
+  },
+);
+
 it("confirms on the grid without mounting detail, cancels safely, and removes only after readback", async () => {
   const fixture = mount();
   const user = userEvent.setup();
@@ -737,7 +990,9 @@ it("confirms on the grid without mounting detail, cancels safely, and removes on
   await act(async () => {
     fixture.finish("succeeded");
   });
-  expect(screen.queryByText("Deleting workflow…")).toBeNull();
+  expect(
+    screen.queryByRole("dialog", { name: "Deleting workflow…" }),
+  ).toBeNull();
   expect(
     screen.queryByRole("button", { name: /^Open Message helper:/ }),
   ).toBeNull();
@@ -750,7 +1005,7 @@ it("recovers on the grid when detail deletion is refused by an unresolved save",
   const user = userEvent.setup();
   await user.click(
     await screen.findByRole("switch", {
-      name: "Enabled in configuration: Message helper",
+      name: "Enabled: Message helper",
     }),
   );
   await user.click(screen.getByRole("button", { name: "Turn on" }));
@@ -826,7 +1081,7 @@ it("returns to the grid before completion, then shows rejection and restores act
   ).toBeEnabled();
   expect(
     screen.getByRole("switch", {
-      name: "Enabled in configuration: Message helper",
+      name: "Enabled: Message helper",
     }),
   ).toBeEnabled();
   await confirmDeletion();
@@ -877,6 +1132,8 @@ it.each(["unknown", "succeeded"] as const)(
     expect(
       screen.getByRole("button", { name: "Checking deletion…" }),
     ).toBeDisabled();
+    expect(screen.getByText("Checking saved workflow")).toBeVisible();
+    expect(screen.queryByText(/^Couldn't confirm deletion/)).toBeNull();
     act(() =>
       fixture.definitions.update({
         status: "ready",
@@ -893,7 +1150,9 @@ it.each(["unknown", "succeeded"] as const)(
       fixture.finish("succeeded");
     });
     await waitFor(() =>
-      expect(screen.queryByText(/^Couldn't confirm deletion/)).toBeNull(),
+      expect(
+        screen.queryByRole("dialog", { name: /^Couldn't confirm deletion/ }),
+      ).toBeNull(),
     );
   },
 );
@@ -909,27 +1168,21 @@ it("purges deletion recovery on access loss", async () => {
   ).toBeVisible();
   act(() => fixture.revoke());
   await waitFor(() =>
-    expect(screen.queryByText(/^Couldn't confirm deletion/)).toBeNull(),
+    expect(
+      screen.queryByRole("dialog", { name: /^Couldn't confirm deletion/ }),
+    ).toBeNull(),
   );
   expect(
     screen.queryByRole("button", { name: /^Open Message helper:/ }),
   ).toBeNull();
 });
 
-it("resumes a paused read from the deletion toast and never republishes", async () => {
+it("rereads from the deletion toast and never republishes", async () => {
   const fixture = mount();
   await confirmDeletion();
   await act(async () => {
     fixture.finish("unknown");
   });
-  act(() =>
-    fixture.definitions.update({
-      status: "error",
-      error: "Read unavailable",
-      data: { items: [fixtureDefinition], partial: false },
-    }),
-  );
-  expect(screen.getByText(/Workflow discovery paused/)).toBeVisible();
   const original = fixture.capability.definitions;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -974,7 +1227,9 @@ it("resumes a paused read from the deletion toast and never republishes", async 
       screen.queryByRole("button", { name: /^Open Message helper:/ }),
     ).toBeNull(),
   );
-  expect(screen.queryByText(/^Couldn't confirm deletion/)).toBeNull();
+  expect(
+    screen.queryByRole("dialog", { name: /^Couldn't confirm deletion/ }),
+  ).toBeNull();
   expect(fixture.calls.delete).toBe(1);
 });
 
@@ -1473,4 +1728,86 @@ it("describes an unreadable workflow outside its row button", async () => {
   expect(
     screen.getByText("Unreadable configuration").closest("button"),
   ).toBeNull();
+});
+
+it("offers only live channels to New workflow and disables it when only archived channels remain", async () => {
+  const fixture = mount();
+  const user = userEvent.setup();
+  const archived = {
+    id: fixtureChannel,
+    name: "Fixture channel",
+    archived: true as const,
+  };
+  act(() =>
+    fixture.setChannels({
+      status: "ready",
+      channels: [archived, { id: "live-channel", name: "Live channel" }],
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "New workflow" }));
+  const create = await screen.findByRole("dialog", { name: "Create workflow" });
+  expect(
+    (await screen.findAllByRole("option")).map((option) => option.textContent),
+  ).toEqual(["Live channel"]);
+  // Escape closes the open channel list, which hides the dialog's other controls.
+  await user.keyboard("{Escape}");
+  await user.click(
+    within(create).getByRole("button", { name: "Close editor" }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Create workflow" })).toBeNull();
+  act(() => fixture.setChannels({ status: "ready", channels: [archived] }));
+  expect(screen.getByRole("button", { name: "New workflow" })).toBeDisabled();
+  // Its workflows stay listed, so they can still be turned off or deleted.
+  expect(
+    screen.getByRole("button", { name: /^Open Message helper:/ }),
+  ).toBeVisible();
+  act(() =>
+    fixture.definitions.update({
+      status: "ready",
+      data: { partial: false, items: [] },
+    }),
+  );
+  await screen.findByText("Automations that keep your community moving.");
+  expect(screen.getAllByRole("button", { name: "New workflow" })).toEqual([
+    screen.getByRole("button", { name: "New workflow" }),
+  ]);
+});
+
+it("keeps an open editor and its draft when its channel is archived, and blocks saving it enabled and Run now", async () => {
+  const fixture = mount(fixtureYaml.replace("enabled: false", "enabled: true"));
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: /^Open Message helper:/ }),
+  );
+  await user.click(detailPane().getByRole("button", { name: "Edit workflow" }));
+  const editor = screen.getByRole("dialog", { name: "Message helper" });
+  await user.type(
+    within(editor).getByRole("textbox", { name: "Description" }),
+    "Draft note",
+  );
+  act(() =>
+    fixture.setChannels({
+      status: "ready",
+      channels: [
+        { id: fixtureChannel, name: "Fixture channel", archived: true },
+      ],
+    }),
+  );
+  expect(screen.getByRole("dialog", { name: "Message helper" })).toBe(editor);
+  expect(
+    within(editor).getByRole("textbox", { name: "Description" }),
+  ).toHaveValue("Draft note");
+  expect(
+    within(editor).getByText(
+      "This channel is archived, so its workflows can't run. Turn this workflow off to save it.",
+      { selector: "[role=status]" },
+    ),
+  ).toBeVisible();
+  expect(
+    within(editor).getByRole("button", { name: "Save changes" }),
+  ).toBeDisabled();
+  expect(
+    within(editor).getByRole("button", { name: "Run now" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  expect(fixture.calls.save).toBe(0);
 });

@@ -147,6 +147,12 @@ const session = {
       channelId === "design" && active.design?.length && showUnreadThread
         ? activeThreadActivity
         : threadActivity.get(channelId),
+    inbox: () => ({
+      status: "ready" as const,
+      items: [],
+      freshness: "unknown" as const,
+    }),
+    subscribeInbox: () => () => {},
     subscribeActivity(_channelId: string, listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -264,6 +270,7 @@ function Preview() {
               selected={selected}
               onSelect={selectChannel}
               onOpenThread={() => {}}
+              onOpenMessage={() => {}}
               onOpenWorkingAgent={(channelId, agent) => {
                 selectChannel(channelId);
                 setDetail({ agent, destination: "thread" });
@@ -289,6 +296,7 @@ function Preview() {
               selected={selected}
               onSelect={selectChannel}
               onOpenThread={() => {}}
+              onOpenMessage={() => {}}
               onOpenWorkingAgent={(channelId, agent) => {
                 selectChannel(channelId);
                 setDetail({ agent, destination: "thread" });

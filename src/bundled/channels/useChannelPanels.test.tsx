@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,7 +15,11 @@ import type {
   Panels,
   RegisteredPanel,
 } from "../../features/panels/service";
-import { useChannelPanels } from "./useChannelPanels";
+import { bundledContribution } from "../../plugins/provenance";
+import {
+  type ChannelDrawerOpening,
+  useChannelPanels,
+} from "./useChannelPanels";
 
 afterEach(cleanup);
 
@@ -46,6 +56,7 @@ it.each(["bottom", "side"] as const)(
     };
     const available = [panel];
     const panels: Panels = {
+      ui: { Workspace: () => null, useSplit: vi.fn() },
       snapshot: () => available,
       subscribe: () => () => {},
       register: () => {},
@@ -115,6 +126,136 @@ it.each(["bottom", "side"] as const)(
   },
 );
 
+it("keeps a side panel with its channel until closed, while bottom drawers close on leaving", async () => {
+  const user = userEvent.setup();
+  const contextOf = (channelId: string): ChannelPanelContext => ({
+    scope: "scope",
+    viewer: "viewer",
+    channelId,
+    channelName: channelId,
+    relayUrl: "wss://example.com",
+  });
+  const launcherPanel = (
+    title: string,
+    channelPlacement: "bottom" | "side",
+  ): RegisteredPanel => ({
+    id: title,
+    key: `fixture:${title}`,
+    pluginId: "fixture",
+    revision: "1",
+    title,
+    channelPlacement,
+    matches: () => true,
+    channelLauncher: ({ toggle, pressed }) => (
+      <button
+        type="button"
+        aria-pressed={pressed}
+        onClick={() => toggle(title)}
+      >
+        {title}
+      </button>
+    ),
+    component: () => <p>{title} contents</p>,
+  });
+  const huddle = launcherPanel("Huddle", "side");
+  const terminal = launcherPanel("Terminal", "bottom");
+  let available = [huddle, terminal];
+  const listeners = new Set<() => void>();
+  const panels: Panels = {
+    ui: { Workspace: () => null, useSplit: vi.fn() },
+    snapshot: () => available,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    register: () => {},
+    resolve: () => huddle,
+    requestOpen: () => false,
+    handleOpenRequests: () => () => {},
+  };
+  // Stands in for the session's per-channel tab store, which outlives the page.
+  const retained: Record<string, ChannelDrawerOpening | undefined> = {};
+  const fallback = { current: null as HTMLElement | null };
+  function Harness({ channel }: { channel: string }) {
+    const [context] = useState(() => contextOf(channel));
+    const [, rerender] = useState(0);
+    const drawer = useChannelPanels(
+      panels,
+      context,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        opening: retained[channel],
+        set: (opening) => {
+          retained[channel] = opening;
+          rerender((value) => value + 1);
+        },
+        fallbackFocus: fallback,
+      },
+    );
+    return (
+      <>
+        <button
+          type="button"
+          ref={(node) => {
+            fallback.current = node;
+          }}
+        >
+          Conversation
+        </button>
+        {drawer.launchers}
+        {drawer.content}
+        {drawer.side}
+      </>
+    );
+  }
+  const side = () => screen.queryByRole("region", { name: "Huddle panel" });
+  const bottom = () =>
+    screen.queryByRole("region", { name: "Terminal drawer" });
+  const launcher = (name: string) => screen.getByRole("button", { name });
+  // Each channel mounts its own workspace, as ChannelsPage keys it.
+  const view = render(<Harness key="alpha" channel="alpha" />);
+  await user.click(launcher("Huddle"));
+  expect(side()).toBeVisible();
+  // The session store keeps no DOM elements; the trigger stays with the page.
+  expect(retained.alpha).not.toHaveProperty("trigger");
+  view.rerender(<Harness key="beta" channel="beta" />);
+  expect(side()).not.toBeInTheDocument();
+  expect(launcher("Huddle")).toHaveAttribute("aria-pressed", "false");
+  await user.click(launcher("Terminal"));
+  expect(bottom()).toBeVisible();
+  view.rerender(<Harness key="alpha" channel="alpha" />);
+  expect(side()).toBeVisible();
+  expect(launcher("Huddle")).toHaveAttribute("aria-pressed", "true");
+  view.rerender(<Harness key="beta" channel="beta" />);
+  expect(bottom()).not.toBeInTheDocument();
+  // Leaving the page entirely keeps the side panel for the return.
+  view.unmount();
+  const page = render(<Harness key="alpha" channel="alpha" />);
+  expect(side()).toBeVisible();
+  // Its original trigger is gone, so closing focuses the conversation.
+  await user.click(launcher("Huddle"));
+  expect(side()).not.toBeInTheDocument();
+  expect(launcher("Conversation")).toHaveFocus();
+  page.rerender(<Harness key="beta" channel="beta" />);
+  page.rerender(<Harness key="alpha" channel="alpha" />);
+  expect(side()).not.toBeInTheDocument();
+  // Disabling the plugin forgets it; re-enabling starts closed.
+  await user.click(launcher("Huddle"));
+  act(() => {
+    available = [terminal];
+    for (const listener of listeners) listener();
+  });
+  act(() => {
+    available = [huddle, terminal];
+    for (const listener of listeners) listener();
+  });
+  expect(side()).not.toBeInTheDocument();
+  expect(retained.alpha).toBeUndefined();
+});
+
 it("opens the host member picker only while the launcher binding is current", async () => {
   const openMembers = vi.fn();
   let requested: (() => void) | undefined;
@@ -137,6 +278,7 @@ it("opens the host member picker only while the launcher binding is current", as
   } satisfies RegisteredPanel;
   const available = [panel];
   const panels: Panels = {
+    ui: { Workspace: () => null, useSplit: vi.fn() },
     snapshot: () => available,
     subscribe: () => () => {},
     register: () => {},
@@ -215,6 +357,7 @@ it.each(["bottom", "side"] as const)(
     };
     const available = [panel];
     const panels: Panels = {
+      ui: { Workspace: () => null, useSplit: vi.fn() },
       snapshot: () => available,
       subscribe: () => () => {},
       register: () => {},
@@ -243,7 +386,11 @@ it.each(["bottom", "side"] as const)(
     expect(open).toHaveBeenLastCalledWith("todo:launcher");
     await user.click(screen.getByRole("button", { name: "Todos" }));
     await user.click(screen.getByRole("button", { name: "Open todo" }));
-    expect(open).toHaveBeenLastCalledWith("todo:one");
+    // A panel in the side column says so; its links open from the side pane.
+    expect(open).toHaveBeenLastCalledWith(
+      "todo:one",
+      ...(placement === "side" ? ["side"] : []),
+    );
     // Closing the drawer retires that opening's commands.
     await user.click(screen.getByRole("button", { name: "Todos" }));
     expect(
@@ -271,6 +418,7 @@ it("keeps the huddle last, with the linked PR just before it, regardless of regi
     channelLauncher: () => <button type="button">{key}</button>,
   }));
   const panels: Panels = {
+    ui: { Workspace: () => null, useSplit: vi.fn() },
     snapshot: () => available,
     subscribe: () => () => {},
     register: () => {},
@@ -291,4 +439,41 @@ it("keeps the huddle last, with the linked PR just before it, regardless of regi
   expect(
     screen.getAllByRole("button").map((button) => button.textContent),
   ).toEqual(["other/tool", "buzz.github/object", "buzz.huddles/huddles"]);
+});
+
+it("sets installed plugin launchers apart so the row's stroke reaches only them", () => {
+  const available = ["buzz.terminal/terminal", "other/tool"].map((key) => ({
+    key,
+    id: key,
+    pluginId: key,
+    revision: "1",
+    title: key,
+    matches: () => false,
+    component: () => null,
+    channelLauncher: () => <button type="button">{key}</button>,
+  }));
+  bundledContribution(available[0] as object);
+  const panels: Panels = {
+    snapshot: () => available,
+    subscribe: () => () => {},
+    register: () => {},
+    resolve: () => undefined,
+    requestOpen: () => false,
+    handleOpenRequests: () => () => {},
+    ui: { Workspace: () => null, useSplit: vi.fn() },
+  };
+  function Harness() {
+    return useChannelPanels(panels, {
+      scope: "scope",
+      viewer: "viewer",
+      channelId: "solo",
+      channelName: "Solo",
+      relayUrl: "wss://example.com",
+    }).launchers;
+  }
+  render(<Harness />);
+  const wrapper = (name: string) =>
+    screen.getByRole("button", { name }).parentElement?.localName;
+  expect(wrapper("buzz.terminal/terminal")).toBe("div");
+  expect(wrapper("other/tool")).toBe("span");
 });

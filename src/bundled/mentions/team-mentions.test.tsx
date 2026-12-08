@@ -22,6 +22,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { npubEncode } from "nostr-tools/nip19";
 import * as communityConfig from "../../features/agents/community-config";
 import { SyncedTeams, teamArtifact } from "../../features/agents/team-config";
 import type { RelayEvent } from "../../features/relay/events";
@@ -30,7 +31,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MentionCompletion } from "./MentionCompletion";
 import { MentionPicker } from "./MentionPicker";
 import { mentionQuery } from "./mention-query";
-import { useMentionChoices } from "./use-mention-choices";
+import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
 import { useTeamMentions } from "./use-team-mentions";
 import { createAgentLibrary } from "../../features/agents/library";
 import { createAgentChoices } from "../../features/agents/choices";
@@ -46,6 +47,7 @@ import { SelectedMentionContext } from "../../features/messages/selected-mention
 import type { RelaySession } from "../../features/relay/session";
 import type { Contribution } from "../../plugins/contributions";
 import * as personMatch from "../../features/search/person-match";
+import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
@@ -72,6 +74,8 @@ function fixture({
   const people = Array.from({ length: count }, (_, i) => ({
     pubkey: (i + 1).toString(16).padStart(64, "0"),
     name: `Person ${String(i).padStart(2, "0")}`,
+    // A team's recipients carry the chooser's agent evidence.
+    agent: true as const,
   }));
   const agent = people[0];
   if (!agent) throw new Error("Fixture needs at least one person");
@@ -259,6 +263,7 @@ it("late teams preserve the highlighted recipient and all 50 installed people", 
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),
@@ -317,7 +322,9 @@ it("late teams preserve the highlighted recipient and all 50 installed people", 
       "Person 49",
     );
     press("Enter");
-    expect(replace.mock.lastCall?.[0]).toEqual({ mention: h.people[49] });
+    // Picked as a person, Person 49 carries no agent evidence.
+    const { agent: _, ...person } = h.people[49] ?? {};
+    expect(replace.mock.lastCall?.[0]).toEqual({ mention: person });
     expect(screen.queryByText(/Narrow your search/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -420,8 +427,8 @@ it("a team pick in an agents-only audience replaces the audience with the team",
     await waitFor(() => expect(team).toBeEnabled());
     await user.click(team);
     const [first, second] = [
-      { pubkey: "1".padStart(64, "0"), name: "Person 00" },
-      { pubkey: "2".padStart(64, "0"), name: "Person 01" },
+      { pubkey: "1".padStart(64, "0"), name: "Person 00", agent: true },
+      { pubkey: "2".padStart(64, "0"), name: "Person 01", agent: true },
     ];
     expect(only).toHaveBeenCalledExactlyOnceWith([first, second]);
     await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
@@ -535,6 +542,21 @@ it.each([false, true])(
     }
   },
 );
+
+it("more members than the shown rows rank only the first rows", async () => {
+  const h = fixture({ count: MENTION_ROWS + 1, team: 0 });
+  const view = renderHook(() =>
+    useMentionChoices(h.session, "parent", false, "", "open", true),
+  );
+  try {
+    await waitFor(() =>
+      expect(view.result.current.choices).toHaveLength(MENTION_ROWS),
+    );
+  } finally {
+    view.unmount();
+    h.library.dispose();
+  }
+});
 
 it("reserves room for teams ready when the first 50-choice budget installs", async () => {
   const h = fixture({ count: 50 });
@@ -676,7 +698,7 @@ it("directory pages rebuild the name index only for people they add", async () =
   });
   const members = h.people.slice(1, 4);
   const outsider = { pubkey: "e".repeat(64), name: "Teal Outsider" };
-  let page = members;
+  let page: { pubkey: string; name: string }[] = members;
   // Every settled search returns a new array. Pages are truncated so each
   // keystroke reads rather than deriving from the complete `p` page.
   vi.mocked(h.session.directMessages.people).mockImplementation(async () => ({
@@ -1110,6 +1132,26 @@ it("a current team blocks a same-name person during delayed Space resolution", a
       new AbortController().signal,
     );
     expect(result).toBeNull();
+  } finally {
+    h.library.dispose();
+  }
+});
+
+it("a team named like a pasted npub does not block its owner during delayed Space resolution", async () => {
+  const h = fixture();
+  try {
+    const key = npubEncode(h.agent.pubkey);
+    const result = await resolveSpaceMention(
+      h.session,
+      {
+        channelId: "parent",
+        selected: [],
+        teamNames: () => [key, `${key} Crew`],
+      },
+      key,
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({ pubkey: h.agent.pubkey });
   } finally {
     h.library.dispose();
   }

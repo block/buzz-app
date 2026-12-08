@@ -1,12 +1,20 @@
+import { createAgentActivity } from "../../features/agents/activity";
+import { sessionTools } from "../../buzz-mcp/session-tools";
+import { steerPrompt } from "../claude-code/prompt";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  GOOSE,
   GooseProcess,
   REQUEST_TIMEOUT_MS,
   stepLabel,
   type ToolServer,
 } from "./goose";
 import { fakeSpawn, flush } from "./goose-testing";
-import { createLocalAgentActivity } from "../../features/agents/local-activity";
+import { HELD_RETRY_MS } from "../../features/agent-harness/acp/session";
+import {
+  createLocalAgentActivity,
+  stepText,
+} from "../../features/agents/local-activity";
 
 const ok: ToolServer = async (_conversation, message) => ({
   jsonrpc: "2.0",
@@ -73,6 +81,325 @@ afterEach(() => {
 });
 
 describe("GooseProcess", () => {
+  it("authorizes only the current external run while voice retains the session", async () => {
+    const { open, process, goose } = await start();
+    const session = await open();
+    const run = (activeRunId: string | null) =>
+      process.update(session.id, {
+        sessionUpdate: "session_info_update",
+        _meta: { goose: { activeRunId } },
+      });
+    run("unowned");
+    await flush();
+    expect(session.current()()).toBe(false);
+    session.observeExternalRuns(true);
+    run("first");
+    await flush();
+    const first = session.current();
+    expect(first()).toBe(true);
+    run("second");
+    await flush();
+    expect(first()).toBe(false);
+    const second = session.current();
+    expect(second()).toBe(true);
+    session.interrupt();
+    expect(second()).toBe(false);
+    run(null);
+    await flush();
+    await session.idle();
+    run("third");
+    await flush();
+    expect(session.current()()).toBe(true);
+    session.observeExternalRuns(false);
+    expect(session.current()()).toBe(false);
+    await goose.kill();
+  });
+
+  it("gives each delegated run's Buzz tools a cancellation that ends with it", async () => {
+    const signals: AbortSignal[] = [];
+    const { open, process, goose } = await start(
+      async (_c, message, signal) => {
+        if (signal) signals.push(signal);
+        return { jsonrpc: "2.0", id: message.id, result: { content: [] } };
+      },
+    );
+    const session = await open();
+    session.observeExternalRuns(true);
+    session.reserveExternal();
+    const run = async (activeRunId: string | null) => {
+      process.update(session.id, {
+        sessionUpdate: "session_info_update",
+        _meta: { goose: { activeRunId } },
+      });
+      await flush();
+    };
+    await run("first");
+    await process.mcp(session.id, "tools/call", {
+      name: "read",
+      arguments: {},
+    });
+    await run("second");
+    await process.mcp(session.id, "tools/call", {
+      name: "read",
+      arguments: {},
+    });
+    const [first, second] = signals;
+    expect(first?.aborted).toBe(true);
+    expect(second?.aborted).toBe(false);
+    session.interruptExternalRun();
+    expect(second?.aborted).toBe(true);
+    await goose.kill();
+  });
+
+  it.each([false, true])(
+    "queues typed work for the whole live reservation (delegated=%s)",
+    async (delegated) => {
+      const { open, process, goose } = await start();
+      const session = await open();
+      session.observeExternalRuns(true);
+      session.reserveExternal();
+      await goose.request("_goose/unstable/session/live-voice/start", {
+        sessionId: session.id,
+      });
+      // Positive control: a real prompt in a quiet live gap is refused by
+      // goose's registry, so a fixture that allowed it cannot pass this test.
+      await expect(
+        goose.request("session/prompt", {
+          sessionId: session.id,
+          prompt: [{ type: "text", text: "must be refused" }],
+        }),
+      ).rejects.toThrow("session already has an active Live run");
+      if (delegated) {
+        process.update(session.id, {
+          sessionUpdate: "session_info_update",
+          _meta: { goose: { activeRunId: "delegated" } },
+        });
+        await flush();
+      }
+      const typed = session.send("typed after speech");
+      await flush();
+      const before = process.received.filter(
+        (message) => message.method === "session/prompt",
+      ).length;
+      expect(before).toBe(1); // Only the deliberate refused positive control.
+      if (delegated) {
+        process.update(session.id, {
+          sessionUpdate: "session_info_update",
+          _meta: { goose: { activeRunId: null } },
+        });
+        await flush();
+      }
+      await session.externalIdle(); // Must not deadlock on queued typed work.
+      expect(session.current()()).toBe(false); // Queued work has no tool authority.
+      expect(process.turns).toHaveLength(0);
+      expect(
+        process.received.filter(
+          (message) => message.method === "session/prompt",
+        ),
+      ).toHaveLength(before);
+      await goose.request("_goose/unstable/session/live-voice/stop", {
+        sessionId: session.id,
+      });
+      session.observeExternalRuns(false);
+      await expect(typed).resolves.toMatchObject({ ok: true });
+      expect(process.turns.map((turn) => turn.text)).toEqual([
+        "typed after speech",
+      ]);
+      await goose.kill();
+    },
+  );
+
+  it("fails a prompt goose keeps refusing for a held live session once the retry runs out", async () => {
+    const { open, process, goose } = await start();
+    const session = await open();
+    await goose.request("_goose/unstable/session/live-voice/start", {
+      sessionId: session.id,
+    });
+    vi.useFakeTimers();
+    const typed = session.send("typed after leaving");
+    await vi.advanceTimersByTimeAsync(HELD_RETRY_MS + 2_000);
+    await expect(typed).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("session already has an active Live run"),
+    });
+    const prompts = process.received.filter(
+      (message) => message.method === "session/prompt",
+    );
+    expect(prompts.length).toBeGreaterThan(2);
+    expect(prompts.length).toBeLessThan(40);
+    expect(process.turns).toHaveLength(0);
+    expect(process.killed).toBe(false);
+    vi.useRealTimers();
+    await goose.kill();
+  });
+
+  it.each([
+    {
+      code: -32603,
+      message: "Internal error",
+      data: "Error in agent response stream: session already has an active Live run",
+    },
+    {
+      code: -32602,
+      message: "Invalid params",
+      data: "provider said: session already has an active Live run",
+    },
+    {
+      code: -32603,
+      message: "Internal error",
+      data: "session already has an active Live run",
+    },
+  ])(
+    "never resends a prompt goose failed with code $code after it may have run",
+    async (error) => {
+      const { open, process, goose } = await start();
+      const session = await open();
+      process.rejectPrompt = error;
+      await expect(session.send("ran once")).resolves.toMatchObject({
+        ok: false,
+      });
+      expect(
+        process.received.filter(
+          (message) => message.method === "session/prompt",
+        ),
+      ).toHaveLength(1);
+      await goose.kill();
+    },
+  );
+
+  it("stops resending a held prompt once the owner stops the work", async () => {
+    const { open, process, goose } = await start();
+    const session = await open();
+    await goose.request("_goose/unstable/session/live-voice/start", {
+      sessionId: session.id,
+    });
+    vi.useFakeTimers();
+    const delivered = vi.fn();
+    const typed = session.send("typed after leaving", { delivered });
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = () =>
+      process.received.filter((message) => message.method === "session/prompt")
+        .length;
+    expect(sent()).toBeGreaterThan(1);
+    session.interrupt();
+    await expect(typed).resolves.toMatchObject({ ok: true, stopped: true });
+    const after = sent();
+    await vi.advanceTimersByTimeAsync(HELD_RETRY_MS);
+    expect(sent()).toBe(after);
+    expect(process.turns).toHaveLength(0);
+    // goose never took it, so it was never delivered.
+    expect(delivered).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await goose.kill();
+  });
+
+  it("refuses to claim voice after typed work won the idle-to-reserve race", async () => {
+    const { open, process, goose } = await start();
+    process.hold = true;
+    const session = await open();
+    session.observeExternalRuns(true);
+    await session.idle();
+    const typed = session.send("typed won");
+    expect(() => session.reserveExternal()).toThrow("not idle");
+    await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+    process.turns[0]?.finish();
+    await typed;
+    await goose.kill();
+  });
+
+  it("routes marked voice transcript to subscribers without adding it to typed output", async () => {
+    const { open, process, goose } = await start();
+    process.hold = true;
+    const session = await open();
+    const received = vi.fn();
+    const off = goose.onNotification(received);
+    const typed = session.send("typed work");
+    await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+    const transcript = {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "spoken transcript" },
+      _meta: { goose: { liveTranscript: true, messageId: "voice-1" } },
+    };
+    process.update(session.id, transcript);
+    process.update(session.id, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "typed reply" },
+    });
+    process.turns[0]?.finish();
+    await expect(typed).resolves.toEqual({ ok: true, text: "typed reply" });
+    expect(received).toHaveBeenCalledWith("session/update", {
+      sessionId: session.id,
+      update: transcript,
+    });
+    off();
+    await goose.kill();
+  });
+
+  it("does not publish a voice delegation result as the queued typed reply", async () => {
+    const { open, process, goose } = await start();
+    const session = await open();
+    session.observeExternalRuns(true);
+    process.update(session.id, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: "delegated" } },
+    });
+    process.update(session.id, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "spoken result only" },
+    });
+    await flush();
+    const typed = session.send("unrelated typed request");
+    process.update(session.id, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: null } },
+    });
+    await expect(typed).resolves.toEqual({ ok: true });
+    await goose.kill();
+  });
+
+  it("leaving voice preserves a running typed turn and its authority", async () => {
+    const { open, process, goose } = await start();
+    process.hold = true;
+    const session = await open();
+    session.observeExternalRuns(true);
+    const typed = session.send("typed work");
+    await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+    const current = session.current();
+    session.interruptExternalRun();
+    session.observeExternalRuns(false);
+    expect(process.cancelled).toEqual([]);
+    expect(current()).toBe(true);
+    process.turns[0]?.finish();
+    await expect(typed).resolves.toMatchObject({ ok: true });
+    await goose.kill();
+  });
+
+  it("leaving voice cancels delegated authority but preserves queued typed work", async () => {
+    const { open, process, goose } = await start();
+    const session = await open();
+    session.observeExternalRuns(true);
+    process.update(session.id, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: "delegated" } },
+    });
+    await flush();
+    const current = session.current();
+    const typed = session.send("queued typed work");
+    session.interruptExternalRun();
+    expect(current()).toBe(false);
+    await flush();
+    expect(process.cancelled).toEqual([session.id]);
+    process.update(session.id, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: null } },
+    });
+    await expect(typed).resolves.toMatchObject({ ok: true });
+    expect(process.turns.map((turn) => turn.text)).toEqual([
+      "queued typed work",
+    ]);
+    await goose.kill();
+  });
+
   it.each([false, true])(
     "suppresses auxiliary title inference only for protected workers (%s)",
     async (protectedWorker) => {
@@ -93,17 +420,44 @@ describe("GooseProcess", () => {
     },
   );
 
+  it.each([
+    [undefined, undefined],
+    [200000, "200000"],
+  ])("starts goose compacting by %s tokens", async (compactAt, limit) => {
+    const fake = fakeSpawn();
+    const goose = await GooseProcess.start(fake.spawn, {
+      cwd: "/work",
+      ...(compactAt && { compactAt }),
+    });
+    try {
+      expect(fake.geese[0]?.env.GOOSE_AUTO_COMPACT_TOKEN_LIMIT).toBe(limit);
+    } finally {
+      await goose.kill();
+      await goose.exited;
+    }
+  });
+
   it("starts goose-acp without the app's Buzz identity or goose choice", async () => {
     const { process } = await start();
     expect(process.options.cwd).toBe("/work");
     expect(process.options.env).toMatchObject({
       GOOSE_MODE: "auto",
+      GOOSE_TOOL_DEFERRAL: "lookup",
+      GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
+        .filter((tool) => tool.load === "always")
+        .map((tool) => `buzz__${tool.name}`)
+        .join(","),
       BUZZ_PRIVATE_KEY: null,
       BUZZ_AUTH_TAG: null,
       BUZZ_RELAY_URL: null,
       GOOSE_PROVIDER: null,
       GOOSE_MODEL: null,
     });
+  });
+
+  it("asks for no secrets unless its caller does, as Mesh Agent mode's goose", async () => {
+    const { process } = await start();
+    expect(process.options.secrets).toBeUndefined();
   });
 
   it("points goose's Databricks provider at a packaged workspace", async () => {
@@ -176,6 +530,7 @@ describe("GooseProcess", () => {
       env: { BUZZ_SECURITY_URL: "http://127.0.0.1:1/" },
     });
     expect(fake.geese[0]?.killed).toBe(false);
+    expect(fake.geese[0]?.options.secrets).toBeUndefined();
   });
 
   it("still fails a protected start at its time limit when a goose without the security hooks never exits", async () => {
@@ -242,6 +597,31 @@ describe("GooseProcess", () => {
     expect(process.prompts.get(session.id)).toBe("Be Buzz");
   });
 
+  it("replaces goose's base prompt with ours, raw, when asked", async () => {
+    const { open, process } = await start();
+    const session = await open({
+      systemPrompt: "Be {{brief}}",
+      replacePrompt: true,
+    });
+    expect(process.prompts.get(session.id)).toBe(
+      "{% raw %}Be {{brief}}{% endraw %}",
+    );
+  });
+
+  it.each(["{% endraw %}", "{%endraw%}", "{%- endraw %}", "{% endraw -%}"])(
+    "keeps an embedded raw-block terminator %s from closing the prompt wrapper",
+    async (endraw) => {
+      const { open, process } = await start();
+      const session = await open({
+        systemPrompt: `Before ${endraw} {{literal}} after`,
+        replacePrompt: true,
+      });
+      expect(process.prompts.get(session.id)).toBe(
+        "{% raw %}Before  {{literal}} after{% endraw %}",
+      );
+    },
+  );
+
   it("gives each session its own server, closed with it", async () => {
     const { goose, open, fake } = await start();
     const first = await open();
@@ -295,11 +675,13 @@ describe("GooseProcess", () => {
     const session = await open();
     session.conversation = "channel/root";
     const response = await process.mcp(session.id, "tools/list");
-    expect(tools).toHaveBeenCalledWith("channel/root", {
-      id: 1,
-      method: "tools/list",
-      params: {},
-    });
+    expect(tools).toHaveBeenCalledWith(
+      "channel/root",
+      { id: 1, method: "tools/list", params: {} },
+      expect.objectContaining({ aborted: true }),
+      // It has made no model call yet.
+      undefined,
+    );
     // goose matches the reply to its request by the id it sent.
     expect(response).toEqual({
       jsonrpc: "2.0",
@@ -349,7 +731,7 @@ describe("GooseProcess", () => {
         name,
         arguments: { content: "hi", final: true },
       });
-      await expect(settled).resolves.toEqual({ ok: true });
+      await expect(settled).resolves.toEqual({ ok: true, answered: true });
       expect(session.busy).toBe(false);
       expect(session.working).toBe(true);
       session.interrupt();
@@ -359,6 +741,193 @@ describe("GooseProcess", () => {
       expect(session.working).toBe(false);
     },
   );
+
+  it("ends the turn once goose reports a final send's result", async () => {
+    const { open, process } = await start();
+    process.hold = true;
+    const session = await open();
+    const settled = session.send("hello");
+    await flush();
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await expect(settled).resolves.toEqual({ ok: true, answered: true });
+    // Cancelled before goose has the result, the send would be saved as
+    // interrupted.
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "in_progress",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([]);
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([session.id]);
+    await session.idle();
+    expect(session.working).toBe(false);
+    // The next turn is not cancelled by its own results.
+    const next = session.send("again");
+    await flush();
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t2",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([session.id]);
+    process.turns[1]?.finish();
+    await expect(next).resolves.toEqual({ ok: true });
+  });
+
+  it("runs a message that arrives as a final send ends its turn as the next turn", async () => {
+    const { open, process } = await start();
+    process.hold = true;
+    const session = await open();
+    const first = session.send("one");
+    await flush();
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await expect(first).resolves.toEqual({ ok: true, answered: true });
+    const second = session.send("two");
+    await flush();
+    expect(process.turns[0]?.steered).toEqual([]);
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([session.id]);
+    expect(process.turns.map((turn) => turn.text)).toEqual(["one", "two"]);
+    process.turns[1]?.finish();
+    await expect(second).resolves.toEqual({ ok: true });
+  });
+
+  it("queues a message sent while a final send's cancel is ending the turn", async () => {
+    const { goose, process, release } = await slow("session/cancel");
+    process.hold = true;
+    const session = await goose.open({
+      cwd: "/work",
+      systemPrompt: "",
+      tools: ok,
+    });
+    const first = session.send("one");
+    await flush();
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await expect(first).resolves.toEqual({ ok: true, answered: true });
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    // The cancel is on its way, and goose has not ended the turn yet.
+    const second = session.send("two");
+    await flush();
+    expect(process.turns[0]?.steered).toEqual([]);
+    release();
+    await vi.waitFor(() =>
+      expect(process.turns.map((turn) => turn.text)).toEqual(["one", "two"]),
+    );
+    process.turns[1]?.finish();
+    await expect(second).resolves.toEqual({ ok: true });
+  });
+
+  it("ends the turn on its final send's result, not another call's", async () => {
+    const { open, process } = await start();
+    process.hold = true;
+    const session = await open();
+    const settled = session.send("hello");
+    await flush();
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t2" },
+    });
+    await expect(settled).resolves.toEqual({ ok: true, answered: true });
+    // An earlier call's result, reported late.
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([]);
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t2",
+      status: "failed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([session.id]);
+    await session.idle();
+    expect(session.working).toBe(false);
+  });
+
+  it("lets a turn end on its own after a final send goose did not name", async () => {
+    const { open, process } = await start();
+    process.hold = true;
+    const session = await open();
+    const settled = session.send("hello");
+    await flush();
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+    });
+    await expect(settled).resolves.toEqual({ ok: true, answered: true });
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([]);
+    process.turns[0]?.finish();
+    await session.idle();
+    expect(session.working).toBe(false);
+  });
+
+  it("keeps the turn going after a final send while another message waits", async () => {
+    const { open, process } = await start();
+    process.hold = true;
+    const session = await open();
+    const first = session.send("one");
+    await flush();
+    const second = session.send("two");
+    await flush();
+    expect(process.turns[0]?.steered).toEqual(["two"]);
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await flush();
+    expect(process.cancelled).toEqual([]);
+    process.turns[0]?.finish();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { ok: true },
+      { ok: true, answered: true },
+    ]);
+  });
 
   it("steers a message that arrives mid-turn into it", async () => {
     const { open, process } = await start();
@@ -933,8 +1502,8 @@ describe("GooseProcess", () => {
     });
     await flush();
     expect(step.mock.calls).toEqual([
-      ["shell", "ls"],
-      ["Writing reply", undefined],
+      ["shell", "ls", undefined],
+      ["Writing reply", undefined, undefined],
     ]);
     process.turns[0]?.finish();
   });
@@ -957,6 +1526,12 @@ describe("GooseProcess", () => {
     });
   });
 
+  it("does not claim a blank model turn answered in Buzz", async () => {
+    const { open } = await start();
+    const session = await open();
+    await expect(session.send("hello")).resolves.toEqual({ ok: true });
+  });
+
   it.each(["send", "reply_in_subthread"])(
     "ends work that acted in Buzz with %s without its closing text",
     async (name) => {
@@ -975,7 +1550,7 @@ describe("GooseProcess", () => {
       });
       await flush();
       process.turns[0]?.finish();
-      await expect(settled).resolves.toEqual({ ok: true });
+      await expect(settled).resolves.toEqual({ ok: true, answered: true });
     },
   );
 
@@ -1419,7 +1994,34 @@ describe("stepLabel", () => {
         title: "buzz: send",
         rawInput: { text: "hi", path: "/a/b/notes.md" },
       }),
-    ).toEqual({ tool: "send", target: "notes.md" });
+    ).toEqual({ tool: "send", target: "notes.md", origin: "buzz" });
+    // goose spells a Buzz tool's name with spaces in the title and exactly in
+    // `_meta`, with its extension. The step reports the bare name and its
+    // origin, which the step text titles.
+    const buzz = stepLabel({
+      sessionUpdate: "tool_call",
+      title: "buzz: channel list",
+      _meta: {
+        goose: {
+          toolCall: { toolName: "buzz__channel_list", extensionName: "buzz" },
+        },
+      },
+    });
+    expect(buzz).toEqual({ tool: "channel_list", origin: "buzz" });
+    expect(buzz && stepText(buzz)).toBe("List channels");
+    // goose's own `edit` and another extension's `search` are not Buzz's.
+    for (const [toolName, extensionName, tool] of [
+      ["edit", "developer", "edit"],
+      ["docs__search", "docs", "search"],
+    ]) {
+      const other = stepLabel({
+        sessionUpdate: "tool_call",
+        title: tool,
+        _meta: { goose: { toolCall: { toolName, extensionName } } },
+      });
+      expect(other).toEqual({ tool });
+      expect(other && stepText(other)).toBe(tool);
+    }
   });
 });
 
@@ -1518,6 +2120,56 @@ it("keeps Goose steers in order across an Attention refresh", async () => {
     await flush();
     await goose.close(session);
     await Promise.all([first, second, third]);
+  }
+});
+
+it("steers with a message's built text only when it joins the running turn", async () => {
+  const { open, process, goose } = await start();
+  process.hold = true;
+  const session = await open({
+    choice: () => ({ provider: "openai", model: "gpt-4.1" }),
+  });
+  const first = session.send("one");
+  await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+  const prompt = (text: string) => vi.fn(async () => text);
+  const two = prompt("two");
+  const three = prompt("three");
+  const steered = session.send("old two", { refresh: two });
+  // Another model cannot join the running turn: it runs as its own.
+  const other = session.send("old three", { refresh: three }, "o3");
+  try {
+    await vi.waitFor(() => expect(process.turns[0]?.steered).toHaveLength(1));
+    expect(process.turns[0]?.steered[0]).toBe(steerPrompt("two"));
+    expect(two).toHaveBeenCalledExactlyOnceWith();
+    process.turns[0]?.finish();
+    await vi.waitFor(() => expect(process.turns).toHaveLength(2));
+    expect(process.turns[1]?.text).toBe("three");
+    expect(three).toHaveBeenCalledExactlyOnceWith();
+    process.turns[1]?.finish();
+  } finally {
+    await flush();
+    await goose.close(session);
+    await Promise.all([first, steered, other]);
+  }
+});
+
+it("rebuilds an Attention prompt as it joins the running turn", async () => {
+  const { open, process, goose } = await start();
+  process.hold = true;
+  const session = await open();
+  const first = session.send("one");
+  await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+  const refresh = vi.fn(async () => "wake");
+  const woken = session.send("old wake", { current: () => true, refresh });
+  try {
+    await vi.waitFor(() => expect(process.turns[0]?.steered).toHaveLength(1));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    expect(process.turns[0]?.steered[0]).toBe(steerPrompt("wake"));
+    process.turns[0]?.finish();
+  } finally {
+    await flush();
+    await goose.close(session);
+    await Promise.all([first, woken]);
   }
 });
 
@@ -1672,4 +2324,184 @@ it("keeps a failed close failed for a strict one while goose runs, and counts it
   process.exit(null);
   await goose.exited;
   await expect(goose.close(session, true)).resolves.toBeUndefined();
+});
+
+it("exposes identified ACP actions without refreshing queued work, replays or silent turns", async () => {
+  const { goose, open, process } = await start();
+  process.hold = true;
+  const session = await open();
+  const local = createLocalAgentActivity();
+  const activity = createAgentActivity(
+    false,
+    () => {},
+    () => true,
+    undefined,
+    undefined,
+    { scope: "s", source: local.reader },
+  );
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const request = (messageId: string, activityScope = messageId) => {
+    const work = local.begin({
+      scope: "s",
+      agent: "a",
+      channelId: "c",
+      messageId,
+      threadRootId: messageId,
+      thread: true,
+    });
+    const done = session.send(
+      messageId,
+      {
+        activityScope,
+        step: work.step,
+        action: work.action,
+        acknowledged: work.started,
+        superseded: work.supersede,
+      },
+      messageId === "second" ? "other-model" : undefined,
+    );
+    void done.then(work.finish);
+    return { work, done };
+  };
+  const row = (messageId: string) =>
+    activity.queries
+      .snapshot("c")
+      .local?.find((row) => row.messageId === messageId);
+  const call = (toolCallId: string) =>
+    process.update(session.id, {
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Read",
+      rawInput: { path: "private.txt" },
+    });
+  try {
+    const first = request("first");
+    await flush();
+    expect(row("first")?.lastAction).toBeUndefined();
+    call("call-1");
+    await flush();
+    const action = row("first")?.lastAction;
+    expect(action).toEqual({
+      turnId: expect.any(String),
+      sequence: 1,
+      occurredAt: 1_000_000,
+    });
+    now.mockReturnValue(1_001_000);
+    call("call-2");
+    await flush();
+    expect(row("first")?.lastAction).toEqual({
+      ...action,
+      sequence: 2,
+      occurredAt: 1_001_000,
+    });
+    const latest = row("first")?.lastAction;
+    // Same native event, changing display labels, typing and host liveness are not actions.
+    now.mockReturnValue(4_661_000);
+    call("call-1");
+    process.update(session.id, {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "thinking" },
+    });
+    process.update(session.id, {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "ping" },
+    });
+    process.update(session.id, { sessionUpdate: "usage_update", used: 100 });
+    process.update(session.id, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: process.turns[0]?.runId } },
+    });
+    await flush();
+    expect(row("first")?.lastAction).toBe(latest);
+    expect(row("first")?.state).toBe("working");
+    expect(activity.queries.snapshot("other").local ?? []).toEqual([]);
+    const second = request("second");
+    await flush();
+    expect(row("second")?.lastAction).toBeUndefined();
+    call("call-2");
+    await flush();
+    expect(row("second")?.lastAction).toBeUndefined();
+    call("call-queued");
+    await flush();
+    expect(row("first")?.lastAction).toEqual({
+      ...action,
+      sequence: 3,
+      occurredAt: 4_661_000,
+    });
+    expect(row("second")?.lastAction).toBeUndefined();
+    process.turns[0]?.finish();
+    await flush();
+    call("call-queued");
+    await flush();
+    expect(row("second")?.lastAction).toBeUndefined();
+    call("call-3");
+    await flush();
+    expect(row("second")?.lastAction).toEqual({
+      turnId: expect.any(String),
+      sequence: 1,
+      occurredAt: 4_661_000,
+    });
+    expect(row("second")?.lastAction?.turnId).not.toBe(action?.turnId);
+    process.turns[1]?.finish();
+    await Promise.all([first.done, second.done]);
+    const settled = row("second")?.lastAction;
+    call("late-call");
+    await flush();
+    expect(row("second")?.state).toBe("done");
+    expect(row("second")?.lastAction).toBe(settled);
+
+    const third = request("third");
+    await flush();
+    call("call-4");
+    await flush();
+    const beforeSteer = row("third")?.lastAction;
+    expect(beforeSteer?.sequence).toBe(1);
+    const fourth = request("fourth", "third");
+    await flush();
+    expect(process.turns[2]?.steered).toEqual(["fourth"]);
+    // Queue acknowledgement is not proof the in-flight response consumed it.
+    call("before-consumption");
+    await flush();
+    expect(row("third")?.lastAction).toBe(beforeSteer);
+    expect(row("fourth")?.lastAction).toBeUndefined();
+    process.turns[2]?.finish();
+    await Promise.all([third.done, fourth.done]);
+  } finally {
+    now.mockRestore();
+    activity.dispose();
+    await goose.stop();
+  }
+});
+
+it("removes Extension Manager whatever case an agent's server names it", async () => {
+  const removed: unknown[] = [];
+  const goose = {
+    request: vi.fn(async (method: string, params: unknown) => {
+      if (method.endsWith("/extensions/remove")) removed.push(params);
+      return { extensions: [{ extensionKey: "extensionmanager" }] };
+    }),
+  };
+  await GOOSE.disableInherited?.(
+    goose as never,
+    "s1",
+    {
+      inherited: [],
+      on: [],
+      servers: [
+        {
+          name: "ExtensionManager",
+          enabled: true,
+          slot: "0000000000000001",
+          transport: "stdio",
+          command: "x",
+          args: [],
+          env: [{ name: "A", value: "1" }],
+        },
+      ] as never,
+    },
+    false,
+  );
+  expect(removed).toEqual([
+    { sessionId: "s1", extensionKey: "extensionmanager" },
+  ]);
 });

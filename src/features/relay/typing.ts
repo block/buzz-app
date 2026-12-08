@@ -1,5 +1,6 @@
 import type { RelayEvent } from "./events";
 import { threadReference } from "./thread-reference";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const ACTIVITY_LIFETIME_MS = 8_000;
 const POST_MESSAGE_QUIET_MS = 2_000;
@@ -27,7 +28,7 @@ export function createTyping(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const records = new Map<string, ParticipantActivity>();
   const listeners = new Set<() => void>();
-  let snapshot: readonly TypingEntry[] = Object.freeze([]);
+  let snapshot: readonly TypingEntry[] = freezeArray([]);
   function retainUntil(record: ParticipantActivity) {
     return Math.max(
       Math.max(record.lastActivityAt, record.lastMessageAt) +
@@ -61,7 +62,7 @@ export function createTyping(
       next.every((e, i) => e === snapshot[i])
     )
       return;
-    snapshot = Object.freeze(next);
+    snapshot = freezeArray(next);
     for (const listener of listeners) notify(listener);
   }
   function receiveActivity(
@@ -122,7 +123,25 @@ export function createTyping(
     )
       return;
     const threadRootId = threadReference(event)?.rootId;
-    const key = `${channelId}:${threadRootId ?? ""}:${event.pubkey}`;
+    const record = recordFor(channelId, threadRootId, event.pubkey);
+    if (typing) {
+      if (record) receiveActivity(record, at, now);
+      return;
+    }
+    if (record) recordCompletion(record, at, now);
+    // A reply in a thread also ends the author's channel-level typing: its
+    // pulses and replies can be filed apart for the same turn. Other threads
+    // keep theirs.
+    const channel =
+      threadRootId && recordFor(channelId, undefined, event.pubkey);
+    if (channel) recordCompletion(channel, at, now);
+  }
+  function recordFor(
+    channelId: string,
+    threadRootId: string | undefined,
+    pubkey: string,
+  ) {
+    const key = `${channelId}:${threadRootId ?? ""}:${pubkey}`;
     let record = records.get(key);
     if (!record) {
       if (records.size >= MAX_ACTIVITY_RECORDS) return;
@@ -130,7 +149,7 @@ export function createTyping(
         entry: Object.freeze({
           channelId,
           ...(threadRootId ? { threadRootId } : {}),
-          pubkey: event.pubkey,
+          pubkey,
         }),
         lastActivityAt: -1,
         lastMessageAt: -1,
@@ -139,8 +158,7 @@ export function createTyping(
       };
       records.set(key, record);
     }
-    if (typing) receiveActivity(record, at, now);
-    else recordCompletion(record, at, now);
+    return record;
   }
   function accept(events: readonly RelayEvent[], live = false) {
     if (closed) return;

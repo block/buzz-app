@@ -1,22 +1,29 @@
-import { memo, useEffect, useId, useLayoutEffect } from "react";
+import { memo, type ReactNode, useEffect, useId, useLayoutEffect } from "react";
 import {
   ConversationTimeline,
   useConversation,
 } from "../../features/conversation/Conversation";
+import type { ChannelTimelineProps } from "../../features/messages/ChannelTimeline";
 import type { PageNavigation } from "../../features/navigation/service";
 import { useChannelWindow } from "../../features/relay/react";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { headRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
+import { MessageLoading } from "../../features/messages/MessageLoading";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Channels.module.css";
 
 export const ChannelBody = memo(function ChannelBody({
   cached,
+  intro,
+  trailing,
+  latestRequest,
   viewer,
   revealMessageId,
+  openThreadRootId,
   inlineTarget,
   marksRead,
+  offerMessageLinks,
   holding,
   onOpenThread,
   navigation,
@@ -24,15 +31,18 @@ export const ChannelBody = memo(function ChannelBody({
 }: {
   onContentReady?(channelId: string): void;
   cached: boolean;
+  intro?: ReactNode;
+  trailing?: ChannelTimelineProps["trailing"];
+  latestRequest?: AbortSignal | undefined;
   viewer?: string | undefined;
   navigation?: PageNavigation | undefined;
   revealMessageId?: string | undefined;
+  openThreadRootId?: string | undefined;
   /** One exact visit to a loaded message, without a page navigation. */
-  inlineTarget?:
-    | Readonly<{ messageId: string; signal: AbortSignal }>
-    | undefined;
+  inlineTarget?: ChannelTimelineProps["inlineTarget"];
   /** False: viewing rows marks nothing read. */
   marksRead?: boolean | undefined;
+  offerMessageLinks?: boolean | undefined;
   /** Show the loading notice instead of the list, as while a message is sought. */
   holding?: boolean | undefined;
   onOpenThread?:
@@ -91,8 +101,8 @@ export const ChannelBody = memo(function ChannelBody({
         presented: true,
       });
   }, [cached, navigation, window.status]);
-  // While recovery retries this timeline's head read it owns the one Retry
-  // now, in its notice after the quiet delay; the empty timeline waits.
+  // While recovery retries this timeline's head read, its notice is the one
+  // report, after the quiet delay; the empty timeline waits.
   if (window.status === "error" && !window.rows.length && !headRecovers)
     return (
       <div
@@ -111,16 +121,18 @@ export const ChannelBody = memo(function ChannelBody({
   if (holding || (window.status !== "ready" && !window.rows.length))
     return (
       <div
-        className={`${styles.empty} ${styles.timelinePlaceholder}`}
-        role="status"
+        className={`${styles.empty} ${styles.timelinePlaceholder} ${styles.timelineLoading}`}
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
-        Loading messages…
+        <MessageLoading />
       </div>
     );
   return (
     <ConversationTimeline
       continuityKey={continuityKey}
+      intro={intro}
+      trailing={trailing}
+      latestRequest={latestRequest}
       viewer={viewer}
       window={window}
       launchPending={
@@ -132,8 +144,10 @@ export const ChannelBody = memo(function ChannelBody({
       }
       {...(onOpenThread ? { onOpenThread } : {})}
       revealMessageId={revealMessageId}
+      openThreadRootId={openThreadRootId}
       inlineTarget={inlineTarget}
       marksRead={marksRead}
+      offerMessageLinks={offerMessageLinks}
       navigation={navigation}
       chatPresentation={solo}
       historyControl={solo ? "scroll" : "button"}

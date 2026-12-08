@@ -1,5 +1,6 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
+import { peerPresenceAdmitted } from "./presence.mjs";
 import { open } from "./timeline.mjs";
 
 test.use({
@@ -46,7 +47,7 @@ test("keyboard removal of the final DM moves focus to a surviving section", asyn
     await dm.focus();
     await dm.press("Shift+F10");
     await page
-      .getByRole("menuitem", { name: "Remove from Team", exact: true })
+      .getByRole("menuitem", { name: "Close conversation", exact: true })
       .click();
     await expect(dms).toHaveCount(remaining - 1);
   }
@@ -133,17 +134,14 @@ for (const cold of [false, true]) {
       await expect(
         page
           .getByRole("article", { name: "Conversation" })
-          .getByRole("tab", { name: "Alice Fixture", exact: true }),
-      ).toHaveText("Alice Fixture");
+          .getByRole("button", {
+            name: "Manage members of Alice Fixture",
+            exact: true,
+          }),
+      ).toContainText("Alice Fixture");
       expect(labelReads()).toHaveLength(before);
       await expect(dm.locator(".buzz-avatar")).toHaveText("A");
-      await expect
-        .poll(() =>
-          app.report.presenceSnapshots.some((snapshot) =>
-            snapshot.filter.authors.includes(app.participants[0]),
-          ),
-        )
-        .toBe(true);
+      await peerPresenceAdmitted(app);
     } finally {
       app.relay.releaseProfiles();
     }

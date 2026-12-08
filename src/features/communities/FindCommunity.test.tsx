@@ -86,7 +86,6 @@ it("shows the host while finding, then only published facts, gating Join on ever
   expect(screen.queryByRole("button", { name: /join/i })).toBeNull();
   await act(async () => info.resolve(Response.json(buzz)));
   expect(joinCommunity()).toBeVisible();
-  expect(screen.getByText(host)).toHaveClass("text-body");
   expect(document.querySelector("img")).toHaveAttribute(
     "src",
     "https://cdn.example.com/icon.png",
@@ -299,6 +298,65 @@ it("with autoJoin a policy's consent is still asked on Join Community", async ()
   expect(onJoin).not.toHaveBeenCalled();
 });
 
+it("a community whose consent was given asks nothing on Join Community, and Join attests it", async () => {
+  const request = relay(() => ({
+    "/": Response.json(buzz),
+    "/api/join-policy": Response.json({ policy }),
+  }));
+  const onJoin = vi.fn();
+  const consentGiven = vi.fn(() => true);
+  const user = userEvent.setup();
+  render(
+    <FindCommunity
+      url={url}
+      onCancel={vi.fn()}
+      onJoin={onJoin}
+      consentGiven={consentGiven}
+      request={request}
+    />,
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  expect(consentGiven).toHaveBeenCalledWith(
+    expect.objectContaining({ url, policy }),
+  );
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  await user.click(join());
+  expect(onJoin).toHaveBeenCalledWith(expect.objectContaining({ url }), {
+    adult: true,
+    agreed: true,
+  });
+});
+
+it("with autoJoin a community whose consent was given joins at once, attesting it", async () => {
+  const request = relay(() => ({
+    "/": Response.json(buzz),
+    "/api/join-policy": Response.json({ policy }),
+  }));
+  const onJoin = vi.fn(() => new Promise<void>(() => {}));
+  render(
+    <FindCommunity
+      url={url}
+      onCancel={vi.fn()}
+      onJoin={onJoin}
+      autoJoin
+      consentGiven={() => true}
+      request={request}
+    />,
+  );
+  await waitFor(() =>
+    expect(onJoin).toHaveBeenCalledWith(expect.objectContaining({ url }), {
+      adult: true,
+      agreed: true,
+    }),
+  );
+  expect(
+    screen.getByRole("heading", { name: "Joining community" }),
+  ).toBeVisible();
+  expect(joinCommunity()).toBeNull();
+});
+
 it("announces the lookup only after a second, and again a second after Retry", async () => {
   vi.useFakeTimers();
   try {
@@ -399,6 +457,9 @@ it("an unreachable relay offers Retry, which looks again", async () => {
   expect(
     screen.getByRole("heading", { name: "Couldn’t find community" }),
   ).toBeVisible();
+  expect(
+    screen.getByText("GET / did not complete: TypeError: fetch failed"),
+  ).toBeVisible();
   expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   expect(
     precedes(
@@ -417,6 +478,27 @@ it("an unreachable relay offers Retry, which looks again", async () => {
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("shows which read failed under the copy, outside the alert", async () => {
+  render(
+    <FindCommunity
+      url={url}
+      onCancel={vi.fn()}
+      onJoin={vi.fn()}
+      request={relay(() => ({
+        "/": Response.json(buzz),
+        "/api/join-policy": new Response("<html></html>"),
+      }))}
+    />,
+  );
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "Could not reach the relay. Check your connection and try again.",
+  );
+  const detail = "GET /api/join-policy returned non-JSON";
+  expect(alert).not.toHaveTextContent(detail);
+  expect(screen.getByText(detail)).toBeVisible();
+});
+
 it.each([
   [
     "an HTML page",
@@ -425,7 +507,9 @@ it.each([
   ],
   [
     "a Buzz relay with no community here",
-    Response.json({ name: "Buzz Relay" }),
+    new Response("relay: no community is configured for this host", {
+      status: 404,
+    }),
     "No community is set up at this address.",
   ],
 ])("%s offers only Cancel", async (_label, answer, message) => {

@@ -10,7 +10,9 @@ export type RecoveryStatus = "failed" | "busy" | "settled";
 export type RecoverySource = Readonly<{
   status(): RecoveryStatus;
   subscribe(listener: () => void): () => void;
-  retry(): void;
+  /** `background` is true only from recovery's own timer, so a source can
+   * keep a retry it has already scheduled; signals and credentials omit it. */
+  retry(background?: boolean): void;
   /** Credentials changed: read again after any read already in flight, even
    * one its status does not show (a ready catalog revalidating). Without it,
    * recovery waits out a `busy` read before retrying. */
@@ -80,10 +82,10 @@ export function reauthorizedOnce(
 export const RECOVERY_DELAYS_MS = Object.freeze([
   1_000, 2_000, 4_000, 8_000, 16_000, 30_000,
 ]);
-/** Recovery shows its notice only once it lasts this long, so a socket blip
- * or a failure that the first retries fix stays quiet. Its own timer, not a
- * retry, starts it: a retry that hangs still shows the notice. */
-export const RECOVERY_NOTICE_DELAY_MS = 3_000;
+/** Recovery shows its notice only once it lasts this long, so a socket blip,
+ * a wake from sleep or a failure that the first retries fix stays quiet. Its
+ * own timer, not a retry, starts it: a retry that hangs still shows the notice. */
+export const RECOVERY_NOTICE_DELAY_MS = 30_000;
 
 export function createRecovery(
   sources: readonly RecoverySource[],
@@ -180,16 +182,17 @@ export function createRecovery(
     timer = timers.setTimeout(() => {
       timer = undefined;
       attempt++;
-      run();
+      run(undefined, true);
     }, delay);
   }
-  function run(except?: RecoverySource) {
+  function run(except?: RecoverySource, background = false) {
     if (disposed) return;
     // Retries can publish synchronously; evaluate once after all of them.
     running = true;
     try {
       for (const source of sources)
-        if (source !== except && source.status() === "failed") source.retry();
+        if (source !== except && source.status() === "failed")
+          source.retry(background || undefined);
     } finally {
       running = false;
     }

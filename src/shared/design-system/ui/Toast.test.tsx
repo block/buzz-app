@@ -9,6 +9,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   ToastNotice,
@@ -108,6 +109,45 @@ it("keeps notice navigation separate from its explicit actions", async () => {
   expect(open).toHaveBeenCalledTimes(1);
 });
 
+it("puts notice navigation first in the toast's Tab order and opens it with Enter or Space", async () => {
+  const user = userEvent.setup();
+  const open = vi.fn();
+  render(
+    <ToastProvider>
+      <ToastNotice
+        title="Update Notes"
+        navigation={{ label: "Manage update checks", open }}
+        onDismiss={() => {}}
+      >
+        <Button>Update</Button>
+      </ToastNotice>
+    </ToastProvider>,
+  );
+  const body = await screen.findByRole("button", {
+    name: "Manage update checks",
+  });
+  // WebKit Tabs past a button without an explicit tabindex unless the OS
+  // enables full keyboard access.
+  expect(body).toHaveAttribute("tabindex", "0");
+  // user-event has no F6 in its key map; Sonner matches the hotkey by code.
+  fireEvent.keyDown(document.body, { key: "F6", code: "F6" });
+  expect(body.closest("[data-sonner-toaster]")).toHaveFocus();
+  await user.tab();
+  expect(body.closest("[data-sonner-toast]")).toHaveFocus();
+  await user.tab();
+  expect(body).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(open).toHaveBeenCalledTimes(1);
+  await user.keyboard(" ");
+  expect(open).toHaveBeenCalledTimes(2);
+  await user.tab();
+  expect(
+    screen.getByRole("button", { name: "Dismiss notification" }),
+  ).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Update" })).toHaveFocus();
+});
+
 it("keeps startup notices inside the inert toast host", async () => {
   const host = document.createElement("div");
   host.id = "buzz-toast-root";
@@ -189,7 +229,7 @@ it("keeps all unresolved recovery controls accessible, including after Escape an
   expect(screen.getAllByRole("button", { name: /Retry/ })).toHaveLength(5);
 });
 
-it("explicit dismissal calls the source once", async () => {
+it("explicit dismissal calls the source once, synchronously on button activation", async () => {
   const dismiss = vi.fn();
   render(
     <ToastProvider>
@@ -199,6 +239,7 @@ it("explicit dismissal calls the source once", async () => {
   fireEvent.click(
     await screen.findByRole("button", { name: "Dismiss notification" }),
   );
+  expect(dismiss).toHaveBeenCalledOnce();
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
@@ -309,6 +350,32 @@ it("keeps completed feedback after its source leaves and dismisses by its return
   view.unmount();
 });
 
+it("runs a completed-feedback action once while its card exits", async () => {
+  const undo = vi.fn();
+  function Source() {
+    const notify = useToastNotification();
+    return (
+      <Button
+        onClick={() =>
+          notify("Archived", "success", { label: "Undo", onClick: undo })
+        }
+      >
+        Archive
+      </Button>
+    );
+  }
+  render(
+    <ToastProvider>
+      <Source />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  const action = await screen.findByRole("button", { name: "Undo" });
+  fireEvent.click(action);
+  fireEvent.click(action);
+  expect(undo).toHaveBeenCalledOnce();
+});
+
 it("preserves a toast action's focus destination after the toast host leaves", async () => {
   function Host() {
     const [visible, setVisible] = useState(true);
@@ -359,4 +426,26 @@ it("cancels a dismissed toast's pending removal when its host unmounts", async (
   expect(vi.getTimerCount()).toBeGreaterThan(0);
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("leaves no toast behind when a notice's source goes before the toast mounts", async () => {
+  // Sonner adds a toast from a timer and applies a dismissal two frames later.
+  // On a busy page the frames can come first.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const view = render(
+    <ToastProvider>
+      <ToastNotice title="Checking deletion" />
+    </ToastProvider>,
+  );
+  view.rerender(<ToastProvider>{null}</ToastProvider>);
+  await act(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+      ),
+  );
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.queryByText("Checking deletion")).toBeNull();
 });

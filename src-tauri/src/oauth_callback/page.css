@@ -14,8 +14,15 @@
   --surface-panel: #fff;
   --text-standard: #0f0f0f;
   --text-subtle: #525252;
+  --text-on-prominent: #fff;
+  --affordance-prominent: #000;
+  --affordance-prominent-hover: #191919;
+  --affordance-prominent-pressed: #525252;
+  --border-focus: #000;
   --space-panel-inset: 2rem;
   --radius-container: 2rem;
+  --radius-capsule: 2.125rem;
+  --duration-state: 150ms;
   --duration-settle: 220ms;
   --easing-enter: cubic-bezier(0.23, 1, 0.32, 1);
   --shadow-panel: 0 1rem 2.5rem rgb(35 30 30 / 6%);
@@ -131,14 +138,15 @@ p {
   letter-spacing: -0.0025em;
 }
 
-p:empty {
-  display: none;
-}
-
 .brand {
   position: absolute;
   inset-block-start: 1.09375rem;
   inset-inline-start: 3rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5;
 }
 
 .brand svg {
@@ -151,52 +159,9 @@ p:empty {
   fill: currentColor;
 }
 
-/* Federated handoffs share the account card, with Buzz's mode-aware shell.
-   Their native owner still has to verify the account after this page appears. */
-:root[data-provider="Buzz"] {
-  color-scheme: light dark;
-  --bg-app: #f1f1f2;
-  --texture-dots-color: color-mix(in srgb, var(--bg-app) 94%, black);
-  background-image: radial-gradient(
-    var(--texture-dots-color) 1px,
-    transparent 1px
-  );
-  background-size: 24px 24px;
-}
-
-[data-provider="Buzz"] .page {
-  padding: min(1.5rem, 4vw);
-  align-items: center;
-}
-
+/* Keep the federated card readable with enlarged text in a narrow window. */
 [data-provider="Buzz"] main {
   padding: min(var(--space-panel-inset), 4vw);
-  border-radius: min(var(--radius-container), 4vw);
-}
-
-[data-provider="Buzz"] .brand {
-  position: static;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-block-end: 1.5rem;
-  font-weight: 500;
-  line-height: 1.5;
-}
-
-[data-provider="Buzz"] .brand svg {
-  block-size: 1.3125rem;
-  flex-shrink: 0;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-provider="Buzz"] {
-    --bg-app: #101010;
-    --surface-panel: #1a1a1a;
-    --text-standard: #fff;
-    --text-subtle: #a4a4a4;
-    --texture-dots-color: color-mix(in srgb, var(--bg-app) 92%, white);
-  }
 }
 
 h1 {
@@ -205,6 +170,48 @@ h1 {
   line-height: 1.25;
   font-weight: 500;
   letter-spacing: -0.015em;
+}
+
+/* The shared prominent Button recipe, on the link back to the app. */
+.action {
+  display: flex;
+  align-items: center;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-block-size: 2.5rem;
+  margin-block-start: 1.5rem;
+  /* In a narrow card with enlarged text the inset yields before the label breaks mid-word. */
+  padding: 0.5rem min(1.5rem, 12%);
+  border: 1px solid transparent;
+  border-radius: var(--radius-capsule);
+  background: var(--affordance-prominent);
+  color: var(--text-on-prominent);
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0.0025em;
+  text-align: center;
+  text-decoration: none;
+  transition: background-color var(--duration-state) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .action:hover {
+    background: var(--affordance-prominent-hover);
+  }
+}
+
+.action:active {
+  background: var(--affordance-prominent-pressed);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Beside the link nothing closes the page: plain manual-close text at the hint's distance. */
+.action + p {
+  margin-block-start: 1.5rem;
 }
 
 .hint {
@@ -263,11 +270,14 @@ body[data-complete="false"] #close-spinner {
   #close-spinner {
     animation: none;
   }
+
+  .action {
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {
-  :root,
-  :root[data-provider="Buzz"] {
+  :root {
     background: Canvas;
     color: CanvasText;
   }

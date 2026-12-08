@@ -1,12 +1,22 @@
-import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { viewerMember } from "../relay/membership";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import { Button } from "../../shared/design-system/ui/Button";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { XIcon } from "../../shared/design-system/icons";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { Select } from "../../shared/design-system/ui/Select";
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import { useListedChannel } from "../relay/listed-channel";
 import { useAgentOwnerEvidence } from "../profiles/useAgentOwnerEvidence";
 import messages from "../messages/Messages.module.css";
 import { AgentsContext, useAgents, useAgent } from "./react";
@@ -70,21 +80,62 @@ export function AgentConnectionSetup({
   rows?: readonly ChannelMessage[];
 }) {
   const agents = useContext(AgentsContext);
+  // Follow roster changes that land without a parent render.
+  const current = (listed: ChannelSummary | undefined) =>
+    listed ?? (channel && session.channels.get?.(channel.id));
+  const roster = useListedChannel(
+    session.channels,
+    channel?.id,
+    (listed) => current(listed)?.members,
+  );
+  const joined = useListedChannel(session.channels, channel?.id, (listed) =>
+    viewerMember(current(listed), session.viewer),
+  );
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
   );
+  // Only sends made while this conversation is open can offer channel setup.
+  // Receipt/verified echo confirms delivery; loading history never captures intent.
+  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
+  const channelId = channel?.id;
+  useEffect(() => {
+    setSent(new Set());
+    let active = true;
+    const stop = session.outbox?.observeSend((event) => {
+      if (
+        event.kind !== 9 ||
+        event.pubkey !== session.viewer ||
+        !event.tags.some(
+          ([name, value]) => name === "h" && value === channelId,
+        ) ||
+        !event.tags.some(([name]) => name === "p")
+      )
+        return;
+      return () => {
+        if (active) setSent((previous) => new Set([...previous, event.id]));
+      };
+    });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [session, channelId]);
   const isAgent = (key: string) => profiles.get(key)?.isAgent === true;
   // Only a DM has a peer; a channel can have thousands of members.
   const members =
-    channel?.channelType === "dm" ? [...new Set(channel.members ?? [])] : [];
+    channel?.channelType === "dm"
+      ? [...new Set(roster ?? [])].filter((key) => key !== session.viewer)
+      : [];
   const peer =
     channel?.channelType === "dm" &&
     !channel.archived &&
+    !channel.readOnly &&
+    !channel.cached &&
     channel.viewerRole !== "guest" &&
-    members.length === 2 &&
-    members.includes(session.viewer ?? "")
-      ? members.find((key) => key !== session.viewer)
+    joined &&
+    members.length === 1
+      ? members[0]
       : undefined;
   if (
     agents &&
@@ -116,7 +167,7 @@ export function AgentConnectionSetup({
     channel &&
     (channel.channelType === "stream" || channel.channelType === "forum") &&
     session.viewer &&
-    channel.members?.includes(session.viewer) &&
+    joined &&
     !channel.archived &&
     !channel.readOnly &&
     !channel.cached &&
@@ -125,8 +176,14 @@ export function AgentConnectionSetup({
   ) {
     return (
       <>
-        {[...connectionMentions(rows, session.viewer)]
-          .filter(([key]) => isAgent(key))
+        {[
+          ...connectionMentions(
+            rows.filter((row) => sent.has(row.id)),
+            session.viewer,
+          ),
+        ]
+          // Only a current member can reply here.
+          .filter(([key]) => isAgent(key) && roster?.includes(key))
           .map(([mentioned, message]) => (
             <Candidate
               key={`${session.scope}:${channel.id}:${mentioned}`}
@@ -168,7 +225,7 @@ function Candidate({
   const notify = useToastNotification();
   const dismissalKey = `agent-connection-dismissed:${JSON.stringify([channelId, peer])}`;
   const dismissed = useSyncExternalStore(
-    (listener) => subscribeView(session.scope, listener),
+    (listener) => subscribeView(session.scope, listener, dismissalKey),
     () => readView<unknown>(session.scope, dismissalKey, false) === true,
   );
   const owned = useAgentOwnerEvidence(session, peer);
@@ -226,6 +283,7 @@ function Candidate({
     (phase === "idle" &&
       (!choices.complete ||
         existing ||
+        choices.archives.archived.includes(peer) ||
         owned.status !== "ready" ||
         owned.owner !== session.viewer ||
         presence === "online" ||
@@ -294,7 +352,10 @@ export function AgentConnectionForm({
   preview?: boolean;
   onSendAgain?: (() => Promise<void>) | undefined;
 }) {
-  const { types } = useAgents(agents);
+  const { types: installedTypes } = useAgents(agents);
+  const types = installedTypes.filter(
+    (type) => !type.CreateModel || type.createModelReportsReadiness,
+  );
   const [draft, setDraft] = useState(() => connectionDraft(candidate, types));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -310,8 +371,21 @@ export function AgentConnectionForm({
     void Promise.resolve(provider?.check()).catch(() => {});
   }, [provider]);
   const Model = type?.CreateModel;
+  const [modelReadiness, setModelReadiness] = useState<{
+    draft: typeof draft;
+    ready: boolean;
+  }>();
+  const onModelReady = useCallback(
+    (ready: boolean) => {
+      setModelReadiness({ draft, ready });
+    },
+    [draft],
+  );
+  const configurationReady =
+    !Model || (modelReadiness?.draft === draft && modelReadiness?.ready);
+
   const connect = async () => {
-    if (!type || !draft || pending) return;
+    if (!type || !draft || pending || !configurationReady) return;
     if (preview) {
       setError("Preview only. No agent was imported.");
       return;
@@ -369,15 +443,14 @@ export function AgentConnectionForm({
                     />
                   </div>
                   {onDismiss && (
-                    <Button
+                    <IconButton
                       size="sm"
-                      variant="subtle"
+                      variant="ghost"
                       disabled={pending}
                       aria-label={`Dismiss connection setup for ${candidate.name}`}
+                      icon={<XIcon size={18} aria-hidden="true" />}
                       onClick={onDismiss}
-                    >
-                      Dismiss
-                    </Button>
+                    />
                   )}
                 </div>
                 <div className="flex flex-col gap-1">
@@ -393,9 +466,9 @@ export function AgentConnectionForm({
                         ? onSendAgain
                           ? `Send “Please respond to my message above.” to ${candidate.name} in your original message’s thread.`
                           : "Send a message to continue your conversation."
-                        : draft
+                        : type
                           ? "Review the settings to import this agent and continue your conversation."
-                          : "Choose a harness for this agent. Its previous harness is not available here."}
+                          : "Choose a harness to continue."}
                     {!done &&
                       " Stop this agent in old Buzz before connecting, so only one app replies."}
                   </p>
@@ -438,6 +511,8 @@ export function AgentConnectionForm({
                       />
                       {Model && draft && (
                         <Model
+                          key={type?.key}
+                          onReadyChange={onModelReady}
                           modelAppearance="inverted"
                           showEffort={false}
                           config={draft.config}
@@ -453,6 +528,7 @@ export function AgentConnectionForm({
                         disabled={
                           pending ||
                           !type ||
+                          !configurationReady ||
                           (!!provider && state?.readiness !== "ready")
                         }
                         onClick={() => void connect()}

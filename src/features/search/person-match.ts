@@ -16,13 +16,21 @@ const accent =
 // code point alone keeps a map from folded text back to the name for
 // underlining, and gives the same result as folding the whole name.
 const foldPoint = (char: string) =>
-  char.normalize("NFKD").replace(accent, "").toLowerCase().replace(/ς/g, "σ");
+  // ASCII has no accents, decompositions or final sigma.
+  char < "\x80"
+    ? char.toLowerCase()
+    : char
+        .normalize("NFKD")
+        .replace(accent, "")
+        .toLowerCase()
+        .replace(/ς/g, "σ");
+
+/** The folded code points of `text`, one or more per code point. */
+const foldChars = (text: string) =>
+  [...text].flatMap((char) => [...foldPoint(char)]);
 
 /** A name or query without accents and case. Keeps spaces at the ends. */
 export const foldName = (text: string) => [...text].map(foldPoint).join("");
-
-/** The normalized form for comparing and ordering names. */
-export const normalizeName = (text: string) => foldName(text).trim();
 
 /** Words are runs of letters, marks and digits; anything else separates them. */
 const wordChar = /[\p{L}\p{M}\p{N}]/u;
@@ -87,7 +95,7 @@ const startLength = 32;
  * than 16 starts is not `complete`: callers must match it directly.
  */
 export function nameStarts(name: string) {
-  const chars = [...name].flatMap((char) => [...foldPoint(char)]);
+  const chars = foldChars(name);
   let start = 0;
   let end = chars.length;
   while (start < end && space.test(chars[start] ?? "")) start += 1;
@@ -107,17 +115,139 @@ export function nameStarts(name: string) {
 export const startKey = (needle: string) =>
   [...needle].slice(0, startLength).join("");
 
+/**
+ * `anyOrder` adds tier 4 for a query of several words, for people search
+ * (README section 3). Mentions leave it off: they keep a multi-word query open
+ * only while it starts a known name.
+ */
+export type MatchOptions = { anyOrder?: boolean };
+
+/** The options for people search surfaces: a name's words in any order. */
+export const peopleSearch: MatchOptions = { anyOrder: true };
+
 export type PersonMatch = {
-  /** 0 equal, 1 name starts with the query, 2 a word equals it, 3 a word starts with it. */
-  tier: 0 | 1 | 2 | 3;
+  /** 0 equal, 1 name starts with the query, 2 a word equals it, 3 a word starts
+   * with it, 4 (only with `anyOrder`) the query's words match different words
+   * of the name in any order. */
+  tier: 0 | 1 | 2 | 3 | 4;
   /** Code point indexes of `name` that matched, for underlining. */
   positions: number[];
 };
+
+// Folding is the cost of matching, and the same names meet a new query on
+// every keystroke, so folded names stay folded. Long names are not kept,
+// raw or folded: combining marks can fold a long relay name to a short one.
+const foldedNames = new Map<string, readonly string[]>();
+const foldedLimit = 65536;
+const foldedChars = (name: string) => {
+  if (name.length > 128) return foldChars(name);
+  let chars = foldedNames.get(name);
+  if (!chars) {
+    chars = foldChars(name);
+    if (chars.length > 128) return chars;
+    if (foldedNames.size >= foldedLimit) foldedNames.clear();
+    foldedNames.set(name, chars);
+  }
+  return chars;
+};
+
+/** The normalized form for comparing and ordering names. Reads the folded
+ * names cache, since mentions normalize every name on each keystroke; a
+ * query adds one entry per keystroke, within the same bound. */
+export const normalizeName = (text: string) =>
+  foldedChars(text).join("").trim();
+
+/**
+ * Tier 4: each query word but the last equals a different word of the name,
+ * and the last starts another, in any order. Returns the matched spans, as
+ * `[from, length]` code point ranges of `chars`.
+ */
+/** The words of `chars` between `start` and `end`: runs of letters, marks and
+ * digits, so `o'brien` and `smith-jones` are two words each. */
+function wordsOf(chars: readonly string[], start: number, end: number) {
+  const words: { from: number; text: string }[] = [];
+  for (let from = start; from < end; from += 1) {
+    if (!isWord(chars[from]) || isWord(chars[from - 1])) continue;
+    let stop = from;
+    while (stop < end && isWord(chars[stop])) stop += 1;
+    words.push({ from, text: chars.slice(from, stop).join("") });
+  }
+  return words;
+}
+
+function wordsInAnyOrder(
+  chars: readonly string[],
+  start: number,
+  end: number,
+  needle: readonly string[],
+) {
+  const words = wordsOf(chars, start, end);
+  // The query splits into words as the name does.
+  const query = wordsOf(needle, 0, needle.length).map(({ text }) => text);
+  const prefix = query.pop();
+  if (!query.length || prefix === undefined) return undefined;
+  const spans: [number, number][] = [];
+  const free = [...words];
+  const take = (matches: (text: string) => boolean, length: number) => {
+    const at = free.findIndex(({ text }) => matches(text));
+    const [word] = at < 0 ? [] : free.splice(at, 1);
+    if (word) spans.push([word.from, length]);
+    return !!word;
+  };
+  // Equal words take their own copies first; copies of one word are alike, so
+  // which one is taken cannot matter. The last word then needs one left.
+  for (const text of query)
+    if (!take((word) => word === text, [...text].length)) return undefined;
+  if (!take((word) => word.startsWith(prefix), [...prefix].length))
+    return undefined;
+  return { tier: 4 as const, from: start, spans };
+}
+
+/** Where and how well folded `chars` match the folded `needle`, or undefined. */
+function search(
+  chars: readonly string[],
+  needle: readonly string[],
+  anyOrder: boolean,
+) {
+  let start = 0;
+  let end = chars.length;
+  while (start < end && space.test(chars[start] ?? "")) start += 1;
+  while (end > start && space.test(chars[end - 1] ?? "")) end -= 1;
+  if (!needle.length) return { tier: 0 as const, from: start };
+  const at = (from: number) =>
+    from + needle.length <= end &&
+    needle.every((char, n) => chars[from + n] === char);
+  if (end - start === needle.length && at(start))
+    return { tier: 0 as const, from: start };
+  if (end - start > needle.length && at(start))
+    return { tier: 1 as const, from: start };
+  // A later word: the match starts where a word starts. It is that whole
+  // word (tier 2) when it also ends where a word ends. A query with a space
+  // matches only from the start of the name, or, for search, in any order.
+  if (needle.some((char) => space.test(char)))
+    return anyOrder ? wordsInAnyOrder(chars, start, end, needle) : undefined;
+  let prefix: number | undefined;
+  for (let from = start + 1; from < end; from += 1) {
+    if (!isWord(chars[from]) || isWord(chars[from - 1]) || !at(from)) continue;
+    const stop = from + needle.length;
+    if (!isWord(chars[stop])) return { tier: 2 as const, from };
+    prefix ??= from;
+  }
+  return prefix === undefined ? undefined : { tier: 3 as const, from: prefix };
+}
+
+/** The tier of `matchPerson`, given `[...normalizeName(query)]`. */
+export const matchTier = (
+  name: string,
+  foldedQuery: readonly string[],
+  options: MatchOptions = {},
+) => search(foldedChars(name), foldedQuery, !!options.anyOrder)?.tier;
 
 /** How `name` matches `query`, or undefined. An empty query matches at tier 0. */
 export function matchPerson(
   name: string,
   query: string,
+  options: MatchOptions = {},
 ): PersonMatch | undefined {
   const needle = [...normalizeName(query)];
   // Folded code points of the name, each with the name code points it came
@@ -133,30 +263,18 @@ export function matchPerson(
       origin.push([index]);
     }
   });
-  let start = 0;
-  let end = chars.length;
-  while (start < end && space.test(chars[start] ?? "")) start += 1;
-  while (end > start && space.test(chars[end - 1] ?? "")) end -= 1;
-  if (!needle.length) return { tier: 0, positions: [] };
-  const at = (from: number) =>
-    from + needle.length <= end &&
-    needle.every((char, n) => chars[from + n] === char);
-  const found = (tier: PersonMatch["tier"], from: number) => ({
-    tier,
-    positions: [...new Set(origin.slice(from, from + needle.length).flat())],
-  });
-  if (end - start === needle.length && at(start)) return found(0, start);
-  if (end - start > needle.length && at(start)) return found(1, start);
-  // A later word: the match starts where a word starts. It is that whole
-  // word (tier 2) when it also ends where a word ends. A query with a space
-  // matches only from the start of the name.
-  if (needle.some((char) => space.test(char))) return undefined;
-  let prefix: number | undefined;
-  for (let from = start + 1; from < end; from += 1) {
-    if (!isWord(chars[from]) || isWord(chars[from - 1]) || !at(from)) continue;
-    const stop = from + needle.length;
-    if (!isWord(chars[stop])) return found(2, from);
-    prefix ??= from;
-  }
-  return prefix === undefined ? undefined : found(3, prefix);
+  const found = search(chars, needle, !!options.anyOrder);
+  if (!found) return undefined;
+  // One span for tiers 0 to 3; tier 4 underlines each matched word.
+  const spans = "spans" in found ? found.spans : [[found.from, needle.length]];
+  return {
+    tier: found.tier,
+    positions: [
+      ...new Set(
+        spans.flatMap(([from = 0, length = 0]) =>
+          origin.slice(from, from + length).flat(),
+        ),
+      ),
+    ].sort((a, b) => a - b),
+  };
 }

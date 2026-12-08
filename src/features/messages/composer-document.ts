@@ -6,21 +6,29 @@ import {
 } from "prosemirror-model";
 import { bulletList, orderedList, listItem } from "prosemirror-schema-list";
 import { composerLinkUrl } from "./composer-link";
-import { scanMarkdown } from "../relay/message-content";
+import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
 import type {
   MentionDraft,
   DraftRecipient,
   PendingMention,
 } from "./mention-draft";
 import type { ComposerResource } from "../conversation/contracts";
+import {
+  composerToken,
+  composerTokenText,
+  type ComposerToken,
+} from "./composer-token";
 
 /** The document owns editable marks and exact source tokens. Unimplemented
  * Markdown stays source text, never round-trips through an HTML serializer. */
 export const composerSchema = new Schema<
   | "doc"
   | "paragraph"
+  | "heading"
   | "blockquote"
   | "code_block"
+  | "markdown_table"
+  | "markdown_image"
   | "bullet_list"
   | "ordered_list"
   | "list_item"
@@ -44,6 +52,25 @@ export const composerSchema = new Schema<
       whitespace: "pre",
       toDOM: () => ["p", 0],
       parseDOM: [{ tag: "p" }, { tag: "div" }],
+    },
+    heading: {
+      group: "block",
+      content: "inline*",
+      defining: true,
+      attrs: {
+        level: {
+          default: 1,
+          validate: (value) => {
+            if (!Number.isInteger(value) || value < 1 || value > 6)
+              throw new RangeError("Invalid heading level");
+          },
+        },
+      },
+      toDOM: (node) => [`h${node.attrs.level}`, 0],
+      parseDOM: [1, 2, 3, 4, 5, 6].map((level) => ({
+        tag: `h${level}`,
+        attrs: { level },
+      })),
     },
     blockquote: {
       group: "block",
@@ -77,9 +104,57 @@ export const composerSchema = new Schema<
         },
       ],
     },
-    bullet_list: { ...bulletList, group: "block", content: "list_item+" },
-    ordered_list: { ...orderedList, group: "block", content: "list_item+" },
-    list_item: { ...listItem, content: "paragraph block*" },
+    markdown_table: {
+      group: "block",
+      isolating: true,
+      attrs: { source: { validate: "string" } },
+      leafText: (node) => node.attrs.source,
+      toDOM: (node) => ["div", { contenteditable: "false" }, node.attrs.source],
+    },
+    markdown_image: {
+      group: "inline",
+      inline: true,
+      atom: true,
+      attrs: {
+        source: { validate: "string" },
+        url: { validate: "string" },
+        alt: { validate: "string" },
+        title: { default: null, validate: "string|null" },
+      },
+      leafText: (node) => node.attrs.source,
+      toDOM: (node) => [
+        "span",
+        { contenteditable: "false" },
+        node.attrs.source,
+      ],
+    },
+    bullet_list: {
+      ...bulletList,
+      attrs: {
+        ...bulletList.attrs,
+        spread: { default: false, validate: "boolean" },
+      },
+      group: "block",
+      content: "list_item+",
+    },
+    ordered_list: {
+      ...orderedList,
+      attrs: {
+        ...orderedList.attrs,
+        spread: { default: false, validate: "boolean" },
+      },
+      group: "block",
+      content: "list_item+",
+    },
+    list_item: {
+      ...listItem,
+      attrs: {
+        ...listItem.attrs,
+        spread: { default: false, validate: "boolean" },
+        checked: { default: null, validate: "boolean|null" },
+      },
+      content: "paragraph block*",
+    },
     text: { group: "inline" },
     hard_break: {
       group: "inline",
@@ -99,6 +174,8 @@ export const composerSchema = new Schema<
         recipient: { default: null },
         /** Host-owned `{ uri, label }`; valid only while `source` is its link. */
         resource: { default: null },
+        /** A `ComposerToken` whose label is `source`; never a recipient. */
+        semantic: { default: null },
         /** `{ id, name }` while the host resolves a mention Space committed
          * before the chooser could decide. Never persists past the editor. */
         pending: { default: null },
@@ -122,9 +199,14 @@ export const composerSchema = new Schema<
   },
   marks: {
     recipient: {
-      attrs: { pubkey: {}, name: {} },
+      attrs: {
+        pubkey: {},
+        name: {},
+        explicit: { default: null },
+        agent: { default: null },
+      },
       inclusive: false,
-      toDOM: () => ["span", 0],
+      toDOM: () => ["span", { spellcheck: "false" }, 0],
     },
     literal: { inclusive: false, toDOM: () => ["span", 0] },
     link: {
@@ -210,9 +292,10 @@ export function markdownRanges(text: string) {
 export function readComposerDocument(
   draft: MentionDraft,
   tokens: readonly SourceToken[],
+  mode: "chat" | "document" = "chat",
 ) {
   const nodes: EditorNode[] = [];
-  const restored = readComposerSnapshot(draft.document);
+  const restored = readComposerSnapshot(draft.document, mode);
   if (restored) {
     // Mention provenance is explicit metadata, never inferred from matching text.
     const source = projectComposerDocument(restored);
@@ -238,9 +321,14 @@ export function readComposerDocument(
         if (node.attrs.pending)
           return composerSchema.text(node.attrs.source, marks);
         const resource = composerResource(node.attrs.resource);
+        const semantic = composerToken(node.attrs.semantic);
         return node.type.create(
           {
             ...node.attrs,
+            semantic:
+              semantic && composerTokenText(semantic) === node.attrs.source
+                ? semantic
+                : null,
             recipient:
               node.attrs.recipient && valid(node.attrs.recipient)
                 ? node.attrs.recipient
@@ -375,10 +463,38 @@ export function composerResource(
   return { resource: { uri, label: text }, source };
 }
 
+/** Semantic chips and their text spans. Host-internal: `MentionDraft`, which
+ * plugins see, never carries them. */
+export function composerChips(doc: EditorNode | undefined) {
+  const chips: Readonly<{
+    token: ComposerToken;
+    start: number;
+    end: number;
+  }>[] = [];
+  for (const { node, start, end } of doc
+    ? projectComposerDocument(doc).tokens
+    : []) {
+    const token = composerToken(node.attrs.semantic);
+    if (token) chips.push({ token, start, end });
+  }
+  return chips;
+}
+
 /** Document positions, editable text offsets, and serialized Markdown offsets
  * are distinct. No generated Markdown delimiter enters this map. */
 export function projectComposerDocument(doc: EditorNode) {
+  // A node is immutable, so one keystroke's several readers share a projection.
+  const cached = projections.get(doc);
+  if (cached) return cached;
+  const projection = project(doc);
+  projections.set(doc, projection);
+  return projection;
+}
+const projections = new WeakMap<EditorNode, ReturnType<typeof project>>();
+
+function project(doc: EditorNode) {
   let text = "";
+  let hasBlock = false;
   const positions = new Array<number>(doc.content.size + 1).fill(0);
   const recipients: DraftRecipient[] = [];
   const pending: PendingMention[] = [];
@@ -390,10 +506,26 @@ export function projectComposerDocument(doc: EditorNode) {
     to: number;
     node: EditorNode;
   })[] = [];
+  const tables: {
+    from: number;
+    to: number;
+    start: number;
+    end: number;
+    node: EditorNode;
+  }[] = [];
   doc.descendants((node, position) => {
-    if (node.isTextblock) {
-      if (blocks.length) text += "\n";
+    if (node.isTextblock || node.type.name === "markdown_table") {
+      if (hasBlock) text += "\n";
+      hasBlock = true;
       positions[position] = text.length;
+      if (node.type.name === "markdown_table") {
+        const start = text.length;
+        text += node.attrs.source;
+        const to = position + node.nodeSize;
+        positions[to] = text.length;
+        tables.push({ from: position, to, start, end: text.length, node });
+        return false;
+      }
       positions[position + 1] = text.length;
       carets.push(position + 1);
       blocks.push({
@@ -425,12 +557,19 @@ export function projectComposerDocument(doc: EditorNode) {
     const identity = composerSchema.marks.recipient.isInSet(node.marks);
     if (identity) {
       const previous = recipients.at(-1);
-      if (previous?.end === start && previous.pubkey === identity.attrs.pubkey)
+      if (
+        previous?.end === start &&
+        previous.pubkey === identity.attrs.pubkey &&
+        !!previous.explicit === (identity.attrs.explicit === true) &&
+        !!previous.agent === (identity.attrs.agent === true)
+      )
         recipients[recipients.length - 1] = { ...previous, end: text.length };
       else
         recipients.push({
           pubkey: identity.attrs.pubkey,
           name: identity.attrs.name,
+          ...(identity.attrs.explicit === true ? { explicit: true } : {}),
+          ...(identity.attrs.agent === true ? { agent: true } : {}),
           start,
           end: text.length,
         });
@@ -462,6 +601,7 @@ export function projectComposerDocument(doc: EditorNode) {
     } satisfies MentionDraft,
     positions,
     tokens,
+    tables,
     blocks,
     source(position: number) {
       return (
@@ -471,14 +611,22 @@ export function projectComposerDocument(doc: EditorNode) {
     },
     position(offset: number, bias = 1) {
       offset = Math.max(0, Math.min(offset, text.length));
-      let closest = carets[0] ?? 1;
-      for (const position of carets) {
-        const value = positions[position] ?? text.length;
-        if (value === offset) return position;
-        if (value > offset) return bias < 0 ? closest : position;
-        closest = position;
+      // Carets are in document order and their offsets never decrease, so
+      // binary search finds the first caret at or after the offset; every
+      // decoration resolves its range here on each keystroke.
+      let low = 0,
+        high = carets.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if ((positions[carets[middle] ?? 0] ?? text.length) < offset)
+          low = middle + 1;
+        else high = middle;
       }
-      return closest;
+      const position = carets[low];
+      if (position === undefined) return carets.at(-1) ?? 1;
+      return (positions[position] ?? text.length) > offset && bias < 0
+        ? (carets[low - 1] ?? position)
+        : position;
     },
   };
 }
@@ -501,15 +649,20 @@ export function composerMarkdownContext(
       text.slice(end);
   };
   doc.descendants((node, position) => {
+    if (node.type.name === "markdown_table") {
+      mask(position, position + node.nodeSize);
+      return false;
+    }
     if (node.isTextblock && node.type.spec.code) {
       mask(position + 1, position + node.nodeSize - 1);
       return false;
     }
     if (
-      node.isInline &&
-      (["code", "link", "literal"] as const).some((name) =>
-        composerSchema.marks[name].isInSet(node.marks),
-      )
+      node.type.name === "markdown_image" ||
+      (node.isInline &&
+        (["code", "link", "literal"] as const).some((name) =>
+          composerSchema.marks[name].isInSet(node.marks),
+        ))
     )
       mask(position, position + node.nodeSize);
   });
@@ -517,7 +670,25 @@ export function composerMarkdownContext(
 }
 
 /** Local persistence envelope. The schema, not parallel mark ranges, owns shape. */
-export function readComposerSnapshot(value: unknown): EditorNode | undefined {
+export function readComposerSnapshot(
+  value: unknown,
+  mode: "chat" | "document" = "chat",
+): EditorNode | undefined {
+  // Snapshots are never mutated, and validation plus parsing is O(draft).
+  const cache = snapshots[mode];
+  if (typeof value !== "object" || !value) return;
+  if (!cache.has(value)) cache.set(value, read(value, mode));
+  return cache.get(value);
+}
+const snapshots = {
+  chat: new WeakMap<object, EditorNode | undefined>(),
+  document: new WeakMap<object, EditorNode | undefined>(),
+};
+
+function read(
+  value: unknown,
+  mode: "chat" | "document",
+): EditorNode | undefined {
   if (
     !value ||
     typeof value !== "object" ||
@@ -527,13 +698,14 @@ export function readComposerSnapshot(value: unknown): EditorNode | undefined {
   )
     return;
   const pending = [{ node: value.content, depth: 0 }];
+  const limit = mode === "document" ? MAX_MARKDOWN_LENGTH : 16000;
   let count = 0,
     length = 0;
   while (pending.length) {
     const item = pending.pop();
     if (!item) break;
     if (
-      ++count > 32001 ||
+      ++count > limit * 2 + 1 ||
       item.depth > 100 ||
       !item.node ||
       typeof item.node !== "object"
@@ -542,11 +714,22 @@ export function readComposerSnapshot(value: unknown): EditorNode | undefined {
     const node = item.node as Record<string, unknown>;
     if (typeof node.type !== "string" || !composerSchema.nodes[node.type])
       return;
+    if (
+      mode === "chat" &&
+      (node.type === "heading" ||
+        node.type === "markdown_table" ||
+        node.type === "markdown_image")
+    )
+      return;
     if (node.type === "text") {
       if (typeof node.text !== "string") return;
       length += node.text.length;
     }
-    if (node.type === "token") {
+    if (
+      node.type === "token" ||
+      node.type === "markdown_table" ||
+      node.type === "markdown_image"
+    ) {
       if (
         !node.attrs ||
         typeof node.attrs !== "object" ||
@@ -555,8 +738,23 @@ export function readComposerSnapshot(value: unknown): EditorNode | undefined {
       )
         return;
       length += node.attrs.source.length;
+      if (
+        node.type === "token" &&
+        "semantic" in node.attrs &&
+        node.attrs.semantic !== null
+      ) {
+        const token = composerToken(node.attrs.semantic);
+        if (
+          !token ||
+          composerTokenText(token) !== node.attrs.source ||
+          ("recipient" in node.attrs && node.attrs.recipient) ||
+          ("resource" in node.attrs && node.attrs.resource) ||
+          ("pending" in node.attrs && node.attrs.pending)
+        )
+          return;
+      }
     }
-    if (length > 16000) return;
+    if (length > limit) return;
     if (node.content !== undefined) {
       if (!Array.isArray(node.content)) return;
       for (const child of node.content)

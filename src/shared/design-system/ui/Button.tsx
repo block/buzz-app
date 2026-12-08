@@ -2,6 +2,7 @@ import { Button as BaseButton } from "@base-ui/react/button";
 import { CircleNotchIcon } from "../icons/index";
 import type { ComponentProps, ReactNode } from "react";
 import { Tooltip, type HintTiming } from "./Tooltip";
+import { bool, fn, node, oneOf, pluginProps, str } from "../plugin-props";
 
 type ButtonVariant =
   | "prominent"
@@ -11,15 +12,18 @@ type ButtonVariant =
   | "ghost"
   | "destructive"
   | "outline"
+  | "outline-subtle"
   | "attention"
   | "glass"
   | "glass-ghost"
+  | "glass-clear"
   | "inverted"
   | "link"
   | "plain"
   | "primary"
   | "quiet";
 type ButtonSize =
+  | "text"
   | "caption"
   | "inline"
   | "row"
@@ -38,6 +42,8 @@ export type ButtonProps = Omit<
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
+  /** Use disabled colors while retaining the loading spinner and geometry. */
+  loadingAppearance?: "default" | "disabled";
   /** How long the `title` hint waits; see DESIGN.md "Hover timing". */
   hint?: HintTiming;
 } & (
@@ -54,6 +60,7 @@ export function Button({
   shape = "capsule",
   type = "button",
   loading = false,
+  loadingAppearance,
   disabled,
   onClick,
   title,
@@ -90,12 +97,16 @@ export function Button({
           ? "prominent"
           : variant === "quiet" || variant === "subtle-muted"
             ? "subtle"
-            : variant
+            : variant === "outline-subtle"
+              ? "outline"
+              : variant
       }
+      data-outline-subtle={variant === "outline-subtle" || undefined}
       data-muted={variant === "subtle-muted" || undefined}
       data-size={size === "compact" ? "sm" : size === "default" ? "md" : size}
       data-button-shape={shape}
       data-loading={loading || undefined}
+      data-loading-appearance={loading ? loadingAppearance : undefined}
     >
       {variant === "attention" && (
         <svg
@@ -126,3 +137,16 @@ export function Button({
     control
   );
 }
+
+export const plugin = pluginProps<ButtonProps>()({
+  children: node,
+  variant: oneOf("prominent", "subtle", "ghost", "destructive").or("subtle"),
+  size: oneOf("sm", "md").or("md"),
+  loading: bool.or(false),
+  disabled: bool.or(false),
+  type: oneOf("button", "submit", "reset").or("button"),
+  form: str,
+  onClick: fn,
+  title: str,
+  "aria-label": str,
+});

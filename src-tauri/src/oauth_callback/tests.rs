@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+fn inline_csp_hash_matches_html_newline_normalization() {
+    let expected =
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest("first\nsecond\nthird\n"));
+    for source in [
+        "first\nsecond\nthird\n",
+        "first\r\nsecond\r\nthird\r\n",
+        "first\rsecond\rthird\r",
+        "first\r\nsecond\rthird\n",
+    ] {
+        assert_eq!(inline_csp_hash(source), expected);
+    }
+    assert_ne!(inline_csp_hash("first\nsecond\nthird"), expected);
+}
+
 fn options(path: &str) -> OAuthRequest {
     OAuthRequest {
         authorization_url: "https://provider.example/authorize?client_id=buzz&scope=a%20b&scope=c"
@@ -163,6 +178,51 @@ async fn send(url: &url::Url, target: &str, extra: &str) -> String {
     response
 }
 
+const RETURN_LINK: &str = "<a class=\"action\" href=\"buzz://\">Return to Buzz</a>";
+
+/// A reply either offers the link back with nothing that could close it, or
+/// keeps the hashed close script with its delay and closing hint and no link.
+fn assert_way_back(response: &str, return_link: bool) {
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body.matches(RETURN_LINK).count(), usize::from(return_link));
+    assert_eq!(body.matches("buzz://").count(), usize::from(return_link));
+    assert!(headers.contains("default-src 'none'"));
+    // Either way the manual-close text is in the page for when it stays open.
+    assert_eq!(body.matches("You can close this window.").count(), 1);
+    let closing = [
+        "<script",
+        "data-close-delay",
+        "Closing this window automatically",
+        "id=\"close-spinner\"",
+        "class=\"hint\"",
+    ];
+    if return_link {
+        // The link sits in the card, followed only by the manual-close text.
+        let card = body.split_once("</h1>").unwrap().1;
+        let link = card.find(RETURN_LINK).unwrap();
+        assert!(card.find("</p>").unwrap() < link);
+        let rest: String = card[link + RETURN_LINK.len()..]
+            .split_whitespace()
+            .collect();
+        assert!(rest.starts_with("<p>Youcanclosethiswindow.</p></main>"));
+        assert!(!headers.contains("script-src"));
+        for markup in closing {
+            assert!(!body.contains(markup), "{markup}");
+        }
+    } else {
+        let script = include_str!("page.js");
+        assert!(body.contains(&format!("<script>{script}</script>")));
+        let parsed_script = script.replace("\r\n", "\n").replace('\r', "\n");
+        let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(parsed_script));
+        assert!(headers.contains(&format!("; script-src 'sha256-{hash}'\r\n")));
+        assert!(body.contains("data-close-delay=\"3\""));
+        assert!(body.contains("<span id=\"close-hint\">You can close this window.</span>"));
+        for markup in closing {
+            assert_eq!(body.matches(markup).count(), 1, "{markup}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn real_listener_preserves_callback_parameters_and_closes_after_completion() {
     let state = OAuthCallbackHost::default();
@@ -204,13 +264,11 @@ async fn real_listener_preserves_callback_parameters_and_closes_after_completion
         assert!(response.contains("<title>Builderlab sign-in</title>"));
         assert!(response.contains("role=\"img\" aria-label=\"Builderlab\""));
         assert!(response.contains(include_str!("../../../public/builderlab-mark.svg")));
-        assert!(response.contains("<h1 id=\"heading\">Signing you in…</h1>"));
-        assert!(!response.contains("Return to the app to finish verification."));
+        // Restore arms no focus return, so its page stays and offers the link back.
+        assert!(response.contains("<h1 id=\"heading\">Sign-in received</h1>"));
+        assert!(response.contains("<p>Return to the app to finish verification.</p>"));
+        assert_way_back(&response, true);
         assert!(response.contains("data-complete=\"true\""));
-        assert!(response.contains("data-close-delay=\"3\""));
-        assert!(response.contains("Closing this window automatically</span>"));
-        assert!(response.contains("You can close this window.</span>"));
-        assert!(response.contains("id=\"close-spinner\""));
         assert!(!response.contains("{{"));
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         let style = body
@@ -220,7 +278,8 @@ async fn real_listener_preserves_callback_parameters_and_closes_after_completion
             .split_once("</style>")
             .unwrap()
             .0;
-        let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(style));
+        let parsed_style = style.replace("\r\n", "\n").replace('\r', "\n");
+        let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(parsed_style));
         assert!(headers.contains(&format!("style-src 'sha256-{hash}'")));
         assert!(headers.contains("default-src 'none'"));
         assert!(headers.contains("img-src data:;"));
@@ -254,17 +313,6 @@ async fn real_listener_preserves_callback_parameters_and_closes_after_completion
         assert!(headers.contains("base-uri 'none'; frame-ancestors 'none'"));
         assert!(headers.contains(&format!("Content-Length: {}\r\n", body.len())));
         assert!(!headers.contains("unsafe-inline"));
-        let script = body
-            .split_once("<script>")
-            .unwrap()
-            .1
-            .split_once("</script>")
-            .unwrap()
-            .0;
-        assert_eq!(script, include_str!("page.js"));
-        let script_hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
-        assert!(headers.contains(&format!("script-src 'sha256-{script_hash}'")));
-        assert_eq!(body.matches("<script").count(), 1);
         assert!(!response.contains("one+time"));
         assert!(!response.contains("attempt"));
         assert!(!response.contains("one%2Btime"));
@@ -319,10 +367,7 @@ async fn abandoned_listener_expires_and_can_be_replaced() {
     let id = start(&state, options("/oauth2redirect/provider"))
         .unwrap()
         .id;
-    assert_eq!(
-        state.wait(&id).await,
-        Err("Sign-in timed out. Try again.".into())
-    );
+    assert_eq!(state.wait(&id).await, Err(TIMED_OUT.into()));
     let next = start(&state, options("/oauth2redirect/provider"))
         .unwrap()
         .id;
@@ -365,6 +410,7 @@ async fn attempts_from_different_owners_resolve_independently() {
             "server-a",
             "https://identity.example/v1/login/start".into(),
             |_| Ok(()),
+            None,
         )
         .unwrap();
     let restore = start_as(&host, "restore", options("/callback/restore")).unwrap();
@@ -373,7 +419,8 @@ async fn attempts_from_different_owners_resolve_independently() {
         .begin_federated(
             "server-a",
             "https://identity.example/v1/login/start".into(),
-            |_| { panic!("A pending owner must not launch a second attempt") }
+            |_| { panic!("A pending owner must not launch a second attempt") },
+            None,
         )
         .is_err());
     assert!(start_as(&host, "restore", options("/callback/other")).is_err());
@@ -402,6 +449,7 @@ async fn attempts_from_different_owners_resolve_independently() {
             "server-b",
             "https://peer.example/v1/login/start".into(),
             |_| Ok(()),
+            None,
         )
         .unwrap();
     host.cancel(&server.id).unwrap();
@@ -506,6 +554,8 @@ async fn default_state_rejects_invalid_success_and_error_callbacks_then_complete
             assert!(html.contains("Invalid callback"));
             assert!(html.contains("<h1 id=\"heading\">Sign-in needs attention</h1>"));
             assert!(html.contains("data-complete=\"false\""));
+            // The attempt is still pending, so there is nothing to go back for.
+            assert_way_back(&html, false);
             assert!(!html.contains(&state));
             assert!(!html.contains("access_denied"));
             assert!(host.0.lock().unwrap().contains_key(OWNER));
@@ -547,6 +597,8 @@ async fn default_state_rejects_invalid_success_and_error_callbacks_then_complete
     );
     assert!(html.starts_with("HTTP/1.1 400"));
     assert!(html.contains("<h1 id=\"heading\">Sign-in needs attention</h1>"));
+    assert!(html.contains("<p>Sign-in failed. Return to the app to retry.</p>"));
+    assert_way_back(&html, true);
     assert!(html.contains("data-complete=\"false\""));
     assert!(!html.contains("access_denied"));
     assert!(!html.contains(&next_state));
@@ -620,6 +672,7 @@ async fn federated_handoff_uses_return_to_without_legacy_oauth_fields_and_keeps_
         OWNER,
         "https://identity.example/prefix/v1/login/start?handoff_challenge=fixture&handoff_challenge_method=S256".into(),
         |url| { opened = Some(url::Url::parse(url).unwrap()); Ok(()) },
+        Some("synthetic-browser".into()),
     ).unwrap();
     let opened = opened.unwrap();
     let params: Vec<_> = opened.query_pairs().into_owned().collect();
@@ -647,7 +700,7 @@ async fn federated_handoff_uses_return_to_without_legacy_oauth_fields_and_keeps_
     ] {
         let html = send(&callback, &target, "").await;
         assert!(html.starts_with(&format!("HTTP/1.1 {status}")));
-        assert_federated_callback(&html, message);
+        assert_federated_callback(&html, message, false);
         assert!(html.contains("data-complete=\"false\""));
         assert!(html.contains(if status == "404" {
             "<h1 id=\"heading\">Page not found</h1>"
@@ -662,7 +715,8 @@ async fn federated_handoff_uses_return_to_without_legacy_oauth_fields_and_keeps_
     )
     .await;
     assert!(html.starts_with("HTTP/1.1 200"));
-    assert_federated_callback(&html, "Return to the app to finish verification.");
+    // With a focus return armed, the page closes itself and offers no link.
+    assert_federated_callback(&html, "Return to the app to finish verification.", false);
     assert!(html.contains("<h1 id=\"heading\">Sign-in received</h1>"));
     assert!(html.contains("data-complete=\"true\""));
     assert!(!html.contains("fixture-code"));
@@ -676,11 +730,23 @@ async fn federated_handoff_uses_return_to_without_legacy_oauth_fields_and_keeps_
         response(&[("code", "fixture-code")])
     );
     assert!(host.wait(&attempt.id).await.is_err());
+    assert!(host
+        .0
+        .lock()
+        .unwrap()
+        .values()
+        .find(|a| a.id == attempt.id)
+        .unwrap()
+        .focus
+        .deadline(&attempt.id)
+        .is_some());
+    host.cancel(&attempt.id).unwrap();
     let next = start(&host, options("/other")).unwrap();
     host.cancel(&next.id).unwrap();
 }
 
-fn assert_federated_callback(response: &str, message: &str) {
+fn assert_federated_callback(response: &str, message: &str, return_link: bool) {
+    assert_way_back(response, return_link);
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(body.contains("<title>Buzz sign-in</title>"));
     assert!(body.contains("data-provider=\"Buzz\""));
@@ -692,10 +758,25 @@ fn assert_federated_callback(response: &str, message: &str) {
     assert!(body.contains("name=\"viewport\""));
     assert!(!body.contains("{{"));
     assert!(!body.contains("Builderlab"));
-    assert!(!body.contains("<script"));
-    assert!(!body.contains("Closing this window automatically"));
-    assert!(!body.contains("id=\"close-spinner\""));
-    assert!(!body.contains("class=\"artwork\""));
+    let (shell, card) = body
+        .split_once("<main aria-labelledby=\"heading\">")
+        .unwrap();
+    assert!(shell.contains("class=\"brand\""));
+    assert!(!card.contains("class=\"brand\""));
+    assert!(shell.contains("class=\"artwork\" aria-hidden=\"true\""));
+    let artwork = body
+        .split_once("data:image/webp;base64,")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(artwork)
+            .unwrap(),
+        include_bytes!("cubes.webp")
+    );
     let style = body
         .split_once("<style>")
         .unwrap()
@@ -703,12 +784,14 @@ fn assert_federated_callback(response: &str, message: &str) {
         .split_once("</style>")
         .unwrap()
         .0;
-    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(style));
+    let parsed_style = style.replace("\r\n", "\n").replace('\r', "\n");
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(parsed_style));
     assert!(headers.contains(&format!("style-src 'sha256-{hash}'")));
     assert!(headers.contains("default-src 'none'"));
+    assert!(headers.contains("img-src data:;"));
     assert!(headers.contains("font-src data:;"));
     assert!(headers.contains("base-uri 'none'; frame-ancestors 'none'"));
-    assert!(!headers.contains("script-src"));
+
     assert!(!headers.contains("unsafe-inline"));
     assert!(headers.contains("Cache-Control: no-store\r\n"));
     assert!(headers
@@ -718,36 +801,171 @@ fn assert_federated_callback(response: &str, message: &str) {
 }
 
 #[tokio::test]
+async fn a_renewal_can_replace_a_consumed_callback_during_its_return_delay() {
+    use futures_util::FutureExt;
+
+    let host = OAuthCallbackHost::default();
+    let authorization = "https://identity.example/v1/login/start";
+    let first = host
+        .begin_federated(
+            OWNER,
+            authorization.into(),
+            |_| Ok(()),
+            Some("browser".into()),
+        )
+        .unwrap();
+    let focus = host.0.lock().unwrap()[OWNER].focus.clone();
+    let wait = host.wait(&first.id);
+    tokio::pin!(wait);
+    assert!(wait.as_mut().now_or_never().is_none());
+    assert!(host
+        .begin_federated(
+            OWNER,
+            authorization.into(),
+            |_| panic!("Still pending"),
+            None
+        )
+        .is_err());
+    let url = url::Url::parse(&first.callback_url).unwrap();
+    assert!(send(&url, &format!("{}?code=fixture", url.path()), "")
+        .await
+        .starts_with("HTTP/1.1 200"));
+    assert_eq!(wait.await.unwrap(), response(&[("code", "fixture")]));
+
+    // Freeze only after the real loopback response, so I/O cannot auto-advance time.
+    tokio::time::pause();
+    let deadline = focus.deadline(&first.id).unwrap();
+    assert!(tokio::time::Instant::now() < deadline);
+    let mut opened = false;
+    let renewal = host
+        .begin_federated(
+            OWNER,
+            authorization.into(),
+            |_| {
+                opened = true;
+                Ok(())
+            },
+            Some("next-browser".into()),
+        )
+        .unwrap();
+    assert!(opened);
+    assert!(tokio::time::Instant::now() < deadline);
+    assert!(focus.deadline(&first.id).is_none());
+    host.cancel(&first.id).unwrap(); // The preceding return's cleanup is stale.
+    assert_eq!(host.0.lock().unwrap()[OWNER].id, renewal.id);
+    assert!(host
+        .begin_federated(
+            OWNER,
+            authorization.into(),
+            |_| panic!("Renewal pending"),
+            None
+        )
+        .is_err());
+    host.cancel(&renewal.id).unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_servers_keep_independent_return_permissions_until_cancel_or_reload() {
+    let host = OAuthCallbackHost::default();
+    let mut completed = Vec::new();
+    for owner in ["server-a", "server-b"] {
+        let attempt = host
+            .begin_federated(
+                owner,
+                "https://identity.example/v1/login/start".into(),
+                |_| Ok(()),
+                Some("synthetic-browser".into()),
+            )
+            .unwrap();
+        let url = url::Url::parse(&attempt.callback_url).unwrap();
+        let html = send(&url, &format!("{}?code=fixture", url.path()), "").await;
+        assert!(html.starts_with("HTTP/1.1 200"));
+        host.wait(&attempt.id).await.unwrap();
+        let focus = host.0.lock().unwrap()[owner].focus.clone();
+        assert!(focus.deadline(&attempt.id).is_some());
+        completed.push((attempt.id, focus));
+    }
+    let [(first, first_focus), (second, second_focus)] = completed.as_slice() else {
+        panic!("Both servers must complete their own callback");
+    };
+    host.cancel(first).unwrap();
+    assert!(first_focus.deadline(first).is_none());
+    assert!(second_focus.deadline(second).is_some());
+    host.cancel(first).unwrap();
+    assert!(second_focus.deadline(second).is_some());
+    host.document_load("main", tauri::webview::PageLoadEvent::Started)
+        .unwrap();
+    assert!(second_focus.deadline(second).is_none());
+}
+
+#[tokio::test]
 async fn federated_error_uses_buzz_presentation_and_keeps_private_details_native() {
+    let host = OAuthCallbackHost::default();
+    // An error retires an armed focus return, so either attempt offers the link back.
+    for browser in [None, Some("synthetic-browser".to_owned())] {
+        let attempt = host
+            .begin_federated(
+                OWNER,
+                "https://organization.example/v1/login/start".into(),
+                |_| Ok(()),
+                browser,
+            )
+            .unwrap();
+        let callback = url::Url::parse(&attempt.callback_url).unwrap();
+        let html = send(
+            &callback,
+            &format!(
+                "{}?error=access_denied&error_description=private-detail",
+                callback.path()
+            ),
+            "",
+        )
+        .await;
+        assert!(html.starts_with("HTTP/1.1 400"));
+        assert_federated_callback(&html, "Sign-in failed. Return to the app to retry.", true);
+        assert!(html.contains("<h1 id=\"heading\">Sign-in needs attention</h1>"));
+        assert!(html.contains("data-complete=\"false\""));
+        assert!(!html.contains("private-detail"));
+        assert!(!html.contains("access_denied"));
+        assert_eq!(
+            host.wait(&attempt.id).await.unwrap(),
+            response(&[
+                ("error", "access_denied"),
+                ("error_description", "private-detail")
+            ])
+        );
+    }
+}
+
+#[tokio::test]
+async fn federated_success_without_an_armed_return_stays_open_and_offers_the_link_back() {
     let host = OAuthCallbackHost::default();
     let attempt = host
         .begin_federated(
             OWNER,
             "https://organization.example/v1/login/start".into(),
             |_| Ok(()),
+            None,
         )
         .unwrap();
     let callback = url::Url::parse(&attempt.callback_url).unwrap();
-    let html = send(
-        &callback,
-        &format!(
-            "{}?error=access_denied&error_description=private-detail",
-            callback.path()
-        ),
-        "",
-    )
-    .await;
+    let target = format!("{}?code=fixture-code", callback.path());
+    // One byte past the request bound, so the listener has read all of it:
+    // the oversize reply leaves the attempt pending and offers no link.
+    let pad = |length| format!("X-Pad: {}\r\n", "a".repeat(length));
+    let authority = format!("127.0.0.1:{}", callback.port().unwrap());
+    let unpadded = request(&authority, &target, &pad(0)).len();
+    let html = send(&callback, &target, &pad(8193 - unpadded)).await;
     assert!(html.starts_with("HTTP/1.1 400"));
-    assert_federated_callback(&html, "Sign-in failed. Return to the app to retry.");
-    assert!(html.contains("<h1 id=\"heading\">Sign-in needs attention</h1>"));
-    assert!(html.contains("data-complete=\"false\""));
-    assert!(!html.contains("private-detail"));
-    assert!(!html.contains("access_denied"));
+    assert_federated_callback(&html, "Invalid callback", false);
+    let html = send(&callback, &target, "").await;
+    assert!(html.starts_with("HTTP/1.1 200"));
+    assert_federated_callback(&html, "Return to the app to finish verification.", true);
+    assert!(html.contains("<h1 id=\"heading\">Sign-in received</h1>"));
+    assert!(html.contains("data-complete=\"true\""));
+    assert!(!html.contains("fixture-code"));
     assert_eq!(
         host.wait(&attempt.id).await.unwrap(),
-        response(&[
-            ("error", "access_denied"),
-            ("error_description", "private-detail")
-        ])
+        response(&[("code", "fixture-code")])
     );
 }

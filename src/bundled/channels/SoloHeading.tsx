@@ -12,6 +12,8 @@ import {
   type RefObject,
 } from "react";
 import { SoloTitle } from "../../features/solo/SoloPresentation";
+import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
+import identityStyles from "./ChannelHeaderIdentity.module.css";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import type { ChannelSummary } from "../../features/relay/contracts";
@@ -35,7 +37,8 @@ import {
   ChannelMembersButton,
   ChannelMembersDialog,
 } from "./ChannelMembersDialog";
-import { NewWorkspaceDialog, SoloChatMenuItems } from "./SoloChatMenu";
+import { SoloChatMenuItems } from "./SoloChatMenu";
+import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useSoloOwner } from "./ChatSharedMark";
 
@@ -63,10 +66,27 @@ type SoloToolbarProps = {
 
 /** The header of a conversation shown with the Solo treatment. */
 export function SoloHeading(props: SoloToolbarProps) {
-  return (
+  const owner = useSoloOwner(props.session, props.channel);
+  return props.channel.archived ? (
     <SoloTitle channel={props.channel}>
       <SoloToolbar {...props} />
     </SoloTitle>
+  ) : (
+    <div className={identityStyles.soloHeader}>
+      <PanelHeader
+        title={
+          <ChannelMembersButton
+            session={props.session}
+            channelId={props.channel.id}
+            conversationName={props.channel.name}
+            owner={owner}
+            navigator={props.navigator}
+            signal={props.signal}
+          />
+        }
+        actions={<SoloToolbar {...props} membershipInHeader />}
+      />
+    </div>
   );
 }
 
@@ -84,14 +104,17 @@ export function SoloToolbar({
   onConvert,
   onLifecycle,
   onMove,
-}: SoloToolbarProps) {
+  membershipInHeader = false,
+}: SoloToolbarProps & { membershipInHeader?: boolean }) {
   const menus = useSyncExternalStore(
     chatMenus?.subscribe ?? noSubscription,
     () => chatMenus?.snapshot(),
   );
   const regions = useSoloNavigation(session);
-  const region = regions.regions.find((region) =>
-    region.channels.some((item) => item.id === channel.id),
+  const region = regions.regions.find(
+    (region) =>
+      region.reason !== "disabled" &&
+      region.channels.some((item) => item.id === channel.id),
   );
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   // Each dialog returns focus to the control that opened it.
@@ -103,12 +126,12 @@ export function SoloToolbar({
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const owner = useSoloOwner(session, channel);
   const [readError, setReadError] = useState<string>();
-  const preferences = session.soloPreferences;
+  const preferences = session.sidebarPreferences;
   const canOpenActions =
     !channel.cached && (!channel.readOnly || channel.viewerRole === "guest");
   return (
     <>
-      {region && (
+      {region && !region.hidden && (
         <Button
           size="sm"
           variant="ghost"
@@ -122,14 +145,16 @@ export function SoloToolbar({
         <span>Archived</span>
       ) : (
         <>
-          <ChannelMembersButton
-            session={session}
-            channelId={channel.id}
-            label="Share access"
-            owner={owner}
-            navigator={navigator}
-            signal={signal}
-          />
+          {!membershipInHeader && (
+            <ChannelMembersButton
+              session={session}
+              channelId={channel.id}
+              label="Share access"
+              owner={owner}
+              navigator={navigator}
+              signal={signal}
+            />
+          )}
           {children}
         </>
       )}
@@ -208,22 +233,19 @@ export function SoloToolbar({
         />
       )}
       {creatingWorkspace && (
-        <NewWorkspaceDialog
-          name={channel.name}
+        <NewWorkspace
+          session={session}
+          moveConversation
           finalFocus={actionsTrigger}
           close={() => setCreatingWorkspace(false)}
-          create={(name) => {
+          create={(section) => {
             if (!preferences.writable || prepareSoloMove(session, channel.id))
-              return false;
-            onMove(
-              preferences.createAndAssign(channel.id, {
-                id: crypto.randomUUID(),
-                name,
-              }),
-            );
-            setCreatingWorkspace(false);
-            return true;
+              throw new Error("Workspaces are unavailable. Try again.");
+            const moving = preferences.createAndAssign(channel.id, section);
+            onMove(moving);
+            return moving;
           }}
+          onCreated={() => {}}
         />
       )}
       {readError && (
@@ -254,7 +276,7 @@ export function SoloToolbar({
  * the store keeps a move record for it, pending or failed, and until its
  * failure is dismissed. */
 export function useSoloMoveRecovery(session: RelaySession) {
-  const preferences = session.soloPreferences;
+  const preferences = session.sidebarPreferences;
   const placement = useSyncExternalStore(
     preferences.subscribe,
     preferences.snapshot,

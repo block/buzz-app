@@ -1,8 +1,10 @@
+import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import { useRecordedActivityAgents } from "../../features/conversation/typing-presentation";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useProfileGeneration } from "../../features/relay/react";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -32,6 +34,11 @@ import {
   NavigationItem,
 } from "../../shared/design-system/ui/NavigationItem";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
+import { ActivityDisclosure } from "../../features/messages/ActivityDisclosure";
+import {
+  ActivityOutcome,
+  activityOutcomeReason,
+} from "../../features/messages/ActivityOutcome";
 import { ActivityStepPreview } from "../../features/messages/ActivityStepPreview";
 import {
   PopoverRoot,
@@ -41,7 +48,11 @@ import {
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
-import { workStop, type WorkStopAgents } from "../../features/agents/work-stop";
+import {
+  requestStopRoot,
+  workStop,
+  type WorkStopAgents,
+} from "../../features/agents/work-stop";
 import { useWorkStops } from "../../features/agents/use-work-stops";
 import {
   requestWork,
@@ -49,6 +60,7 @@ import {
 } from "../../features/agents/request-work";
 import {
   localWorkLabel,
+  localWorkMatchesThread,
   type WorkStep,
 } from "../../features/agents/local-activity";
 import {
@@ -59,14 +71,32 @@ import styles from "./ActivityAccessory.module.css";
 import messageStyles from "../../features/messages/Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 import { AgentResponsePreview } from "../../features/messages/AgentResponsePreview";
+import { RemoteAgentHint } from "../../features/messages/RemoteAgentHint";
+import { remoteWorkDetail } from "../../features/agents/execution-location";
 
 const noSubscribe = () => () => {};
+const noSnapshot = () => undefined;
 export type ActivityAgents = WorkStopAgents;
 type ActivityProps = ComposerAccessoryProps & { agents?: ActivityAgents };
 const noWork: RequestWork[] = [];
+/** A settled request that stays under its message: an error, a stop, or a
+ * finished or superseded turn with a notice about how it ran. */
+const settledOutcome = ({
+  state,
+  notice,
+}: Pick<RequestWork, "state" | "notice">) =>
+  state === "error" ||
+  state === "stopped" ||
+  ((state === "done" || state === "superseded") && !!notice);
 /** Activity belongs to the exact triggering message, not the composer. Once an
- * agent has publicly replied, its stopped note follows that reply instead. */
+ * agent has publicly replied, its outcome follows that reply instead. */
 export function ActivityAccessory(props: ActivityProps) {
+  if (
+    props.message?.notice === "execution-failure" &&
+    !props.message.edited &&
+    !props.message.attachments.length
+  )
+    return null;
   const request = props.stoppedRequest;
   const author = props.message?.authorId;
   return (
@@ -90,41 +120,71 @@ export function ActivityAccessory(props: ActivityProps) {
     </>
   );
 }
-/** With `stoppedAgent`, only that agent's stopped note for `message`. */
-function MessageActivity(
-  props: ActivityProps & { stoppedAgent?: string; threadScoped?: boolean },
-) {
-  const { session, channelId, message, canOpen, stoppedAgent } = props;
+type MessageActivityProps = ActivityProps & {
+  stoppedAgent?: string;
+  threadScoped?: boolean;
+};
+/** With `stoppedAgent`, only that agent's outcome for `message`. */
+function MessageActivity(props: MessageActivityProps) {
+  const { session, channelId, message } = props;
   const messageId = message?.id;
-  const recorded = useRecordedActivityAgents(session, channelId, messageId);
-  // Every row mounts this; only rows with work subscribe to each activity
-  // step, profile and choice change. Others read once and wait for work.
-  const hasWork = useSyncExternalStore(session.agentActivity.subscribe, () => {
+  // Every row mounts this; only rows with work mount the part that holds the
+  // activity snapshot and subscribes to each step, profile and choice change.
+  const subscribe = useChannelActivitySubscription(
+    session.agentActivity,
+    channelId,
+  );
+  const hasWork = useSyncExternalStore(subscribe, () => {
     if (!messageId) return false;
     const work = messageWork(
-      session.agentActivity.snapshot(),
+      session.agentActivity.snapshot(channelId),
       channelId,
       messageId,
     );
     return work.live.length > 0 || work.stopped.length > 0;
   });
+  const [mounted, setMounted] = useState(hasWork);
+  if (hasWork && !mounted) setMounted(true);
+  const release = useCallback(() => setMounted(false), []);
+  return mounted ? (
+    <MessageWork
+      {...props}
+      hasWork={hasWork}
+      subscribe={subscribe}
+      onIdle={release}
+    />
+  ) : null;
+}
+/** Unmounted once idle and its leave presentation ends, so no fiber of an
+ * idle row keeps a superseded activity snapshot alive. */
+function MessageWork(
+  props: MessageActivityProps & {
+    hasWork: boolean;
+    subscribe: (listener: () => void) => () => void;
+    onIdle: () => void;
+  },
+) {
+  const { session, channelId, message, canOpen, stoppedAgent } = props;
+  const { hasWork, subscribe, onIdle } = props;
+  const messageId = message?.id;
+  const recorded = useRecordedActivityAgents(session, channelId, messageId);
   const snapshot = useSyncExternalStore(
-    hasWork ? session.agentActivity.subscribe : noSubscribe,
-    session.agentActivity.snapshot,
+    hasWork ? subscribe : noSubscribe,
+    hasWork ? () => session.agentActivity.snapshot(channelId) : noSnapshot,
   );
   const work = useMemo(
     () =>
-      messageId && hasWork
+      messageId && snapshot
         ? messageWork(snapshot, channelId, messageId)
         : { live: noWork, stopped: noWork },
-    [snapshot, channelId, messageId, hasWork],
+    [snapshot, channelId, messageId],
   );
-  const entries = stoppedAgent ? noWork : work.live;
-  const stopped = stoppedAgent
-    ? work.stopped.filter((entry) => entry.agent === stoppedAgent)
-    : work.stopped.filter(
-        (entry) => !props.repliedAgents?.includes(entry.agent),
-      );
+  const entries = [...work.live, ...work.stopped].filter((entry) => {
+    const outcome = settledOutcome(entry);
+    return stoppedAgent
+      ? outcome && entry.agent === stoppedAgent
+      : !outcome || !props.repliedAgents?.includes(entry.agent);
+  });
   const profiles = useSyncExternalStore(
     hasWork ? session.profiles.subscribe : noSubscribe,
     session.profiles.snapshot,
@@ -134,7 +194,7 @@ function MessageActivity(
     session.agentChoices.snapshot,
   );
   const resolveName = useChannelIdentityNames(session, channelId);
-  const keys = [...entries, ...stopped].map((entry) => entry.agent);
+  const keys = entries.map((entry) => entry.agent);
   const identityKeys = keys.join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
@@ -162,37 +222,51 @@ function MessageActivity(
   };
   const visible = (entry: RequestWork) => {
     if (!canOpen(profileActivityViewTarget(entry.agent) ?? "")) return false;
-    if (
-      recorded.has(entry.agent) &&
-      entry.state !== "error" &&
-      entry.state !== "stopped"
-    )
-      return false;
+    if (recorded.has(entry.agent)) return false;
     const threadScoped =
       props.threadScoped ??
       (props.messageLayout === "thread" || !!message?.threadRootId);
-    if (!threadScoped) {
-      const local = (snapshot.local ?? []).filter(
+    const local = (snapshot?.local ?? []).filter(
+      (work) =>
+        work.agent === entry.agent &&
+        work.channelId === channelId &&
+        work.messageId === messageId,
+    );
+    // Live local work shows where its turn is; an outcome stays on its
+    // request, in the channel too while the request has no thread to open.
+    const outcome = settledOutcome(entry);
+    if (threadScoped && local.length && !outcome)
+      return local.some(
         (work) =>
-          work.agent === entry.agent &&
-          work.channelId === channelId &&
-          work.messageId === messageId,
+          !work.thread ||
+          localWorkMatchesThread(work, message?.threadRootId ?? messageId),
       );
+    if (!threadScoped) {
       if (local.length)
-        return local.some(
-          (work) =>
-            !work.thread &&
-            !(
-              message &&
-              message.replyCount > 0 &&
-              work.threadRootId === message.id
-            ),
+        return local.some((work) =>
+          work.thread
+            ? outcome && message?.replyCount === 0
+            : !(
+                message &&
+                message.replyCount > 0 &&
+                work.threadRootId === message.id
+              ),
         );
       const turns = activityTranscript(entry.selected.records, {
         agent: entry.agent,
         channelId,
       }).turns;
-      if (turns.length && turns.every((turn) => !!turn.threadRootId))
+      if (
+        entry.turns.length
+          ? entry.turns.every(
+              (turn) =>
+                !!turn.threadRootId ||
+                turns.some(
+                  (raw) => raw.turnId === turn.turnId && !!raw.threadRootId,
+                ),
+            )
+          : turns.length && turns.every((turn) => !!turn.threadRootId)
+      )
         return false;
     }
     return true;
@@ -202,17 +276,26 @@ function MessageActivity(
     // replace this indicator (via recorded), including when Stop is unavailable.
     .filter(visible)
     .map((entry) => {
+      const choice = choices.identities.find(
+        (row) => row.pubkey === entry.agent,
+      );
       return {
         agent: entry.agent,
         name: named(entry.agent),
         picture: profiles.get(entry.agent)?.picture,
+        remoteStatus: session.viewer
+          ? remoteWorkDetail(choice?.execution, choice?.runtime)
+          : undefined,
         working: entry.working,
         state: entry.state,
         reason: entry.reason,
+        ...(entry.detail ? { detail: entry.detail } : {}),
         ...(entry.step ? { step: entry.step } : {}),
         ...(entry.stoppable ? { stoppable: true } : {}),
         ...(entry.retryable ? { retryable: true } : {}),
+        ...(entry.notice ? { notice: entry.notice } : {}),
         lifecycle: entry.lifecycle,
+        invocationRootId: entry.invocationRootId,
         records: entry.selected.records,
         turns: entry.turns,
       };
@@ -220,6 +303,12 @@ function MessageActivity(
   // When work ends (not when access is revoked), keep the last bubble long
   // enough for the shared leave recipe, then remove it.
   const section = useRef<HTMLElement>(null);
+  const focusAfterRetry = () =>
+    section.current
+      ?.querySelector<HTMLButtonElement>(
+        'button[aria-label^="View agent activity:"]',
+      )
+      ?.focus();
   const retained = useRef<Entry[]>([]);
   const [leaving, setLeaving] = useState<Entry[] | null>(null);
   const ended = !entries.length;
@@ -257,39 +346,15 @@ function MessageActivity(
   // entries) so the list never loses and regains its height mid-handoff.
   const bubble = (
     shown.length ? shown : (leaving ?? (ended ? retained.current : []))
-  ).filter((entry) => !recorded.has(entry.agent) || entry.state === "error");
-  // Once its live bubble has left, a stopped request stays noted here. It sits
-  // in the incoming message frame without a gutter, so it starts at the reply
-  // avatars' edge.
-  const noted = bubble.length ? [] : stopped.filter(visible);
-  const note = noted.length ? (
-    <div
-      className={messageStyles.message}
-      data-layout={props.messageLayout ?? "timeline"}
-    >
-      <div
-        className={`${styles.root} ${styles.stopped} text-caption text-subtle buzz-arrive`}
-        data-activity-stopped=""
-        data-buzz-ui=""
-      >
-        <AvatarStack
-          size="mini"
-          items={noted.map(({ agent }) => ({
-            id: agent,
-            name: named(agent),
-            src: avatarMedia(profiles.get(agent)?.picture, session.media),
-            shape: "squircle",
-          }))}
-        />
-        <span>
-          {noted.map(({ agent }) => named(agent)).join(", ")} · Stopped
-        </span>
-      </div>
-    </div>
-  ) : null;
-  if (!bubble.length) return note;
+  ).filter((entry) => !recorded.has(entry.agent));
+  const idle = !hasWork && !bubble.length;
+  useEffect(() => {
+    if (idle) onIdle();
+  }, [idle, onIdle]);
+  if (!bubble.length) return null;
   const primary = bubble[0];
-  if (!primary) return note;
+  if (!primary) return null;
+  const compact = bubble.every(settledOutcome);
   return (
     <section
       ref={section}
@@ -303,6 +368,13 @@ function MessageActivity(
     >
       <AgentResponsePreview
         name={primary.name}
+        bylineHint={
+          <RemoteAgentHint
+            session={session}
+            viewer={session.viewer}
+            pubkey={primary.agent}
+          />
+        }
         participants={bubble.map((entry) => ({
           id: entry.agent,
           name: entry.name,
@@ -313,7 +385,16 @@ function MessageActivity(
       >
         {shown.map((entry) => (
           <TypingReplacement
-            shared
+            // A settled outcome is not working, so it leaves the cue alone.
+            shared={entry.working || entry.state === "waiting"}
+            requestId={
+              entry.lifecycle ||
+              entry.turns.some((turn) =>
+                turn.triggeringEventIds?.includes(messageId ?? ""),
+              )
+                ? messageId
+                : undefined
+            }
             key={entry.agent}
             {...props}
             agent={entry.agent}
@@ -323,7 +404,9 @@ function MessageActivity(
           key={`${channelId}:${message?.id ?? ""}`}
           {...props}
           entries={bubble}
+          compact={compact}
           interactive={shown.length > 0}
+          onRetried={focusAfterRetry}
         />
       </AgentResponsePreview>
     </section>
@@ -334,13 +417,18 @@ type Entry = {
   agent: string;
   name: string;
   picture: string | undefined;
+  /** Active fallback for a known remote agent without current step details. */
+  remoteStatus: string | undefined;
   working: boolean;
   state: RequestWork["state"];
   reason: string | undefined;
+  detail?: string;
   step?: WorkStep;
   stoppable?: boolean;
   retryable?: boolean;
+  notice?: string;
   lifecycle: boolean;
+  invocationRootId: string | undefined;
   records: ReturnType<typeof activityRecords>;
   turns: readonly ActivityTurn[];
 };
@@ -348,11 +436,36 @@ type Entry = {
 function ActivityBubble({
   entries,
   interactive,
+  compact = false,
+  onRetried,
   agents,
   ...props
-}: ActivityProps & { entries: Entry[]; interactive: boolean }) {
+}: ActivityProps & {
+  entries: Entry[];
+  interactive: boolean;
+  compact?: boolean;
+  onRetried: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    if (entries.length === 1 && !compact) setExpanded(false);
+  }, [entries.length, compact]);
   const message = props.message;
+  const openActivity = (entry: Entry) => {
+    const target = profileActivityViewTarget(entry.agent);
+    return (
+      !!target &&
+      props.canOpen(target) &&
+      openProfileTranscript(
+        target,
+        props.open,
+        undefined,
+        entry.invocationRootId
+          ? { channelId: props.channelId, rootId: entry.invocationRootId }
+          : undefined,
+      )
+    );
+  };
   const controls = new Map(
     entries.flatMap((entry) => {
       const control =
@@ -362,7 +475,12 @@ function ActivityBubble({
           {
             channelId: props.channelId,
             messageId: message.id,
-            threadRootId: message.threadRootId ?? message.id,
+            threadRootId: requestStopRoot(
+              entry,
+              entry.records,
+              props.channelId,
+              message.threadRootId ?? message.id,
+            ),
           },
           props.session.agentActivity,
           agents,
@@ -382,6 +500,8 @@ function ActivityBubble({
         message.id,
       );
       setExpanded(false);
+      // Retry replaces the compact failure trigger with the active work row.
+      queueMicrotask(onRetried);
     } catch (error) {
       notify(
         `Couldn’t retry ${entry.name}. ${error instanceof Error ? error.message : String(error)}`,
@@ -391,6 +511,25 @@ function ActivityBubble({
   };
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
+  const controlsRoot = useRef<HTMLDivElement>(null);
+  const restoreFocusOnRemoval = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node.contains(node.ownerDocument.activeElement))
+        trigger.current?.focus({ preventScroll: true });
+    };
+  }, []);
+  const stoppedFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const source = stoppedFocus.current;
+    if (!compact || !source) return;
+    stoppedFocus.current = null;
+    const active = source.ownerDocument.activeElement;
+    // Stop replaces the live popup with an inline outcome. Restore focus only
+    // when that action still owns it; an intervening user move wins.
+    if (active === source || active === source.ownerDocument.body)
+      trigger.current?.focus({ preventScroll: true });
+  }, [compact]);
   const retirement = useRef({
     interactive,
     onFocusedRemoval: props.onFocusedRemoval,
@@ -409,7 +548,9 @@ function ActivityBubble({
       const focused = trigger.current?.ownerDocument.activeElement;
       if (
         focused &&
-        (trigger.current?.contains(focused) || popup.current?.contains(focused))
+        (controlsRoot.current?.contains(focused) ||
+          trigger.current?.contains(focused) ||
+          popup.current?.contains(focused))
       )
         retirement.current.onFocusedRemoval?.();
     },
@@ -418,7 +559,7 @@ function ActivityBubble({
   useLayoutEffect(() => {
     if (interactive) return;
     const source = popup.current;
-    const button = trigger.current;
+    const button = controlsRoot.current ?? trigger.current;
     const document = (source ?? button)?.ownerDocument;
     const active = document?.activeElement;
     setExpanded(false);
@@ -444,10 +585,7 @@ function ActivityBubble({
   const waiting = entries.some(starting);
   const stepping = entries.some((entry) => entry.working && !starting(entry));
 
-  const unknown = entries.some((entry) => !entry.lifecycle && !entry.working);
-  const failedCount = entries.filter(
-    (entry) => entry.lifecycle && entry.state === "error",
-  ).length;
+  const failedCount = entries.filter((entry) => entry.state === "error").length;
   const label = (entry: Entry) =>
     entry.lifecycle
       ? localWorkLabel({
@@ -459,13 +597,16 @@ function ActivityBubble({
                 : entry.state,
           ...(entry.reason ? { error: entry.reason } : {}),
           ...(entry.step ? { step: entry.step } : {}),
+          ...(entry.notice ? { notice: entry.notice } : {}),
         })
-      : entry.working
-        ? "working"
-        : "status unknown";
-  const failedEntries = entries.filter(
-    (entry) => entry.lifecycle && entry.state === "error",
-  );
+      : entry.state === "error"
+        ? "failed"
+        : entry.state === "stopped"
+          ? "Stopped"
+          : entry.working
+            ? "working"
+            : "status unknown";
+  const failedEntries = entries.filter((entry) => entry.state === "error");
   const otherEntries = entries.filter(
     (entry) => !failedEntries.includes(entry),
   );
@@ -482,7 +623,9 @@ function ActivityBubble({
       ? [currentPreview.title, currentPreview.detail]
           .filter(Boolean)
           .join(" · ")
-      : undefined;
+      : entries.length === 1
+        ? current?.remoteStatus
+        : undefined;
   const avatars = (group: Entry[]) => (
     <AvatarStack
       size="mini"
@@ -504,7 +647,16 @@ function ActivityBubble({
               state={stepping ? "working" : "waiting"}
             />
           )}
-          {unknown && <span>Status unknown</span>}
+          {entries
+            .filter((entry) => entry.state !== "error" && settledOutcome(entry))
+            .map((entry) => (
+              <ActivityOutcome
+                key={entry.agent}
+                state={entry.state}
+                name={entries.length > 1 ? entry.name : undefined}
+                notice={entry.notice}
+              />
+            ))}
         </span>
       )}
       {failedCount > 0 && (
@@ -516,171 +668,262 @@ function ActivityBubble({
             failedEntries.filter((entry) => entry.agent !== entries[0]?.agent),
           )}
           <WarningCircleIcon size={12} aria-hidden="true" />
-          <span>{failedCount} failed</span>
+          <span>
+            {failedCount === 1 ? "Couldn’t finish" : `${failedCount} failed`}
+          </span>
         </span>
       )}
     </span>
   );
   if (!entries.length) return null;
+  const stopAction = (entry: Entry) => {
+    const control = controls.get(entry.agent);
+    if (!control) return null;
+    const stopping = stops.has(control.key);
+    return (
+      <Button
+        size="sm"
+        variant="plain"
+        aria-label={`Stop ${entry.name}`}
+        loading={stopping}
+        tabIndex={interactive ? undefined : -1}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!interactive) return;
+          if (
+            event.currentTarget ===
+            event.currentTarget.ownerDocument.activeElement
+          )
+            stoppedFocus.current = event.currentTarget;
+          stop(control, entry.name);
+        }}
+      >
+        <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
+        <span>Stop</span>
+      </Button>
+    );
+  };
+  const activityLabel = `View agent activity: ${entries
+    .map((entry) => {
+      const control = controls.get(entry.agent);
+      const status =
+        control && stops.has(control.key) ? "Stopping…" : label(entry);
+      return `${entry.name}, ${entry.remoteStatus ? "remote, " : ""}${status}`;
+    })
+    .join("; ")}`;
+  const single = entries.length === 1 ? entries[0] : undefined;
+  const singleControl = single && controls.get(single.agent);
+  const singleStopping = !!singleControl && stops.has(singleControl.key);
+  const details = (
+    <div ref={restoreFocusOnRemoval} className={styles.previews}>
+      {entries.map((entry) => {
+        // Opens the agent's Activity on this message's transcript.
+        const target = profileActivityViewTarget(entry.agent);
+        const preview = entry.working
+          ? currentActivity(entry.records, entry.turns)
+          : undefined;
+        const control = controls.get(entry.agent);
+        const stopping = !!control && stops.has(control.key);
+        return (
+          <div key={entry.agent} className={styles.previews}>
+            {compact && (
+              <p className="text-body-sm">
+                {/* A notice says how the turn ran, kept beside its outcome. */}
+                {[
+                  entry.state === "done" || entry.state === "superseded"
+                    ? undefined
+                    : activityOutcomeReason(entry.state, entry.reason),
+                  entry.notice,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+            <NavigationCard>
+              <NavigationItem
+                variant="option"
+                aria-label={`View activity for ${entry.name}`}
+                disabled={!target || !props.canOpen(target)}
+                onClick={() => {
+                  if (openActivity(entry)) setExpanded(false);
+                }}
+                icon={
+                  <ActivityAvatar
+                    session={props.session}
+                    entry={entry}
+                    size="small"
+                  />
+                }
+                label={
+                  <span
+                    className={`text-body-sm ${styles.preview}`}
+                    data-error={
+                      !compact && entry.state === "error" ? "" : undefined
+                    }
+                  >
+                    <ShimmerText
+                      active={stopping || entry.working || starting(entry)}
+                    >
+                      {(stopping ? "Stopping…" : undefined) ??
+                        (compact
+                          ? "View activity"
+                          : entry.lifecycle || entry.state === "error"
+                            ? label(entry)
+                            : !entry.working
+                              ? "Activity interrupted or out of date"
+                              : (preview?.title ??
+                                entry.remoteStatus ??
+                                "Waiting for activity details"))}
+                    </ShimmerText>
+                    {preview?.detail && (
+                      <span className={styles.detail}>
+                        <ShimmerText active={entry.working}>
+                          {preview.detail}
+                        </ShimmerText>
+                      </span>
+                    )}
+                  </span>
+                }
+              />
+              {entry.lifecycle && entry.state === "error" ? (
+                <span className={styles.action}>
+                  {entry.retryable && (
+                    <Button
+                      size="sm"
+                      variant="subtle"
+                      aria-label={`Retry ${entry.name}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        retry(entry);
+                      }}
+                    >
+                      Retry
+                    </Button>
+                  )}
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Dismiss error from ${entry.name}`}
+                    icon={<XIcon />}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      // Retirement owns the last popup's close and focus
+                      // handoff; keep its focused contents until that effect.
+                      if (props.message)
+                        props.session.agentActivity.dismissError?.(
+                          entry.agent,
+                          props.channelId,
+                          props.message.id,
+                        );
+                    }}
+                  />
+                </span>
+              ) : control ? (
+                <span className={styles.action}>{stopAction(entry)}</span>
+              ) : undefined}
+            </NavigationCard>
+            {entry.lifecycle && entry.state === "error" && entry.detail && (
+              // The whole error, local to this device: the row and the
+              // channel show only a summary.
+              <details className={styles.errorDetail}>
+                <summary className="text-body-sm text-secondary">
+                  Details
+                </summary>
+                <pre>{entry.detail}</pre>
+              </details>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+  if (compact)
+    return (
+      <ActivityDisclosure
+        expanded={expanded}
+        onToggle={() => setExpanded((open) => !open)}
+        trigger={trigger}
+        container={popup}
+        interactive={interactive}
+        label={`${expanded ? "Collapse" : "Show"} activity history: ${entries.map((entry) => `${entry.name}, ${label(entry)}`).join("; ")}`}
+        summary={content}
+        expandedSummary={content}
+      >
+        {details}
+      </ActivityDisclosure>
+    );
   return (
     <PopoverRoot
-      open={expanded}
-      onOpenChange={(open) => setExpanded(interactive && open)}
+      open={!single && expanded}
+      onOpenChange={(open) => setExpanded(!single && interactive && open)}
     >
-      <PopoverTrigger
-        openOnHover={interactive && "preview"}
-        {...(!interactive
-          ? {
-              "aria-haspopup": undefined,
-              "aria-expanded": undefined,
-              "aria-controls": undefined,
+      <div
+        ref={controlsRoot}
+        className={`${messageStyles.activityBubbleControls} ${singleControl ? styles.overlayControls : ""}`}
+        data-activity-controls=""
+      >
+        <PopoverTrigger
+          openOnHover={!single && interactive && "preview"}
+          {...(!interactive || single
+            ? {
+                "aria-haspopup": undefined,
+                "aria-expanded": undefined,
+                "aria-controls": undefined,
+              }
+            : {})}
+          onClick={(event) => {
+            if (!interactive) {
+              event.preventBaseUIHandler();
+              return;
             }
-          : {})}
-        onClick={(event) => {
-          if (!interactive) {
-            event.preventBaseUIHandler();
-            return;
+            if (single) {
+              event.preventBaseUIHandler();
+              openActivity(single);
+            }
+          }}
+          render={
+            <button
+              ref={trigger}
+              tabIndex={interactive ? undefined : -1}
+              type="button"
+              className={messageStyles.activityBubbleTrigger}
+              data-activity-summary=""
+              aria-label={activityLabel}
+            >
+              {singleControl ? (
+                <span className={styles.overlayContent}>
+                  {singleStopping ? (
+                    <ShimmerText active>Stopping…</ShimmerText>
+                  ) : (
+                    content
+                  )}
+                </span>
+              ) : (
+                content
+              )}
+            </button>
           }
-        }}
-        render={
-          <button
-            ref={trigger}
-            tabIndex={interactive ? undefined : -1}
-            type="button"
-            className={messageStyles.activityBubbleTrigger}
-            data-activity-summary=""
-            aria-label={`View agent activity: ${entries.map((entry) => `${entry.name}, ${label(entry)}`).join("; ")}`}
+        />
+        {single && singleControl && (
+          <span
+            ref={restoreFocusOnRemoval}
+            className={styles.inlineStop}
+            data-stopping={singleStopping || undefined}
           >
-            {content}
-          </button>
-        }
-      />
+            {stopAction(single)}
+          </span>
+        )}
+      </div>
       <PopoverPopup
         ref={popup}
-        finalFocus={interactive ? undefined : false}
+        finalFocus={() =>
+          retirement.current.interactive ? trigger.current : false
+        }
         side="top"
         padding="list"
         aria-label="Agent activity"
       >
-        {expanded && (
-          <div className={styles.previews}>
-            {entries.map((entry) => {
-              // Opens the agent's Activity on this message's transcript.
-              const target = profileActivityViewTarget(entry.agent);
-              const preview = entry.working
-                ? currentActivity(entry.records, entry.turns)
-                : undefined;
-              const control = controls.get(entry.agent);
-              const stopping = !!control && stops.has(control.key);
-              return (
-                <NavigationCard key={entry.agent}>
-                  <NavigationItem
-                    variant="option"
-                    aria-label={`View activity for ${entry.name}`}
-                    disabled={!target || !props.canOpen(target)}
-                    onClick={() => {
-                      if (
-                        target &&
-                        props.canOpen(target) &&
-                        openProfileTranscript(target, props.open)
-                      )
-                        setExpanded(false);
-                    }}
-                    icon={
-                      <ActivityAvatar
-                        session={props.session}
-                        entry={entry}
-                        size="small"
-                      />
-                    }
-                    label={
-                      <span
-                        className={`text-body-sm ${styles.preview}`}
-                        data-error={
-                          entry.lifecycle && entry.state === "error"
-                            ? ""
-                            : undefined
-                        }
-                      >
-                        <ShimmerText
-                          active={stopping || entry.working || starting(entry)}
-                        >
-                          {(stopping ? "Stopping…" : undefined) ??
-                            (entry.lifecycle
-                              ? label(entry)
-                              : !entry.working
-                                ? "Activity interrupted or out of date"
-                                : (preview?.title ??
-                                  "Waiting for activity details"))}
-                        </ShimmerText>
-                        {preview?.detail && (
-                          <span className={styles.detail}>
-                            <ShimmerText active={entry.working}>
-                              {preview.detail}
-                            </ShimmerText>
-                          </span>
-                        )}
-                      </span>
-                    }
-                  />
-                  {entry.lifecycle && entry.state === "error" ? (
-                    <span className={styles.action}>
-                      {entry.retryable && (
-                        <Button
-                          size="sm"
-                          variant="subtle"
-                          aria-label={`Retry ${entry.name}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            retry(entry);
-                          }}
-                        >
-                          Retry
-                        </Button>
-                      )}
-                      <IconButton
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`Dismiss error from ${entry.name}`}
-                        icon={<XIcon />}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          // Retirement owns the last popup's close and focus
-                          // handoff; keep its focused contents until that effect.
-                          if (props.message)
-                            props.session.agentActivity.dismissError?.(
-                              entry.agent,
-                              props.channelId,
-                              props.message.id,
-                            );
-                        }}
-                      />
-                    </span>
-                  ) : control ? (
-                    <span className={styles.action}>
-                      <Button
-                        size="sm"
-                        variant="plain"
-                        aria-label={`Stop ${entry.name}`}
-                        loading={stopping}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          stop(control, entry.name);
-                        }}
-                      >
-                        <OctagonIcon
-                          className={styles.stopIcon}
-                          aria-hidden="true"
-                        />
-                        <span>Stop</span>
-                      </Button>
-                    </span>
-                  ) : undefined}
-                </NavigationCard>
-              );
-            })}
-          </div>
-        )}
+        {expanded && details}
       </PopoverPopup>
     </PopoverRoot>
   );
@@ -690,10 +933,11 @@ function ActivityBubble({
  * main's existing presentation rather than disappearing without a bubble. */
 export function ActivityTypingReplacement(props: ComposerAccessoryProps) {
   // Subscribe to which agents are replaced, not every observer frame.
-  const agents = useSyncExternalStore(
-    props.session.agentActivity.subscribe,
-    () => replacedAgents(props),
+  const subscribe = useChannelActivitySubscription(
+    props.session.agentActivity,
+    props.channelId,
   );
+  const agents = useSyncExternalStore(subscribe, () => replacedAgents(props));
   return (
     <>
       {agents
@@ -706,7 +950,7 @@ export function ActivityTypingReplacement(props: ComposerAccessoryProps) {
   );
 }
 function replacedAgents(props: ComposerAccessoryProps) {
-  const activity = props.session.agentActivity.snapshot();
+  const activity = props.session.agentActivity.snapshot(props.channelId);
   const ids = [
     ...(props.threadRootId ? [props.threadRootId] : []),
     ...(activity.local ?? [])
@@ -737,11 +981,34 @@ function TypingReplacement({
   session,
   channelId,
   threadRootId,
+  message,
+  messageLayout,
   agent,
+  requestId,
   shared = false,
-}: ComposerAccessoryProps & { agent: string; shared?: boolean }) {
+}: ComposerAccessoryProps & {
+  agent: string;
+  requestId?: string | undefined;
+  /** Only the live bubble shares its registration. It shows the agent working,
+   * so the conversation shows no second cue (presence) while this message is
+   * its latest. */
+  shared?: boolean;
+}) {
+  // A thread's root row has no thread root of its own, but its bubble shows in
+  // that thread's conversation, so it owns that thread's indicator.
+  const shownIn =
+    threadRootId ?? (messageLayout === "thread" ? message?.id : undefined);
   useActivityTypingReplacement(
-    { session, channelId, threadRootId, pubkey: agent },
+    {
+      session,
+      channelId,
+      threadRootId: shownIn,
+      pubkey: agent,
+      presence: shared,
+      requestId,
+      liveBubble: true,
+      messageId: message?.id,
+    },
     shared,
   );
   useTypingReplacement(

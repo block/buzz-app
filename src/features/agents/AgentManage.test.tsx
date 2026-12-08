@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { AgentArchiveRetry, AgentDelete } from "./AgentManage";
+import { AgentArchiveRetry, AgentDelete, AgentRemoveHere } from "./AgentManage";
 import type { Agent, Agents } from "./service";
 
 afterEach(cleanup);
@@ -48,6 +54,49 @@ it("deletes after confirming, and keeps the dialog open with the error when Dele
   expect(remove).toHaveBeenCalledWith(agent.key);
 });
 
+it("offers Remove from Buzz anyway with the provider's error once its provider can't remove it", async () => {
+  const user = userEvent.setup();
+  const stranded =
+    "Ada was hidden in this community, but couldn't be shut down: Agent not found.";
+  const removeFromBuzz = vi.fn<Agents["removeFromBuzz"]>(async () => {});
+  const onRemoved = vi.fn();
+  render(
+    <AgentDelete
+      agents={{ removeFromBuzz, memberships: () => [] } as unknown as Agents}
+      agent={{ ...agent, place: "hosted", strandedError: stranded }}
+      onRemoved={onRemoved}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(stranded);
+  expect(screen.getByText(/without deleting it remotely/)).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Remove from Buzz anyway" }),
+  );
+  await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
+  expect(removeFromBuzz).toHaveBeenCalledWith(agent.key);
+});
+
+it("forgets a failed Delete's error when its dialog closes", async () => {
+  const user = userEvent.setup();
+  const remove = vi
+    .fn<Agents["remove"]>()
+    .mockRejectedValueOnce(new Error("Credential store refused"));
+  render(
+    <AgentDelete
+      agents={{ remove, memberships: () => [] } as unknown as Agents}
+      agent={agent}
+      onRemoved={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("retries an unchecked archive state and shows what is left", async () => {
   const user = userEvent.setup();
   const unarchive = vi
@@ -72,3 +121,49 @@ it("retries an unchecked archive state and shows what is left", async () => {
   expect(await screen.findByText("Ada is still archived.")).toBeVisible();
   expect(unarchive).toHaveBeenCalledWith(agent.key);
 });
+
+it.each(["delete", "remove"] as const)(
+  "%s starts on Cancel and Enter leaves the agent unchanged",
+  async (action) => {
+    const user = userEvent.setup();
+    const remove = vi.fn();
+    const leave = vi.fn();
+    const onRemoved = vi.fn();
+    const agents = {
+      remove,
+      leave,
+      memberships: () => [],
+    } as unknown as Agents;
+    const props = { agents, agent, onRemoved };
+    render(
+      action === "delete" ? (
+        <AgentDelete {...props} />
+      ) : (
+        <AgentRemoveHere
+          {...props}
+          trigger={(open) => (
+            <button type="button" onClick={open}>
+              Remove agent
+            </button>
+          )}
+        />
+      ),
+    );
+    const trigger = screen.getByRole("button", {
+      name: action === "delete" ? "Delete agent" : "Remove agent",
+    });
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toHaveFocus(),
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(trigger).toHaveFocus();
+    expect(remove).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    expect(onRemoved).not.toHaveBeenCalled();
+  },
+);

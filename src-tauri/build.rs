@@ -1,5 +1,11 @@
 #[path = "../crates/build_env.rs"]
 mod build_env;
+#[allow(dead_code)] // This shared module also contains library-only functions.
+#[path = "../crates/build_identity.rs"]
+mod build_identity;
+#[cfg(test)]
+#[path = "../crates/build_identity_tests.rs"]
+mod build_identity_tests;
 #[path = "src/build_resources.rs"]
 mod build_resources;
 #[path = "src/enterprise_adapter_url.rs"]
@@ -13,9 +19,33 @@ mod enterprise_relay_url;
 mod federated_identity_config;
 #[path = "src/nsec_backup_config.rs"]
 mod nsec_backup_config;
+#[allow(dead_code)]
+#[path = "src/relay_policy.rs"]
+mod relay_policy;
+#[path = "src/update_channel_config.rs"]
+#[allow(dead_code)]
+mod update_channel_config;
 
 #[cfg_attr(test, allow(dead_code))]
 fn main() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"),
+    );
+    build_identity::configure_native_build(&root);
+    const POLICY: &str = "BUZZ_BUILD_RELAY_POLICY";
+    println!("cargo:rerun-if-env-changed={POLICY}");
+    let policy = match std::env::var(POLICY) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => panic!("BUZZ_BUILD_RELAY_POLICY must be valid UTF-8"),
+    };
+    relay_policy::RelayPolicy::parse(policy.as_deref()).unwrap_or_else(|error| panic!("{error}"));
+    if let Some(policy) = policy {
+        // Cargo directives occupy one line even when the input JSON is formatted.
+        let value: serde_json::Value =
+            serde_json::from_str(&policy).expect("Validated relay policy");
+        println!("cargo:rustc-env={POLICY}={value}");
+    }
     configure_nsec_backup();
     configure_federated_identity();
     configure_enterprise_auth();
@@ -25,6 +55,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_ENDPOINT");
     println!("cargo:rustc-check-cfg=cfg(buzz_updater_enabled)");
     let configured = |name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_CHANNELS");
+    update_channel_config::parse(
+        std::env::var("BUZZ_UPDATER_CHANNELS").ok().as_deref(),
+        std::env::var("BUZZ_UPDATER_ENDPOINT").ok().as_deref(),
+        configured("BUZZ_UPDATER_PUBLIC_KEY"),
+    )
+    .expect("Invalid update channel configuration");
     if configured("BUZZ_UPDATER_PUBLIC_KEY") && configured("BUZZ_UPDATER_ENDPOINT") {
         println!("cargo:rustc-cfg=buzz_updater_enabled");
     }
@@ -70,6 +107,8 @@ fn main() {
             "pairing_confirm",
             "pairing_deny",
             "pairing_cancel",
+            "qr_code",
+            "share_image",
             "identity_restore",
             "identity_import",
             "identity_legacy_available",
@@ -78,6 +117,7 @@ fn main() {
             "onboarding_preserve_window",
             "identity_export",
             "nsec_backup_available",
+            "nsec_backup_confirmed",
             "nsec_backup_session",
             "nsec_backup_retry",
             "nsec_backup_state",
@@ -94,9 +134,17 @@ fn main() {
             "identity_sign_builderlab_binding",
             "federated_identity_snapshot",
             "federated_identity_servers",
+            "federated_identity_requires",
+            "federated_identity_ask_again",
             "federated_identity_sign_in",
             "federated_identity_cancel_sign_in",
+            "federated_identity_sign_in_link",
             "federated_identity_sign_out",
+            "credential_pair_answer",
+            "credential_pair_prompt",
+            "credential_pairings_list",
+            "credential_pairing_revoke",
+            "credential_pairing_communities",
             "federated_identity_register",
             "federated_identity_unregister",
             "federated_identity_request",
@@ -108,6 +156,9 @@ fn main() {
             "relay_decode_read_state",
             "relay_sign_read_state",
             "relay_publish_read_state",
+            "relay_decode_thread_follows",
+            "relay_sign_thread_follows",
+            "relay_publish_thread_follows",
             "relay_http",
             "relay_http_cancel",
             "relay_verify_signatures",
@@ -116,6 +167,12 @@ fn main() {
             "relay_admin_request",
             "relay_admin_attachment",
             "relay_admin_save_attachment",
+            "webhook_gateway_discover",
+            "webhook_gateway_create_integration",
+            "webhook_gateway_put_integration",
+            "webhook_gateway_put_integration_secret",
+            "webhook_gateway_delete_integration",
+            "webhook_gateway_list_integrations",
             "relay_project_git",
             "relay_project_git_cancel",
             "relay_channel_sign",
@@ -132,7 +189,9 @@ fn main() {
             "relay_git_authorization",
             "relay_agent_log_proof",
             "relay_agent_observer",
+            "relay_agent_control",
             "relay_archive",
+            "seen_merge",
             "relay_agent_memories_read",
             "relay_agent_library",
             "relay_upload_begin",
@@ -140,22 +199,37 @@ fn main() {
             "relay_upload",
             "relay_upload_cancel",
             "media_download",
+            "media_cache_clear",
+            "media_cache_forget",
+            "media_cache_usage",
+            "install_ffmpeg",
+            "media_download_status",
+            "media_download_open",
             "file_download",
             "media_copy_image",
+            "media_lift_subject",
+            "media_lift_subject_supported",
             "clipboard_write_text",
+            "draft_diagnostics_save",
+            "web_inspector",
+            "get_build_identity",
             "media_stream_base",
             "get_os_idle_seconds",
             "system_hour_cycle",
             "workspace_pick_folder",
             "repositories_folder_validate",
+            "repositories_folder_list",
+            "local_skills_list",
             "legacy_communities",
             "plugin_import_folder",
             "plugin_update_check",
             "plugin_update_preview",
             "plugin_import_git",
+            "plugin_import_url",
             "plugin_import_install",
             "plugin_import_discard",
             "plugin_catalog",
+            "plugin_managed_refresh",
             "plugin_change",
             "plugin_reload",
             "plugin_module",
@@ -164,20 +238,51 @@ fn main() {
             "plugin_host_call_context",
             "plugin_host_request",
             "plugin_host_request_bytes",
+            "plugin_host_post_bytes",
+            "plugin_host_read_page",
             "plugin_host_upload_bytes_once",
             "plugin_host_save_bytes",
             "plugin_host_delete_managed_file",
             "plugin_host_upload",
             "plugin_host_process_spawn",
+            "plugin_host_managed_install",
+            "plugin_host_managed_current",
+            "plugin_host_managed_use",
+            "plugin_host_managed_lock",
+            "plugin_host_managed_unlock",
+            "plugin_host_list_files",
+            "plugin_host_stat",
+            "plugin_host_read_file_page",
+            "plugin_host_platform",
+            "plugin_host_private_folder",
+            "plugin_host_env_present",
+            "plugin_host_proxy_environment",
             "plugin_host_process_write",
             "plugin_host_process_kill",
+            "plugin_host_process_bind_agent",
+            "plugin_host_process_tool_credential",
             "plugin_host_mcp_serve",
             "plugin_host_mcp_authorize",
             "plugin_host_mcp_pairing",
             "plugin_host_mcp_reply",
             "plugin_host_mcp_close",
+            "plugin_host_forward_admission",
+            "plugin_host_forward_open",
+            "plugin_host_forward_associate",
+            "plugin_host_forward_register_child",
+            "plugin_host_forward_seal",
+            "plugin_host_forward_close",
             "plugin_host_read_file",
             "plugin_host_resolve_directory",
+            "plugin_host_repository_folders",
+            "plugin_host_write_file",
+            "plugin_host_copy_file",
+            "plugin_host_remove_file",
+            "plugin_host_delete_private",
+            "plugin_host_link",
+            "plugin_host_read_link",
+            "plugin_host_list_entries",
+            "plugin_host_env_folder",
             "app_agent_list",
             "app_agent_set_protection",
             "app_agent_protection_defaults",
@@ -196,6 +301,8 @@ fn main() {
             "app_agent_join",
             "app_agent_forget",
             "app_agent_publish",
+            "app_agent_control_decode",
+            "app_agent_control_answer",
             "app_agent_publish_profile",
             "app_agent_query",
             "app_agent_search_profiles",
@@ -205,16 +312,26 @@ fn main() {
             "app_agent_remember",
             "app_agent_claim",
             "app_agent_release",
+            "agent_env_status",
+            "agent_env_set",
+            "agent_mcp_env_status",
+            "agent_mcp_env_values",
+            "agent_mcp_env_set",
+            "claude_api_key_status",
+            "claude_api_key_set",
+            "claude_api_key_clear",
             "jev_classifier_status",
             "jev_classifier_set_key",
             "jev_classifier_clear_key",
             "app_agent_state_load",
             "app_agent_state_set",
             "decide",
+            "speech_connect",
             "title_bar_double_click",
             "notification_show",
             "notification_permission_state",
             "request_notification_access",
+            "open_notification_settings",
             "dock_permission",
             "unread_indicator_set",
             "keep_awake_set",
@@ -228,12 +345,30 @@ fn main() {
             "terminal_close",
             "terminal_close_owner",
             "update_restart",
+            "update_channels",
+            "update_channel_check",
             "browser_attach",
             "browser_set_bounds",
+            "browser_set_media_suspended",
             "browser_detach",
             "browser_navigate",
             "browser_action",
             "browser_status",
+            "mesh_compute_catalog",
+            "mesh_compute_share",
+            "mesh_compute_inventory",
+            "mesh_compute_status",
+            "mesh_compute_stop",
+            "mesh_compute_widget_open",
+            "mesh_compute_widget_close",
+            "mesh_compute_widget_status",
+            "mesh_compute_start",
+            "mesh_compute_select",
+            "mesh_compute_release",
+            "mesh_compute_disarm",
+            "mesh_compute_prepare_inference",
+            "mesh_compute_inference_current",
+            "mesh_compute_chat",
         ])),
     )
     .expect("Could not build Tauri resources")

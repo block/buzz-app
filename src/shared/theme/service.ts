@@ -13,6 +13,10 @@ import {
 export type ColorMode = "light" | "dark";
 export type ColorModePreference = ColorMode | "system";
 export const APPEARANCE_KEY = "buzz-appearance.v1";
+export type MessageWidth = "narrow" | "wide";
+export const MESSAGE_WIDTH_KEY = "buzz-message-width.v1";
+export const parseMessageWidth = (value: unknown): MessageWidth =>
+  value === "wide" ? "wide" : "narrow";
 export const FONT_SCALE_KEY = "buzz-font-scale.v1";
 export const MIN_FONT_SCALE = 0.8;
 export const MAX_FONT_SCALE = 2;
@@ -37,10 +41,23 @@ export type MessageDensity = "default" | "compact";
 export const DENSITY_KEY = "buzz-message-density.v1";
 export const parseMessageDensity = (value: unknown): MessageDensity =>
   value === "compact" ? "compact" : "default";
+/** How large people's pictures appear beside their messages. */
+export type MessageAvatarSize = "small" | "medium" | "large";
+export const MESSAGE_AVATAR_SIZES: readonly MessageAvatarSize[] = [
+  "small",
+  "medium",
+  "large",
+];
+export const MESSAGE_AVATAR_SIZE_KEY = "buzz-message-avatar-size.v1";
+export const DEFAULT_MESSAGE_AVATAR_SIZE: MessageAvatarSize = "small";
+export const parseMessageAvatarSize = (value: unknown): MessageAvatarSize =>
+  value === "medium" || value === "large" ? value : DEFAULT_MESSAGE_AVATAR_SIZE;
 
 export interface AppearanceSnapshot {
   readonly preference: ColorModePreference;
   readonly mode: ColorMode;
+  readonly messageWidth: MessageWidth;
+  readonly messageWidthError: string | null;
   readonly fontScale: number;
   readonly fontError: string | null;
   readonly accent: Accent;
@@ -49,6 +66,8 @@ export interface AppearanceSnapshot {
   readonly contrastError: string | null;
   readonly density: MessageDensity;
   readonly densityError: string | null;
+  readonly avatarSize: MessageAvatarSize;
+  readonly avatarSizeError: string | null;
   readonly error: string | null;
 }
 
@@ -66,6 +85,8 @@ export function createAppearance(
     preference: "system",
     mode: "light",
     error: null,
+    messageWidth: "narrow",
+    messageWidthError: null,
     fontScale: 1,
     fontError: null,
     accent: DEFAULT_ACCENT,
@@ -74,6 +95,8 @@ export function createAppearance(
     contrastError: null,
     density: "default",
     densityError: null,
+    avatarSize: DEFAULT_MESSAGE_AVATAR_SIZE,
+    avatarSizeError: null,
   };
   let disposed = false;
   let paletteGuard = 0;
@@ -104,7 +127,12 @@ export function createAppearance(
         }),
       );
     }
+    root.style.setProperty(
+      "--buzz-message-width",
+      state.messageWidth === "wide" ? "78rem" : "52rem",
+    );
     root.dataset.messageDensity = state.density;
+    root.dataset.messageAvatarSize = state.avatarSize;
     root.style.setProperty("--buzz-text-scale", String(state.fontScale));
     // CSS owns the palette; browser chrome derives from the same canvas token.
     host.document
@@ -157,6 +185,24 @@ export function createAppearance(
         ...state,
         fontError:
           "Interface size could not be restored. Choose a size to try saving it again.",
+      };
+    }
+    notify();
+  };
+  const restoreMessageWidth = () => {
+    try {
+      state = {
+        ...state,
+        messageWidth: parseMessageWidth(
+          host?.localStorage.getItem(MESSAGE_WIDTH_KEY),
+        ),
+        messageWidthError: null,
+      };
+    } catch {
+      state = {
+        ...state,
+        messageWidthError:
+          "Message width could not be restored. Choose a width to try saving it again.",
       };
     }
     notify();
@@ -215,13 +261,33 @@ export function createAppearance(
     }
     notify();
   };
+  const restoreAvatarSize = () => {
+    try {
+      state = {
+        ...state,
+        avatarSize: parseMessageAvatarSize(
+          host?.localStorage.getItem(MESSAGE_AVATAR_SIZE_KEY),
+        ),
+        avatarSizeError: null,
+      };
+    } catch {
+      state = {
+        ...state,
+        avatarSizeError:
+          "Profile picture size could not be restored. Choose a size to try saving it again.",
+      };
+    }
+    notify();
+  };
   const onStorage = (event: StorageEvent) => {
     if (
       event.key !== APPEARANCE_KEY &&
       event.key !== FONT_SCALE_KEY &&
+      event.key !== MESSAGE_WIDTH_KEY &&
       event.key !== ACCENT_KEY &&
       event.key !== CONTRAST_KEY &&
       event.key !== DENSITY_KEY &&
+      event.key !== MESSAGE_AVATAR_SIZE_KEY &&
       event.key !== LEGACY_BUBBLE_KEY &&
       event.key !== null
     )
@@ -231,8 +297,12 @@ export function createAppearance(
       if (event.storageArea !== host?.localStorage) return;
       if (event.key === null || event.key === APPEARANCE_KEY) restore();
       if (event.key === null || event.key === FONT_SCALE_KEY) restoreFont();
+      if (event.key === null || event.key === MESSAGE_WIDTH_KEY)
+        restoreMessageWidth();
       if (event.key === null || event.key === CONTRAST_KEY) restoreContrast();
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
+      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
+        restoreAvatarSize();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -242,8 +312,12 @@ export function createAppearance(
     } catch {
       if (event.key === null || event.key === APPEARANCE_KEY) restore();
       if (event.key === null || event.key === FONT_SCALE_KEY) restoreFont();
+      if (event.key === null || event.key === MESSAGE_WIDTH_KEY)
+        restoreMessageWidth();
       if (event.key === null || event.key === CONTRAST_KEY) restoreContrast();
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
+      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
+        restoreAvatarSize();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -254,9 +328,11 @@ export function createAppearance(
   };
   restore();
   restoreFont();
+  restoreMessageWidth();
   restoreAccent();
   restoreContrast();
   restoreDensity();
+  restoreAvatarSize();
   host?.addEventListener("storage", onStorage);
   systemScheme?.addEventListener("change", onSystemSchemeChange);
   return {
@@ -303,6 +379,20 @@ export function createAppearance(
       state = { ...state, fontScale, fontError };
       notify();
     },
+    setMessageWidth(value: MessageWidth) {
+      if (disposed) return;
+      const messageWidth = parseMessageWidth(value);
+      let messageWidthError: string | null = null;
+      try {
+        if (!host) throw new Error("No browser storage");
+        host.localStorage.setItem(MESSAGE_WIDTH_KEY, messageWidth);
+      } catch {
+        messageWidthError =
+          "This message width is active, but could not be saved on this device. Try again.";
+      }
+      state = { ...state, messageWidth, messageWidthError };
+      notify();
+    },
     setAccent(value: Accent) {
       if (disposed) return;
       const accent = parseAccent(value);
@@ -343,6 +433,20 @@ export function createAppearance(
           "This message density is active, but could not be saved on this device. Try again.";
       }
       state = { ...state, density, densityError };
+      notify();
+    },
+    setAvatarSize(value: MessageAvatarSize) {
+      if (disposed) return;
+      const avatarSize = parseMessageAvatarSize(value);
+      let avatarSizeError: string | null = null;
+      try {
+        if (!host) throw new Error("No browser storage");
+        host.localStorage.setItem(MESSAGE_AVATAR_SIZE_KEY, avatarSize);
+      } catch {
+        avatarSizeError =
+          "This profile picture size is active, but could not be saved on this device. Try again.";
+      }
+      state = { ...state, avatarSize, avatarSizeError };
       notify();
     },
     /** After `dispose`, setters change nothing. */

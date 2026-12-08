@@ -1,4 +1,5 @@
 import {
+  activityRow,
   closeSettings,
   openPage,
   openSettings,
@@ -10,6 +11,7 @@ import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 
 import { open, wheel } from "./timeline.mjs";
+import { pauseClock } from "./clock.mjs";
 
 // These layout/navigation journeys exercise the opt-in Bestie surface.
 test.beforeEach(async ({ page }) => {
@@ -48,18 +50,30 @@ test("sidebar scrollbar stays close to the divider without clipping its native t
     if (!(frame instanceof HTMLElement))
       throw new Error("Missing sidebar frame");
     const panel = viewport.closest('[aria-label="Sidebar"]');
+    const sheet = viewport.closest(".shell-workspace");
     const bounds = viewport.getBoundingClientRect();
     const panelBounds = panel.getBoundingClientRect();
+    const sheetBounds = sheet.getBoundingClientRect();
+    const sheetGap = Number.parseFloat(getComputedStyle(sheet).paddingTop);
+    const paddingTop = Number.parseFloat(getComputedStyle(viewport).paddingTop);
     return {
       rightInset: panelBounds.right - bounds.right,
       clipped: bounds.right > frame.getBoundingClientRect().right,
-      paddingTop: Number.parseFloat(getComputedStyle(viewport).paddingTop),
+      reachesSheetEdge: Math.abs(bounds.top - sheetBounds.top) < 0.5,
+      firstCardAtGap: sheetGap > 0 && Math.abs(paddingTop - sheetGap) < 0.5,
+      scrollbarWidth: viewport.offsetWidth - viewport.clientWidth,
     };
   });
+  // Cards scroll without a visible scrollbar. The list reaches up to the
+  // sheet's top edge, so a scrolled list fades out there, while its padding
+  // keeps the first card at rest one sheet gap down, meeting the
+  // conversation's top.
   expect(geometry).toEqual({
-    rightInset: 3,
+    rightInset: 0,
     clipped: false,
-    paddingTop: 8,
+    reachesSheetEdge: true,
+    firstCardAtGap: true,
+    scrollbarWidth: 0,
   });
 });
 
@@ -72,36 +86,12 @@ test("compact sidenav keeps its geometry across persistent page navigation", asy
   await open(page, app);
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
   const alpha = sidebar.getByRole("button", { name: "Alpha", exact: true });
-  const panel = page.getByRole("complementary", {
-    name: "Sidebar",
-    exact: true,
-  });
-  const pages = panel.getByRole("navigation", { name: "Pages" });
-  const destinations = ["Activity", "Bestie"].map((name) =>
-    pages.getByRole("button", { name, exact: true }),
-  );
-  const assertDestinationFillParity = async () => {
-    const geometry = await Promise.all(
-      destinations.map((destination) =>
-        destination.evaluate((element) => {
-          const panel = element.closest('aside[aria-label="Sidebar"]');
-          if (!(panel instanceof HTMLElement))
-            throw new Error("Missing channel sidebar panel");
-          const panelRect = panel.getBoundingClientRect();
-          const rowRect = element.getBoundingClientRect();
-          return {
-            left: rowRect.left - panelRect.left,
-            right: panelRect.right - rowRect.right,
-          };
-        }),
-      ),
-    );
-    for (const row of geometry) {
-      expect(row.left).toBe(13);
-      expect(row.right).toBe(row.left);
-    }
-  };
-  await assertDestinationFillParity();
+  // Every page is a row in the Plugins card of the same sidebar.
+  const pageRow = (name) =>
+    page
+      .getByRole("navigation", { name: "Pages", exact: true })
+      .getByRole("button", { name, exact: true });
+  const destinations = ["Bestie", "Reminders"].map(pageRow);
   const before = await alpha.boundingBox();
   expect(before.height).toBe(28);
   const viewportBox = await sidebar.boundingBox();
@@ -127,7 +117,15 @@ test("compact sidenav keeps its geometry across persistent page navigation", asy
       const viewportRect = viewport.getBoundingClientRect();
       const scrollbarWidth = viewport.offsetWidth - viewport.clientWidth;
       const contentRight = viewportRect.right - scrollbarWidth;
+      // The card's edge and padding are the row's inset on both sides.
+      const card = getComputedStyle(row.closest("[data-sidebar-card]"));
       return {
+        cardInset:
+          Number.parseFloat(card.borderLeftWidth) +
+          Number.parseFloat(card.paddingLeft),
+        cardInsetEnd:
+          Number.parseFloat(card.borderRightWidth) +
+          Number.parseFloat(card.paddingRight),
         fillInset:
           contentRight - (rowRect.right - Number.parseFloat(fillStyle.right)),
         leftContentInset: rowRect.left - viewportRect.left,
@@ -140,9 +138,13 @@ test("compact sidenav keeps its geometry across persistent page navigation", asy
       };
     });
     expect(visual.scrollbarWidth).toBe(visual.offsetWidth - visual.clientWidth);
-    expect(visual.leftContentInset).toBe(0);
-    expect(visual.rightContentInset).toBe(0);
-    expect(visual.fillInset).toBe(10);
+    // Cards scroll without a visible scrollbar, so rows sit the card's inset
+    // from both edges and their fill fills the row, reaching the card's padding.
+    expect(visual.scrollbarWidth).toBe(0);
+    expect(visual.cardInset).toBeGreaterThan(0);
+    expect(visual.leftContentInset).toBe(visual.cardInset);
+    expect(visual.rightContentInset).toBe(visual.cardInsetEnd);
+    expect(visual.fillInset).toBe(visual.cardInsetEnd);
     expect(Number.parseFloat(visual.radius)).toBeGreaterThan(0);
     expect(visual.overflow).toBe("visible");
   };
@@ -162,7 +164,6 @@ test("compact sidenav keeps its geometry across persistent page navigation", asy
     .toBe(0);
   const narrowViewport = await sidebar.boundingBox();
   const narrowAlpha = await alpha.boundingBox();
-  await assertDestinationFillParity();
   expect(narrowAlpha.x + narrowAlpha.width).toBeLessThanOrEqual(
     narrowViewport.x + narrowViewport.width,
   );
@@ -196,16 +197,14 @@ test("compact sidenav keeps its geometry across persistent page navigation", asy
   await expect(menu).toHaveCount(0);
   await expect(alpha).toBeFocused();
   const node = await sidebar.elementHandle();
-  await page
-    .getByRole("navigation", { name: "Topbar pages", exact: true })
-    .getByRole("tab", { name: "Agents", exact: true })
-    .first()
-    .click();
+  await pageRow("Agents").click();
   await expect(
     page.getByRole("region", { name: "Agents", exact: true }),
   ).toBeVisible();
+  // Agents is listed in the Messages sidebar, which stays mounted beside it.
   await expect(sidebar).toBeVisible();
   expect(await node.evaluate((element) => element.isConnected)).toBe(true);
+  await openPage(page, "Messages");
   await expect(alpha).toBeVisible();
   await alpha.click();
   await expect(
@@ -234,16 +233,30 @@ test("section disclosure toggles content and honors reduced motion", async ({
   const section = page
     .getByRole("navigation", { name: "Subscribed channels" })
     .locator('[data-sidebar-section="channels"]');
-  const summary = section.locator(
-    ":scope > div:first-child > details > summary",
+  const details = section.locator(
+    ":scope > .navigation-section-heading .navigation-section-heading-label > details",
   );
+  const summary = details.locator(":scope > summary");
   const contentId = await summary.getAttribute("aria-controls");
   expect(contentId).toBeTruthy();
   const content = section.locator(`[id="${contentId}"]`);
-  const details = section.locator(":scope > div:first-child > details");
   const expanded = await section.evaluate(
     (el) => el.getBoundingClientRect().height,
   );
+  // Collapsed, the card is its 32px heading plus the card's own padding and edge.
+  const collapsed = await section.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return (
+      el
+        .querySelector(":scope > .navigation-section-heading")
+        .getBoundingClientRect().height +
+      Number.parseFloat(style.paddingTop) +
+      Number.parseFloat(style.paddingBottom) +
+      Number.parseFloat(style.borderTopWidth) +
+      Number.parseFloat(style.borderBottomWidth)
+    );
+  });
+  expect(collapsed).toBeGreaterThan(32);
   for (const opening of [false, true]) {
     await summary.click();
     if (opening) await expect(details).toHaveAttribute("open", "");
@@ -252,7 +265,7 @@ test("section disclosure toggles content and honors reduced motion", async ({
     else await expect(content).toHaveAttribute("inert", "");
     await expect
       .poll(() => section.evaluate((el) => el.getBoundingClientRect().height))
-      .toBe(opening ? expanded : 32);
+      .toBe(opening ? expanded : collapsed);
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
   await summary.click();
@@ -267,49 +280,10 @@ test("section disclosure toggles content and honors reduced motion", async ({
   expect(durations).toEqual(["0s", "0s"]);
   expect(
     await section.evaluate((el) => el.getBoundingClientRect().height),
-  ).toBe(32);
+  ).toBe(collapsed);
 });
 
 // Header pages swap for the overflow menu at narrow widths.
-test("top bar swaps its pages for an overflow menu when narrow", async ({
-  page,
-  app,
-}) => {
-  await open(page, app);
-  const header = page.locator(".shell-header");
-  await expect(header).toBeVisible();
-  const search = header.getByRole("button", {
-    name: "Search Buzz",
-    exact: true,
-  });
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: 950 });
-    const overflow = header.locator("[data-shell-pages-overflow]");
-    const topbarPages = header.getByRole("navigation", {
-      name: "Topbar pages",
-      includeHidden: true,
-    });
-    if (width === 390) {
-      await expect(overflow).toBeVisible();
-      await expect(topbarPages).toBeHidden();
-    } else {
-      await expect(overflow).toBeHidden();
-      await expect(topbarPages).toBeVisible();
-    }
-  }
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await search.click();
-  const dialog = page.getByRole("dialog", { name: "Search Buzz", exact: true });
-  await expect(
-    dialog.getByRole("combobox", { name: "Search Buzz" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
-  await expect(search).toBeFocused();
-  await openPage(page, "Bestie");
-  await expect(page.getByRole("region", { name: "Bestie" })).toBeVisible();
-});
-
 // Real responsive layout owns the Settings modal and the desktop sidebar.
 // Settings has its own navigation; the shell sidebar toggle and its collapsed
 // state stay mounted behind it, inert, and work again on close.
@@ -367,10 +341,7 @@ test("Settings retains the sidebar toggle across desktop and narrow layouts", as
 });
 
 // The shell owns sidebar visibility while the mounted sidebar owns route and width state.
-test("shell toggle restores the shared sidebar for Channels and Agents", async ({
-  page,
-  app,
-}) => {
+test("shell toggle restores the Messages sidebar", async ({ page, app }) => {
   await open(page, app);
   const rail = page.getByRole("navigation", { name: "Communities" });
   const shellNavigation = page.locator("#shell-navigation");
@@ -417,13 +388,21 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
     expect(help.overflow).toBe("visible");
   }
   const sidebarNode = await sidebar.elementHandle();
-  const panelGap = await shellNavigation.evaluate(
-    (node) =>
-      Number.parseFloat(
-        getComputedStyle(node).getPropertyValue("--space-panel-gap"),
-      ) *
-      Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-  );
+  // The gutter beside the sidebar is the panel gap it keeps from the
+  // conversation's card, plus whatever room the resize handle takes.
+  const gutter = () =>
+    handle.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const sidebar = getComputedStyle(
+        element.parentElement.querySelector(".shell-sidebar"),
+      );
+      return (
+        element.getBoundingClientRect().width +
+        Number.parseFloat(style.marginLeft) +
+        Number.parseFloat(style.marginRight) +
+        Number.parseFloat(sidebar.marginRight)
+      );
+    });
   let expandedWidth;
   for (const viewportWidth of [1440, 800]) {
     if (viewportWidth === 800) await handle.press("End");
@@ -431,14 +410,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
     expandedWidth = await sidebar.evaluate(
       (node) => node.closest(".shell-sidebar").getBoundingClientRect().width,
     );
-    const gutterWidth = await handle.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return (
-        element.getBoundingClientRect().width +
-        Number.parseFloat(style.marginLeft) +
-        Number.parseFloat(style.marginRight)
-      );
-    });
+    const gutterWidth = await gutter();
     const track = await shellNavigation.evaluate((node) => {
       const style = getComputedStyle(node);
       return {
@@ -447,7 +419,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
         duration: style.transitionDuration,
       };
     });
-    expect(track.width).toBe(expandedWidth + gutterWidth + panelGap);
+    expect(track.width).toBe(expandedWidth + gutterWidth);
     expect(track.property).toContain("grid-template-columns");
     expect(parseFloat(track.duration)).toBeGreaterThan(0);
     const openGap = await page.evaluate(() => {
@@ -460,7 +432,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
         sidebar.getBoundingClientRect().right
       );
     });
-    expect(openGap).toBe(gutterWidth + panelGap);
+    expect(openGap).toBe(gutterWidth);
     // Seek paused real transitions so runner speed cannot hide an immediate jump.
     // Pause them when the toggle commits, before any frame: transitionrun arrives
     // in a later frame, and a stalled WebKit frame can finish the 220ms transition
@@ -517,7 +489,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
           );
         }
       }, label);
-      const width = expandedWidth + gutterWidth + panelGap;
+      const width = expandedWidth + gutterWidth;
       const hiding = label.startsWith("Hide");
       // The track leaves its real extent on the first sampled step and crosses
       // the midpoint halfway through, instead of stalling behind a larger
@@ -534,7 +506,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
       expect(samples.at(-1).width).toBe(hiding ? 0 : width);
       for (const sample of samples) {
         expect(sample.sidebar).toBe(expandedWidth);
-        expect(sample.trailingGap).toBeCloseTo(gutterWidth + panelGap, 1);
+        expect(sample.trailingGap).toBeCloseTo(gutterWidth, 1);
       }
       for (const sample of samples.slice(1, -1)) {
         expect(sample.clip).toBe("inset(-8px 0px -8px -8px)");
@@ -560,14 +532,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
     )
     .toBe(520);
   expandedWidth = 520;
-  const gutterWidth = await handle.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return (
-      element.getBoundingClientRect().width +
-      Number.parseFloat(style.marginLeft) +
-      Number.parseFloat(style.marginRight)
-    );
-  });
+  const gutterWidth = await gutter();
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect
@@ -585,7 +550,7 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
     .poll(() =>
       shellNavigation.evaluate((node) => node.getBoundingClientRect().width),
     )
-    .toBe(expandedWidth + gutterWidth + panelGap);
+    .toBe(expandedWidth + gutterWidth);
 
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await expect(shellNavigation).toHaveAttribute("aria-hidden", "true");
@@ -622,15 +587,6 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
       ),
     )
     .toBe(expandedWidth);
-
-  await page
-    .getByRole("navigation", { name: "Topbar pages", exact: true })
-    .getByRole("tab", { name: "Agents", exact: true })
-    .click();
-  await expect(
-    page.getByRole("region", { name: "Agents", exact: true }),
-  ).toBeVisible();
-
   // Portalled comboboxes temporarily hide outside regions from assistive tech.
   // That accessibility state must not override the shell's visible layout state.
   const accessibilityHiddenWidth = await shellNavigation.evaluate(
@@ -643,34 +599,56 @@ test("shell toggle restores the shared sidebar for Channels and Agents", async (
     },
   );
   await expect(shellNavigation).toHaveAttribute("data-sidebar-open", "true");
-  expect(accessibilityHiddenWidth).toBe(expandedWidth + gutterWidth + panelGap);
+  expect(accessibilityHiddenWidth).toBe(expandedWidth + gutterWidth);
   await shellNavigation.evaluate((node) => node.removeAttribute("aria-hidden"));
+});
 
-  await page.getByRole("button", { name: "Hide sidebar" }).click();
-  await expect(sidebar).not.toBeVisible();
-  await expect(rail).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Agents", exact: true }),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: "Show sidebar" }).click();
-  await expect(sidebar).toBeVisible();
-  expect(await sidebarNode.evaluate((element) => element.isConnected)).toBe(
-    true,
-  );
+// Native activation must survive a decorative artwork swap during a held press.
+// jsdom cannot establish the browser's pointerdown/pointerup click targeting.
+test("Bestie stays clickable while its invitation artwork rotates", async ({
+  page,
+  app,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  await open(page, app);
+  const pages = page.getByRole("navigation", { name: "Pages", exact: true });
+  const bestie = pages.getByRole("button", {
+    name: "Create an agent",
+    exact: true,
+  });
+  const image = bestie.locator("img");
   await expect
-    .poll(() =>
-      sidebar.evaluate(
-        (element) =>
-          element.closest(".shell-sidebar").getBoundingClientRect().width,
-      ),
-    )
-    .toBe(expandedWidth);
+    .poll(() => image.evaluate((element) => element.naturalWidth))
+    .toBeGreaterThan(0);
+  const source = await image.getAttribute("src");
+  const bounds = await image.boundingBox();
+  if (!bounds) throw new Error("Missing Bestie artwork bounds");
+  await pauseClock(page);
+  await page.mouse.move(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await page.mouse.down();
+  try {
+    await page.clock.runFor(5_000);
+    await expect(image).not.toHaveAttribute("src", source);
+  } finally {
+    await page.mouse.up();
+    await page.clock.resume();
+  }
+  await expect(bestie).toHaveAttribute("aria-current", "page");
   await expect(
-    page
-      .getByRole("navigation", { name: "Topbar pages", exact: true })
-      .getByRole("tab", { name: "Agents", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    page.getByRole("region", { name: "Bestie", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .getByRole("button", { name: "Alpha", exact: true })
+    .click();
+  await expect(bestie).not.toHaveAttribute("aria-current");
+  await bestie.focus();
+  await page.keyboard.press("Enter");
+  await expect(bestie).toHaveAttribute("aria-current", "page");
 });
 
 // A real grid/overlay measurement is needed: DOM presence misses implicit columns.
@@ -682,9 +660,8 @@ test.extend({ companionFixture: true })(
     const sidebar = page.getByRole("navigation", {
       name: "Subscribed channels",
     });
-    const pages = page
-      .getByRole("complementary", { name: "Sidebar", exact: true })
-      .getByRole("navigation", { name: "Pages" });
+    // Every page is a row in the Messages sidebar's Plugins card.
+    const pages = page.getByRole("navigation", { name: "Pages", exact: true });
     const launcher = page.locator(
       '.shell-header button[aria-label="Companion fixture"]',
     );
@@ -710,7 +687,7 @@ test.extend({ companionFixture: true })(
         .toBe(page.viewportSize().width);
     };
     const showNavigation = async () => {
-      // Inbox/Bestie have no collapsible sidebar toggle at wide widths.
+      // Messages owns the channel sidebar.
       if (page.viewportSize().width <= 650) await settleShellToggle(page);
       const show = page.getByRole("button", {
         name: "Show navigation",
@@ -724,7 +701,14 @@ test.extend({ companionFixture: true })(
     };
     const openPage = async (name) => {
       await showNavigation();
-      await pages.getByRole("button", { name, exact: true }).click();
+      if (name === "Activity") await activityRow(page).click();
+      else
+        await pages
+          .getByRole("button", {
+            name: name === "Bestie" ? "Create an agent" : name,
+            exact: true,
+          })
+          .click();
       const body = page.getByRole("region", { name, exact: true });
       await expect(
         name === "Activity"
@@ -802,7 +786,7 @@ test("channel name fades follow renames without resizing the sidebar", async ({
 });
 
 // Wheel scrolling and clipping in a short viewport require a real layout engine.
-test("non-ready sidebar keeps page rows and Retry reachable by pointer scrolling", async ({
+test("non-ready sidebar keeps Retry reachable while dock pages remain available", async ({
   page,
   app,
 }) => {
@@ -915,17 +899,17 @@ test("non-ready sidebar keeps page rows and Retry reachable by pointer scrolling
   });
   await expect(status).toBeAttached();
   await scrollToBottom(status);
-  await expectUnclippedFocus(
-    sidebar.getByRole("button", { name: "Activity", exact: true }),
-  );
-  await sidebar.getByRole("button", { name: "Activity", exact: true }).click();
+  const inbox = activityRow(page);
+  await inbox.scrollIntoViewIfNeeded();
+  await expect(inbox).toBeInViewport();
+  await inbox.click();
   await expect(
     page.getByRole("heading", { name: "Activity", exact: true }),
   ).toBeVisible();
 });
 
 // Pixel positions across two sidebar states need a real layout engine.
-test("Personal space preserves scope control and global-row geometry", async ({
+test("Personal space preserves the global sidebar row geometry", async ({
   page,
   app,
 }) => {
@@ -938,16 +922,19 @@ test("Personal space preserves scope control and global-row geometry", async ({
   const geometry = () =>
     sidebar.evaluate((frame) => {
       const bounds = frame.getBoundingClientRect();
-      const scope = frame.querySelector('[aria-label="Navigation scope"]');
       const rows = frame
         .querySelector('[aria-label="Pages"]')
         .querySelectorAll('[data-variant="row"]');
-      return [scope, ...rows].map((element) => {
+      // In a community, page rows sit under the orderable Plugins heading,
+      // so compare their tops relative to the first row.
+      const first = rows[0].getBoundingClientRect().top;
+      return [...rows].map((element) => {
         const box = element.getBoundingClientRect();
         return {
           left: box.left - bounds.left,
-          top: box.top - bounds.top,
+          top: box.top - first,
           width: box.width,
+          height: box.height,
         };
       });
     });

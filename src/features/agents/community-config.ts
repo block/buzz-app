@@ -1,5 +1,8 @@
 // Wires config channels into one bound community: the relay's support check,
 // then for each agent its config channel, live sync, and online saves.
+import { listOf } from "./mcp-servers";
+import { notesOf } from "./plugin-notes";
+import { onRecommended, PRESET } from "./recommended";
 import type { RelayEvent } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import {
@@ -11,6 +14,7 @@ import {
 import {
   type ArtifactType,
   artifactD,
+  artifactOp,
   type artifactTemplate,
   checkedHead,
   readHead,
@@ -36,6 +40,7 @@ import {
   type Saved,
   type WriteSide,
 } from "./config-writes";
+import { publishedRoute } from "./synced-route";
 import { discoverTeams, type SyncedTeams } from "./team-config";
 import { type TeamEdit, teamOps } from "./team-ops";
 
@@ -73,6 +78,7 @@ export function fields(
     return { version: 1, text: typeof text === "string" ? text : "" };
   }
   const schema = agent.schema ?? {};
+  const pluginNotes = notesOf(config);
   const { settings, agentType } = headFields(head);
   // Another type's settings are not this one's to keep; a head naming no
   // type is this one's (NIP-AP).
@@ -84,20 +90,56 @@ export function fields(
           Object.entries(settings).filter(([name]) => !(name in schema)),
         )
       : {};
+  const own = publishedRoute(pickSettings(schema, config));
   return {
     version: 1,
     agentType: agent.type,
-    settings: { ...kept, ...pickSettings(schema, config) },
+    settings: { ...kept, ...own.settings },
+    // Undefined drops a mark the head had: the agent is off Recommended.
+    preset: onRecommended(config) ? PRESET : undefined,
+    // Beside `settings`, so versions without routes never see one as a
+    // model; undefined drops the head's.
+    modelRoute: own.modelRoute,
+    // Left out, the head's notes stay, so a settings form that drops them
+    // never loses a plugin's note.
+    // An empty map is published as none (undefined drops the head's), so
+    // clearing the last note leaves no empty field behind.
+    ...(pluginNotes && {
+      pluginNotes: Object.keys(pluginNotes).length ? pluginNotes : undefined,
+    }),
+    // The MCP server list; left out, the head's stays. An empty one is
+    // published as none (undefined drops the head's), so a Reset over
+    // another member's revision always publishes.
+    ...("mcpServers" in config && {
+      mcpServers: emptyList((config as { mcpServers?: unknown }).mcpServers)
+        ? undefined
+        : (config as { mcpServers?: unknown }).mcpServers,
+    }),
   };
 }
 
-/** Whether saving `config` would change the side's head. */
+const emptyList = (value: unknown) => {
+  const list = listOf(value);
+  return !!list && !list.servers.length && !list.enabledInherited.length;
+};
+
+/** Whether saving `config` would change the side's head. An MCP list saved
+ * over a revision `owner` didn't sign always does: only the owner's own
+ * revision starts the list, even one with the same content. */
 export function changes(
   side: Side,
   agent: ConfigAgent,
   config: object,
-  head?: RelayEvent,
+  head: RelayEvent | undefined,
+  owner: string,
 ) {
+  if (
+    side === "settings" &&
+    (config as { mcpServers?: unknown }).mcpServers !== undefined &&
+    head &&
+    head.pubkey !== owner
+  )
+    return true;
   const next = fields(side, agent, config, head);
   return JSON.stringify({ ...headFields(head), ...next }) !== head?.content;
 }
@@ -120,6 +162,8 @@ export type CommunityConfigInput = Readonly<{
   info(signal: AbortSignal): Promise<unknown>;
   /** Reports each binding change, so starts and the UI re-resolve. */
   changed(): void;
+  /** Reports a history change, which may leave every head as it was. */
+  historyChanged(): void;
 }>;
 
 /** Config sync's view of a relay session. */
@@ -150,7 +194,7 @@ export function sessionFeed(
 export async function communityConfig(
   input: CommunityConfigInput,
   signal: AbortSignal,
-) {
+): Promise<CommunityConfig | null> {
   const { session, owner, community, store } = input;
   const writer = session.configArtifactWriter;
   const read = session.snapshotRead;
@@ -174,6 +218,7 @@ export async function communityConfig(
     channels: createConfigChannels(session, owner, feed),
     sync,
     writer: createConfigWriter({
+      owner,
       read: feed.read,
       writer,
       store,
@@ -189,6 +234,7 @@ export async function communityConfig(
     community,
     signal,
     changed: input.changed,
+    historyChanged: input.historyChanged,
     dispose: stopReconnected,
   });
   return configs;
@@ -218,6 +264,7 @@ export function agentConfigs(
     community: string;
     signal: AbortSignal;
     changed(): void;
+    historyChanged?(): void;
     dispose?(): void;
   }>,
 ) {
@@ -235,6 +282,8 @@ export function agentConfigs(
   const versions = new Map<string, number>();
   let disposed = false;
   const ops = teamOps({ ...input, signal });
+  /** Each discovered team's History side, by team id. */
+  const teamSides = new Map<string, WriteSide>();
   /** The discovery running, and whether another is due after it. */
   let discovering: Promise<void> | undefined;
   let again = false;
@@ -258,6 +307,24 @@ export function agentConfigs(
         if (found) {
           input.teams.set(owner, community, found);
           input.changed();
+          // Then History's side for each team's selected channel, made again
+          // when it selects another: its `d` is async.
+          const stale = found.filter(
+            (team) =>
+              !team.archived &&
+              !team.unproven &&
+              teamSides.get(team.id)?.expected.channel !== team.channel,
+          );
+          await Promise.all(
+            stale.map(async (team) => {
+              // No title: History only revises, and a revert's template
+              // carries its own; a discovered team has no name here.
+              const side = await ops.side(team.id, team.channel, "");
+              if (!disposed) teamSides.set(team.id, side);
+            }),
+          );
+          if (disposed) return;
+          if (stale.length) input.historyChanged?.();
         }
       } while (again);
     })().finally(() => {
@@ -394,7 +461,12 @@ export function agentConfigs(
     ).catch(() => undefined);
     if (disposed || !head || "problem" in checkedHead(head, source.expected))
       return;
-    await writer.save(local, JSON.parse(head.content), null);
+    const body = JSON.parse(head.content) as Record<string, unknown>;
+    await writer.save(
+      local,
+      head.pubkey === owner ? body : { ...body, mcpServers: undefined },
+      null,
+    );
   }
 
   /** Moves a side's local config into its empty channel as the first
@@ -544,6 +616,7 @@ export function agentConfigs(
       const key = `${channel} ${d}`;
       versions.set(key, (versions.get(key) ?? 0) + 1);
       input.changed();
+      input.historyChanged?.();
     },
     /** Each synced side's artifact, for History. */
     history(pubkey: string) {
@@ -561,6 +634,37 @@ export function agentConfigs(
           },
         ];
       });
+    },
+    /** The team's synced instructions, for History; undefined while it
+     * isn't a listed team here. */
+    teamHistory(id: string) {
+      const team = input.teams
+        .get(owner, community)
+        ?.find((entry) => entry.id === id && !entry.archived);
+      const local = teamSides.get(id);
+      if (!team || team.unproven || local?.expected.channel !== team.channel)
+        return undefined;
+      const { expected, subject } = local;
+      return {
+        side: "instructions" as const,
+        expected,
+        head: store.state(subject).head,
+        version: versions.get(`${expected.channel} ${expected.d}`) ?? 0,
+      };
+    },
+    /** Saves a team History revert, online, then shows what the relay has. */
+    async reviseTeam(
+      id: string,
+      template: ReturnType<typeof artifactTemplate>,
+    ) {
+      const local = teamSides.get(id);
+      const prev = template.tags.find(([name]) => name === "prev")?.[1];
+      if (!local || !prev) throw new Error("This team isn't synced here");
+      try {
+        return await ops.revise(id, local, template, prev);
+      } finally {
+        await refreshTeams();
+      }
     },
     /** Reads history pages from the config channel. */
     read: input.read,
@@ -586,7 +690,7 @@ export function agentConfigs(
         const opened = side in base ? (base[side] ?? null) : undefined;
         if (opened === undefined) continue;
         const head = store.state(local.subject).head;
-        if (head?.id === opened && !changes(side, agent, config, head))
+        if (head?.id === opened && !changes(side, agent, config, head, owner))
           continue;
         results[side] = await writer.save(
           local,
@@ -595,6 +699,33 @@ export function agentConfigs(
         );
       }
       return results;
+    },
+    /** Another device's agent's synced instructions, read without creating
+     * or binding anything; undefined when there are none to read. */
+    async readInstructions(pubkey: string) {
+      const channel = await channels.find(
+        "agent-config",
+        agentSubject(pubkey),
+        signal,
+      );
+      if (!channel || channel.archived) return undefined;
+      const type = "buzz.agent.instructions";
+      const expected = {
+        channel: channel.id,
+        type,
+        d: await artifactD(type, channel.id),
+      } as const;
+      const head = await readHead(input.read, channel.id, expected.d, signal);
+      if (
+        !head ||
+        artifactOp(head) === "delete" ||
+        "problem" in checkedHead(head, expected)
+      )
+        return undefined;
+      return {
+        instructions: (JSON.parse(head.content) as { text: string }).text,
+        revision: head.id,
+      };
     },
     /** Archives the agent's config channel as its Delete's last relay step
      * (NIP-AP "Deleting an agent"). Online only: a failure throws, and the

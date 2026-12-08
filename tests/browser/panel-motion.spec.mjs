@@ -79,53 +79,64 @@ test("joined header seams, drag feedback, and pointer-only overlay motion", asyn
   await launch.click();
   await expect(close).toBeVisible();
   await expect(dock).toHaveCSS("transition-duration", "0.18s, 0.18s");
+  // Visibility precedes the end of the dock transform and its grid resize.
+  // Measure settled seams, not WebKit's fractional bounds during motion.
+  await dock.evaluate(async (el) => {
+    await Promise.all(
+      [...el.getAnimations(), ...el.parentElement.getAnimations()].map(
+        (animation) => animation.finished,
+      ),
+    );
+  });
   for (const header of await page.locator(".shell-body .panel-header").all()) {
-    expect(
-      await header.evaluate((el) => {
-        const style = getComputedStyle(el, "::after");
-        return [style.left, style.right];
-      }),
-    ).toEqual(["0px", "0px"]);
+    // The shared header owns a full-width border, including in joined panes.
+    await expect(header).toHaveCSS("border-bottom-width", "1px");
+    await expect(header).toHaveCSS("border-bottom-style", "solid");
+    const seam = await header.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const pane = element.parentElement.getBoundingClientRect();
+      return { leading: bounds.x - pane.x, width: bounds.width - pane.width };
+    });
+    expect(seam.leading).toBeCloseTo(0);
+    expect(seam.width).toBeCloseTo(0);
   }
   await close.click();
   await expect(dock).toHaveCount(0);
 
-  // Keep the scrollbar unclipped and the capsule centered in the shared panel gutter.
+  // The grip is painted at the conversation edge while its target spans the sidebar edge.
+  const navigation = page.getByRole("navigation", {
+    name: "Subscribed channels",
+  });
+  const scrollBounds = await navigation.boundingBox();
+  const sidebarBounds = await page
+    .getByRole("complementary", { name: "Sidebar", exact: true })
+    .boundingBox();
+  // The page's card is the first surface inside the main region.
+  const mainBounds = await page
+    .locator("#main-content [data-buzz-surface]")
+    .first()
+    .boundingBox();
+  // Cards float one --space-1 apart, the sidebar's gap to the conversation too.
   const gap = await page
     .locator(".shell-content")
     .evaluate(
       (element) =>
         Number.parseFloat(
-          getComputedStyle(element).getPropertyValue("--space-panel-gap"),
+          getComputedStyle(element).getPropertyValue("--space-1"),
         ) *
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
-  const navigation = page.getByRole("navigation", {
-    name: "Subscribed channels",
-  });
-  const scrollBounds = await navigation.boundingBox();
-  const resizeBounds = await resize.boundingBox();
-  const sidebarBounds = await page
-    .getByRole("complementary", { name: "Sidebar", exact: true })
-    .boundingBox();
-  const mainBounds = await page.locator("#main-content > .panel").boundingBox();
-  expect(mainBounds.x - (sidebarBounds.x + sidebarBounds.width)).toBeCloseTo(
-    gap,
-  );
-  const railCenter = resizeBounds.x + resizeBounds.width / 2;
-  expect(railCenter).toBeCloseTo(
-    (sidebarBounds.x + sidebarBounds.width + mainBounds.x) / 2,
-  );
-  // The existing scrollbar inset is 3px inside the panel's trailing edge.
-  expect(railCenter - (scrollBounds.x + scrollBounds.width)).toBeCloseTo(
-    gap / 2 + 3,
+  expect(mainBounds.x).toBeCloseTo(sidebarBounds.x + sidebarBounds.width + gap);
+  // The scrollport reaches the sidebar's edge.
+  expect(scrollBounds.x + scrollBounds.width).toBeCloseTo(
+    sidebarBounds.x + sidebarBounds.width,
   );
   const capsuleCenter = await resize.evaluate(
     (el) =>
       el.getBoundingClientRect().left +
       Number.parseFloat(getComputedStyle(el, "::after").left),
   );
-  expect(capsuleCenter).toBeCloseTo(railCenter);
+  expect(capsuleCenter).toBeCloseTo(mainBounds.x);
   expect(
     await navigation.evaluate((el) => {
       const frame = el.parentElement;
@@ -265,7 +276,8 @@ for (const destination of ["Messages", "Workflows"]) {
     });
     const initial = await dock.boundingBox();
     const grip = await handle.boundingBox();
-    // The capsule aligns to the dock's 1px leading divider.
+    // The docked pane is flush with the conversation, divided by a 1px
+    // hairline on its inline-start edge. The capsule sits centred on it.
     expect(
       await handle.evaluate(
         (el) =>

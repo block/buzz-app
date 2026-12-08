@@ -10,6 +10,7 @@ import type {
   RegisteredAgentType,
 } from "../../features/agents/service";
 import { CreationReview } from "./CreationReview";
+import { noAvatarSources } from "../../features/agents/avatar-testing";
 
 afterEach(cleanup);
 
@@ -36,6 +37,9 @@ function fixture(change: Partial<AgentCreationRequest> = {}) {
       key: "test/echo",
       title: "Echo",
       defaults: () => ({ config: { reply: "default" } }),
+      adopt: (carry: { instructions?: string }, saved: { reply: string }) => ({
+        reply: carry.instructions ?? saved.reply,
+      }),
     },
   ] as unknown as readonly RegisteredAgentType[];
   const agents = {
@@ -44,6 +48,7 @@ function fixture(change: Partial<AgentCreationRequest> = {}) {
       return () => listeners.delete(listener);
     },
     types: () => types,
+    avatarSources: noAvatarSources.avatarSources,
     creationRequests: () => requests,
     approveCreation: vi.fn(async () => {
       clear();
@@ -89,6 +94,19 @@ it("starts from a requested picture and creates the agent with it", async () => 
     expect(agents.approveCreation).toHaveBeenCalledWith(
       "draft",
       expect.objectContaining({ picture: "https://example.test/kid.png" }),
+    ),
+  );
+});
+
+it("starts the review from the requested instructions", async () => {
+  const user = userEvent.setup();
+  const agents = fixture({ instructions: "Review PRs." });
+  await screen.findByDisplayValue("Child");
+  await user.click(screen.getByRole("button", { name: /^Create agent$/ }));
+  await waitFor(() =>
+    expect(agents.approveCreation).toHaveBeenCalledWith(
+      "draft",
+      expect.objectContaining({ config: { reply: "Review PRs." } }),
     ),
   );
 });

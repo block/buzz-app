@@ -21,16 +21,25 @@ import {
 } from "../features/navigation/targets";
 import { bindDeepLinks } from "../features/navigation/deep-links";
 import { matchesEvent } from "../features/relay/projection";
-import { bounds, message, metadata, roster } from "../features/relay/testing";
+import {
+  bounds,
+  message,
+  metadata,
+  nativeSignatureChecks,
+  roster,
+} from "../features/relay/testing";
 import type { ReadFilter } from "../features/relay/events";
+import type { StorageResult } from "../plugins/types";
 
 /** Any variant of the App-owned "page couldn't open" card. */
 const pageFailure =
   /^(This page isn’t available|Can’t connect|You don’t have access to this|This link doesn’t work)$/;
 
-// Holds the plugin catalog read, so a test can settle the client first.
+// Holds the plugin catalog read, so a test can settle the client first, and
+// lets a test change what the read returns.
 const catalogGate = vi.hoisted(() => ({
   value: undefined as Promise<void> | undefined,
+  edit: undefined as ((result: StorageResult) => StorageResult) | undefined,
 }));
 vi.mock("../plugins/storage", async (original) => {
   const actual = await original<typeof import("../plugins/storage")>();
@@ -44,7 +53,8 @@ vi.mock("../plugins/storage", async (original) => {
         ...storage,
         async getCatalog() {
           await catalogGate.value;
-          return storage.getCatalog();
+          const result = await storage.getCatalog();
+          return catalogGate.edit?.(result) ?? result;
         },
       };
     },
@@ -64,6 +74,21 @@ vi.mock("../plugins/modules", async (original) => {
         if (plugin.manifest.id === "buzz.inbox") await inboxGate.value;
         return load(plugin);
       };
+    },
+  };
+});
+// Counts the sidebar inventory's renders.
+const inventoryRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../bundled/channels/ChannelInventory", async (original) => {
+  const actual =
+    await original<typeof import("../bundled/channels/ChannelInventory")>();
+  return {
+    ...actual,
+    ChannelInventory: (
+      props: Parameters<typeof actual.ChannelInventory>[0],
+    ) => {
+      inventoryRenders.count++;
+      return <actual.ChannelInventory {...props} />;
     },
   };
 });
@@ -149,6 +174,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   catalogGate.value = undefined;
+  catalogGate.edit = undefined;
   inboxGate.value = undefined;
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   localStorage.clear();
@@ -177,6 +203,10 @@ it("keeps an OS entity intent through real community selection and Retry in App"
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -207,6 +237,25 @@ it("keeps an OS entity intent through real community selection and Retry in App"
     ingress: true,
     retryable: true,
   });
+  // Join a community opens in place: a join visit would replace the failed
+  // link and its Retry.
+  const failed = current.navigation.snapshot().entry;
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Community switcher:/ }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Join a community" }),
+  );
+  const joining = await screen.findByRole("dialog", {
+    name: "Join a community",
+  });
+  expect(current.navigation.snapshot()).toMatchObject({
+    ingress: true,
+    retryable: true,
+    entry: failed,
+  });
+  await userEvent.click(within(joining).getByRole("button", { name: "Close" }));
+  expect(current.navigation.snapshot().ingress).toBe(true);
   await userEvent.click(
     screen.getByRole("button", { name: /^Community switcher:/ }),
   );
@@ -231,7 +280,7 @@ it("keeps an OS entity intent through real community selection and Retry in App"
   // page in place: no visit, and history is unchanged.
   const before = current.navigation.snapshot();
   await act(async () => {
-    queue.push("buzz://");
+    queue.push("buzz://unknown");
     ping();
   });
   await screen.findByRole("dialog", { name: "This link doesn’t work" });
@@ -276,7 +325,7 @@ it.each([
     const identity = new Promise<void>((resolve) => (release = resolve));
     const { current } = bindCommunityLinks(
       origin,
-      async () => ["buzz://"],
+      async () => ["buzz://unknown"],
       identity,
     );
     await waitFor(() => expect(current.plugins.startup()).not.toBe("loading"));
@@ -311,7 +360,9 @@ it.each([
 it("opens Inbox for a malformed launch link when the catalog settles after the client", async () => {
   let release = () => {};
   catalogGate.value = new Promise<void>((resolve) => (release = resolve));
-  const { current } = bindCommunityLinks(origin, async () => ["buzz://"]);
+  const { current } = bindCommunityLinks(origin, async () => [
+    "buzz://unknown",
+  ]);
   await waitFor(() =>
     expect(current.communities.snapshot()).toMatchObject({
       status: "ready",
@@ -319,8 +370,7 @@ it("opens Inbox for a malformed launch link when the catalog settles after the c
     }),
   );
   expect(current.plugins.startup()).toBe("loading");
-  release();
-  await screen.findByRole("dialog", { name: "This link doesn’t work" });
+  await act(async () => release());
   await waitFor(() =>
     expect(current.navigation.snapshot()).toMatchObject({
       status: "opened",
@@ -334,12 +384,15 @@ it("opens Inbox for a malformed launch link when the catalog settles after the c
       },
     }),
   );
+  await screen.findByRole("dialog", { name: "This link doesn’t work" });
 });
 
 it("opens Inbox for a malformed launch link when Inbox activates last", async () => {
   let release = () => {};
   inboxGate.value = new Promise<void>((resolve) => (release = resolve));
-  const { current } = bindCommunityLinks(origin, async () => ["buzz://"]);
+  const { current } = bindCommunityLinks(origin, async () => [
+    "buzz://unknown",
+  ]);
   await waitFor(() => {
     expect(current.communities.snapshot()).toMatchObject({
       status: "ready",
@@ -375,7 +428,9 @@ it("keeps a malformed launch link on the start page when the catalog turning Inb
     "buzzodz.plugins.v1",
     JSON.stringify({ version: 3, enabled: { "buzz.inbox": false } }),
   );
-  const { current } = bindCommunityLinks(origin, async () => ["buzz://"]);
+  const { current } = bindCommunityLinks(origin, async () => [
+    "buzz://unknown",
+  ]);
   await waitFor(() =>
     expect(current.communities.snapshot()).toMatchObject({
       status: "ready",
@@ -420,7 +475,7 @@ it("a malformed link in a running app retires an earlier link's Try again", asyn
   });
   await screen.findByRole("button", { name: "Try again" });
   await act(async () => {
-    queue.push("buzz://");
+    queue.push("buzz://unknown");
     ping();
   });
   await screen.findByRole("dialog", { name: "This link doesn’t work" });
@@ -648,6 +703,10 @@ it("keeps Messages on screen when only the linked message fails to open", async 
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -723,6 +782,10 @@ it("keeps a failed message read in place until its own Retry succeeds", async ()
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -793,6 +856,108 @@ it("keeps a failed message read in place until its own Retry succeeds", async ()
   expect(current.relay.snapshot().generation).toBe(generation);
   expect(screen.queryByText(pageFailure)).toBeNull();
 });
+it("opens and closes a thread without rendering the sidebar", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubEnv("VITE_BUZZ_LIVE", "1");
+  localStorage.setItem(
+    `buzz-client.v1:${viewer}`,
+    JSON.stringify({
+      profile: { name: "Fixture", picture: "" },
+      memberships: [{ id: origin, name: "Fixture community" }],
+      selected: origin,
+    }),
+  );
+  const author = { secret: key, pubkey: viewer };
+  const root = message(author, "alpha", "Thread root", 1_700_000_100);
+  const channels = [
+    roster(author, "alpha", [viewer]),
+    metadata(author, "alpha", "Alpha"),
+    roster(author, "beta", [viewer]),
+    metadata(author, "beta", "Beta"),
+  ];
+  const history = [
+    root,
+    bounds(author, "alpha", "head", { has_more: false, next_cursor: null }),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
+      if (url.endsWith("/session"))
+        return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
+      if (url.endsWith("/query")) {
+        const filters = JSON.parse(String(options?.body)) as ReadFilter[];
+        if (filters.some((filter) => filter.kinds?.includes(9)))
+          return Response.json(history);
+        return Response.json(
+          channels.filter((event) =>
+            filters.some((filter) => matchesEvent(event, filter)),
+          ),
+        );
+      }
+      return Response.json({});
+    }),
+  );
+  const alpha = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin: origin },
+    channelId: "alpha",
+  } as const;
+  window.history.replaceState(
+    null,
+    "",
+    `/#buzz=${encodeURIComponent(JSON.stringify(alpha))}`,
+  );
+  services = createServices();
+  const current = services;
+  render(<App services={current} />);
+  await waitFor(() =>
+    expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(0));
+  const opened = (entry: string) =>
+    waitFor(() =>
+      expect(current.navigation.snapshot()).toMatchObject({
+        status: "opened",
+        entry: { id: entry },
+      }),
+    );
+  // Let the sidebar settle before counting.
+  await act(async () => {});
+  const settled = inventoryRenders.count;
+  const start = current.navigation.snapshot().entry.id;
+  act(() => {
+    void current.navigation.open({
+      ...alpha,
+      messageId: root.id,
+      threadRootId: root.id,
+    });
+  });
+  const thread = current.navigation.snapshot().entry.id;
+  expect(thread).not.toBe(start);
+  // The page, not the shell, completes the thread's visit.
+  await opened(thread);
+  act(() => current.navigation.back());
+  await opened(start);
+  expect(inventoryRenders.count).toBe(settled);
+  // Another conversation is a destination, which the sidebar shows.
+  act(() => {
+    void current.navigation.open({ ...alpha, channelId: "beta" });
+  });
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(settled));
+});
 it("offers to join a code-less link's community, or opens it once joined", async () => {
   const queue = [
     "buzz://add-community?relay=wss%3A%2F%2Fother.example%2F&name=other",
@@ -821,7 +986,7 @@ it("offers to join a code-less link's community, or opens it once joined", async
   );
   expect(current.communities.snapshot().selected).toBe(origin);
   // The latest link replaces the unjoined community's dialog.
-  expect(current.invites.snapshot()).toBeUndefined();
+  expect(current.navigation.snapshot().entry.target.join).toBeUndefined();
   await waitFor(() =>
     expect(screen.queryByLabelText("Community URL")).not.toBeInTheDocument(),
   );
@@ -854,7 +1019,7 @@ it("keeps a link read while a code-less link switches communities", async () => 
   );
 });
 
-it("lists active primary pages in their sidebar and header placements", async () => {
+it("lists active primary pages in the app dock", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -869,7 +1034,11 @@ it("lists active primary pages in their sidebar and header placements", async ()
     value: () => {},
   });
   vi.stubEnv("VITE_BUZZ_LIVE", "1");
-  // Personal space with a saved community, not the first-run join screen.
+  // An existing install with Bestie explicitly enabled, not first-run setup.
+  localStorage.setItem(
+    "buzzodz.plugins.v1",
+    JSON.stringify({ version: 3, enabled: { "buzz.bestie": true } }),
+  );
   localStorage.setItem(
     `buzz-client.v1:${viewer}`,
     JSON.stringify({
@@ -889,19 +1058,23 @@ it("lists active primary pages in their sidebar and header placements", async ()
   services = createServices();
   const current = services;
   render(<App services={current} />);
-  const pages = await screen.findByRole("navigation", { name: "Pages" });
-  await waitFor(() =>
-    expect(
-      within(pages)
-        .getAllByRole("button")
-        .map((row) => row.textContent),
-    ).toEqual(["Activity", "Bestie"]),
-  );
+  // Every active primary page is a row in the Messages sidebar; there is no
+  // app dock, so none of them is a tab.
+  const pagesNav = () => screen.getByRole("navigation", { name: "Pages" });
+  await within(
+    await screen.findByRole("navigation", { name: "Pages" }),
+  ).findByRole("button", { name: "Activity" });
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
   expect(
-    screen.queryByRole("tab", { name: "Repository" }),
+    within(pagesNav()).queryByRole("button", { name: "Repository" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Agents" })).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Agents" }),
+  ).toBeInTheDocument();
 
   // The fixture page is active and searchable but never a sidebar row.
   expect(current.pages.snapshot().map((page) => page.key)).toContain(
@@ -939,15 +1112,19 @@ it("lists active primary pages in their sidebar and header placements", async ()
   );
 
   await act(() => current.plugins.change("disable", "buzz.agents"));
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("navigation", { name: "Pages" }))
-        .getAllByRole("button")
-        .map((row) => row.textContent),
-    ).toEqual(["Activity", "Bestie"]),
-  );
+  expect(
+    within(screen.getByRole("navigation", { name: "Pages" })).getByRole(
+      "button",
+      { name: "Activity" },
+    ),
+  ).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
-  expect(screen.queryByRole("tab", { name: "Agents" })).not.toBeInTheDocument();
+  expect(
+    within(pagesNav()).queryByRole("button", { name: "Agents" }),
+  ).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
   const search = await screen.findByRole("dialog", { name: "Search Buzz" });
   expect(
@@ -965,18 +1142,31 @@ it("lists active primary pages in their sidebar and header placements", async ()
   ).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
 
-  // Every primary page is optional; with none active the landmark goes too.
+  // Disabling optional pages removes their entries without hiding Messages.
   for (const id of ["buzz.inbox", "buzz.bestie", "buzz.repos"])
     await act(() => current.plugins.change("disable", id));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("navigation", { name: "Pages" }),
-    ).not.toBeInTheDocument(),
-  );
+  // Without sidebar pages, the Plugins card keeps only its All plugins row.
+  expect(
+    within(pagesNav())
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["All plugins"]);
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   expect(
     screen.getByRole("complementary", { name: "Sidebar" }),
   ).toBeInTheDocument();
 });
+
+/** Activity is a row at the top of the Messages sidebar. While the app
+ * starts, that sidebar remounts once it becomes resizable, so find the row
+ * after that. */
+async function findActivityRow() {
+  await screen.findByRole("separator", { name: "Resize sidebar" });
+  return within(screen.getByRole("navigation", { name: "Pages" })).getByRole(
+    "button",
+    { name: "Activity" },
+  );
+}
 
 function legacyPageFixture(
   memberships = [{ id: origin, name: "Fixture community" }],
@@ -1024,8 +1214,13 @@ it.each(
 )(
   "normalizes old $name links in the same visit and caller, retaining $scope scope",
   async ({ name, scope }) => {
+    if (name === "Bestie")
+      localStorage.setItem(
+        "buzzodz.plugins.v1",
+        JSON.stringify({ version: 3, enabled: { "buzz.bestie": true } }),
+      );
     const current = legacyPageFixture();
-    await screen.findByRole("navigation", { name: "Pages" });
+    await findActivityRow();
     const pageId = name.toLowerCase();
 
     act(() => {
@@ -1101,7 +1296,11 @@ it("opens a community-scoped page from another community, but not after leaving 
     ],
     other,
   );
-  await screen.findByRole("navigation", { name: "Pages" });
+  await waitFor(() =>
+    expect(member.plugins.snapshot().activation["fixture.notes"]?.status).toBe(
+      "active",
+    ),
+  );
   let result!: ReturnType<typeof member.navigation.open>;
   act(() => {
     result = member.navigation.open(target);
@@ -1117,7 +1316,11 @@ it("opens a community-scoped page from another community, but not after leaving 
     [{ id: other, name: "Other community" }],
     other,
   );
-  await screen.findByRole("navigation", { name: "Pages" });
+  await waitFor(() =>
+    expect(left.plugins.snapshot().activation["fixture.notes"]?.status).toBe(
+      "active",
+    ),
+  );
   act(() => {
     result = left.navigation.open(target);
   });
@@ -1203,7 +1406,7 @@ it("cold Settings Close uses required Messages when Inbox is disabled", async ()
 
 it("Close returns to the immediately preceding failed destination, not an older retained workspace", async () => {
   const current = legacyPageFixture();
-  await screen.findByRole("navigation", { name: "Pages" });
+  await findActivityRow();
   await act(async () => {
     void current.navigation.open({
       version: 1,
@@ -1243,4 +1446,251 @@ it("Close returns to the immediately preceding failed destination, not an older 
       target: failed,
     }),
   );
+});
+
+/** The card for Activity turned off, with its copy and actions. */
+async function activityTurnedOff() {
+  const card = (
+    await screen.findByRole("heading", { name: "Activity is turned off" })
+  ).closest<HTMLElement>('[role="alert"]');
+  if (!card) throw new Error("Expected the failure alert");
+  expect(
+    within(card).getByText("Turn it on in Manage plugins to open this page."),
+  ).toBeVisible();
+  expect(
+    within(card)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Manage plugins", "Go to Messages"]);
+  return card;
+}
+
+/** Turns Activity off while it's open, then goes to Messages and Back. */
+async function backOntoTurnedOffActivity() {
+  const current = legacyPageFixture();
+  await userEvent.click(await findActivityRow());
+  await waitFor(() =>
+    expect(current.navigation.snapshot()).toMatchObject({
+      status: "opened",
+      entry: { target: { kind: "page", pluginId: "buzz.inbox" } },
+    }),
+  );
+  const visit = current.navigation.snapshot().entry.id;
+  await act(() => current.plugins.change("disable", "buzz.inbox"));
+  await userEvent.click(
+    within(await activityTurnedOff()).getByRole("button", {
+      name: "Go to Messages",
+    }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot()).toMatchObject({
+      status: "opened",
+      entry: { target: { kind: "page", pluginId: "buzz.channels" } },
+    }),
+  );
+  act(() => current.navigation.back());
+  const card = await activityTurnedOff();
+  expect(current.navigation.snapshot()).toMatchObject({
+    status: "failed",
+    reason: "unavailable",
+    entry: { id: visit },
+  });
+  return { current, visit, card };
+}
+
+it("says when the open page's plugin is turned off, again after Back, and its Manage plugins opens that plugin and returns to the page", async () => {
+  const { current, visit, card } = await backOntoTurnedOffActivity();
+
+  await userEvent.click(
+    within(card).getByRole("button", { name: "Manage plugins" }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target).toEqual({
+      version: 1,
+      kind: "settings",
+      section: "plugins",
+      pluginId: "buzz.inbox",
+      scope: { viewer, communityOrigin: origin },
+    }),
+  );
+  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  await userEvent.click(
+    await within(settings).findByRole("button", { name: "Enable" }),
+  );
+  await waitFor(() =>
+    expect(
+      current.pages.snapshot().some((page) => page.key === "buzz.inbox/inbox"),
+    ).toBe(true),
+  );
+  await userEvent.click(
+    within(settings).getByRole("button", { name: "Close Settings" }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot()).toMatchObject({
+      status: "opened",
+      entry: { id: visit, target: { kind: "page", pluginId: "buzz.inbox" } },
+    }),
+  );
+  expect(current.navigation.snapshot().reason).toBeUndefined();
+  expect(screen.queryByText(pageFailure)).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("heading", { name: "Activity is turned off" }),
+  ).not.toBeInTheDocument();
+});
+
+// The failed visit doesn't retry by itself; Try again opens it.
+it("turning a plugin back on over its failed page offers Try again, which opens the page", async () => {
+  const { current, visit } = await backOntoTurnedOffActivity();
+
+  // As ⌘K's switch does.
+  await act(() => current.plugins.change("enable", "buzz.inbox"));
+  const card = (
+    await screen.findByRole("heading", { name: "This page isn’t available" })
+  ).closest<HTMLElement>('[role="alert"]');
+  if (!card) throw new Error("Expected the failure alert");
+  expect(
+    within(card).getByText("It didn’t load this time. Try again in a moment."),
+  ).toBeVisible();
+  expect(
+    within(card)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Try again", "Go to Messages"]);
+  expect(
+    screen.queryByRole("heading", { name: "Activity is turned off" }),
+  ).not.toBeInTheDocument();
+
+  await userEvent.click(
+    within(card).getByRole("button", { name: "Try again" }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot()).toMatchObject({
+      status: "opened",
+      entry: { id: visit, target: { kind: "page", pluginId: "buzz.inbox" } },
+    }),
+  );
+  expect(current.navigation.snapshot().reason).toBeUndefined();
+  expect(screen.queryByText(pageFailure)).not.toBeInTheDocument();
+});
+
+// Paused external plugins can't start this launch, so Enable wouldn't help.
+it("keeps the unavailable card for a turned-off external plugin while external plugins are paused", async () => {
+  catalogGate.edit = (result) =>
+    result.status === "ready"
+      ? {
+          ...result,
+          externalPluginsPaused: true,
+          catalog: {
+            ...result.catalog,
+            plugins: result.catalog.plugins.map((plugin) =>
+              plugin.manifest.id === "fixture.notes"
+                ? { ...plugin, source: "external", enabled: false }
+                : plugin,
+            ),
+          },
+        }
+      : result;
+  const current = legacyPageFixture();
+  await findActivityRow();
+  expect(current.plugins.snapshot().configuration).toMatchObject({
+    status: "ready",
+    externalPluginsPaused: true,
+  });
+  act(() => {
+    void current.navigation.open({
+      version: 1,
+      kind: "page",
+      pluginId: "fixture.notes",
+      pageId: "notes",
+    });
+  });
+  const card = (
+    await screen.findByRole("heading", { name: "This page isn’t available" })
+  ).closest<HTMLElement>('[role="alert"]');
+  if (!card) throw new Error("Expected the failure alert");
+  expect(
+    within(card).getByText(
+      "It may have been removed, or you may need to update Buzz.",
+    ),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "Notes is turned off" }),
+  ).not.toBeInTheDocument();
+  expect(current.navigation.snapshot()).toMatchObject({
+    status: "failed",
+    reason: "unavailable",
+  });
+});
+
+// Inside Settings, the dialog's own sections and Close are the way out, so
+// its cards never leave for Messages as the page cards above do.
+it("a Settings section that isn’t available offers Try again, not Go to Messages", async () => {
+  const current = legacyPageFixture();
+  await findActivityRow();
+  act(() => {
+    void current.navigation.open({
+      version: 1,
+      kind: "settings",
+      section: "fixture.missing/options",
+    });
+  });
+  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  const card = (
+    await within(settings).findByRole("heading", {
+      name: "This page isn’t available",
+    })
+  ).closest<HTMLElement>('[role="alert"]');
+  if (!card) throw new Error("Expected the failure alert");
+  expect(
+    within(card).getByText(
+      "It may have been removed, or you may need to update Buzz.",
+    ),
+  ).toBeVisible();
+  expect(current.navigation.snapshot()).toMatchObject({
+    status: "failed",
+    reason: "unavailable",
+  });
+  expect(
+    within(card)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Try again"]);
+  expect(
+    within(card).getByRole("button", { name: "Try again" }).dataset.variant,
+  ).toBe("prominent");
+  expect(screen.queryByRole("button", { name: "Go to Messages" })).toBeNull();
+  expect(
+    within(settings).getByRole("button", { name: "Close Settings" }),
+  ).toBeVisible();
+});
+
+it("a turned-off plugin's Settings section offers Manage plugins, not Go to Messages", async () => {
+  const current = legacyPageFixture();
+  await findActivityRow();
+  await act(() => current.plugins.change("disable", "buzz.agents"));
+  act(() => {
+    void current.navigation.open({
+      version: 1,
+      kind: "settings",
+      section: "buzz.agents/external-apps",
+    });
+  });
+  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  const card = (
+    await within(settings).findByRole("heading", {
+      name: "Agents is turned off",
+    })
+  ).closest<HTMLElement>('[role="alert"]');
+  if (!card) throw new Error("Expected the failure alert");
+  expect(
+    within(card).getByText(
+      "Turn it on in Manage plugins to open this section.",
+    ),
+  ).toBeVisible();
+  expect(
+    within(card)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Manage plugins"]);
+  expect(screen.queryByRole("button", { name: "Go to Messages" })).toBeNull();
 });

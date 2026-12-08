@@ -154,6 +154,8 @@
 
 .custom {
   flex-wrap: wrap;
+  /* One field's error grows only that field; its neighbor keeps its height. */
+  align-items: flex-start;
 }
 
 .custom > * {
@@ -163,11 +165,6 @@
 
 .form {
   flex-direction: column;
-}
-
-.badge {
-  color: var(--text-navigation-unread);
-  font-weight: var(--type-weight-semibold);
 }
 
 .marker {

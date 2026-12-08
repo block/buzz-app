@@ -3,16 +3,17 @@ import type { MessageLinkOrigin } from "./MessageRow";
 import {
   useCallback,
   useContext,
-  useMemo,
   useRef,
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { Button } from "../../shared/design-system/ui/Button";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { InfoIcon, StopIcon } from "../../shared/design-system/icons";
+import { InfoIcon, StopIcon, XIcon } from "../../shared/design-system/icons";
 import { AgentsContext, useAgentsSnapshot } from "../agents/react";
 import { requestWork } from "../agents/request-work";
-import { workStop } from "../agents/work-stop";
+import { requestStopRoot, workStop } from "../agents/work-stop";
 import { useWorkStops } from "../agents/use-work-stops";
 import {
   openProfileTranscript,
@@ -21,7 +22,7 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
 import {
-  useChannelActivitySnapshot,
+  useActivityHistorySnapshot,
   type ActivityPresentation,
 } from "./activity-presentation";
 
@@ -72,10 +73,9 @@ export function ActivityGroupActions({
   const stopping = useRef(false);
   const tracking = active || stopping.current;
   const channelId = group.latest.channelId;
-  const channels = useMemo(() => new Set([channelId]), [channelId]);
-  const snapshot = useChannelActivitySnapshot(
+  const snapshot = useActivityHistorySnapshot(
     tracking ? session.agentActivity : undefined,
-    channels,
+    channelId,
   );
   const choices = useSyncExternalStore(
     tracking ? session.agentChoices.subscribe : noSubscribe,
@@ -89,6 +89,7 @@ export function ActivityGroupActions({
         choices.identities.find((row) => row.pubkey === agent)?.name ??
         agent.slice(0, 10),
     );
+  const notify = useToastNotification();
   const agents = useContext(AgentsContext);
   useAgentsSnapshot(tracking ? agents : undefined);
   const { requestId, latest, participants } = group;
@@ -103,7 +104,12 @@ export function ActivityGroupActions({
       {
         channelId: latest.channelId,
         messageId: requestId,
-        threadRootId: latest.threadRootId ?? requestId,
+        threadRootId: requestStopRoot(
+          entry,
+          entry.selected.records,
+          latest.channelId,
+          latest.threadRootId ?? requestId,
+        ),
       },
       session.agentActivity,
       agents,
@@ -142,6 +148,58 @@ export function ActivityGroupActions({
           />
         ) : null;
       })}
+      {work
+        .filter(
+          (entry) =>
+            entry.lifecycle &&
+            entry.state === "error" &&
+            !entry.dismissed &&
+            group.liveParticipants.includes(entry.agent),
+        )
+        .map((entry) => (
+          <span key={entry.agent} className="inline-flex items-center gap-1">
+            {entry.retryable && (
+              <Button
+                size="sm"
+                variant="subtle"
+                aria-label={`Retry ${named(entry.agent)}`}
+                onClick={() => {
+                  if (!requestId) return;
+                  try {
+                    session.agentActivity.retry(
+                      entry.agent,
+                      channelId,
+                      requestId,
+                    );
+                    returnFocus.current?.focus({ preventScroll: true });
+                  } catch (error) {
+                    notify(
+                      `Couldn’t retry ${named(entry.agent)}. ${error instanceof Error ? error.message : String(error)}`,
+                      "error",
+                    );
+                  }
+                }}
+              >
+                Retry
+              </Button>
+            )}
+            <IconButton
+              size="sm"
+              variant="ghost"
+              aria-label={`Dismiss error from ${named(entry.agent)}`}
+              icon={<XIcon aria-hidden="true" />}
+              onClick={() => {
+                if (requestId)
+                  session.agentActivity.dismissError?.(
+                    entry.agent,
+                    channelId,
+                    requestId,
+                  );
+                returnFocus.current?.focus({ preventScroll: true });
+              }}
+            />
+          </span>
+        ))}
       {controls.map(({ control, agent }) => {
         const name = named(agent);
         return (

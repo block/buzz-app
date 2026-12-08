@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import {
   APPEARANCE_KEY,
   FONT_SCALE_KEY,
+  MESSAGE_WIDTH_KEY,
   createAppearance,
   parseColorMode,
   parseColorModePreference,
@@ -108,6 +109,8 @@ it.each([
       preference: parseColorModePreference(value),
       mode,
       error: null,
+      messageWidth: "narrow",
+      messageWidthError: null,
       fontScale: 1,
       fontError: null,
       accent: "citrus",
@@ -116,6 +119,8 @@ it.each([
       contrastError: null,
       density: "default",
       densityError: null,
+      avatarSize: "small",
+      avatarSizeError: null,
     });
     expect(b.root.dataset.colorMode).toBe(app.snapshot().mode);
     expect(b.meta.setAttribute).toHaveBeenLastCalledWith(
@@ -450,6 +455,75 @@ it("keeps contrast active on storage failure, retries, and follows other windows
   expect(b.root.dataset.colorLevel).toBe("touch");
 });
 
+it.each([null, "narrow", "wide", "invalid"])(
+  "bootstraps and restores message width %j consistently",
+  (saved) => {
+    const b = browser();
+    if (saved !== null) b.values.set(MESSAGE_WIDTH_KEY, saved);
+    runInNewContext(readFileSync("public/appearance-init.js", "utf8"), {
+      localStorage: b.storage,
+      document: b.host.document,
+    });
+    const measure = saved === "wide" ? "78rem" : "52rem";
+    expect(b.root.style.setProperty).toHaveBeenCalledWith(
+      "--buzz-message-width",
+      measure,
+    );
+    b.root.style.setProperty.mockClear();
+    const app = createAppearance(b.host);
+    expect(app.snapshot().messageWidth).toBe(
+      saved === "wide" ? "wide" : "narrow",
+    );
+    expect(b.root.style.setProperty).toHaveBeenCalledWith(
+      "--buzz-message-width",
+      measure,
+    );
+    app.dispose();
+  },
+);
+
+it("applies message width immediately, persists it, and follows storage changes", () => {
+  const b = browser();
+  const app = createAppearance(b.host);
+  app.setMessageWidth("wide");
+  expect(b.values.get(MESSAGE_WIDTH_KEY)).toBe("wide");
+  expect(b.root.style.setProperty).toHaveBeenCalledWith(
+    "--buzz-message-width",
+    "78rem",
+  );
+  app.dispose();
+  const restored = createAppearance(b.host);
+  expect(restored.snapshot().messageWidth).toBe("wide");
+  b.values.set(MESSAGE_WIDTH_KEY, "narrow");
+  b.change(MESSAGE_WIDTH_KEY);
+  expect(restored.snapshot().messageWidth).toBe("narrow");
+  b.values.set(MESSAGE_WIDTH_KEY, "wide");
+  b.change(MESSAGE_WIDTH_KEY);
+  b.values.clear();
+  b.change(null);
+  expect(restored.snapshot().messageWidth).toBe("narrow");
+  restored.dispose();
+});
+
+it("keeps message width active when saving fails and clears the error on retry", () => {
+  const b = browser();
+  const app = createAppearance(b.host);
+  b.storage.setItem.mockImplementationOnce(() => {
+    throw new Error("denied");
+  });
+  app.setMessageWidth("wide");
+  expect(app.snapshot().messageWidth).toBe("wide");
+  expect(app.snapshot().messageWidthError).toContain("could not be saved");
+  expect(b.root.style.setProperty).toHaveBeenCalledWith(
+    "--buzz-message-width",
+    "78rem",
+  );
+  app.setMessageWidth("wide");
+  expect(app.snapshot().messageWidthError).toBeNull();
+  expect(b.values.get(MESSAGE_WIDTH_KEY)).toBe("wide");
+  app.dispose();
+});
+
 it.each([
   [null, "default"],
   ["", "default"],
@@ -473,6 +547,50 @@ it.each([
     app.dispose();
   },
 );
+
+it.each([
+  [null, "small"],
+  ["huge", "small"],
+  ["small", "small"],
+  ["medium", "medium"],
+  ["large", "large"],
+] as const)(
+  "bootstrap and service agree on stored profile picture size %j",
+  (stored, size) => {
+    const b = browser();
+    if (stored !== null) b.values.set("buzz-message-avatar-size.v1", stored);
+    runInNewContext(readFileSync("public/appearance-init.js", "utf8"), {
+      localStorage: b.storage,
+      document: b.host.document,
+      matchMedia: b.host.matchMedia,
+    });
+    expect(b.root.dataset.messageAvatarSize).toBe(size);
+    const app = createAppearance(b.host);
+    expect(app.snapshot().avatarSize).toBe(size);
+    expect(b.root.dataset.messageAvatarSize).toBe(size);
+    app.dispose();
+  },
+);
+
+it("keeps the profile picture size active on storage failure, retries, and follows other windows", () => {
+  const b = browser();
+  const app = createAppearance(b.host);
+  b.storage.setItem.mockImplementationOnce(() => {
+    throw new Error("denied");
+  });
+  app.setAvatarSize("large");
+  expect(b.root.dataset.messageAvatarSize).toBe("large");
+  expect(app.snapshot().avatarSizeError).not.toBeNull();
+  app.setAvatarSize("large");
+  expect(b.values.get("buzz-message-avatar-size.v1")).toBe("large");
+  expect(app.snapshot().avatarSizeError).toBeNull();
+  b.values.set("buzz-message-avatar-size.v1", "small");
+  b.change("buzz-message-avatar-size.v1");
+  expect(b.root.dataset.messageAvatarSize).toBe("small");
+  app.dispose();
+  app.setAvatarSize("large");
+  expect(b.root.dataset.messageAvatarSize).toBe("small");
+});
 
 it("keeps density active on storage failure, retries, and follows other windows", () => {
   const b = browser();

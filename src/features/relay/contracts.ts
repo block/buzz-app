@@ -1,3 +1,4 @@
+import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
 import type { ReadFilter } from "./events";
 import type { CustomEmoji } from "./emoji";
@@ -25,7 +26,10 @@ export type ChannelSummary = Readonly<{
   visibility?: "public" | "private" | undefined;
   /** Default for future participants; never an existing participant's role. */
   joinRole?: "member" | "guest" | undefined;
-  /** Viewer role from the relay-signed roster, independent of admission defaults. */
+  /** Viewer-scoped membership evidence; peer roster availability is independent.
+   * An explicit false outranks a retained peer roster. Cache freshness stays in cached. */
+  viewerMembership?: Readonly<{ pubkey: string; joined: boolean }>;
+  /** Viewer role from verified membership, independent of admission defaults. */
   viewerRole?: "owner" | "admin" | "member" | "guest" | "bot" | undefined;
   preview?: string | undefined;
   /** Newest verified user-visible activity for sidebar ordering, in Unix
@@ -37,6 +41,10 @@ export type ChannelSummary = Readonly<{
   readOnly?: true;
   /** Downloaded membership is display-only pending current relay confirmation. */
   cached?: true;
+  /** Metadata the relay has not confirmed since it was downloaded or since the
+   * stream last dropped: the channel may have turned private, so its saved
+   * visibility grants no one reading. */
+  metadataCached?: true;
   /** A Solo chat this device is starting; the relay has not confirmed it yet. */
   pending?: true;
   /** Members-only channel omitted from directories (NIP-29 `hidden`), such as a DM. */
@@ -60,6 +68,9 @@ export type ChannelSummary = Readonly<{
   ttlSeconds?: number;
   /** Exact members from the relay-signed roster; absent means unknown. */
   members?: readonly string[];
+  /** Members the signed roster marks as owners. Offers lifecycle actions;
+   * the relay authorizes each command. */
+  owners?: readonly string[];
   /** Relay-published NIP-CL labels. Any channel admin can set them: grouping, never trust. */
   labels?: readonly string[];
   /** Relay-written creator (NIP-CL `P`): the kind:9007 signer. Ownership can move later. */
@@ -81,6 +92,8 @@ export type Profile = Readonly<{
   about?: string;
   /** Self-declared NIP-05 identifier; not proof of DNS verification. */
   nip05?: string;
+  /** Self-declared IANA time zone, already checked to be one this runtime knows. */
+  tz?: string;
   /** Self-declared display hint, not proof of ownership, membership or authority. */
   isAgent?: true;
   /** Owner named by the profile auth tag; display metadata, never authorization. */
@@ -103,6 +116,10 @@ export type Attachment = Readonly<{
   /** Signed video poster or media thumbnail URL. */
   previewUrl?: string;
 }>;
+/** Signed URL binding a timecoded reply to one attachment in a media gallery. */
+export const MEDIA_TARGET_TAG = "buzz:media";
+export const INVOCATION_INTENT_TAG = "buzz:invocation-intent";
+export const INVOCATION_INTENT_VERSION = 1;
 /** Relay-authored membership activity, not a membership grant or user message. */
 export type MembershipChange = Readonly<{
   type: "member_joined" | "member_left" | "member_removed";
@@ -126,11 +143,32 @@ export type ChannelMessage = Readonly<{
   content: string;
   /** Unprojected current body when attachment presentation removed Markdown. */
   sourceContent?: string;
+  /** Unverified forwarded copy; the ordinary content remains readable on older clients. */
+  forward?: Readonly<{ snapshot: ForwardSnapshot; note: string }>;
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */
   agentEnvelope?: true;
   /** Signed `audience` tag of the original event: `agents` is coordination
-   * between agents, shown quietly. Absent means everyone; unknown values too. */
-  audience?: "agents";
+   * between agents, shown quietly; `details` is fuller material for people,
+   * read in its own viewer. Absent means everyone; unknown values too. */
+  audience?: "agents" | "details";
+  /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
+   * text in another chat. `verified` when the signer is the author and the
+   * agent's cryptographically verified owner; only then is it drawn as the agent's. */
+  relayedFrom?: Readonly<{
+    agent: string;
+    channelId?: string;
+    /** The signed original's text before its first blank line. */
+    notice?: string;
+    verified: boolean;
+  }>;
+  /** Signed `thread-title` tag on a top-level message: the signer's claim
+   * that it is only its thread's title. Display metadata, not authority. */
+  threadTitle?: true;
+  /** Signed `buzz:request` tag: the agent's claim of the triggering message
+   * this update belongs to, separate from its flattened reply link. */
+  request?: string;
+  /** Signed display metadata for an automatic execution-failure reply. */
+  notice?: "execution-failure";
   /** Original kind 40008. Untrusted display metadata; content stays a raw patch. */
   diff?: Readonly<{
     filePath?: string | undefined;
@@ -143,6 +181,11 @@ export type ChannelMessage = Readonly<{
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
+  /** The single signed `message-data` tag of the event supplying the current
+   * body: structured display data. Untrusted; a renderer checks its signer.
+   * Absent when that event is an edit signed by a key other than the original
+   * event's, so `signerId ?? authorId` always names who signed it. */
+  messageData?: string;
   huddle?: Readonly<{
     room: string;
     state: "started" | "ended";
@@ -150,6 +193,8 @@ export type ChannelMessage = Readonly<{
   }>;
   /** Current body came from a replacement edit; original recipients do not bind its prose. */
   edited?: true;
+  /** The edit supplying the current body; absent when unedited. */
+  editId?: string;
   /** Offsets in `content` where attachment removal joined once-separate text; a
    * bound name never spans one. */
   attachmentSeams?: readonly number[];
@@ -157,6 +202,13 @@ export type ChannelMessage = Readonly<{
   mentions: readonly string[];
   /** Signed two-field mention tags bind display only; never notification recipients. */
   mentionReferences?: readonly string[];
+  /** Frozen display labels inside a forwarded copy; never notification intent. */
+  mentionLabels?: readonly {
+    id: string;
+    names: readonly string[];
+    /** Their verified username, which outranks a namesake's other names. */
+    handle?: string | undefined;
+  }[];
   /** Authorized edit supplying current imeta; absent when sourced from the original. */
   attachmentSourceId?: string;
   attachments: readonly Attachment[];
@@ -167,6 +219,8 @@ export type ChannelMessage = Readonly<{
   threadRootId?: string | undefined;
   /** Immediate signed reply target; separate from the canonical thread root. */
   replyParentId?: string | undefined;
+  /** Exact signed media target for a timecoded reply. */
+  mediaTargetUrl?: string | undefined;
   sentFromThread?:
     | Readonly<{ rootId: string; excerpt?: string | undefined }>
     | undefined;
@@ -187,9 +241,16 @@ export type ChannelList = Readonly<{
   status: ListStatus;
   /** Set when the viewer's roster read hit its cap; omitted channels are then not evidence of removal. */
   coverage?: "partial";
+  /** When discovery last committed: live roster and metadata events, exact
+   * reads and complete roster reads all move it. */
   asOf?: number;
+  /** When a complete viewer-scoped roster read last committed, the only read
+   * whose omissions prove absence; `asOf` of that commit. */
+  rosterAsOf?: number;
   /** Initial Recent ordering observation, independent of roster/access readiness. */
   activityStatus?: "idle" | "loading" | "ready" | "error" | "unavailable";
+  /** The activity failure is relay recovery's to retry, not the sidebar's. */
+  activityTransient?: true;
   channels: readonly ChannelSummary[];
   error?: string;
 }>;
@@ -212,8 +273,13 @@ export type ChannelWindow = Readonly<{
   hasNewer?: boolean | undefined;
   loadingNewer?: boolean | undefined;
 }>;
-/** Post-write discovery opts into writer reads; browsing keeps the default. */
-export type ChannelReadOptions = ReadOptions & Pick<ReadFilter, "consistency">;
+/** Post-write discovery opts into writer reads; browsing keeps the default.
+ * `viewerLookup` marks a lookup the viewer's own action asks for (a name
+ * search, label lookup, mounted link or search read): the channels it finds
+ * become known to the viewer's traffic. Rechecks and agents' lookups leave
+ * that as it was. */
+export type ChannelReadOptions = ReadOptions &
+  Pick<ReadFilter, "consistency"> & { viewerLookup?: boolean };
 export type PublicChannelSearch = Readonly<{
   channels: readonly ChannelSummary[];
   /** The metadata read stopped at its bound, so some channels were not checked. */
@@ -245,11 +311,17 @@ export type ChannelReference =
        * open; `looking` while that lookup is queued or in flight. */
       readable?: false;
       looking?: true;
+      /** A completed lookup admitted no readable channel. Absent before the
+       * first answer or after access/cache reset; retained during rechecks. */
+      answered?: true;
     }>;
 /** Reads are side-effect-free; snapshots retain identity until their value changes.
  * Commands are idempotent requests; the store decides whether network work is needed. */
 export interface ChannelQueries {
   list(): ChannelList;
+  /** Changes when discovery publishes new access or metadata evidence.
+   * Message previews and activity do not change this revision. */
+  discoveryRevision?(): number;
   /** Bounded discovery lookup; never inserts public previews into list(). */
   get?(channelId: string): ChannelSummary | undefined;
   resolve?(
@@ -274,6 +346,9 @@ export interface ChannelQueries {
     query: Readonly<{ creator: string; label: string }>,
     options?: ChannelReadOptions,
   ): Promise<readonly ChannelSummary[]>;
+  /** Whether the connected relay advertises NIP-CL, so it can hold labeled
+   * and system channels; undefined while there is no connection. */
+  channelIdentity?(): boolean | undefined;
   /** Synchronous: the last `searchPublic` answer's channels, or its latest
    * `progress` rows while its read goes on, that still match `query` and are
    * still open previews. Keeps rows while the next search runs, even across
@@ -305,6 +380,11 @@ export interface ChannelQueries {
   readDirectory?(options?: {
     signal?: AbortSignal | undefined;
   }): Promise<{ partial: boolean }>;
+  /** Whether the relay holds any stream or forum channel this viewer can
+   * see, open, private or archived; DMs, Solo chats and system channels do
+   * not count, though a full batch of only Solo chats counts as not empty.
+   * One read of a few events. Names no channel, never grants access. */
+  anyChannel?(options?: { signal?: AbortSignal | undefined }): Promise<boolean>;
   /** Member counts for browsing, from a joined channel's roster or an open
    * channel's relay-signed one, kept a few minutes. A channel without a
    * roster is left out of `counts`; `failed` names the ids whose read
@@ -318,6 +398,13 @@ export interface ChannelQueries {
   }>;
   /** Current reference state from local evidence; never reads. */
   describe?(channelId: string): ChannelReference;
+  /** Whether the relay ended the viewer's access to this channel itself: it
+   * denied a read of the channel, or the channel's roster dropped the viewer.
+   * The channel has left `list()` by then, and unlike other missing channels
+   * it needs no complete roster read to be known gone. False for a channel a
+   * roster read only omitted, and after a refusal of the whole roster read.
+   * Local evidence; never reads. List subscribers hear the change. */
+  revoked?(channelId: string): boolean;
   /** Demand a background lookup for a reference that isn't `found`, or is
    * found but not `readable`, until the returned release. The store coalesces requests into bounded reads, keeps
    * a `withheld` answer for a few minutes, backs off after failures,
@@ -326,6 +413,10 @@ export interface ChannelQueries {
    * withheld answers) and when it ends. Absent when no lookup can run, as in
    * a cached-only store. */
   refer?(channelId: string): () => void;
+  /** A cached-only store: saved conversations while Buzz can't reach the
+   * relay. It reads nothing, so `loadOlder` adds no rows, until a connected
+   * session replaces it. */
+  readonly cachedOnly?: true;
   /** Exact re-read of one already-listed channel's roster, merged into the
    * ready list. `resolve` admits channels the list lacks; this confirms a
    * membership change on one it already carries, without a full rediscovery.
@@ -348,12 +439,23 @@ export interface ChannelQueries {
   ): void;
   /** Drops a started chat the relay did not confirm. */
   abandon?(channelId: string): void;
+  /** Reads every listed channel's newest activity, as an activity sort or
+   * filter does, until the returned release; `list().activityStatus` and
+   * each channel's `activityKnown` report progress. Absent when the session
+   * reads no activity. */
+  demandActivity?(): () => void;
   subscribeList(listener: () => void): () => void;
   window(channelId: string): ChannelWindow;
   subscribeWindow(channelId: string, listener: () => void): () => void;
   ensureList(): void;
   ensure(channelId: string): void;
-  loadOlder(channelId: string): void;
+  /** Read the next older page of `rows` top-level rows (default 20, at most
+   * 200). A page past the history budget slides the window down to it,
+   * detached from the head. A read `ahead` of the reader never slides: past
+   * the budget it is dropped, and read-ahead stops until the reader pages. */
+  loadOlder(channelId: string, rows?: number, ahead?: boolean): void;
+  /** Cancel the window's older read in flight. */
+  cancelOlder?(channelId: string): void;
   /** Detach the window to history at `from` (unix seconds; 0 is the channel
    * start). Resolves the first message at or after `from`, else the newest. */
   seek?(

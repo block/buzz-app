@@ -1,0 +1,1 @@
+Work it names that "you" are doing in another channel or a sibling thread belongs to a different session of you. Unless asked to take it over here, assume that session has it handled: answer from what you can verify, and hand any action to it with `self_handoff` instead of doing it here.

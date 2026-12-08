@@ -6,6 +6,7 @@ import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type FindFailure,
@@ -13,17 +14,19 @@ import {
   type RelayFetch,
 } from "./find-community";
 
+import { ACCOUNT_CONSENT } from "./account-consent";
+import { consentAsked } from "./join-policy";
 import { communityName } from "./community-name";
 
 type State =
   | { status: "finding" }
-  | { status: "found"; found: FoundCommunity }
-  | { status: "failed"; failure: FindFailure };
+  | { status: "found"; found: FoundCommunity; consentGiven: boolean }
+  | { status: "failed"; failure: FindFailure; detail: string };
 
 /** What the user ticked on Join Community; an invite claim attests `adult`. */
 export type JoinConsent = Readonly<{ adult: boolean; agreed: boolean }>;
 
-/** Classified copy; raw transport errors are never shown. */
+/** Classified copy; the detail line under it comes from `failureDetail`. */
 const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
   unreachable: {
     message: "Could not reach the relay. Check your connection and try again.",
@@ -34,15 +37,16 @@ const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
     message: "No community is set up at this address.",
     retry: false,
   },
+  // A failure in Buzz itself: the connection may be fine.
+  unexpected: {
+    message: "Something went wrong in Buzz while looking up this community.",
+    retry: true,
+  },
+  blocked: {
+    message: "This relay is not allowed by this build’s relay policy.",
+    retry: false,
+  },
 };
-
-/** The consent Join Community asks for before `policy`'s community may be joined. */
-function consentAsked(policy: FoundCommunity["policy"]) {
-  return {
-    age: policy?.age_attestation_required === true,
-    agreement: Boolean(policy?.terms_markdown || policy?.privacy_markdown),
-  };
-}
 
 /**
  * Looks up a community at a canonical secure origin before any identity or
@@ -56,6 +60,7 @@ export function FindCommunity({
   onFound,
   onJoin,
   autoJoin = false,
+  consentGiven,
   request = nativeRelayFetch,
   titleId,
   onboarding = false,
@@ -72,6 +77,7 @@ export function FindCommunity({
       onFound: (found: FoundCommunity) => void;
       onJoin?: never;
       autoJoin?: never;
+      consentGiven?: never;
     }
   | {
       onJoin: (
@@ -84,6 +90,12 @@ export function FindCommunity({
        * join that returns without the caller moving on.
        */
       autoJoin?: boolean;
+      /**
+       * Whether a found community's consent was given already, by the
+       * signed-in account (`accountConsents`): Join Community then asks
+       * nothing, and Join attests it.
+       */
+      consentGiven?: (found: FoundCommunity) => boolean;
       onFound?: never;
     }
 )) {
@@ -110,10 +122,15 @@ export function FindCommunity({
   };
   const settle = useEffectEvent((found: FoundCommunity) => {
     if (onFound) return onFound(found);
-    setState({ status: "found", found });
-    const asked = consentAsked(found.policy);
+    const given = consentGiven?.(found) ?? false;
+    setState({ status: "found", found, consentGiven: given });
+    const asked = consentAsked(found.policy, given);
     if (autoJoin && !asked.age && !asked.agreement)
-      void join(found, { adult: false, agreed: false }, "auto");
+      void join(
+        found,
+        given ? ACCOUNT_CONSENT : { adult: false, agreed: false },
+        "auto",
+      );
   });
   useEffect(() => {
     if (state.status !== "finding") return;
@@ -125,15 +142,19 @@ export function FindCommunity({
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
+        const detail = failureDetail(error);
+        // The page shows `detail` too; the log also keeps the original error.
+        console.warn("[find-community] lookup failed", { host, detail }, error);
         setState({
           status: "failed",
           failure:
-            error instanceof FindCommunityError ? error.failure : "unreachable",
+            error instanceof FindCommunityError ? error.failure : "unexpected",
+          detail,
         });
       },
     );
     return () => controller.abort();
-  }, [url, request, state.status]);
+  }, [url, host, request, state.status]);
   const cancel = () => {
     // Nothing from this lookup may land after leaving, even if we stay mounted.
     inFlight.current?.abort();
@@ -175,9 +196,15 @@ export function FindCommunity({
     return (
       <>
         {heading("Couldn’t find community")}
-        <p role="alert" className="text-body text-danger">
-          {message}
-        </p>
+        <div className="flex flex-col gap-1">
+          <p role="alert" className="text-body text-danger">
+            {message}
+          </p>
+          {/* A reference to quote to support; kept out of the alert so screen readers announce only the copy. */}
+          <p className="break-words font-mono text-caption text-subtle">
+            {state.detail}
+          </p>
+        </div>
         <div
           className="flex gap-3"
           data-onboarding-actions={onboarding ? "" : undefined}
@@ -198,10 +225,13 @@ export function FindCommunity({
       </>
     );
   }
-  const { found } = state;
+  const { found, consentGiven: given } = state;
   const name = communityName(found.name, found.host);
   const policy = found.policy;
-  const { age: needsAge, agreement: needsAgreement } = consentAsked(policy);
+  const { age: needsAge, agreement: needsAgreement } = consentAsked(
+    policy,
+    given,
+  );
   const consented = (!needsAge || adult) && (!needsAgreement || agreed);
   return (
     <>
@@ -282,7 +312,13 @@ export function FindCommunity({
           variant="prominent"
           size={onboarding ? "lg" : "md"}
           disabled={!consented || Boolean(joining)}
-          onClick={() => void join(found, { adult, agreed }, "confirmed")}
+          onClick={() =>
+            void join(
+              found,
+              given ? ACCOUNT_CONSENT : { adult, agreed },
+              "confirmed",
+            )
+          }
         >
           Join
         </Button>

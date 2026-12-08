@@ -1,3 +1,4 @@
+import { animationsSettled } from "./animations.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
@@ -265,7 +266,21 @@ for (const action of ["Remove from this device", "Leave community"]) {
 }
 
 test.describe("community administration permissions", () => {
-  test("shows Membership to a verified owner", async ({ page, app }) => {
+  test("shows Membership to a verified owner", async ({
+    page,
+    app,
+    browserName,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text) => {
+            window.copiedInvite = text;
+          },
+        },
+        configurable: true,
+      });
+    });
     let rosterGate;
     let rosterStarted = () => {};
     await page.route("**/api/relay/primary/query", async (route) => {
@@ -295,24 +310,67 @@ test.describe("community administration permissions", () => {
     await expect(
       page.getByRole("heading", { name: "Membership", exact: true }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Invite members" }).click();
-    const dialog = page.getByRole("dialog", { name: "Add or invite people" });
+    const dialog = settingsDialog(page);
+    await page.getByRole("tab", { name: "Invite", exact: true }).click();
     await expect(
-      dialog.getByRole("heading", { name: "Add directly" }),
-    ).toBeVisible();
+      page.getByRole("tab", { name: "Invite", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.goBack();
     await expect(
-      dialog.getByRole("heading", { name: "Invite with a link" }),
+      page.getByRole("tab", { name: "Members", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.goForward();
+    await expect(
+      page.getByRole("tab", { name: "Invite", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await expect(
+      dialog.getByRole("textbox", { name: "Community invite link" }),
     ).toBeVisible();
+    const inviteLink = dialog.getByRole("textbox", {
+      name: "Community invite link",
+    });
+    await expect(inviteLink).toHaveValue(
+      "https://primary.example/invite/fixture",
+    );
+    const copy = dialog.getByRole("button", { name: /^(Copy link|Copied)$/ });
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    await expect
+      .poll(() => page.evaluate(() => window.copiedInvite))
+      .toBe("https://primary.example/invite/fixture");
+    await expect(
+      dialog.getByText("Invite link copied.", { exact: true }),
+    ).toHaveCount(0);
+    await expect(copy).not.toBeFocused();
+    await expect(copy).toHaveCSS("outline-style", "none");
+    await expect(inviteLink.locator("..")).toHaveCSS(
+      "border-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    // Keyboard copying still focuses the action and keeps its visible ring.
+    await inviteLink.focus();
+    await page.keyboard.press(
+      `${browserName === "webkit" && process.platform === "darwin" ? "Alt+" : ""}Tab`,
+    );
+    await expect(copy).toBeFocused();
+    await expect(copy).toHaveCSS("outline-style", "solid");
+    await copy.press("Enter");
+    await expect(copy).toHaveText("Copied");
+    await expect(copy).toBeFocused();
+    await expect(
+      page.getByRole("tab", { name: "Add directly", exact: true }),
+    ).toHaveCount(0);
     await expect(
       dialog.getByRole("textbox", { name: "Public identity" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
+    await page.getByRole("tab", { name: "Members", exact: true }).click();
     await expect(
-      dialog.getByRole("combobox", { name: /Search people/ }),
+      dialog.getByRole("button", { name: "Refresh", exact: true }),
     ).toHaveCount(0);
 
     // Keep browser history/reload, real roster verification, and host wiring real.
     // A held response proves this route cannot fall through to Profile or failure.
-    await page.keyboard.press("Escape");
     let releaseRoster;
     rosterGate = new Promise((resolve) => {
       releaseRoster = resolve;
@@ -422,11 +480,13 @@ confirmedPresence(
       await avatar.click();
       await expect(account).toBeHidden();
       await avatar.click();
-      // The account popup may cover main’s top-left on narrow layouts.
-      // Click the lower content area, genuinely outside the popup.
+      // The account popup opens below the header controls.
+      // Click exposed content beside it to exercise outside dismissal.
       const main = page.getByRole("main");
       const bounds = await main.boundingBox();
-      await main.click({ position: { x: 24, y: bounds.height - 5 } });
+      await main.click({
+        position: { x: bounds.width / 2, y: bounds.height / 3 },
+      });
       await expect(account).toBeHidden();
       await avatar.focus();
       await page.keyboard.press("Enter");
@@ -458,6 +518,7 @@ confirmedPresence(
       await expect(
         page.getByRole("button", { name: /^Community switcher:/ }),
       ).toBeFocused();
+      // The account controls follow search in the header; there is no dock.
       await tab(true);
       await expect(button(page, "Search Buzz")).toBeFocused();
     }
@@ -548,7 +609,7 @@ confirmedPresence(
       for (const name of [
         "Local settings",
         "Custom emoji",
-        "Pair mobile",
+        "Mobile app",
         "Leave or remove",
         "Identity",
         "Appearance",
@@ -620,7 +681,7 @@ confirmedPresence(
       for (const name of [
         "Local settings",
         "Custom emoji",
-        "Pair mobile",
+        "Mobile app",
         "Leave or remove",
         "Identity",
         "Appearance",
@@ -628,6 +689,7 @@ confirmedPresence(
         "Shortcuts",
         "Agent setup",
         "Decisions API",
+        "Speech to text",
         "Channel templates",
         "Software updates",
         "Manage plugins",
@@ -645,222 +707,6 @@ confirmedPresence(
         page.getByRole("button", { name: "Edit avatar", exact: true }),
       ).toBeFocused();
     }
-  },
-);
-
-/** A viewer with no saved community starts on the join screen, not the shell. */
-const savedCommunity = (page, viewer) =>
-  page.addInitScript((viewer) => {
-    const key = `buzz-client.v1:${viewer}`;
-    if (!localStorage.getItem(key))
-      localStorage.setItem(
-        key,
-        JSON.stringify({
-          profile: { name: "Browser Fixture", picture: "" },
-          memberships: [{ id: "primary", name: "Primary" }],
-          selected: null,
-        }),
-      );
-  }, viewer);
-
-fiBuild(
-  "hosted deletion reload keeps the UUID until an enabled manual replay",
-  async ({ page, app }) => {
-    const owner = "a".repeat(64);
-    const request = {
-      community_id: "11111111-1111-4111-8111-111111111111",
-      host: "North.communities.buzz.xyz",
-      request_id: "22222222-2222-4222-8222-222222222222",
-      acknowledgement_version: 1,
-    };
-    const calls = [];
-    const deletionBodies = [];
-    let canDelete = false;
-    await page.route("**/api/relay/identity", (route) =>
-      route.fulfill({ json: { viewer: owner } }),
-    );
-    await savedCommunity(page, owner);
-    await page.route("**/api/builderlab/**", async (route) => {
-      const action = new URL(route.request().url()).pathname.split("/").at(-1);
-      calls.push(action);
-      if (action === "auth")
-        return route.fulfill({
-          json: {
-            auth: {
-              email: "owner@example.com",
-              expiresAt: "2030",
-              capabilities: { can_delete_buzz_communities: canDelete },
-            },
-          },
-        });
-      if (action === "identity")
-        return route.fulfill({ json: { identity: { pubkey_hex: owner } } });
-      if (action === "list")
-        return route.fulfill({
-          json: {
-            communities: [],
-            quota_used: 1,
-            quota_limit: 5,
-            can_create: false,
-          },
-        });
-      if (action === "delete") {
-        deletionBodies.push(route.request().postDataJSON());
-        return route.fulfill({
-          status: 202,
-          json: { ...request, status: "submitted" },
-        });
-      }
-      return route.fulfill({ status: 404, json: { error: "unexpected" } });
-    });
-
-    // Boot with the saved deletion rather than reloading over a booting app,
-    // which WebKit can fail with an internal error. Seed only the first
-    // document, so the reload below sees just what the app kept.
-    await page.addInitScript(
-      ({ owner, request }) => {
-        if (sessionStorage.getItem("test.seeded-deletion")) return;
-        sessionStorage.setItem("test.seeded-deletion", "1");
-        localStorage.setItem(
-          "buzz.hosted-community-deletion.v1",
-          JSON.stringify({
-            version: 1,
-            owner_pubkey: owner,
-            backend_origin: window.location.origin,
-            request,
-          }),
-        );
-      },
-      { owner, request },
-    );
-    await page.goto(app.origin);
-    await button(page, "Your profile").click();
-    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-    await button(page, "Builderlab").click();
-    await expect(
-      page.getByText("Deletion status is unknown", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByText(request.request_id, { exact: true }),
-    ).toBeVisible();
-    await expect(page.getByText(/will not check automatically/i)).toBeVisible();
-    expect(calls.filter((action) => action === "delete")).toHaveLength(0);
-    expect(
-      await page.evaluate(() =>
-        localStorage.getItem("buzz.hosted-community-deletion.v1"),
-      ),
-    ).not.toBeNull();
-    await expect(button(page, "Check deletion status")).toBeDisabled();
-    canDelete = true;
-    // Reload restores the open Settings modal over its workspace.
-    await page.reload();
-    await expect(settingsDialog(page)).toBeVisible();
-    await button(page, "Builderlab").click();
-    await expect(button(page, "Check deletion status")).toBeEnabled();
-    await button(page, "Check deletion status").click();
-    await expect(
-      page.getByText("Deletion started", { exact: true }),
-    ).toBeVisible();
-    expect(calls.filter((action) => action === "delete")).toHaveLength(1);
-    expect(deletionBodies).toEqual([request]);
-    await expect(button(page, "Delete")).toHaveCount(0);
-    expect(
-      await page.evaluate(() =>
-        localStorage.getItem("buzz.hosted-community-deletion.v1"),
-      ),
-    ).toBeNull();
-  },
-);
-
-fiBuild(
-  "hosted deletion keeps a foreign owner's full npub inside the dialog and notice",
-  async ({ page, app }) => {
-    const owner = "a".repeat(64);
-    const community = {
-      id: "11111111-1111-4111-8111-111111111111",
-      name: "north",
-      normalized_host: "North.communities.buzz.xyz",
-      archived_at: "2026-09-24",
-    };
-    const deletes = [];
-    await page.route("**/api/relay/identity", (route) =>
-      route.fulfill({ json: { viewer: owner } }),
-    );
-    await savedCommunity(page, owner);
-    await page.route("**/api/builderlab/**", async (route) => {
-      const action = new URL(route.request().url()).pathname.split("/").at(-1);
-      if (action === "auth")
-        return route.fulfill({
-          json: {
-            auth: {
-              email: "owner@example.com",
-              expiresAt: "2030",
-              capabilities: { can_delete_buzz_communities: true },
-            },
-          },
-        });
-      if (action === "identity")
-        return route.fulfill({ json: { identity: { pubkey_hex: owner } } });
-      if (action === "list")
-        return route.fulfill({
-          json: {
-            communities: [community],
-            quota_used: 1,
-            quota_limit: 5,
-            can_create: true,
-          },
-        });
-      if (action === "delete") deletes.push(route.request().postDataJSON());
-      return route.fulfill({ status: 404, json: { error: "unexpected" } });
-    });
-    const contained = (locator) =>
-      locator.evaluate((node) => node.scrollWidth <= node.clientWidth);
-
-    await page.goto(app.origin);
-    await button(page, "Your profile").click();
-    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-    await button(page, "Builderlab").click();
-    await button(page, "Delete").click();
-    const dialog = page.getByRole("dialog", {
-      name: /Permanently delete north/,
-    });
-    await dialog
-      .getByLabel("Type the exact host")
-      .fill(community.normalized_host);
-    await dialog
-      .getByRole("checkbox", { name: /I understand this cannot be canceled/ })
-      .check();
-    // Another tab claims the slot while this dialog is open.
-    await page.evaluate(
-      (community) =>
-        localStorage.setItem(
-          "buzz.hosted-community-deletion.v1",
-          JSON.stringify({
-            version: 1,
-            owner_pubkey: "b".repeat(64),
-            backend_origin: window.location.origin,
-            request: {
-              community_id: community.id,
-              host: community.normalized_host,
-              request_id: "33333333-3333-4333-8333-333333333333",
-              acknowledgement_version: 1,
-            },
-          }),
-        ),
-      community,
-    );
-    await dialog.getByRole("button", { name: "Start deletion" }).click();
-    const alert = dialog.getByRole("alert");
-    await expect(alert).toContainText("is already pending on this device");
-    expect(await contained(dialog)).toBe(true);
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    // The global paragraph rule already wraps this notice; this guards regressions.
-    const notice = page
-      .getByRole("status")
-      .filter({ hasText: "is still pending" });
-    await expect(notice).toBeVisible();
-    expect(await contained(notice)).toBe(true);
-    expect(deletes).toHaveLength(0);
   },
 );
 
@@ -947,9 +793,10 @@ test("Settings loads and publishes the selected community profile", async ({
     exact: true,
   });
   await picture.fill("http://example.com/avatar.png");
-  await expect(
-    avatarEditor.getByRole("button", { name: "Done", exact: true }),
-  ).toBeDisabled();
+  // Done reveals the URL error instead of applying it.
+  await avatarEditor.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(picture).toHaveAccessibleDescription(/Use an HTTPS image URL/);
+  await expect(avatarEditor).toBeVisible();
   await picture.fill("");
   await avatarEditor.getByRole("button", { name: "Done", exact: true }).click();
   await expect(avatarEditor).toBeHidden();
@@ -994,10 +841,19 @@ test("Settings loads and publishes the selected community profile", async ({
     }),
   ).toBeFocused();
   await expect(save()).toHaveCount(0);
-  await expect(
-    page.getByRole("dialog", { name: "Profile updated" }),
-  ).toBeVisible();
+  const updated = page.getByRole("dialog", { name: "Profile updated" });
+  await expect(updated).toBeVisible();
   await expect(reopenedName).toHaveValue("Updated community profile");
+  // The notice lands over Close Settings, and a pointer resting on it holds
+  // its expiry. Dismiss it so the click below cannot arrive as it slides in.
+  const toast = page.locator("[data-sonner-toast]").filter({ has: updated });
+  await expect(toast).toHaveAttribute("data-mounted", "true");
+  await animationsSettled(toast, { subtree: true });
+  await toast.hover();
+  await updated
+    .getByRole("button", { name: "Dismiss notification", exact: true })
+    .click();
+  await expect(updated).toHaveCount(0);
   // The account avatar is behind the modal; check it from the workspace. The
   // pointer left on Close can briefly open a tooltip for the control beneath it.
   await closeSettings(page);
@@ -1092,9 +948,10 @@ test("discarding community setup leaves the published profile unchanged", async 
     exact: true,
   });
   await picture.fill("http://example.com/avatar.png");
-  await expect(
-    avatarEditor.getByRole("button", { name: "Done", exact: true }),
-  ).toBeDisabled();
+  // Done reveals the URL error instead of applying it.
+  await avatarEditor.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(picture).toHaveAccessibleDescription(/Use an HTTPS image URL/);
+  await expect(avatarEditor).toBeVisible();
   await picture.fill("https://example.com/avatar.png");
   await avatarEditor.getByRole("button", { name: "Done", exact: true }).click();
   await expect(button(page, "Publish profile & open")).toBeEnabled();
@@ -1196,6 +1053,75 @@ test("plugin details preserves the catalog scroll position on open and close", a
   await expect(button(page, "More actions for Usage")).toHaveCount(0);
 });
 
+// WebKit keeps the offset it clamps to when a shorter pane replaces a longer
+// one, which jsdom cannot show.
+test("each Settings section keeps its own scroll place while Settings is open", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await openSettings(page);
+  await selectSettingsSection(page, "Shortcuts");
+  const port = settingsDialog(page).locator(".buzz-dialog-navigation-detail");
+  const offset = (scroller) =>
+    scroller.evaluate((element) => element.scrollTop);
+  // WebKit animates wheel scrolling: wait until two reads agree.
+  const settled = async (scroller = port) => {
+    let last;
+    await expect
+      .poll(
+        async () => {
+          const previous = last;
+          last = await offset(scroller);
+          return last === previous;
+        },
+        { intervals: [200] },
+      )
+      .toBe(true);
+    return last;
+  };
+  const near = (place, scroller = port) =>
+    expect
+      .poll(async () => Math.abs((await offset(scroller)) - place))
+      .toBeLessThanOrEqual(1);
+  // Wheel over the port's own padding, so no nested scroller takes it.
+  const box = await port.boundingBox();
+  await page.mouse.move(box.x + 8, box.y + box.height / 2);
+  for (let notch = 0; notch < 6; notch++) await page.mouse.wheel(0, 120);
+  const shortcuts = await settled();
+  expect(shortcuts).toBeGreaterThan(400);
+  await selectSettingsSection(page, "Appearance");
+  await near(0);
+  await port.evaluate((element) => {
+    element.scrollTop = 120;
+  });
+  const appearance = await settled();
+  expect(appearance).toBeGreaterThan(0);
+  await selectSettingsSection(page, "Shortcuts");
+  await near(shortcuts);
+  await page.goBack();
+  await expect(
+    page.getByRole("region", { name: "Appearance", exact: true }),
+  ).toBeVisible();
+  await near(appearance);
+  // Side by side, the plugin catalog scrolls in the detail, not the port.
+  await selectSettingsSection(page, "Manage plugins");
+  const catalog = settingsDialog(page).locator(".buzz-settings-page");
+  await catalog.evaluate((element) => {
+    element.scrollTop = 240;
+  });
+  const plugins = await settled(catalog);
+  expect(plugins).toBeGreaterThan(0);
+  await selectSettingsSection(page, "Appearance");
+  await near(appearance);
+  await selectSettingsSection(page, "Manage plugins");
+  await near(plugins, catalog);
+  await closeSettings(page);
+  await openSettings(page);
+  await selectSettingsSection(page, "Shortcuts");
+  await near(0);
+});
+
 // Real shell + shared presentation + browser storage across reload. State/error
 // permutations stay in the communities and Local settings component tests.
 test("Local settings saves a device name without changing the community identity", async ({
@@ -1231,9 +1157,11 @@ test("Local settings saves a device name without changing the community identity
   ).toHaveValue("https://primary.example");
   await name.fill("My work");
   await name.press("Enter");
-  await expect(region.getByRole("status")).toHaveText(
-    "Display name saved on this device.",
-  );
+  await expect(
+    region
+      .getByRole("status")
+      .filter({ hasText: "Display name saved on this device." }),
+  ).toBeVisible();
   await closeSettings(page);
   await expect(button(page, "Community switcher: My work")).toBeVisible();
   await openSettings(page);

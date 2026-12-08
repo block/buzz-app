@@ -3,6 +3,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { HostService } from "../src/features/host/service.ts";
 import { authTagOwner } from "../src/features/agents/owner-attestation.ts";
 import { publishAgentRecord } from "../src/features/agents/relay-removal.ts";
+import { publishProfile } from "../src/features/communities/api.ts";
 import { logSocketFrame } from "../src/features/developer/traffic.ts";
 import { getLogger, setLogLevel } from "../src/features/developer/logging.ts";
 import { brokerSocket, openBrokerSocket } from "../tests/broker-socket.mjs";
@@ -23,6 +24,10 @@ import {
 } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
 import {
+  createSignatureVerifierPool,
+  verifySignatureClaims,
+} from "./verify-signatures.mjs";
+import {
   CANVAS_MAX_EVENT_BYTES,
   LIVE_CANVAS_BYTES,
 } from "../src/features/channel-templates/canvas-limits.ts";
@@ -31,6 +36,7 @@ import { createOutbox, PublishRejected } from "../src/features/relay/outbox.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
 import { feedbackEvent } from "../src/features/relay/product-feedback.ts";
 import { archiveRequestTemplate } from "../src/features/relay/identity-archive-protocol.ts";
+import { docTemplate } from "../src/bundled/docs/model.ts";
 
 // Only wall time is controlled. Real timers/performance.now still exercise HTTP admission.
 let wallClock;
@@ -88,6 +94,7 @@ async function harness(
       }
       const call = {
         url: upstreamUrl,
+        method: init?.method ?? "GET",
         body: init?.body ? JSON.parse(init.body) : undefined,
         signal: init?.signal,
         headers: init?.headers,
@@ -143,76 +150,56 @@ async function harness(
 /** Native media URLs name one sha256 blob; the broker enforces the same shape. */
 const blob = "c".repeat(64);
 const filters = [{ kinds: [0], limit: 1 }];
+// Mirrors MAX_INFLIGHT in relay-broker.mjs (not exported).
+const MAX_INFLIGHT = 10;
+const QUEUED_LIMIT = 99;
 
-test.each([
-  [202, { status: "aborted" }],
-  [409, { error: { code: "must_archive" } }],
-])(
-  "Builderlab HTTP forwards structured deletion status %s",
-  async (status, result) => {
-    let openLogin;
-    const loginOpened = new Promise((resolve) => {
-      openLogin = resolve;
-    });
-    const request = {
-      community_id: "11111111-1111-4111-8111-111111111111",
-      host: "north.communities.buzz.xyz",
-      request_id: "22222222-2222-4222-8222-222222222222",
-      acknowledgement_version: 1,
-    };
-    const upstream = [];
-    const h = await harness(() => Response.json([]), {}, fixtureRelayUrl, {
-      open: async (url) => openLogin(url),
-      fetch: async (url, init) => {
-        const path = new URL(url).pathname;
-        if (path.endsWith("/v1/auth/login/exchange"))
-          return Response.json({
-            session_credential: "fixture-only",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/auth/me"))
-          return Response.json({
-            subject: "auth0|owner",
-            email: "fixture@example.com",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/buzz/communities/delete")) {
-          upstream.push(JSON.parse(init.body));
-          return Response.json({ ...request, ...result }, { status });
-        }
-        throw new Error(`Unexpected fixture request: ${path}`);
+test("signs compact artifact reads as the viewer and returns summary data", async () => {
+  const row = {
+    artifactId: "11111111-1111-4111-8111-111111111111",
+    channelId: "22222222-2222-4222-8222-222222222222",
+    artifactType: "example.runbook",
+    revision: "a".repeat(64),
+    editor: "b".repeat(64),
+    createdAt: 1700000000,
+    deleted: false,
+    title: "Runbook",
+    preview: "First step",
+    previousRevision: null,
+    cursor: `1700000000000000:${"a".repeat(64)}`,
+  };
+  const h = await harness(() => Response.json({ summaries: [row] }), {
+    artifactSummaries: true,
+  });
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const read = transport.artifactSummaries;
+    if (!read) throw new Error("Missing artifact summary capability");
+    const filter = {
+      artifact: "summary",
+      query: {
+        artifact: "history",
+        kinds: [45010],
+        "#h": [row.channelId],
+        "#d": [row.artifactId],
+        limit: 1,
       },
-    });
-    try {
-      const login = fetch(`${h.base}/api/builderlab/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const opened = new URL(await loginOpened);
-      const callback = opened.searchParams.get("redirect_uri");
-      expect(callback).toBeTruthy();
-      expect(
-        (
-          await fetch(
-            `${callback}?state=${opened.searchParams.get("state")}&code=fixture`,
-          )
-        ).status,
-      ).toBe(200);
-      expect((await login).status).toBe(200);
-      const response = await fetch(`${h.base}/api/builderlab/delete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ ...request, ...result });
-      expect(upstream).toEqual([request]);
-    } finally {
-      await h.close();
-    }
-  },
-);
+      cursor: `1700000001000000:${"f".repeat(64)}`,
+    };
+    expect(await read(filter, new AbortController().signal)).toEqual([row]);
+    const call = h.calls.find(({ url }) => url.endsWith("/query"));
+    expect(call?.body).toEqual([filter]);
+    expect(call?.auth.pubkey).toBe(transport.viewer);
+    expect(call?.auth.tags).toContainEqual([
+      "payload",
+      createHash("sha256")
+        .update(JSON.stringify([filter]))
+        .digest("hex"),
+    ]);
+  } finally {
+    await h.close();
+  }
+});
 
 const success = (call) =>
   Response.json(
@@ -220,6 +207,59 @@ const success = (call) =>
       ? { accepted: true, event_id: call.body.id }
       : [],
   );
+
+test("saves the full Doc when only its signed preview exceeds the frame limit", async () => {
+  const address = {
+    id: "11111111-1111-4111-8111-111111111111",
+    channel: "22222222-2222-4222-8222-222222222222",
+  };
+  const created_at = Math.floor(Date.now() / 1000);
+  const markdown = 'Preview text and "quoted" café. '.repeat(28);
+  const nearLimit = {
+    ...docTemplate(address, { title: "Runbook", markdown }),
+    created_at,
+  };
+  const withoutPreview = {
+    ...nearLimit,
+    tags: nearLimit.tags.filter(([tag]) => tag !== "preview"),
+  };
+  const frameBytes = (event) =>
+    Buffer.byteLength(JSON.stringify(["EVENT", event]));
+  const limit = frameBytes(finalizeEvent(withoutPreview, generateSecretKey()));
+  const h = await harness(success, {
+    artifactSupport: true,
+    artifactFrameBytes: limit,
+  });
+  const transport = await connectBrokerTransport(h.base);
+  const traffic = await openBrokerSocket(transport);
+  try {
+    const writer = transport.configArtifacts;
+    const { signal } = new AbortController();
+    const small = {
+      ...docTemplate(address, { title: "Runbook", markdown: "First step" }),
+      created_at,
+    };
+    await writer.publish(await writer.sign(small, signal), signal);
+    const signed = await writer.sign(nearLimit, signal);
+    await writer.publish(signed, signal);
+    await expect(
+      writer.sign({ ...nearLimit, content: `${markdown}!` }, signal),
+    ).rejects.toThrow("This revision exceeds the community’s save limit.");
+    expect(h.publications).toHaveLength(2);
+    expect(h.publications[0].tags).toContainEqual([
+      "preview",
+      "First step",
+      "",
+    ]);
+    expect(h.publications[1].content).toBe(markdown);
+    expect(h.publications[1].tags).toEqual(withoutPreview.tags);
+    expect(frameBytes(h.publications[1])).toBe(limit);
+    expect(verifyEvent(h.publications[1])).toBe(true);
+  } finally {
+    traffic.dispose();
+    await h.close();
+  }
+});
 
 test("remote agent authorization is owner-bound and works without a community", async () => {
   // No default community is selected, and any upstream request fails.
@@ -734,29 +774,36 @@ test("media proxy neutralizes missing or empty content types as downloads", asyn
   }
 });
 
-test("media proxy keeps raster images inline with exact bytes", async () => {
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "image/png",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}`,
+test.each([
+  ["", "private, max-age=3600"],
+  ["&cache=no-store", "no-store"],
+])(
+  "media proxy keeps raster images inline with exact bytes (%s)",
+  async (cache, cacheControl) => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const h = await harness(
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Length": String(bytes.length),
+          },
+        }),
     );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-    expect(response.headers.get("content-disposition")).toBeNull();
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-  } finally {
-    await h.close();
-  }
-});
+    try {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}${cache}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe(cacheControl);
+      expect(response.headers.get("content-disposition")).toBeNull();
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test.each([
   ["application/zip", 100],
@@ -1033,6 +1080,26 @@ test("media proxy rejects malformed ranges before upstream I/O", async () => {
   }
 });
 
+test("media proxy falls back to the JPEG thumbnail an older relay has", async () => {
+  const webp = `${fixtureRelayUrl}/media/${blob}.thumb.webp`;
+  const jpeg = `${fixtureRelayUrl}/media/${blob}.thumb.jpg`;
+  const h = await harness((call) =>
+    call.url.endsWith(".thumb.webp")
+      ? new Response("missing", { status: 404 })
+      : new Response("jpeg", { headers: { "Content-Type": "image/jpeg" } }),
+  );
+  try {
+    const response = await fetch(
+      `${h.base}/api/relay/media?url=${encodeURIComponent(webp)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("jpeg");
+    expect(h.calls.map((call) => call.url)).toEqual([webp, jpeg]);
+  } finally {
+    await h.close();
+  }
+});
+
 test("media proxy accepts only the media URLs the native proxy accepts", async () => {
   const relayHost = new URL(fixtureRelayUrl).host;
   const scheme = new URL(fixtureRelayUrl).protocol;
@@ -1235,7 +1302,7 @@ test.each(profileSplits)(
 );
 
 test.each([
-  ["/api/builderlab/delete", 4096, "chars", "Request too large"],
+  ["/api/builderlab/archive", 4096, "chars", "Request too large"],
   ["/api/relay/register", 4096, "chars", "Relay URL too large"],
   [
     "/api/relay/prepare-remote-agent-authorization",
@@ -1248,6 +1315,12 @@ test.each([
   ["/api/relay/stream", 64 * 1024 * 1024, "bytes", "Live interests too large"],
   ["/api/relay/query", 65536, "chars", "Filter body too large"],
   ["/api/relay/presence-snapshot", 20 * 1024, "bytes", "Filter body too large"],
+  [
+    "/api/relay/verify-signatures",
+    2 * 1024 * 1024,
+    "bytes",
+    "Signature verification request is too large",
+  ],
 ])(
   "%s measures a split multibyte body exactly at its %i %s limit",
   async (path, limit, unit, tooLarge) => {
@@ -1283,6 +1356,39 @@ test.each([
   },
 );
 
+test("each community has its own query capacity", async () => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const h = await harness(async (call, count, event) => {
+    await held;
+    return success(call, count, event);
+  });
+  const controllers = [];
+  const post = (route) => {
+    const controller = new AbortController();
+    controllers.push(controller);
+    return h.post(route, filters, controller.signal);
+  };
+  try {
+    const primary = Array.from({ length: MAX_INFLIGHT }, () =>
+      post("primary/query"),
+    );
+    await vi.waitFor(() => expect(h.calls).toHaveLength(MAX_INFLIGHT));
+    expect((await h.post("primary/query", filters)).status).toBe(429);
+    const secondary = post("secondary/query");
+    await vi.waitFor(() => expect(h.calls).toHaveLength(MAX_INFLIGHT + 1));
+    release();
+    for (const response of [...primary, secondary])
+      expect((await response).status).toBe(200);
+  } finally {
+    release();
+    for (const c of controllers) c.abort();
+    await h.close();
+  }
+});
+
 test("local capacity is explicitly unsent, not relay quota; unknown upstream publication is never resent", async () => {
   let release;
   const held = new Promise((resolve) => {
@@ -1294,12 +1400,12 @@ test("local capacity is explicitly unsent, not relay quota; unknown upstream pub
   });
   const controllers = [];
   try {
-    const requests = Array.from({ length: 6 }, () => {
+    const requests = Array.from({ length: MAX_INFLIGHT }, () => {
       const controller = new AbortController();
       controllers.push(controller);
       return h.post("query", filters, controller.signal);
     });
-    await vi.waitFor(() => expect(h.calls).toHaveLength(6));
+    await vi.waitFor(() => expect(h.calls).toHaveLength(MAX_INFLIGHT));
     const refused = await h.post("profile", { name: "Fixture", picture: "" });
     expect(refused.status).toBe(429);
     expect(await refused.json()).toEqual({
@@ -1310,11 +1416,11 @@ test("local capacity is explicitly unsent, not relay quota; unknown upstream pub
     await Promise.all(
       requests.map(async (response) => (await response).text()),
     );
-    expect(h.calls).toHaveLength(6);
+    expect(h.calls).toHaveLength(MAX_INFLIGHT);
     const transport = await connectBrokerTransport(h.base);
     // Generic upstream 503 is not proof of non-delivery (separate fixture below).
     await transport.query(filters);
-    expect(h.calls).toHaveLength(7); // Local capacity did not introduce a relay cooldown.
+    expect(h.calls).toHaveLength(MAX_INFLIGHT + 1); // Local capacity did not introduce a relay cooldown.
   } finally {
     release();
     for (const c of controllers) c.abort();
@@ -1425,6 +1531,63 @@ test("query keeps relay 403 refusals but turns an edge 403 page into a gateway f
     expect(page.status).toBe(502);
     expect(await page.json()).toEqual({ error: "Relay request failed (502)" });
   } finally {
+    await h.close();
+  }
+});
+
+test("a queued request's community refusal marks its own response", async () => {
+  // A held sidebar write and nine held queries fill the community's ten-slot
+  // lane. The next query waits and starts from whichever finishes first, so
+  // its refusal must mark its own response, not that one's.
+  const releases = new Map();
+  let holding = true;
+  const h = await harness(async (call, count, event) => {
+    const filter = call.body?.[0];
+    const sidebar = filter?.kinds?.[0] === 30078;
+    if (filter?.limit === QUEUED_LIMIT)
+      return new Response("authorization denied\n", { status: 403 });
+    if (holding && call.url.endsWith("/query"))
+      await new Promise((resolve) =>
+        releases.set(sidebar ? "sidebar" : filter.limit, resolve),
+      );
+    if (sidebar) return Response.json([]);
+    if (call.url.endsWith("/events"))
+      return Response.json({ accepted: true, event_id: call.body.id });
+    return success(call, count, event);
+  });
+  const releaseAll = () => {
+    holding = false;
+    for (const release of releases.values()) release();
+  };
+  try {
+    const sidebar = h.post("sidebar-sort", {
+      group: "forums",
+      mode: "recent",
+      sectionIds: [],
+    });
+    await vi.waitFor(() => expect(releases.has("sidebar")).toBe(true));
+    const held = Array.from({ length: MAX_INFLIGHT - 1 }, (_, i) =>
+      h.post("query", [{ kinds: [0], limit: i + 1 }]),
+    );
+    await vi.waitFor(() => expect(releases.size).toBe(MAX_INFLIGHT));
+    const queued = h.post("query", [{ kinds: [0], limit: QUEUED_LIMIT }]);
+    await delay(20);
+    expect(h.calls).toHaveLength(MAX_INFLIGHT);
+    releases.get(1)();
+    const first = await held[0];
+    const refused = await queued;
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("x-buzz-refusal")).toBe("access");
+    expect(first.headers.get("x-buzz-refusal")).toBeNull();
+    await Promise.all([first.text(), refused.text()]);
+    releaseAll();
+    await Promise.all(
+      [sidebar, ...held.slice(1)].map(async (response) =>
+        (await response).text(),
+      ),
+    );
+  } finally {
+    releaseAll();
     await h.close();
   }
 });
@@ -1765,6 +1928,7 @@ test("real outbox creates, invites and sends", async () => {
         ["visibility", "open"],
         ["channel_type", "stream"],
         ["ttl", "604800"],
+        ["migration", "slack"],
       ],
     });
     await vi.waitFor(() =>
@@ -1780,6 +1944,8 @@ test("real outbox creates, invites and sends", async () => {
       tags: [
         ["h", id],
         ["p", "a".repeat(64)],
+        ["p", "b".repeat(64)],
+        ["migration", "slack"],
       ],
     });
     await vi.waitFor(() =>
@@ -1805,6 +1971,13 @@ test("real outbox creates, invites and sends", async () => {
     expect(h.publications.map((event) => event.kind)).toEqual([
       9007, 9007, 9000, 9,
     ]);
+    expect(
+      h.publications.map(({ tags }) =>
+        tags.filter(([name]) => name === "migration"),
+      ),
+    ).toEqual([[], [["migration", "slack"]], [["migration", "slack"]], []]);
+    for (const event of h.publications)
+      expect(verifyEvent(structuredClone(event))).toBe(true);
   } finally {
     owner?.dispose();
     traffic?.dispose();
@@ -2139,6 +2312,55 @@ test("message/reaction deletions pass real signing and publication without admit
   }
 });
 
+test("a profile save keeps a Buzz mobile emoji avatar through the broker, never other SVG", async () => {
+  const h = await harness(success);
+  try {
+    const http = globalThis.fetch;
+    vi.stubGlobal("fetch", (url, input) => http(new URL(url, h.base), input));
+    // Buzz mobile's emojiAvatarDataUrl("🛹", 0xFFFFB84D).
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="256" fill="#FFB84D"/><text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" font-size="258">🛹</text></svg>';
+    const picture = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    const published = () =>
+      h.calls.filter((call) => call.url.endsWith("/events"));
+    await publishProfile(
+      fixtureRelayUrl,
+      { name: "Changed", picture, about: "Keep this" },
+      { picture, website: "https://example.org" },
+    );
+    expect(published()).toHaveLength(1);
+    const event = published()[0].body;
+    expect(verifyEvent(event)).toBe(true);
+    expect(event).toMatchObject({ kind: 0, pubkey: h.event.pubkey });
+    expect(JSON.parse(event.content)).toEqual({
+      picture,
+      website: "https://example.org",
+      name: "Changed",
+      display_name: "Changed",
+      about: "Keep this",
+    });
+    for (const rejected of [
+      "data:image/svg+xml,%3Csvg%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E%3C%2Fsvg%3E",
+      `data:image/svg+xml,${encodeURIComponent(svg.replace("<text ", '<text onclick="alert(1)" '))}`,
+      `data:image/svg+xml,${encodeURIComponent(svg.replace("#FFB84D", "url(https://example.org/x)"))}`,
+      "data:image/png;base64,AA==",
+      "http://example.org/avatar.png",
+      `https://example.org/${"a".repeat(2048)}`,
+    ])
+      await expect(
+        publishProfile(
+          fixtureRelayUrl,
+          { name: "Changed", picture: rejected },
+          {},
+        ),
+      ).rejects.toThrow(/optional HTTPS picture URL/);
+    expect(published()).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+    await h.close();
+  }
+});
+
 test("agent profile saves publish owner-signed listings through the broker outbox", async () => {
   const h = await harness(success);
   let traffic;
@@ -2378,6 +2600,152 @@ test("direct-message transport signs only bounded participants and binds the ret
       expect((await h.post("direct-message", { pubkeys })).status).toBe(400);
     }
     expect(h.calls).toHaveLength(2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("direct-message transport opens and adds to a DM with or without its history", async () => {
+  const channelId = "11111111-1111-4111-8111-111111111111";
+  const h = await harness((call) =>
+    Response.json({
+      accepted: true,
+      event_id: call.body.id,
+      message: `response:${JSON.stringify({ channel_id: channelId })}`,
+    }),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const person = "a".repeat(64);
+    for (const includeHistory of [true, false])
+      await expect(
+        transport.openDirectMessage([person], new AbortController().signal, {
+          channelId,
+          includeHistory,
+        }),
+      ).resolves.toBe(channelId);
+    await expect(
+      transport.openDirectMessage([person], new AbortController().signal, {
+        includeHistory: true,
+      }),
+    ).resolves.toBe(channelId);
+    const [grown, forked, shared] = h.calls.map((call) => call.body);
+    expect(verifyEvent(grown)).toBe(true);
+    expect(grown.kind).toBe(41011);
+    expect(grown.tags.filter(([tag]) => tag !== "client")).toEqual([
+      ["h", channelId],
+      ["p", person],
+      ["history", "include"],
+    ]);
+    expect(forked.kind).toBe(41011);
+    expect(forked.tags.filter(([tag]) => tag !== "client")).toEqual([
+      ["h", channelId],
+      ["p", person],
+    ]);
+    expect(shared.kind).toBe(41010);
+    expect(shared.tags.filter(([tag]) => tag !== "client")).toEqual([
+      ["p", person],
+      ["history", "include"],
+    ]);
+    for (const body of [
+      { pubkeys: [person], channel: "not-a-channel", includeHistory: true },
+      { pubkeys: [person], channel: channelId },
+      { pubkeys: [person], channel: channelId, includeHistory: "yes" },
+      { pubkeys: [person], includeHistory: "yes" },
+    ])
+      expect((await h.post("direct-message", body)).status).toBe(400);
+    expect(h.calls).toHaveLength(3);
+    // An addition may ask, or name agents alone; an open may do neither.
+    for (const includeHistory of ["ask", "agents"]) {
+      await expect(
+        transport.openDirectMessage([person], new AbortController().signal, {
+          channelId,
+          includeHistory,
+        }),
+      ).resolves.toBe(channelId);
+      expect(
+        h.calls.at(-1).body.tags.filter(([tag]) => tag !== "client"),
+      ).toEqual([
+        ["h", channelId],
+        ["p", person],
+        ["history", includeHistory],
+      ]);
+      expect(
+        (await h.post("direct-message", { pubkeys: [person], includeHistory }))
+          .status,
+      ).toBe(400);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("an addition can ask the relay first, and its refusal reaches the app as words to show", async () => {
+  const channelId = "11111111-1111-4111-8111-111111111111";
+  const reasons = [
+    "needs-choice: history",
+    'invalid: history must be "include", got "ask"',
+    "invalid: DM supports at most 9 people",
+    'invalid: history must be "include", got "x"',
+  ];
+  const h = await harness(() =>
+    Response.json({ error: reasons.shift() }, { status: 400 }),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const person = "a".repeat(64);
+    const ask = () =>
+      transport.openDirectMessage([person], new AbortController().signal, {
+        channelId,
+        includeHistory: "ask",
+      });
+    await expect(ask()).rejects.toThrow("needs-choice: history");
+    await expect(ask()).rejects.toThrow("needs-choice: history");
+    await expect(ask()).rejects.toThrow(
+      "Couldn’t add them. A DM holds up to 9 people, not counting agents.",
+    );
+    await expect(ask()).rejects.toThrow("Couldn’t add them. Try again.");
+    expect(h.calls[0].body.tags.filter(([tag]) => tag !== "client")).toEqual([
+      ["h", channelId],
+      ["p", person],
+      ["history", "ask"],
+    ]);
+    // Only an addition asks.
+    expect(
+      (
+        await h.post("direct-message", {
+          pubkeys: [person],
+          includeHistory: "ask",
+        })
+      ).status,
+    ).toBe(400);
+    expect(h.calls).toHaveLength(4);
+  } finally {
+    await h.close();
+  }
+});
+
+test("direct-message passes on which agent's add policy refused it", async () => {
+  const agent = "d".repeat(64);
+  const reasons = [
+    `forbidden: policy:owner_only — only the agent owner can add this agent (agent ${agent})`,
+    `forbidden: policy:nobody — this agent has disabled external channel additions (agent ${agent})`,
+  ];
+  const h = await harness(() =>
+    Response.json({ error: reasons.shift() }, { status: 400 }),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const person = "a".repeat(64);
+    await expect(
+      transport.openDirectMessage([person], new AbortController().signal),
+    ).rejects.toThrow(`policy:owner_only (agent ${agent})`);
+    await expect(
+      transport.openDirectMessage([person], new AbortController().signal, {
+        channelId: "11111111-1111-4111-8111-111111111111",
+        includeHistory: "ask",
+      }),
+    ).rejects.toThrow(`policy:nobody (agent ${agent})`);
   } finally {
     await h.close();
   }
@@ -2853,6 +3221,16 @@ test("invite mint forwards only bounded ttl/max_uses and returns the relay invit
     const unlimited = await post("invite", { ttl_secs: 2592000 });
     expect(unlimited.status).toBe(200);
     expect(h.calls[1].body).toEqual({ ttl_secs: 2592000, max_uses: null });
+    const confirmed = await post("invite", {
+      never_expires: true,
+      confirm_never_expires: true,
+    });
+    expect(confirmed.status).toBe(200);
+    expect(h.calls[2].body).toEqual({
+      never_expires: true,
+      confirm_never_expires: true,
+      max_uses: null,
+    });
 
     for (const body of [
       {},
@@ -2860,6 +3238,7 @@ test("invite mint forwards only bounded ttl/max_uses and returns the relay invit
       { ttl_secs: 2592001 },
       { ttl_secs: 3600.5 },
       { ttl_secs: "3600" },
+      { ttl_secs: 3600, confirm_never_expires: true },
       { ttl_secs: 3600, max_uses: 0 },
       { ttl_secs: 3600, max_uses: 10001 },
       { ttl_secs: 3600, max_uses: "1" },
@@ -2868,7 +3247,76 @@ test("invite mint forwards only bounded ttl/max_uses and returns the relay invit
       expect((await post("invite", body)).status).toBe(400);
     // Unscoped requests have no community to administer.
     expect((await h.post("invite", { ttl_secs: 3600 })).status).toBe(400);
-    expect(h.calls).toHaveLength(2);
+    expect(h.calls).toHaveLength(3);
+  } finally {
+    await h.close();
+  }
+});
+
+test("invite list and revoke sign their exact relay routes and never echo a code", async () => {
+  const cursor = "1795049564000000_0b9c8f7e-1d2a-4b3c-9e8f-7a6b5c4d3e2f";
+  const page = { invites: [], next_before: null };
+  const { h, post } = await communityAdmin((call) =>
+    call.url.endsWith("/api/invites/revoke")
+      ? call.body.code === "v2.leak"
+        ? Response.json({ error: "v2.leak not found" }, { status: 404 })
+        : Response.json({ id: "x", revoked_at: 1 })
+      : Response.json(page),
+  );
+  try {
+    for (const [body, url] of [
+      [{}, `${fixtureRelayUrl}/api/invites`],
+      [{ before: cursor }, `${fixtureRelayUrl}/api/invites?before=${cursor}`],
+    ]) {
+      const response = await post("invites", body);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(page);
+      const sent = h.calls.at(-1);
+      expect(sent.url).toBe(url);
+      expect(sent.method).toBe("GET");
+      expect(sent.body).toBeUndefined();
+      expect(sent.auth.tags).toContainEqual(["u", url]);
+      expect(sent.auth.tags).toContainEqual(["method", "GET"]);
+      expect(sent.auth.tags.some(([name]) => name === "payload")).toBe(false);
+    }
+    const revoked = await post("invite-revoke", { code: "v2.abc" });
+    expect(revoked.status).toBe(200);
+    const sent = h.calls.at(-1);
+    expect(sent.url).toBe(`${fixtureRelayUrl}/api/invites/revoke`);
+    expect(sent.method).toBe("POST");
+    expect(sent.body).toEqual({ code: "v2.abc" });
+    expect(sent.auth.tags).toContainEqual([
+      "u",
+      `${fixtureRelayUrl}/api/invites/revoke`,
+    ]);
+    expect(sent.auth.tags).toContainEqual(["method", "POST"]);
+    expect(sent.auth.tags).toContainEqual([
+      "payload",
+      createHash("sha256")
+        .update(JSON.stringify({ code: "v2.abc" }))
+        .digest("hex"),
+    ]);
+
+    const calls = h.calls.length;
+    for (const body of [
+      { before: "1&limit=200" },
+      { before: `${cursor}&limit=1` },
+      { before: "1795049564000000_0b9c8f7e-1d2a-4b3c-9e8f-7a6b5c4d3e2fx" },
+      { limit: 200 },
+    ])
+      expect((await post("invites", body)).status).toBe(400);
+    for (const body of [
+      {},
+      { id: "x" },
+      { id: "a", code: "v2.a" },
+      { code: "a b" },
+    ])
+      expect((await post("invite-revoke", body)).status).toBe(400);
+    expect(h.calls).toHaveLength(calls);
+
+    const refused = await post("invite-revoke", { code: "v2.leak" });
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).not.toContain("v2.leak");
   } finally {
     await h.close();
   }
@@ -3847,6 +4295,66 @@ test("details routes are narrow, require the live owner, and do not widen lifecy
   }
 });
 
+test("later Admin additions cross the broker and replay the exact saved event after restart", async () => {
+  const h = await harness(success);
+  let first;
+  let restored;
+  let live;
+  let records = [];
+  const storage = {
+    load: () => structuredClone(records),
+    save: (next) => {
+      records = structuredClone(next);
+    },
+  };
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    first = createOutbox(transport.viewer, transport.writer, storage);
+    await first.outbox.ready();
+    const id = first.outbox.send({
+      kind: 9000,
+      content: "",
+      tags: [
+        ["h", "11111111-1111-4111-8111-111111111111"],
+        ["p", getPublicKey(new Uint8Array(32).fill(5))],
+        ["role", "admin"],
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(first.outbox.snapshot()[0]?.delivery).toBe("failed"),
+    );
+    // Signing succeeds through the purpose-bound route. Publication needs a live socket.
+    const signed = first.outbox.snapshot()[0]?.signed;
+    expect(signed).toBeDefined();
+    const saved = JSON.parse(JSON.stringify(signed));
+    expect(verifyEvent(structuredClone(saved))).toBe(true);
+    expect(saved.tags).toContainEqual(["role", "admin"]);
+    expect(saved.tags.at(-1)?.[0]).toBe("client-id");
+    expect(h.publications).toHaveLength(0);
+    expect((await h.post("sign", saved)).status).toBe(400);
+    expect((await h.post("publish", saved)).status).toBe(400);
+    first.dispose();
+    wallClock += 10000;
+    const resumed = await connectBrokerTransport(h.base);
+    live = await openBrokerSocket(resumed);
+    restored = createOutbox(resumed.viewer, resumed.writer, storage);
+    await restored.outbox.ready();
+    restored.outbox.retry(id);
+    await vi.waitFor(() =>
+      expect(restored.outbox.snapshot()[0]?.delivery).toBe("accepted"),
+    );
+    expect(h.publications).toEqual([saved]);
+    expect(
+      JSON.parse(JSON.stringify(restored.outbox.snapshot()[0]?.signed)),
+    ).toEqual(saved);
+  } finally {
+    first?.dispose();
+    restored?.dispose();
+    live?.dispose();
+    await h.close();
+  }
+});
+
 test("member administration uses isolated shape-limited routes and the current community socket", async () => {
   const h = await harness(success);
   let live;
@@ -3903,6 +4411,26 @@ test("member administration uses isolated shape-limited routes and the current c
       { ...template, tags: [...template.tags, ["h", id]] },
       { ...template, tags: null },
       { ...template, tags: [null] },
+      ...[
+        [...template.tags, ["client-id", "invalid"]],
+        [
+          ...template.tags,
+          ["client-id", "22222222-2222-4222-8222-222222222222"],
+          ["p", target],
+        ],
+        [
+          template.tags[0],
+          ["p", transport.viewer],
+          template.tags[2],
+          ["client-id", "22222222-2222-4222-8222-222222222222"],
+        ],
+        [
+          template.tags[0],
+          template.tags[1],
+          ["role", "owner"],
+          ["client-id", "22222222-2222-4222-8222-222222222222"],
+        ],
+      ].map((tags) => ({ ...template, tags })),
     ];
     for (const event of invalid)
       for (const route of [
@@ -4081,6 +4609,7 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
   });
   const instructions = "\\".repeat(20_000);
   let received;
+  let accountReads = 0;
   const nativeCalls = [];
   const h = await harness(() => Response.json([]), {}, fixtureRelayUrl, {
     open: async (url) => openLogin(new URL(url)),
@@ -4091,12 +4620,14 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
           session_credential: "fixture-only",
           expires_at: "2030",
         });
-      if (path.endsWith("/v1/auth/me"))
+      if (path.endsWith("/v1/auth/me")) {
+        accountReads += 1;
         return Response.json({
           subject: "fixture-account",
           expires_at: "2030",
           capabilities: { can_use_remote_agents: true },
         });
+      }
       if (path.endsWith("/nostr-identities/challenge"))
         return Response.json({
           error: { code: "missing_mapping", setup_needed: true },
@@ -4107,7 +4638,8 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
       }
       if (
         path.endsWith("/v3/builderlab/decisions") ||
-        path.endsWith("/v1/auth/hosted-site/native-session")
+        path.endsWith("/v1/auth/hosted-site/native-session") ||
+        path.endsWith("/v3/builderlab/transcription/calls")
       ) {
         nativeCalls.push({
           path,
@@ -4145,6 +4677,29 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
     const { revision } = JSON.parse(
       event.slice("data: ".length).split("\n\n")[0],
     );
+    const capabilityCheck = await fetch(
+      `${h.base}/api/builderlab/capabilities?revision=${encodeURIComponent(revision)}`,
+    );
+    expect(capabilityCheck.status).toBe(200);
+    expect(await capabilityCheck.json()).toEqual({
+      revision,
+      capabilities: {
+        can_use_remote_agents: true,
+        can_use_builderlab_decisions: false,
+        can_use_hosted_transcription: false,
+      },
+    });
+    const reads = accountReads;
+    for (const query of ["", "?revision=previous"]) {
+      const refused = await fetch(
+        `${h.base}/api/builderlab/capabilities${query}`,
+      );
+      expect(refused.status).toBe(502);
+      expect(await refused.json()).toEqual({
+        error: "Builderlab session changed",
+      });
+    }
+    expect(accountReads).toBe(reads);
     const body = JSON.stringify({
       agent_pubkey: "a".repeat(64),
       agent_instructions: instructions,
@@ -4170,6 +4725,11 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
         "/v1/auth/hosted-site/native-session",
         "X-Buzz-Builderlab-Revision",
       ],
+      [
+        "transcription/calls",
+        "/v3/builderlab/transcription/calls",
+        "X-BB-Session-Credential",
+      ],
     ]) {
       const refused = await fetch(`${h.base}/api/builderlab/request`, {
         method: "POST",
@@ -4191,8 +4751,9 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
         headers: { "X-BB-Session-Credential": "fixture-only" },
       });
     }
-    expect(nativeCalls).toHaveLength(2);
+    expect(nativeCalls).toHaveLength(3);
     expect(nativeCalls[0].headers["X-Buzz-Community"]).toBe("buzz.example");
+    expect(nativeCalls[2].headers["X-Buzz-Community"]).toBe("buzz.example");
   } finally {
     await h.close();
   }
@@ -4270,6 +4831,249 @@ test("Builderlab pending sign-in survives its initiating page disconnecting", as
   } finally {
     abort.abort();
     await reader?.cancel();
+    await h.close();
+  }
+});
+
+test("verifies Schnorr signature claims on /api/relay/verify-signatures", async () => {
+  const h = await harness(() => Response.json([]), {}, "");
+  try {
+    const otherKey = generateSecretKey();
+    const validTwo = finalizeEvent(
+      { kind: 9, content: "second", created_at: 1700000001, tags: [] },
+      otherKey,
+    );
+    const claims = [
+      { id: h.event.id, pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: h.event.id, pubkey: h.event.pubkey, sig: "0".repeat(128) },
+      { id: "a".repeat(64), pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: "z".repeat(64), pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: "aa", pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: 1, pubkey: null, sig: {} },
+      null,
+      { id: validTwo.id, pubkey: validTwo.pubkey, sig: validTwo.sig },
+    ];
+    const expected = [true, false, false, false, false, false, false, true];
+
+    // Unscoped endpoint works even when no default relay is configured.
+    const unscoped = await h.post("verify-signatures", { claims });
+    expect(unscoped.status).toBe(200);
+    expect(await unscoped.json()).toEqual(expected);
+
+    const empty = await h.post("verify-signatures", { claims: [] });
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual([]);
+
+    for (const body of ["not-json", "{}", "[]", '{"claims":"bad"}']) {
+      const invalid = await fetch(`${h.base}/api/relay/verify-signatures`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      expect(invalid.status, body).toBe(400);
+    }
+
+    const tooMany = await h.post("verify-signatures", {
+      claims: Array.from({ length: 4097 }, () => null),
+    });
+    expect(tooMany.status).toBe(413);
+  } finally {
+    await h.close();
+  }
+});
+
+test("verifySignatureClaims yields to the event loop every 64 claims and aborts cleanly", async () => {
+  const key = generateSecretKey();
+  const valid = finalizeEvent(
+    { kind: 9, content: "yield", created_at: 1700000003, tags: [] },
+    key,
+  );
+  const claim = { id: valid.id, pubkey: valid.pubkey, sig: valid.sig };
+  const batch = Array.from({ length: 65 }, (_, index) =>
+    index === 0 || index === 64 ? claim : null,
+  );
+
+  let yielded = false;
+  setImmediate(() => {
+    yielded = true;
+  });
+  const results = await verifySignatureClaims(batch);
+  expect(yielded).toBe(true);
+  expect(results).toHaveLength(65);
+  expect(results[0]).toBe(true);
+  expect(results[1]).toBe(false);
+  expect(results[64]).toBe(true);
+
+  const controller = new AbortController();
+  let tailRead = false;
+  const abortBatch = Array.from({ length: 65 }, (_, index) =>
+    index === 64
+      ? {
+          get id() {
+            tailRead = true;
+            return claim.id;
+          },
+          pubkey: claim.pubkey,
+          sig: claim.sig,
+        }
+      : null,
+  );
+  setImmediate(() => controller.abort(new Error("client disconnected")));
+  await expect(
+    verifySignatureClaims(abortBatch, controller.signal),
+  ).rejects.toThrow("client disconnected");
+  expect(tailRead).toBe(false);
+});
+
+test("createSignatureVerifierPool verifies multi-chunk batches across workers, aborts cleanly, and shuts down", async () => {
+  const pool = createSignatureVerifierPool({ threads: 2, chunkSize: 4 });
+  try {
+    const key = generateSecretKey();
+    const validA = finalizeEvent(
+      { kind: 9, content: "pool-a", created_at: 1700000010, tags: [] },
+      key,
+    );
+    const validB = finalizeEvent(
+      { kind: 9, content: "pool-b", created_at: 1700000011, tags: [] },
+      key,
+    );
+    const claimA = { id: validA.id, pubkey: validA.pubkey, sig: validA.sig };
+    const claimB = { id: validB.id, pubkey: validB.pubkey, sig: validB.sig };
+    const claims = [
+      claimA,
+      { ...claimA, sig: "0".repeat(128) },
+      null,
+      { id: 1, pubkey: null, sig: {} },
+      claimB,
+      { ...claimB, id: "a".repeat(64) },
+      claimA,
+      claimB,
+      { id: "zz", pubkey: claimA.pubkey, sig: claimA.sig },
+    ];
+    expect(await pool.verify(claims)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(await pool.verify([])).toEqual([]);
+
+    const controller = new AbortController();
+    const pending = pool.verify(
+      Array.from({ length: 32 }, () => claimA),
+      controller.signal,
+    );
+    controller.abort(new Error("cancelled mid-batch"));
+    await expect(pending).rejects.toThrow("cancelled mid-batch");
+  } finally {
+    pool.close();
+  }
+  await expect(pool.verify([null])).rejects.toThrow(/closed/);
+
+  // Medium batches (below the 64-claim cap) shard across workers and preserve
+  // positional results, while large batches keep the 64-claim backpressure cap.
+  const sharded = createSignatureVerifierPool({
+    threads: 4,
+    maxQueuedChunks: 4,
+  });
+  try {
+    const key = generateSecretKey();
+    const valid = finalizeEvent(
+      { kind: 9, content: "sharded", created_at: 1700000012, tags: [] },
+      key,
+    );
+    const ok = { id: valid.id, pubkey: valid.pubkey, sig: valid.sig };
+    const bad = { ...ok, sig: "0".repeat(128) };
+    const medium = Array.from({ length: 51 }, (_, index) =>
+      index % 7 === 0 ? bad : ok,
+    );
+    expect(await sharded.verify(medium)).toEqual(
+      medium.map((_, index) => index % 7 !== 0),
+    );
+    // 256 claims = 4 chunks at the 64-claim cap (fits maxQueuedChunks: 4);
+    // 257 claims = 5 chunks and triggers VERIFY_BUSY backpressure.
+    expect(
+      await sharded.verify(Array.from({ length: 256 }, () => null)),
+    ).toEqual(Array(256).fill(false));
+    await expect(
+      sharded.verify(Array.from({ length: 257 }, () => null)),
+    ).rejects.toMatchObject({ code: "VERIFY_BUSY" });
+  } finally {
+    sharded.close();
+  }
+});
+
+test("broker transport verifies query, verifyStored, and presenceSnapshot through /verify-signatures", async () => {
+  const peerKey = generateSecretKey();
+  const peer = getPublicKey(peerKey);
+  let reply = [];
+  const verifyUrls = [];
+  const h = await harness(() => Response.json(reply), {
+    live: true,
+    presence: true,
+  });
+  h.server.on("request", (req) => {
+    if (req.url?.endsWith("/verify-signatures")) verifyUrls.push(req.url);
+  });
+  try {
+    const relayKey = new Uint8Array(32);
+    relayKey[31] = 7;
+    const presenceEvent = finalizeEvent(
+      {
+        kind: 20001,
+        content: "online",
+        created_at: 1700000000,
+        tags: [["p", peer]],
+      },
+      relayKey,
+    );
+    const transport = await connectBrokerTransport(h.base);
+    expect(transport.verifyStored).toBeTypeOf("function");
+
+    const storedValid = finalizeEvent(
+      { kind: 9, content: "stored", created_at: 1700000002, tags: [] },
+      peerKey,
+    );
+    expect(await transport.verifyStored([storedValid])).toEqual([storedValid]);
+    await expect(
+      transport.verifyStored([{ ...storedValid, sig: "0".repeat(128) }]),
+    ).rejects.toThrow();
+
+    reply = [h.event];
+    expect(
+      await transport.query(
+        [{ kinds: [9], limit: 1 }],
+        new AbortController().signal,
+      ),
+    ).toEqual([h.event]);
+    reply = [{ ...h.event, sig: "0".repeat(128) }];
+    await expect(
+      transport.query([{ kinds: [9], limit: 1 }], new AbortController().signal),
+    ).rejects.toThrow();
+
+    reply = [presenceEvent];
+    expect(
+      await transport.presenceSnapshot([peer], new AbortController().signal),
+    ).toEqual(new Map([[peer, "online"]]));
+    // Scoped community gets its own presence-snapshot admission lane and still
+    // verifies through the unscoped `/api/relay/verify-signatures` endpoint.
+    const scoped = await connectBrokerTransport(
+      h.base,
+      undefined,
+      "https://presence.example",
+    );
+    reply = [{ ...presenceEvent, sig: "0".repeat(128) }];
+    await expect(
+      scoped.presenceSnapshot([peer], new AbortController().signal),
+    ).rejects.toThrow();
+
+    expect(verifyUrls).toEqual(Array(6).fill("/api/relay/verify-signatures"));
+  } finally {
     await h.close();
   }
 });

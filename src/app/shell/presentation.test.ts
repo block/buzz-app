@@ -1,18 +1,21 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { RegisteredPage } from "../../features/pages/service";
 import {
   BellIcon,
   BrowserIcon,
   ChatsCircleIcon,
+  NoteIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
 import {
-  headerPageSelection,
-  pagePlacement,
+  navigationOwner,
+  listsInSidebar,
   orderPages,
   pagePresentation,
+  pinnedPages,
+  resolvePluginPins,
+  addPinsByLabel,
+  sortPinsByLabel,
 } from "./presentation";
 
 function page(key: string, title: string, icon?: string): RegisteredPage {
@@ -77,16 +80,11 @@ test("other pages sort by label then full key and cannot claim bundled slots", (
   ).toEqual(expected);
 });
 
-test("bundled pages get their own icons and Bestie's row shows its artwork", () => {
+test("bundled pages get their own icons", () => {
   expect(pagePresentation(inbox).icon).toBe(BellIcon);
   expect(pagePresentation(page("buzz.agents/agents", "Agents")).icon).toBe(
     RobotIcon,
   );
-  expect(
-    renderToStaticMarkup(
-      createElement(pagePresentation(bestie).icon, { size: 15 }),
-    ),
-  ).toContain("/bestie.png");
   expect(pagePresentation(page("example.mail/inbox", "Inbox")).icon).toBe(
     BrowserIcon,
   );
@@ -113,6 +111,14 @@ describe("page mark precedence", () => {
       { label: "Inbox", icon: BellIcon },
     ],
     [
+      "the external legacy Notes reader keeps NoteIcon and ignores a declared icon",
+      {
+        ...page("buzz.relay-notes/notes", "Shared notes", owl),
+        revision: "external-reader-v1",
+      },
+      { label: "Shared notes", icon: NoteIcon },
+    ],
+    [
       "bundled channels stays Messages and ignores a declared icon",
       page("buzz.channels/channels", "Channels", owl),
       { label: "Messages", icon: ChatsCircleIcon },
@@ -135,71 +141,181 @@ describe("page mark precedence", () => {
   });
 });
 
-describe("header area selection", () => {
-  const entries: RegisteredPage[] = [
-    { ...messages, primary: true, placement: "topbar" },
-    inbox,
-    {
-      ...page("buzz.reminders/reminders", "Reminders"),
-      primary: true,
-      placement: "sidebar",
-    },
-    { ...page("buzz.agents/agents", "Agents"), primary: true },
-    { ...page("buzz.workflows/workflows", "Workflows"), primary: true },
-    page("example.sidebar/me", "External sidebar"),
-    {
-      ...page("example.header/main", "External header"),
-      primary: true,
-      placement: "topbar",
-    },
-    {
-      ...page("example.tools/main", "External toolbar"),
-      primary: true,
-      placement: "toolbar",
-    },
-    {
-      ...page("example.linked/main", "External linked"),
-      primary: false,
-      placement: "toolbar",
-    },
-  ];
-  test.each([
-    ["buzz.channels/channels", "buzz.channels/channels"],
-    ["buzz.inbox/inbox", "buzz.channels/channels"],
-    ["buzz.reminders/reminders", "buzz.reminders/reminders"],
-    ["buzz.agents/agents", "buzz.agents/agents"],
-    ["buzz.workflows/workflows", "buzz.workflows/workflows"],
-    ["example.sidebar/me", "buzz.channels/channels"],
-    ["settings", "settings"],
-    ["example.header/main", "example.header/main"],
-    ["example.tools/main", "example.tools/main"],
-    ["example.linked/main", "buzz.channels/channels"],
-    ["missing/page", "missing/page"],
-  ])("%s selects %s without changing the destination", (selected, expected) => {
-    expect(headerPageSelection(entries, selected)).toBe(expected);
-  });
-  test("never borrows an absent or non-primary Messages entry", () => {
-    const others = entries.filter((entry) => entry.key !== messages.key);
-    for (const registered of [
-      others,
-      [...others, { ...messages, placement: "topbar" as const }],
-    ]) {
-      expect(headerPageSelection(registered, inbox.key)).toBe(inbox.key);
-    }
-  });
-});
-
 test.each([undefined, "toolbar"] as const)(
-  "uses effective Messages placement for rendering and area selection (registered %s)",
+  "bundled Messages is the sidebar, not a row in it, regardless of registered %s placement",
   (placement) => {
-    const registered = {
-      ...messages,
-      primary: true,
-      ...(placement ? { placement } : {}),
-    };
-    expect(pagePlacement(registered)).toBe("topbar");
-    expect(headerPageSelection([registered, inbox], inbox.key)).toBe(
-      messages.key,
-    );
+    expect(
+      listsInSidebar({
+        ...messages,
+        primary: true,
+        ...(placement ? { placement } : {}),
+      }),
+    ).toBe(false);
   },
 );
+
+test.each([undefined, "dock"] as const)(
+  "bundled Activity is a Messages sidebar row regardless of registered %s placement",
+  (placement) => {
+    expect(
+      listsInSidebar({
+        ...inbox,
+        primary: true,
+        ...(placement ? { placement } : {}),
+      }),
+    ).toBe(true);
+  },
+);
+
+// There is no separate dock: every requested placement lists the app in the
+// Messages sidebar's Plugins card.
+test.each([undefined, "sidebar", "dock", "topbar", "toolbar"] as const)(
+  "a plugin's %s placement lists it in the sidebar",
+  (placement) => {
+    expect(
+      listsInSidebar({
+        ...page("example.plugin/main", "Plugin"),
+        primary: true,
+        ...(placement ? { placement } : {}),
+      }),
+    ).toBe(true);
+  },
+);
+
+describe("navigation owner", () => {
+  const primary = (
+    key: string,
+    fields: Partial<RegisteredPage> = {},
+  ): RegisteredPage => ({ ...page(key, key), primary: true, ...fields });
+  const listed = [
+    primary("example.sidebar/main"),
+    primary("example.listed/main", { placement: "sidebar" }),
+    primary("example.own-sidebar/main", { sidebar: () => null }),
+  ];
+  const entries = [
+    primary(messages.key),
+    ...listed,
+    primary("example.header/main", { placement: "topbar" }),
+    primary("example.tools/main", { placement: "toolbar" }),
+    primary("example.linked/main", { primary: false, placement: "sidebar" }),
+  ];
+  test.each([
+    // Every external page listed in the Messages sidebar keeps Messages
+    // selected, including one that supplies its own sidebar.
+    ["example.sidebar/main", messages.key],
+    ["example.listed/main", messages.key],
+    ["example.own-sidebar/main", messages.key],
+    // Apps that asked for the retired dock are listed there too.
+    ["example.header/main", messages.key],
+    ["example.tools/main", messages.key],
+    // Destinations without a navigation entry select nothing in the dock.
+    ["example.linked/main", "example.linked/main"],
+    ["settings", "settings"],
+    ["missing/page", "missing/page"],
+  ])("%s belongs to %s", (selected, owner) => {
+    expect(navigationOwner(entries, selected)).toBe(owner);
+  });
+  // Without Messages there is no app to keep selected.
+  test.each(listed.map(({ key }) => key))(
+    "%s owns itself when Messages is absent",
+    (selected) => {
+      const pages = entries.filter((page) => page.key !== messages.key);
+      expect(navigationOwner(pages, selected)).toBe(selected);
+    },
+  );
+});
+
+test("unlisted conversation pages keep Messages without adding a navigation row", () => {
+  const taskPage = {
+    ...page("example.task/main", "Task"),
+    primary: false,
+    conversationNavigation: true,
+  };
+  expect(listsInSidebar(taskPage)).toBe(false);
+  expect(
+    navigationOwner([{ ...messages, primary: true }, taskPage], taskPage.key),
+  ).toBe(messages.key);
+  expect(navigationOwner([taskPage], taskPage.key)).toBe(taskPage.key);
+});
+
+describe("plugin pins", () => {
+  const reminders = page("buzz.reminders/reminders", "Reminders");
+  const notes = page("fixture.notes/notes", "Notes");
+  const pages = [projects, notes, reminders, inbox];
+  const builtInOn = ["buzz.reminders", "buzz.inbox"];
+
+  test("before any choice, built-in plugins are pinned in navigation order", () => {
+    expect(resolvePluginPins(undefined, builtInOn, pages)).toEqual([
+      "buzz.inbox",
+      "buzz.reminders",
+    ]);
+  });
+
+  test("a built-in plugin that's on is a default pin before its page arrives", () => {
+    // Saving the defaults while it is still starting keeps it pinned.
+    expect(
+      resolvePluginPins(undefined, [...builtInOn, "buzz.agents"], pages),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "buzz.agents"]);
+  });
+
+  test("a saved choice wins, even an empty one", () => {
+    expect(resolvePluginPins(["fixture.notes"], builtInOn, pages)).toEqual([
+      "fixture.notes",
+    ]);
+    expect(resolvePluginPins([], builtInOn, pages)).toEqual([]);
+  });
+
+  test("new pins land A–Z among the pins, without moving dragged ones", () => {
+    // Untouched A–Z list: stays A–Z.
+    expect(
+      addPinsByLabel(
+        ["buzz.inbox", "buzz.reminders"],
+        ["fixture.notes"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "fixture.notes", "buzz.reminders"]);
+    // Pins without a page stay last; already pinned ones aren't added twice.
+    expect(
+      addPinsByLabel(
+        ["buzz.inbox", "gone.plugin"],
+        ["buzz.reminders", "buzz.inbox"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "gone.plugin"]);
+    // A new pin without a page has no label to place it by, so it goes last.
+    expect(
+      addPinsByLabel(["buzz.inbox", "buzz.reminders"], ["new.plugin"], pages),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "new.plugin"]);
+  });
+
+  test("A–Z sorts pins by label and keeps pins without a page last", () => {
+    expect(
+      sortPinsByLabel(
+        ["buzz.reminders", "gone.plugin", "fixture.notes", "buzz.inbox"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "fixture.notes", "buzz.reminders", "gone.plugin"]);
+  });
+
+  test("unknown built-ins leave pins unresolved", () => {
+    expect(resolvePluginPins(undefined, undefined, pages)).toBeUndefined();
+  });
+
+  test("the card lists pinned pages in pin order and skips missing plugins", () => {
+    expect(
+      pinnedPages(pages, ["fixture.notes", "gone.plugin", "buzz.inbox"], ""),
+    ).toEqual([notes, inbox]);
+  });
+
+  test("the open page shows after the pins while it isn't pinned", () => {
+    expect(pinnedPages(pages, ["buzz.inbox"], projects.key)).toEqual([
+      inbox,
+      projects,
+    ]);
+    expect(pinnedPages(pages, ["buzz.inbox"], inbox.key)).toEqual([inbox]);
+  });
+
+  test("without pins, the card lists every page", () => {
+    expect(pinnedPages(pages, undefined, "")).toEqual(orderPages(pages));
+  });
+});

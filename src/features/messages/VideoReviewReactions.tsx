@@ -4,6 +4,7 @@ import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { ReactionTool } from "../conversation/ReactionTool";
 import { mediaTimeReply } from "./media-timecode";
+import { useReplyHold } from "./reply-hold";
 import styles from "./VideoPlayer.module.css";
 
 /** Quick review reactions are timecoded comments, using the existing reply writer. */
@@ -12,6 +13,8 @@ export function VideoReviewReactions({
   scope,
   channelId,
   rootId,
+  replyParentId,
+  mediaTargetUrl,
   videoRef,
   extensions,
 }: {
@@ -19,6 +22,8 @@ export function VideoReviewReactions({
   scope: string;
   channelId: string;
   rootId: string;
+  replyParentId: string;
+  mediaTargetUrl: string;
   videoRef: RefObject<HTMLVideoElement | null>;
   extensions?: ConversationExtensions | undefined;
 }) {
@@ -27,9 +32,12 @@ export function VideoReviewReactions({
     session.channels.list,
     session.channels.list,
   );
-  const disabled = !channels.channels.some(
-    (channel) => channel.id === channelId && !channel.readOnly,
-  );
+  const held = useReplyHold().held;
+  const disabled =
+    held ||
+    !channels.channels.some(
+      (channel) => channel.id === channelId && !channel.readOnly,
+    );
   const [error, setError] = useState<string>();
   const select = (emoji: string) => {
     if (disabled) return false;
@@ -39,6 +47,12 @@ export function VideoReviewReactions({
         channelId,
         rootId,
         mediaTimeReply(videoRef.current?.currentTime ?? 0, emoji),
+        [],
+        [],
+        replyParentId,
+        [],
+        {},
+        mediaTargetUrl,
       );
       setError(undefined);
       return true;

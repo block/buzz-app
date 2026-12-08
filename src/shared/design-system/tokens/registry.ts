@@ -319,6 +319,62 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "bg-surface-categorical-blue",
+        variable: "--surface-categorical-blue",
+        pointsAt: "blue-3 light / blue-3 dark",
+        use: "Categorical blue fill under icon-categorical-blue.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-blue-hover",
+        variable: "--surface-categorical-blue-hover",
+        pointsAt: "blue-4 light / blue-4 dark",
+        use: "Hover on a surface-categorical-blue control.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-green",
+        variable: "--surface-categorical-green",
+        pointsAt: "green-3 light / green-3 dark",
+        use: "Categorical green fill under icon-categorical-green.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-green-hover",
+        variable: "--surface-categorical-green-hover",
+        pointsAt: "green-4 light / green-4 dark",
+        use: "Hover on a surface-categorical-green control.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-amber",
+        variable: "--surface-categorical-amber",
+        pointsAt: "amber-3 light / amber-3 dark",
+        use: "Categorical amber fill under icon-categorical-amber.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-orange",
+        variable: "--surface-categorical-orange",
+        pointsAt: "orange-3 light / orange-3 dark",
+        use: "Categorical orange fill under icon-categorical-orange.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-categorical-amber-hover",
+        variable: "--surface-categorical-amber-hover",
+        pointsAt: "amber-4 light / amber-4 dark",
+        use: "Hover on a surface-categorical-amber control.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-search-match",
+        variable: "--surface-search-match",
+        pointsAt: "amber-4 light / amber-4 dark",
+        use: "Matched characters in search results, paired with text-search-match.",
+        status: "core",
+      },
+      {
         token: "bg-surface-panel",
         variable: "--surface-panel",
         pointsAt: "neutral-1 light / neutral-3 dark",
@@ -369,6 +425,22 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "bg-surface-message-raised",
+        variable: "--surface-message-raised",
+        pointsAt:
+          "bubble-received-raised: bubble-received light / #383838 dark",
+        use: "Received bubbles inside an Inline sheet, which sits on neutral-raised; the sheet sets it as its surface-message.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-message-raised-hover",
+        variable: "--surface-message-raised-hover",
+        pointsAt:
+          "surface-message-raised mixed 5% toward black in light mode / white in dark mode",
+        use: "Received bubble fill inside an Inline sheet while its actions show.",
+        status: "core",
+      },
+      {
         token: "bg-surface-message-own-hover",
         variable: "--surface-message-own-hover",
         pointsAt:
@@ -402,16 +474,38 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "--affordance-reaction",
         variable: "--affordance-reaction",
+        pointsAt: "black 6% light / black 12% dark",
+        use: "Reaction strip on received bubbles and the panel; the add-reaction hover lays it again on top. Dark mode darkens too, so Apple's grey symbol emoji stay visible.",
+        status: "core",
+      },
+      {
+        token: "--affordance-agent-preview",
+        variable: "--affordance-agent-preview",
         pointsAt: "black 6% light / white 10% dark",
-        use: "Reaction strip on received bubbles and the panel; the add-reaction hover lays it again on top.",
+        use: "Compact agent activity bubble.",
         status: "core",
       },
       {
         token: "--affordance-reaction-own",
         variable: "--affordance-reaction-own",
         pointsAt:
-          "affordance-reaction; at Buzzin’, black 6% on the accent fill (white 10% on Mono in light mode)",
+          "affordance-reaction; at Buzzin’, black 6% on the accent fill, 12% in dark mode (white 10% on Mono in light mode)",
         use: "Reaction strip inside your own bubble. It follows the bubble's lightness, as its chips do.",
+        status: "core",
+      },
+      {
+        token: "--affordance-reaction-self",
+        variable: "--affordance-reaction-self",
+        pointsAt: "surface-message-own at Buzzin’; accent-9 at Chillin’",
+        use: "A reaction you made, on received bubbles and the panel: your own bubble's fill, paired with text-reaction-self.",
+        status: "core",
+      },
+      {
+        token: "--affordance-reaction-self-own",
+        variable: "--affordance-reaction-self-own",
+        pointsAt:
+          "surface-message at Buzzin’; neutral-1 at Chillin’ (neutral-7 in dark mode)",
+        use: "A reaction you made inside your own bubble: the received bubble's fill, paired with text-reaction-self-own.",
         status: "core",
       },
       {
@@ -426,6 +520,20 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--surface-inset",
         pointsAt: "neutral-2 light / neutral-2 dark",
         use: "A recessed region inside a panel.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-inset-subtle",
+        variable: "--surface-inset-subtle",
+        pointsAt: "50% surface-panel / 50% surface-inset in both modes",
+        use: "Quiet recessed reading panes, including global search previews.",
+        status: "core",
+      },
+      {
+        token: "--surface-preview-paper",
+        variable: "--surface-preview-paper",
+        pointsAt: "neutral-1 light / neutral-2 dark",
+        use: "Paper within a document thumbnail.",
         status: "core",
       },
     ],
@@ -497,6 +605,34 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "proposed",
       },
       {
+        token: "bg-surface-dock-count",
+        variable: "--surface-dock-count",
+        pointsAt: "dark mono 2 in both modes",
+        use: "Dark corner count capsules on dock tiles; pair with text-dock-count.",
+        status: "core",
+      },
+      {
+        token: "text-dock-count",
+        variable: "--text-dock-count",
+        pointsAt: "dark-mode accent link ink in both modes",
+        use: "Readable accent numerals on surface-dock-count.",
+        status: "core",
+      },
+      {
+        token: "bg-surface-corner-count",
+        variable: "--surface-corner-count",
+        pointsAt: "accent 9",
+        use: "Strong accent corner count capsules on sidebar identity tiles; pair with text-corner-count.",
+        status: "proposed",
+      },
+      {
+        token: "text-corner-count",
+        variable: "--text-corner-count",
+        pointsAt: "accent contrast",
+        use: "Numerals on surface-corner-count.",
+        status: "proposed",
+      },
+      {
         token: "bg-surface-row-selected-detail",
         variable: "--surface-row-selected-detail",
         pointsAt: "neutral-2 light / neutral-6 dark",
@@ -553,6 +689,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "--text-on-find-match",
+        variable: "--text-on-find-match",
+        pointsAt: "neutral-12 light / neutral-1 dark",
+        use: "Text over find-on-screen match fills: dark in both modes.",
+        status: "core",
+      },
+      {
         token: "text-on-prominent",
         variable: "--text-on-prominent",
         pointsAt: "text-inverse (neutral prominent controls)",
@@ -569,7 +712,7 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "text-danger",
         variable: "--text-danger",
-        pointsAt: "red-12 light / red-12 dark",
+        pointsAt: "red-text light / red-12 dark",
         use: "Error text and destructive action labels.",
         status: "core",
       },
@@ -591,7 +734,7 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "text-success",
         variable: "--text-success",
-        pointsAt: "green-12 light / green-12 dark",
+        pointsAt: "green-text light / green-12 dark",
         use: "Success text.",
         status: "core",
       },
@@ -660,6 +803,20 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "text-reaction-self",
+        variable: "--text-reaction-self",
+        pointsAt: "text-message-own at Buzzin’; accent ink at Chillin’",
+        use: "Count of a reaction you made on received bubbles and the panel, paired with bg-affordance-reaction-self.",
+        status: "core",
+      },
+      {
+        token: "text-reaction-self-own",
+        variable: "--text-reaction-self-own",
+        pointsAt: "text-standard",
+        use: "Count of a reaction you made inside your own bubble, paired with bg-affordance-reaction-self-own.",
+        status: "core",
+      },
+      {
         token: "text-mention",
         variable: "--text-mention",
         pointsAt: "text-standard",
@@ -700,6 +857,62 @@ export const ROLE_GROUPS: RoleGroup[] = [
         pointsAt:
           "icon-categorical-purple; the own bubble's link ink at Buzzin’",
         use: "Categorical state icons inside your own bubble, where the solid fill clears no purple.",
+        status: "core",
+      },
+      {
+        token: "text-categorical-blue",
+        variable: "--text-categorical-blue",
+        pointsAt: "blue-12 light / blue-12 dark",
+        use: "Categorical blue text, paired with surface-categorical-blue.",
+        status: "core",
+      },
+      {
+        token: "text-categorical-green",
+        variable: "--text-categorical-green",
+        pointsAt: "green-12 light / green-12 dark",
+        use: "Categorical green text, paired with surface-categorical-green.",
+        status: "core",
+      },
+      {
+        token: "text-categorical-amber",
+        variable: "--text-categorical-amber",
+        pointsAt: "amber-12 light / amber-12 dark",
+        use: "Categorical amber text, paired with surface-categorical-amber.",
+        status: "core",
+      },
+      {
+        token: "icon-categorical-blue",
+        variable: "--icon-categorical-blue",
+        pointsAt: "blue-11 light / blue-11 dark",
+        use: "Categorical blue glyphs and dots. Not text.",
+        status: "core",
+      },
+      {
+        token: "icon-categorical-green",
+        variable: "--icon-categorical-green",
+        pointsAt: "green-11 light / green-11 dark",
+        use: "Categorical green glyphs and dots. Not text.",
+        status: "core",
+      },
+      {
+        token: "icon-categorical-amber",
+        variable: "--icon-categorical-amber",
+        pointsAt: "amber-11 light / amber-11 dark",
+        use: "Categorical amber glyphs and dots. Not text.",
+        status: "core",
+      },
+      {
+        token: "icon-categorical-orange",
+        variable: "--icon-categorical-orange",
+        pointsAt: "orange-11 light / orange-11 dark",
+        use: "Categorical orange glyphs and dots. Not text.",
+        status: "core",
+      },
+      {
+        token: "text-search-match",
+        variable: "--text-search-match",
+        pointsAt: "amber-12 light / amber-12 dark",
+        use: "Matched characters in search results, on surface-search-match.",
         status: "core",
       },
       {
@@ -753,7 +966,7 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "status-availability-online",
         variable: "--status-availability-online",
         pointsAt: "green-10 light / green-10 dark",
-        use: "Online availability label. Accepted contrast exception: below AA in light mode and APCA in both modes; see docs/presence.md.",
+        use: "Online availability label. Accepted contrast exception: below AA in light mode and APCA in both modes.",
         status: "core",
       },
       {
@@ -850,6 +1063,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--border-prominent",
         pointsAt: "neutral-8 light / neutral-8 dark",
         use: "A visible input or choice boundary.",
+        status: "core",
+      },
+      {
+        token: "border-drop-line",
+        variable: "--border-drop-line",
+        pointsAt: "border-focus light / border-focus dark",
+        use: "Where a dragged item will land, in lists, cards and tabs. Drawn size-drop-line thick with pill ends.",
         status: "core",
       },
       {
@@ -1098,21 +1318,21 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "bg-affordance-floating-control",
         variable: "--affordance-floating-control",
-        pointsAt: "affordance-subtle light / neutral-6 dark",
+        pointsAt: "neutral-3 light / neutral-6 dark",
         use: "Secondary action at rest on floating surfaces.",
         status: "proposed",
       },
       {
         token: "bg-affordance-floating-control-hover",
         variable: "--affordance-floating-control-hover",
-        pointsAt: "affordance-subtle-hover light / neutral-7 dark",
+        pointsAt: "neutral-4 light / neutral-7 dark",
         use: "Secondary action hover on floating surfaces; pair with standard text.",
         status: "proposed",
       },
       {
         token: "bg-affordance-floating-control-pressed",
         variable: "--affordance-floating-control-pressed",
-        pointsAt: "affordance-subtle-pressed light / neutral-8 dark",
+        pointsAt: "neutral-5 light / neutral-8 dark",
         use: "Pressed action on floating surfaces; pair with standard text.",
         status: "proposed",
       },
@@ -1163,6 +1383,34 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--affordance-warning",
         pointsAt: "amber-3 light / amber-3 dark",
         use: "A warning fill.",
+        status: "core",
+      },
+      {
+        token: "surface-status-success",
+        variable: "--surface-status-success",
+        pointsAt: "citrus step 9",
+        use: "Completed task fill, paired with text-on-status-success.",
+        status: "core",
+      },
+      {
+        token: "surface-status-danger",
+        variable: "--surface-status-danger",
+        pointsAt: "red light step 11",
+        use: "Failed task fill, paired with text-on-status.",
+        status: "core",
+      },
+      {
+        token: "text-on-status-success",
+        variable: "--text-on-status-success",
+        pointsAt: "citrus ink",
+        use: "Foreground on solid Citrus completed task status.",
+        status: "core",
+      },
+      {
+        token: "text-on-status",
+        variable: "--text-on-status",
+        pointsAt: "white",
+        use: "Foreground on solid failed task status.",
         status: "core",
       },
       {
@@ -1237,6 +1485,20 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--surface-text-selection-own",
         pointsAt: "neutral-12 / accent ink at Buzzin’",
         use: "Neutral selection fill that contrasts with the outgoing bubble at either vibe.",
+        status: "core",
+      },
+      {
+        token: "--surface-find-match",
+        variable: "--surface-find-match",
+        pointsAt: "amber-5 light / amber-9 dark",
+        use: "Find on screen: a match other than the active one; pair with text-on-find-match.",
+        status: "core",
+      },
+      {
+        token: "--surface-find-match-active",
+        variable: "--surface-find-match-active",
+        pointsAt: "orange-7 light / orange-11 dark",
+        use: "Find on screen: the active match; pair with text-on-find-match.",
         status: "core",
       },
       {
@@ -1631,10 +1893,10 @@ export const TYPE_ROLES: TypeRole[] = [
     token: "text-message",
     pointsAt: "body/message",
     size: "14px",
-    lineHeight: "1.5714285714285714 (22px at default)",
-    tracking: "-0.0025em",
+    lineHeight: "1.5357142857142858 (21.5px at default)",
+    tracking: "-0.01em",
     weight: "400",
-    use: "Sent and received message prose, with compact line spacing.",
+    use: "Sent and received message prose and composer text, with compact line spacing.",
     status: "core",
   },
   {
@@ -1655,6 +1917,16 @@ export const TYPE_ROLES: TypeRole[] = [
     tracking: "0.0025em",
     weight: "500",
     use: "Compact controls and row labels.",
+    status: "core",
+  },
+  {
+    token: "text-card-title",
+    pointsAt: "body/label-small with compact line spacing",
+    size: "14px",
+    lineHeight: "18px",
+    tracking: "0.0025em",
+    weight: "500",
+    use: "Titles below card previews.",
     status: "core",
   },
   {
@@ -1715,10 +1987,6 @@ export const TYPE_FAMILIES = [
     use: "Code, keys and identifiers, set in the xsmall detail role at 12/16.",
   },
 ];
-
-/** Source for the primitive ladder and resolved roles displayed below. */
-export const TYPE_SOURCE =
-  "https://github.com/squareup/design-blockinterface/blob/eff766161ba8aaee3258ca107f0d904dd542c708/blockUI/docs/type.resolution.draft.json";
 
 /** Active size primitives, with xsmall sharing the 12px step. */
 export const TYPE_RAMPS = [
@@ -1987,6 +2255,12 @@ export const MOTION = [
     use: "A tab indicator or released panel settling into place.",
   },
   {
+    token: "duration-showcase",
+    variable: "--duration-showcase",
+    value: "960ms",
+    use: "A one-time change performed for the person to watch, such as the tour trimming cards.",
+  },
+  {
     token: "easing-state",
     variable: "--easing-state",
     value: "ease",
@@ -2004,7 +2278,12 @@ export const ELEVATION = [
   {
     token: "shadow-panel",
     variable: "--shadow-panel",
-    use: "Workspace panels and floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+    use: "Workspace panels and in-layout floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+  },
+  {
+    token: "shadow-popover",
+    variable: "--shadow-popover",
+    use: "Popovers, menus, selects and preview cards: the panel contour plus a deeper drop, so they read as above the panels.",
   },
   {
     token: "shadow-xs",
@@ -2015,6 +2294,11 @@ export const ELEVATION = [
     token: "shadow-sm",
     variable: "--shadow-sm",
     use: "Ordinary elevation for bordered dialogs, tooltips, and raised controls.",
+  },
+  {
+    token: "shadow-overlay",
+    variable: "--shadow-overlay",
+    use: "A surface floating over the whole app, such as a tour: a deep ambient shadow in light mode; the quiet light rim in dark mode.",
   },
 ];
 

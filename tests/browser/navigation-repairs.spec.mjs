@@ -87,9 +87,9 @@ test("keyboard Retry hands off focus while reconnecting a failed Messages tab op
   await expect
     .poll(async () => (await entry(page)).target.pageId)
     .toBe("workflows");
-  const messages = page.getByRole("tab", { name: "Messages", exact: true });
-  await messages.focus();
-  await messages.press("Enter");
+  // Messages is no longer a tab: its sidebar lists the apps, and the page
+  // search opens Messages from the keyboard.
+  await openPage(page, "Messages", { connected: false });
   // A refused connection is a connection failure, whatever the visit was.
   await expect(
     page.getByRole("heading", { name: "Can’t connect" }),
@@ -111,10 +111,14 @@ test("keyboard Retry hands off focus while reconnecting a failed Messages tab op
   } finally {
     release();
   }
-  await expect(
-    page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
-  ).toBeVisible();
-  await expect(main).toBeFocused();
+  // Opening Messages from the page search moves focus to the conversation once
+  // it resolves, not back to the retry control or the page.
+  const composer = page.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  await expect(composer).toBeVisible();
+  await expect(composer).toBeFocused();
   // Resolving Messages chooses its conversation in the same visit.
   expect(await entry(page)).toEqual({
     id: visit.id,
@@ -125,13 +129,9 @@ test("keyboard Retry hands off focus while reconnecting a failed Messages tab op
       scope: visit.target.scope,
     },
   });
-  await page.keyboard.press("Tab");
-  await expect(
-    page.getByRole("tabpanel", { name: "Messages", exact: true }),
-  ).toBeFocused();
 });
 
-test("a refused account is explained as access, in place and in the sidebar", async ({
+test("a refused account is explained once, as access", async ({
   page,
   app,
 }) => {
@@ -142,22 +142,22 @@ test("a refused account is explained as access, in place and in the sidebar", as
   });
   await page.goto(app.origin);
   const main = page.getByRole("main");
-  // Messages explains the refusal itself rather than giving network advice.
-  await expect(
-    main.getByRole("heading", { name: "You don’t have access to this" }),
-  ).toBeVisible();
+  const access = "You don’t have access to this community";
+  // Messages says why it's empty rather than giving network advice; the one
+  // notice on every page offers what fixes it.
+  await expect(main.getByRole("heading", { name: access })).toBeVisible();
   await expect(main.getByText(/Check your connection/)).toHaveCount(0);
-  await expect(
-    page.getByText("You don’t have access to this community."),
-  ).toBeVisible();
+  const notice = page.getByRole("dialog", { name: access });
+  await expect(notice).toBeVisible();
+  const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+  await expect(sidebar.getByText(/have access/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   const refusals = app.report.relayFailures.length;
-  await button(main, "Try again").click();
+  await button(notice, "Check again").click();
   await expect
     .poll(() => app.report.relayFailures.length)
     .toBeGreaterThan(refusals);
-  await expect(
-    main.getByRole("heading", { name: "You don’t have access to this" }),
-  ).toBeVisible();
+  await expect(main.getByRole("heading", { name: access })).toBeVisible();
 });
 
 test("Skip to content focuses main without adding a visit or dropping Back", async ({
@@ -234,7 +234,10 @@ launchTest(
     await expect(button(card, "Go to Messages")).toBeVisible();
     await openPage(page, "Workflows");
     await expect(failed).toBeHidden();
-    await page.getByRole("tab", { name: "Agents", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Pages", exact: true })
+      .getByRole("button", { name: "Agents", exact: true })
+      .click();
     await page.evaluate(() => {
       location.hash = "#buzz=%7B";
     });

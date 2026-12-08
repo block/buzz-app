@@ -38,7 +38,7 @@ test("launch opens Messages without exposing Home across responsive navigation, 
     releaseMetadata = resolve;
   });
   let metadataHeld = false;
-  await page.route("**/api/relay/**/query", async (route) => {
+  await page.route("**/api/relay/primary/query", async (route) => {
     if (
       route
         .request()
@@ -89,7 +89,7 @@ test("launch opens Messages without exposing Home across responsive navigation, 
       .toBe(true);
   }
   await page
-    .getByRole("button", { name: "Manage members", exact: true })
+    .getByRole("button", { name: /^Manage members of /, exact: true })
     .click();
   await expect(
     page.getByRole("dialog", { name: "Manage members", exact: true }),
@@ -99,7 +99,7 @@ test("launch opens Messages without exposing Home across responsive navigation, 
   await page.getByRole("button", { name: "Search Buzz" }).click();
   const dialog = page.getByRole("dialog", { name: "Search Buzz" });
   await expect(
-    dialog.getByRole("group", { name: "This conversation" }),
+    dialog.locator(".search-peek-keys").getByText("This conversation"),
   ).toBeVisible();
   await dialog
     .getByRole("combobox", { name: "Search Buzz", exact: true })
@@ -149,7 +149,7 @@ test("default navigation retries failed metadata and accepts a completed empty l
   });
   let held = false;
   let failMetadata = true;
-  await page.route("**/api/relay/**/query", async (route) => {
+  await page.route("**/api/relay/primary/query", async (route) => {
     if (
       route
         .request()
@@ -189,7 +189,7 @@ test("default navigation retries failed metadata and accepts a completed empty l
     page.getByRole("button", { name: "alpha", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "Manage members", exact: true })
+    .getByRole("button", { name: /^Manage members of /, exact: true })
     .click();
   await expect(
     page.getByRole("dialog", { name: "Manage members", exact: true }),
@@ -197,7 +197,10 @@ test("default navigation retries failed metadata and accepts a completed empty l
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Search Buzz" }).click();
   await expect(
-    page.getByRole("group", { name: "This conversation" }),
+    page
+      .getByRole("dialog", { name: "Search Buzz" })
+      .locator(".search-peek-keys")
+      .getByText("This conversation"),
   ).toBeVisible();
 });
 
@@ -292,7 +295,7 @@ for (const huddle of [false, true]) {
     let held = false;
     let failMetadata = !huddle;
     const reads = [];
-    await page.route("**/api/relay/**/query", async (route) => {
+    await page.route("**/api/relay/primary/query", async (route) => {
       const filters = route.request().postDataJSON();
       reads.push(
         ...filters.filter(
@@ -347,14 +350,17 @@ for (const huddle of [false, true]) {
     expect(
       await page.evaluate(() => window.fixtureNavigation.snapshot().status),
     ).toBe("opening");
-    await expect(page.getByRole("textbox", { name: /^Message #/ })).toHaveCount(
-      0,
-    );
+    await expect(
+      page.getByRole("textbox", { name: /^Message #?Alpha$/ }),
+    ).toHaveCount(0);
     expect(reads).toHaveLength(0);
     release();
     if (huddle) {
-      // Mutable metadata without a creation receipt remains an ordinary channel.
-      await expect(messages(page)).toBeVisible();
+      // Mutable metadata without a creation receipt remains an ordinary
+      // (private) channel.
+      await expect(
+        page.getByRole("textbox", { name: "Message Alpha", exact: true }),
+      ).toBeVisible();
       await expect
         .poll(() =>
           page.evaluate(() => window.fixtureNavigation.snapshot().status),
@@ -368,7 +374,7 @@ for (const huddle of [false, true]) {
         await page.evaluate(() => window.fixtureNavigation.snapshot().status),
       ).toBe("failed");
       await expect(
-        page.getByRole("textbox", { name: /^Message #/ }),
+        page.getByRole("textbox", { name: /^Message #?Alpha$/ }),
       ).toHaveCount(0);
       expect(reads).toHaveLength(0);
       failMetadata = false;

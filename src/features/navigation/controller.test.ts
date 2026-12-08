@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNavigationController, NAVIGATION_ABORTED } from "./controller";
 import { createMemoryHistory, homeTarget } from "./history";
-import type { OpenTarget } from "./targets";
+import { joinBeneath, withoutJoin, type OpenTarget } from "./targets";
 const settings: OpenTarget = {
   version: 1,
   kind: "settings",
@@ -28,6 +28,24 @@ afterEach(() => {
 });
 
 describe("navigation attempts over one history driver", () => {
+  it("keeps sidebar intent through resolution and retry, and clears it for an explicit open or history", async () => {
+    const { host, navigation: nav } = setup();
+    void nav.open(page, { sidebar: "preserve" });
+    expect(nav.snapshot().attempt.sidebar).toBe("preserve");
+    expect(host.resolve(nav.snapshot().attempt, settings)).toBe(true);
+    expect(nav.snapshot().attempt.sidebar).toBe("preserve");
+    const retry = nav.retry();
+    expect(nav.snapshot().attempt.sidebar).toBe("preserve");
+    host.complete(nav.snapshot().attempt, { status: "opened" });
+    await expect(retry).resolves.toEqual({ status: "opened" });
+    void nav.open(settings);
+    expect(nav.snapshot().attempt.sidebar).toBeUndefined();
+    void nav.open(page, { sidebar: "preserve" });
+    nav.back();
+    expect(nav.snapshot().attempt.sidebar).toBeUndefined();
+    nav.forward();
+    expect(nav.snapshot().attempt.sidebar).toBeUndefined();
+  });
   it("dismissing an inactive visit preserves the selected attempt and its signal", () => {
     const { navigation: nav } = setup();
     void nav.open(settings);
@@ -39,6 +57,71 @@ describe("navigation attempts over one history driver", () => {
     expect(attempt.signal.aborted).toBe(false);
     nav.back();
     expect(nav.snapshot().entry.target).toEqual(homeTarget);
+  });
+  it("keeps an admitted message address through page normalization and a Join dialog", async () => {
+    const { host, navigation: nav, history } = setup();
+    const viewer = "a".repeat(64);
+    const scope = { viewer, communityOrigin: "https://relay.example" };
+    const link: OpenTarget = {
+      version: 1,
+      kind: "conversation",
+      scope,
+      channelId: "alpha",
+      messageId: "b".repeat(64),
+      messageLink: true,
+    };
+    const opened = nav.open(link);
+    const original = nav.snapshot().entry;
+    expect(host.resolve(nav.snapshot().attempt, { ...page, scope }, true)).toBe(
+      true,
+    );
+    const canonical = {
+      ...page,
+      scope,
+      route: { version: 1, params: "complete" },
+    };
+    expect(host.resolve(nav.snapshot().attempt, canonical)).toBe(true);
+    expect(nav.snapshot().entry).toEqual({
+      id: original.id,
+      target: canonical,
+    });
+    expect(history.snapshot().current).toEqual(original);
+    host.complete(nav.snapshot().attempt, { status: "opened" });
+    await expect(opened).resolves.toEqual({ status: "opened" });
+
+    const join = { viewer, visit: "v1" };
+    void nav.open({ ...nav.snapshot().entry.target, join });
+    const joined = nav.snapshot().entry;
+    expect(joined.target).toEqual({ ...link, join });
+    expect(history.snapshot().current).toEqual(joined);
+    nav.dismiss([joined.id], withoutJoin(joined.target));
+    expect(nav.snapshot().entry).toEqual(original);
+  });
+  it("reopens the same message visit when the source of its address changes", () => {
+    const { navigation: nav, history } = setup();
+    const message: OpenTarget = {
+      version: 1,
+      kind: "conversation",
+      scope: {
+        viewer: "a".repeat(64),
+        communityOrigin: "https://relay.example",
+      },
+      channelId: "alpha",
+      messageId: "b".repeat(64),
+    };
+    void nav.open(message);
+    const entry = nav.snapshot().entry;
+    const source = { ...message, messageLink: true } as const;
+
+    void nav.open(source);
+    const linked = nav.snapshot().attempt;
+    expect(linked.entry).toEqual({ ...entry, target: source });
+    expect(history.snapshot().previous?.target).toEqual(homeTarget);
+
+    void nav.open(message);
+    expect(nav.snapshot().entry).toEqual(entry);
+    expect(linked.signal.aborted).toBe(true);
+    expect(history.snapshot().previous?.target).toEqual(homeTarget);
   });
   it("keeps Members through passive traversal but retires an explicit dismissal", async () => {
     const { host, navigation: nav } = setup();
@@ -105,6 +188,80 @@ describe("navigation attempts over one history driver", () => {
       expect(nav.snapshot().entry.target).toEqual(homeTarget);
     },
   );
+
+  it.each([true, false])(
+    "the join dialog opens over Members and Back returns to Members (warm: %s)",
+    (warm) => {
+      const { navigation: nav } = setup();
+      const conversation: OpenTarget = {
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: "a".repeat(64),
+          communityOrigin: "https://relay.example",
+        },
+        channelId: "alpha",
+      };
+      const members: OpenTarget = { ...conversation, panel: "members" };
+      if (warm) void nav.open(conversation);
+      void nav.open(members);
+      const shown = nav.snapshot().entry;
+      void nav.open({
+        ...members,
+        join: { viewer: "a".repeat(64), visit: "v1" },
+      });
+      expect(nav.snapshot().entry.target.join?.visit).toBe("v1");
+      nav.back();
+      expect(nav.snapshot().entry).toEqual(shown);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(
+        warm ? conversation : homeTarget,
+      );
+    },
+  );
+
+  it("a join over a Settings card's action keeps the card's visit without the action, so Close and Back skip it", () => {
+    const { navigation: nav } = setup();
+    void nav.open(page);
+    const routed: OpenTarget = {
+      ...settings,
+      route: { version: 1, params: "create-community" },
+    };
+    void nav.open(routed);
+    const card = nav.snapshot().entry.id;
+    const join = { viewer: "a".repeat(64), visit: "v1" };
+    void nav.open({ ...settings, join });
+    // Back (or a reload's Back) reaches the same visit, spent action dropped.
+    nav.back();
+    expect(nav.snapshot().entry).toEqual({ id: card, target: settings });
+    nav.forward();
+    expect(nav.snapshot().entry.target.join).toEqual(join);
+    // Close returns to that visit, so Back leaves Settings.
+    nav.dismiss((target) => target.join?.visit === "v1", settings);
+    expect(nav.snapshot().entry.id).toBe(card);
+    nav.back();
+    expect(nav.snapshot().entry.target).toEqual(page);
+  });
+
+  it("a join over plugin details keeps the details visit, so Back returns to them", () => {
+    const { navigation: nav } = setup();
+    void nav.open(page);
+    const details: OpenTarget = {
+      version: 1,
+      kind: "settings",
+      section: "plugins",
+      pluginId: "example.notes",
+    };
+    void nav.open(details);
+    const visit = nav.snapshot().entry;
+    // As the join service builds it: the view beneath, plus the join.
+    void nav.open({
+      ...joinBeneath(nav.snapshot().entry.target),
+      join: { viewer: "a".repeat(64), visit: "v1" },
+    });
+    nav.back();
+    expect(nav.snapshot().entry).toEqual(visit);
+  });
 
   it("pushes, traverses without a push, preserves forward on retry, and truncates new branches", async () => {
     const { host, navigation: nav } = setup();
@@ -457,6 +614,72 @@ describe("navigation attempts over one history driver", () => {
     nav.forward();
     expect(nav.snapshot().entry.target).toEqual(settings);
   });
+  describe("a visit whose page passes through", () => {
+    const draft: OpenTarget = { ...page, pageId: "draft" };
+    const other: OpenTarget = { ...page, pageId: "other" };
+    function onDraft(passes: () => boolean) {
+      const t = setup();
+      void t.navigation.open(page);
+      void t.navigation.open(draft);
+      const stop = t.host.passThrough(t.navigation.snapshot().entry.id, passes);
+      return { ...t, stop };
+    }
+    it("is replaced by the next page while it holds nothing", () => {
+      const { navigation: nav } = onDraft(() => true);
+      void nav.open(other);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(page);
+    });
+    it("returns to its opener when that page opens again", () => {
+      const t = setup();
+      const nav = t.navigation;
+      void nav.open(page);
+      const opener = nav.snapshot().entry;
+      void nav.open(draft);
+      t.host.passThrough(nav.snapshot().entry.id, () => true);
+      void nav.open(page);
+      expect(nav.snapshot().entry).toBe(opener);
+      nav.back();
+      expect(nav.snapshot().entry.target).not.toEqual(page);
+    });
+    it("stays a Back stop while it holds something", () => {
+      const { navigation: nav } = onDraft(() => false);
+      void nav.open(other);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(draft);
+    });
+    it("stays under Settings, which returns to it", () => {
+      const { navigation: nav } = onDraft(() => true);
+      void nav.open(settings);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(draft);
+    });
+    it("is still replaced after returning from Settings", () => {
+      const { navigation: nav } = onDraft(() => true);
+      void nav.open(settings);
+      nav.back();
+      expect(nav.snapshot().canGoForward).toBe(true);
+      void nav.open(other);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(page);
+    });
+    it("stays when its page cannot answer", () => {
+      const { navigation: nav } = onDraft(() => {
+        throw new Error("unavailable");
+      });
+      void nav.open(other);
+      expect(nav.snapshot().entry.target).toEqual(other);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(draft);
+    });
+    it("stays once its page stops reporting", () => {
+      const { navigation: nav, stop } = onDraft(() => true);
+      stop();
+      void nav.open(other);
+      nav.back();
+      expect(nav.snapshot().entry.target).toEqual(draft);
+    });
+  });
   it("uses driver-initiated traversal and bounds the memory driver without inventing history", () => {
     const { navigation: nav, history } = setup(2);
     void nav.open(settings);
@@ -529,10 +752,12 @@ it("default resolution preserves visit, promise, signal and deadline while revok
   const pending = nav.open(page);
   const old = nav.snapshot().attempt;
   await vi.advanceTimersByTimeAsync(14_000);
+  expect(host.remaining(old)).toBe(1_000);
   expect(host.resolve(old, settings)).toBe(true);
   const current = nav.snapshot().attempt;
   expect(current.entry.id).toBe(old.entry.id);
   expect(current.signal).toBe(old.signal);
+  expect(host.remaining(current)).toBe(1_000);
   expect(old.signal.aborted).toBe(false);
   expect(current.entry.target).toEqual(settings);
   expect(host.complete(old, { status: "opened" })).toBe(false);

@@ -13,7 +13,9 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode, useCallback, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { ReadError } from "../../features/relay/errors";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
+import { ApiPaused } from "../../features/relay/http-admission";
 import { keypair, signed } from "../../features/relay/testing";
 import { createWorkflows } from "../../features/workflows/capability";
 import { WorkflowLanding, workflowOperationLocked } from "./WorkflowLanding";
@@ -25,7 +27,9 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import {
   createWorkflowFixture,
   fixtureChannel,
+  fixtureCursor,
   fixtureDefinition,
+  fixtureRun,
   fixtureViewer,
   fixtureYaml,
 } from "./fixtures";
@@ -432,7 +436,9 @@ it("finishes paging before the next batch, resets its cursor, and retains loaded
       },
     ]);
     await act(async () => fixture.reads[2]?.reject(new Error("offline")));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry workflow discovery" }),
+    );
     await waitFor(() => expect(fixture.reads).toHaveLength(4));
     expect(
       screen.getAllByRole("button", { name: /^Open Message helper:/ }),
@@ -457,7 +463,9 @@ it("finishes paging before the next batch, resets its cursor, and retains loaded
     ).toHaveLength(3);
     expect(screen.queryByText(/returned a partial workflow list/)).toBeNull();
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry workflow discovery" }),
+    ).toBeNull();
   } finally {
     fixture.close();
   }
@@ -510,31 +518,25 @@ it("keeps session purge coverage after removing a completed batch member without
   }
 });
 
-it("retains cards and explicit retry after removing a completed batch member then interrupting", async () => {
+it("keeps a completed scan through an interruption and reconnect without rereading, then purges on clear", async () => {
   const [a, b, c] = [channel(1), channel(2), channel(3)];
   const fixture = mount([a, b, c]);
   try {
     await fixture.finish(0, [event(a.id), event(b.id), event(c.id)]);
     fixture.change([a, c]);
-    expect(fixture.reads).toHaveLength(1);
-    act(() => fixture.owner.interrupt());
+    act(() => {
+      fixture.owner.interrupt();
+      fixture.owner.reconnect();
+    });
     expect(
       screen.getAllByRole("button", { name: /^Open Message helper:/ }),
     ).toHaveLength(2);
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Workflow discovery paused.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await fixture.finish(1, [event(a.id)]);
-    expect(fixture.reads[1]?.ids).toEqual([a.id]);
-    expect(
-      screen.getAllByRole("button", { name: /^Open Message helper:/ }),
-    ).toHaveLength(2);
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     act(() => fixture.owner.clear());
     expect(
       screen.queryByRole("button", { name: /^Open Message helper:/ }),
     ).toBeNull();
-    expect(fixture.reads).toHaveLength(2);
+    expect(fixture.reads).toHaveLength(1);
   } finally {
     fixture.close();
   }
@@ -551,7 +553,9 @@ it("retains a batch's loaded cards when its refresh fails", async () => {
     expect(
       screen.getAllByRole("button", { name: /^Open Message helper:/ }),
     ).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Retry workflow discovery" }),
+    ).toBeVisible();
     fixture.refresh();
     await fixture.finish(2);
     expect(
@@ -578,52 +582,215 @@ it("does not reread recovered channels when a membership is added after explicit
   }
 });
 
-for (const interrupt of [false, true]) {
-  it(`pauses honestly on ${interrupt ? "interruption" : "read failure"} and retries only unfinished batches`, async () => {
+for (const cancelled of [false, true]) {
+  it(`resumes ${cancelled ? "a cancelled read" : "an interrupted scan"} on reconnect with no user action, rereading only unfinished channels once`, async () => {
     const channels = Array.from({ length: 300 }, (_, i) => channel(i + 1));
     const fixture = mount(channels);
     try {
       await fixture.finish(0, [event(channel(1).id)]);
       await waitFor(() => expect(fixture.reads).toHaveLength(2));
       await act(async () => {
-        if (interrupt) fixture.owner.interrupt();
-        else fixture.reads[1]?.reject(new Error("offline"));
+        if (cancelled)
+          fixture.reads[1]?.reject(
+            Object.assign(new Error("Relay read cancelled"), {
+              name: "AbortError",
+            }),
+          );
+        else fixture.owner.interrupt();
       });
-      if (interrupt) await fixture.finish(1);
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "Workflow discovery paused.",
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(/^Reconnecting\./).parentElement).toHaveRole(
+        "status",
       );
-      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
       expect(
-        document.querySelectorAll(".workflow-collection > *"),
-      ).toHaveLength(1);
-      const remaining = [...channels.filter((_, i) => i !== 130), channel(301)];
-      fixture.change([...remaining].reverse());
+        screen.getByRole("button", { name: /^Open Message helper:/ }),
+      ).toBeInTheDocument();
       expect(fixture.reads).toHaveLength(2);
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      const expected = remaining.filter(
-        (c) =>
-          interrupt || !channels.slice(0, 128).some((old) => old.id === c.id),
-      );
-      for (let i = 0; i < Math.ceil(expected.length / 128); i++)
-        await fixture.finish(
-          2 + i,
-          interrupt && i === 0 ? [event(channel(1).id)] : [],
-        );
+      act(() => {
+        fixture.owner.reconnect();
+        fixture.owner.reconnect();
+      });
+      await fixture.finish(2);
+      await fixture.finish(3);
       expect(fixture.reads.slice(2).flatMap((r) => r.ids)).toEqual(
-        expected.map((c) => c.id),
+        channels.slice(128).map((c) => c.id),
       );
       expect(screen.getByRole("status")).toBeEmptyDOMElement();
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: /^Open Message helper:/ }),
-        ).toBeVisible(),
-      );
+      expect(
+        screen.queryByRole("button", { name: "Retry workflow discovery" }),
+      ).toBeNull();
+      act(() => fixture.owner.reconnect());
+      expect(fixture.reads).toHaveLength(4);
     } finally {
       fixture.close();
     }
   });
 }
+
+it("waits out a relay admission pause before retrying, even across a reconnect", async () => {
+  const [a, b] = [channel(1), channel(2)];
+  const fixture = mount([a, b]);
+  try {
+    await waitFor(() => expect(fixture.reads).toHaveLength(1));
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    await act(async () => fixture.reads[0]?.reject(new ApiPaused(5000)));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText(/^Relay requests paused\./).parentElement,
+    ).toHaveRole("status");
+    await act(async () => {
+      fixture.owner.reconnect();
+      vi.advanceTimersByTime(4999);
+    });
+    expect(fixture.reads).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(fixture.reads.map((r) => r.ids)).toEqual([
+      [a.id, b.id],
+      [a.id, b.id],
+    ]);
+    // Leaving the view disarms a second pause.
+    await act(async () => fixture.reads[1]?.reject(new ApiPaused(5000)));
+    fixture.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    fixture.close();
+  }
+});
+
+it("keeps a pause quiet while disconnected, then stops waiting after repeated pauses", async () => {
+  const fixture = mount([channel(1)]);
+  const pause = (read: number) =>
+    act(async () => fixture.reads[read]?.reject(new ApiPaused(5000)));
+  try {
+    await waitFor(() => expect(fixture.reads).toHaveLength(1));
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    await pause(0);
+    await act(async () => {
+      fixture.owner.interrupt();
+      vi.advanceTimersByTime(5000);
+    });
+    expect(fixture.reads).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => fixture.owner.reconnect());
+    expect(fixture.reads).toHaveLength(2);
+    for (const read of [1, 2]) {
+      await pause(read);
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(fixture.reads).toHaveLength(read + 2);
+    }
+    await pause(3);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Relay requests are still paused.",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    // A reconnect is not the manual retry the cap asks for.
+    await act(async () => fixture.owner.reconnect());
+    expect(fixture.reads).toHaveLength(4);
+    await act(async () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry workflow discovery" }),
+      ),
+    );
+    // A completed read earns the next pause its quiet waits again.
+    await act(async () => fixture.reads[4]?.resolve([]));
+    await act(async () => fixture.refresh());
+    await pause(5);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText(/^Relay requests paused\./).parentElement,
+    ).toHaveRole("status");
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    fixture.close();
+  }
+});
+
+it("reads on past a batch the relay denies, then asks the relay again after a membership change", async () => {
+  const channels = Array.from({ length: 129 }, (_, i) => channel(i + 1));
+  const fixture = mount(channels);
+  try {
+    await fixture.finish(0, [event(channel(1).id)]);
+    await fixture.finish(1);
+    fixture.refresh();
+    await waitFor(() => expect(fixture.reads).toHaveLength(3));
+    await act(async () =>
+      fixture.reads[2]?.reject(
+        new ReadError("denied", "Relay read failed (403)", 403),
+      ),
+    );
+    await fixture.finish(3, [event(channel(129).id)]);
+    expect(fixture.reads[3]?.ids).toEqual([channel(129).id]);
+    // The denied batch's loaded card is gone until the relay answers again.
+    expect(
+      screen.getAllByRole("button", { name: /^Open Message helper:/ }),
+    ).toHaveLength(1);
+    fixture.change([...channels, channel(130)]);
+    await waitFor(() => expect(fixture.reads).toHaveLength(5));
+    expect(fixture.reads[4]?.ids).toEqual(
+      channels.slice(0, 128).map((c) => c.id),
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^Open Message helper:/ }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry workflow discovery" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Open Message helper:/ }),
+    ).toBeInTheDocument();
+  } finally {
+    fixture.close();
+  }
+});
+
+it("shows one compact warning on read failure and retries only unfinished batches", async () => {
+  const channels = Array.from({ length: 300 }, (_, i) => channel(i + 1));
+  const fixture = mount(channels);
+  try {
+    await fixture.finish(0, [event(channel(1).id)]);
+    await waitFor(() => expect(fixture.reads).toHaveLength(2));
+    await act(async () => fixture.reads[1]?.reject(new Error("offline")));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't read workflow data.",
+    );
+    expect(screen.queryByText(/Workflow discovery paused/)).toBeNull();
+    expect(document.querySelectorAll(".workflow-collection > *")).toHaveLength(
+      1,
+    );
+    const remaining = [...channels.filter((_, i) => i !== 130), channel(301)];
+    fixture.change([...remaining].reverse());
+    expect(fixture.reads).toHaveLength(2);
+    const retry = screen.getByRole("button", {
+      name: "Retry workflow discovery",
+    });
+    retry.focus();
+    fireEvent.click(retry);
+    // The retry button leaves with the failure; focus stays in the toolbar.
+    expect(screen.getByRole("button", { name: /^Owner/ })).toHaveFocus();
+    const expected = remaining.filter(
+      (c) => !channels.slice(0, 128).some((old) => old.id === c.id),
+    );
+    for (let i = 0; i < Math.ceil(expected.length / 128); i++)
+      await fixture.finish(2 + i);
+    expect(fixture.reads.slice(2).flatMap((r) => r.ids)).toEqual(
+      expected.map((c) => c.id),
+    );
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    fixture.close();
+  }
+});
 
 it("reports synchronous view admission failure once and retries its unread roster", async () => {
   const blockers: { dispose(): void }[] = [];
@@ -632,13 +799,14 @@ it("reports synchronous view admission failure once and retries its unread roste
       blockers.push(owner.capability.definitions(channel(1).id));
   });
   try {
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Workflow discovery paused.",
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Workflow read unavailable.",
     );
-    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     expect(fixture.reads).toHaveLength(0);
     for (const view of blockers) view.dispose();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry workflow discovery" }),
+    );
     await fixture.finish(0);
     expect(fixture.reads.map((r) => r.ids)).toEqual([
       [channel(1).id, channel(2).id],
@@ -814,7 +982,9 @@ it("shows stale cached cards on remount while refreshing and retrying", async ()
         screen.getByRole("button", { name: /^Open Message helper:/ }),
       ).toBeVisible(),
     );
-    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Retry workflow discovery" }),
+    ).toBeVisible();
   } finally {
     fixture.close();
   }
@@ -1042,47 +1212,41 @@ for (const filter of ["Owner", "Status"] as const) {
   });
 }
 
-for (const status of ["loading", "error"] as const) {
-  it(`omits an empty recent group when filtered results are ${status}`, async () => {
-    const { fixture, target } = landing();
-    const user = userEvent.setup();
-    try {
-      await screen.findByRole("button", { name: /^Open Message helper:/ });
-      act(() =>
-        fixture.definitions.update({
-          status,
-          data: { partial: false, items: [] },
-        }),
-      );
-      fireEvent.click(screen.getByRole("button", { name: /^Status(?::|$)/ }));
-      fireEvent.click(screen.getByRole("radio", { name: "Enabled" }));
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog", { name: "Status" })).toBeNull(),
-      );
-      screen.getByRole("button", { name: "Sort workflows" }).focus();
-      await user.keyboard("{Enter}");
-      await user.click(
-        await screen.findByRole("menuitemradio", { name: "Recently updated" }),
-      );
-      expect(
-        screen.getByRole("button", { name: "Sort workflows" }),
-      ).toHaveAccessibleDescription("Recently updated");
-      expect(
-        screen.queryByRole("region", {
-          name: "Recent workflows",
-          hidden: true,
-        }),
-      ).toBeNull();
-      expect(screen.getByRole("status")).toHaveTextContent(
-        status === "loading"
-          ? "Reading workflows"
-          : "Workflow discovery paused.",
-      );
-    } finally {
-      target.remove();
-    }
-  });
-}
+it("omits an empty recent group when filtered results are loading", async () => {
+  const { fixture, target } = landing();
+  const user = userEvent.setup();
+  try {
+    await screen.findByRole("button", { name: /^Open Message helper:/ });
+    act(() =>
+      fixture.definitions.update({
+        status: "loading",
+        data: { partial: false, items: [] },
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Status(?::|$)/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "Enabled" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Status" })).toBeNull(),
+    );
+    screen.getByRole("button", { name: "Sort workflows" }).focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Recently updated" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Sort workflows" }),
+    ).toHaveAccessibleDescription("Recently updated");
+    expect(
+      screen.queryByRole("region", {
+        name: "Recent workflows",
+        hidden: true,
+      }),
+    ).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Reading workflows");
+  } finally {
+    target.remove();
+  }
+});
 
 it.each(["rejected", "unknown"] as const)(
   "durably dismisses a %s run and retains recovery after a persistence failure",
@@ -1169,14 +1333,15 @@ it("renders the selected card's detail into the target and toggles the selection
       within(detail).getByRole("button", { name: "Edit workflow" }),
     ).toBeEnabled();
     expect(open).toHaveAttribute("aria-pressed", "true");
+    // The only run on the page has completed, so the row is label and switch.
+    await within(detail).findByText("completed");
     expect(
-      within(detail).getByRole("switch", { name: "Enabled in configuration" }),
-    ).toHaveAccessibleDescription(
-      "Saved configuration only. Turning off does not confirm runs have stopped or cancel active runs.",
-    );
+      within(detail).getByRole("switch", { name: "Enabled" }),
+    ).not.toHaveAccessibleDescription();
+    // A reason shows whether or not a run is in progress.
     fireEvent.click(within(detail).getByRole("button", { name: "Run now" }));
     expect(
-      within(detail).getByRole("switch", { name: "Enabled in configuration" }),
+      within(detail).getByRole("switch", { name: "Enabled" }),
     ).toHaveAccessibleDescription(
       "Waiting for the submitted change to be resolved.",
     );
@@ -1233,6 +1398,66 @@ it("rereads the selected workflow's history after a created run", async () => {
     await waitFor(() => expect(fixture.calls.runs).toBeGreaterThan(reads));
     expect(current?.disposed()).toBe(true);
     expect(fixture.runViews.at(-1)?.disposed()).toBe(false);
+  } finally {
+    target.remove();
+  }
+});
+
+it("warns that disabling cancels nothing only while the run history on screen lists an unfinished run", async () => {
+  const caveat = "Disabling won’t cancel runs already in progress.";
+  const { fixture, target } = landing();
+  const show = (
+    status: "ready" | "loading" | "error",
+    run: "running" | "completed",
+  ) =>
+    act(() =>
+      fixture.runViews.at(-1)?.update({
+        status,
+        data: {
+          runs: [{ ...fixtureRun, status: run }],
+          next: fixtureCursor,
+        },
+      }),
+    );
+  try {
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Open Message helper:/ }),
+    );
+    const detail = within(
+      await within(target).findByRole("region", { name: "Message helper" }),
+    );
+    const toggle = detail.getByRole("switch", { name: "Enabled" });
+    await detail.findByText("completed");
+    expect(toggle).not.toHaveAccessibleDescription();
+    expect(detail.queryByText(caveat)).toBeNull();
+    show("ready", "running");
+    expect(toggle).toHaveAccessibleDescription(caveat);
+    expect(detail.getByText(caveat)).toBeVisible();
+    // Refreshing keeps the rows on screen; a failed read vouches for nothing.
+    show("loading", "running");
+    expect(toggle).toHaveAccessibleDescription(caveat);
+    show("error", "running");
+    expect(toggle).not.toHaveAccessibleDescription();
+    // The run finishing shows only once the history is read again.
+    show("ready", "running");
+    expect(toggle).toHaveAccessibleDescription(caveat);
+    show("ready", "completed");
+    expect(toggle).not.toHaveAccessibleDescription();
+    // Only the page on screen counts: an older page drops the newest runs.
+    show("ready", "running");
+    fireEvent.click(detail.getByRole("button", { name: "Older runs" }));
+    await detail.findByText("No runs returned on this page.");
+    expect(toggle).not.toHaveAccessibleDescription();
+    show("ready", "running");
+    // A reason replaces the caveat, and a created run rereads the history.
+    fireEvent.click(detail.getByRole("button", { name: "Run now" }));
+    expect(toggle).toHaveAccessibleDescription(
+      "Waiting for the submitted change to be resolved.",
+    );
+    expect(detail.queryByText(caveat)).toBeNull();
+    act(() => fixture.finish("succeeded"));
+    await detail.findByText("completed");
+    expect(toggle).not.toHaveAccessibleDescription();
   } finally {
     target.remove();
   }
@@ -1330,12 +1555,9 @@ it("keeps the detail mounted and focused across a revision readback", async () =
       name: "Message helper",
     });
     const toggle = within(detail).getByRole("switch", {
-      name: "Enabled in configuration",
+      name: "Enabled",
     });
     expect(toggle).not.toBeChecked();
-    expect(
-      within(detail).getByText(/Turning off does not confirm runs/),
-    ).toBeVisible();
     toggle.focus();
     const user = userEvent.setup();
     await user.click(toggle);
@@ -1391,6 +1613,8 @@ function filterLanding(save = true) {
     availability: { ...fixture.capability.availability, save },
   };
   const onCreate = vi.fn();
+  // WorkflowsPage owns New workflow's availability and omits onCreate without save.
+  const create = save ? onCreate : undefined;
   const channels = [
     { id: fixtureChannel, name: "General", channelType: "stream" as const },
     { id: "other-channel", name: "Other", channelType: "stream" as const },
@@ -1434,7 +1658,7 @@ function filterLanding(save = true) {
           detailTarget={null}
           selected={undefined}
           onSelect={() => {}}
-          onCreate={onCreate}
+          onCreate={create}
           onDelete={() => {}}
           onOpen={() => {}}
         />
@@ -2039,7 +2263,7 @@ it.each(["delete", "enable"] as const)(
       } else {
         fireEvent.click(
           screen.getByRole("switch", {
-            name: "Enabled in configuration: Message helper",
+            name: "Enabled: Message helper",
           }),
         );
       }
@@ -2055,6 +2279,172 @@ it.each(["delete", "enable"] as const)(
       expect(row.closest('[aria-hidden="true"]')).not.toBeNull();
       expect(dialog).not.toBeInTheDocument();
       expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull();
+    } finally {
+      target.remove();
+    }
+  },
+);
+
+it("marks an archived channel's workflows as not runnable and blocks only turning them on", async () => {
+  const reason = "This channel is archived, so its workflows can't run.";
+  const archived: ChannelSummary = {
+    id: fixtureChannel,
+    name: "General",
+    channelType: "stream",
+    archived: true,
+  };
+  const live: ChannelSummary = {
+    id: "live-channel",
+    name: "Live",
+    channelType: "stream",
+  };
+  const definitions = [
+    { name: "Off helper", channelId: archived.id, createdAt: 1, on: false },
+    { name: "On helper", channelId: archived.id, createdAt: 2, on: true },
+    { name: "Live helper", channelId: live.id, createdAt: 3, on: false },
+  ].map(({ name, on, ...fields }) => ({
+    ...fixtureDefinition,
+    ...fields,
+    id: name,
+    yaml: fixtureYaml
+      .replace("Message helper", name)
+      .replace("enabled: false", `enabled: ${on}`),
+  }));
+  const { fixture, target } = landing([archived, live]);
+  act(() =>
+    fixture.definitions.update({
+      status: "ready",
+      data: { partial: false, items: definitions },
+    }),
+  );
+  const user = userEvent.setup();
+  const run = (name: string) =>
+    screen.getByRole("button", { name: `Run now: ${name}` });
+  const toggle = (name: string) =>
+    screen.getByRole("switch", { name: `Enabled: ${name}` });
+  try {
+    const group = await screen.findByRole("region", { name: "General" });
+    await waitFor(() =>
+      expect(within(group).getByText("Archived")).toBeVisible(),
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Live" })).queryByText(
+        "Archived",
+      ),
+    ).toBeNull();
+    for (const name of ["Off helper", "On helper"]) {
+      // Focusable while disabled, so its reason shows on hover.
+      expect(run(name)).toHaveAttribute("aria-disabled", "true");
+      expect(run(name)).toHaveAccessibleDescription(reason);
+    }
+    await user.hover(run("Off helper"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(reason);
+    await user.unhover(run("Off helper"));
+    expect(toggle("Off helper")).toHaveAttribute("aria-disabled", "true");
+    expect(toggle("Off helper")).toHaveAccessibleDescription(reason);
+    await user.hover(toggle("Off helper"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(reason);
+    await user.unhover(toggle("Off helper"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    // Like Run now, it stays in the tab order but can't be turned on.
+    run("Off helper").focus();
+    await user.tab();
+    expect(toggle("Off helper")).toHaveFocus();
+    // Space doesn't scroll the list either.
+    expect(fireEvent.keyDown(toggle("Off helper"), { key: " " })).toBe(false);
+    await user.keyboard(" ");
+    expect(toggle("Off helper")).not.toBeChecked();
+    act(() => toggle("Off helper").blur());
+    // Turning a workflow off stays available, so it stops failing.
+    expect(toggle("On helper")).toBeChecked();
+    expect(toggle("On helper")).not.toHaveAttribute("aria-disabled");
+    expect(toggle("On helper")).toHaveAccessibleDescription("");
+    expect(run("Live helper")).toBeEnabled();
+    expect(run("Live helper")).toHaveAccessibleDescription("");
+    expect(toggle("Live helper")).not.toHaveAttribute("aria-disabled");
+
+    await user.click(screen.getByRole("button", { name: /^Open Off helper:/ }));
+    const detail = within(target).getByRole("region", { name: "Off helper" });
+    expect(within(detail).getByText("#General · Archived")).toBeVisible();
+    const detailRun = within(detail).getByRole("button", { name: "Run now" });
+    expect(detailRun).toHaveAttribute("aria-disabled", "true");
+    expect(detailRun).toHaveAccessibleDescription(reason);
+    const detailToggle = within(detail).getByRole("switch", {
+      name: "Enabled",
+    });
+    expect(detailToggle).toHaveAttribute("aria-disabled", "true");
+    expect(detailToggle).toHaveAccessibleDescription(reason);
+    await user.click(detailToggle);
+    await user.click(run("Off helper"));
+    expect(fixture.calls.save).toBe(0);
+    expect(fixture.calls.trigger).toBe(0);
+
+    await user.click(toggle("On helper"));
+    expect(fixture.calls.save).toBe(1);
+    expect(fixture.input()?.yaml).toContain("enabled: false");
+
+    screen.getByRole("button", { name: "Sort workflows" }).focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Recently updated" }),
+    );
+    const recent = await screen.findByRole("region", {
+      name: "Recent workflows",
+    });
+    expect(
+      within(recent).getByRole("button", { name: /^Open Off helper:/ }),
+    ).toHaveTextContent(/#General·Archived(?!·)/);
+    expect(
+      within(recent).getByRole("button", { name: /^Open Live helper:/ }),
+    ).not.toHaveTextContent("Archived");
+    expect(run("Off helper")).toHaveAccessibleDescription(reason);
+    expect(run("Live helper")).toBeEnabled();
+  } finally {
+    target.remove();
+  }
+});
+
+it.each(["card", "detail"] as const)(
+  "says why it doesn't turn a workflow on from the %s when its channel is archived during the confirmation",
+  async (surface) => {
+    const live: ChannelSummary = {
+      id: fixtureChannel,
+      name: "General",
+      channelType: "stream",
+    };
+    const { fixture, target, changeChannels } = landing([live]);
+    const user = userEvent.setup();
+    try {
+      if (surface === "card") {
+        await user.click(
+          await screen.findByRole("switch", {
+            name: "Enabled: Message helper",
+          }),
+        );
+      } else {
+        await user.click(
+          await screen.findByRole("button", { name: /^Open Message helper:/ }),
+        );
+        await user.click(
+          within(
+            within(target).getByRole("region", { name: "Message helper" }),
+          ).getByRole("switch", { name: "Enabled" }),
+        );
+      }
+      const confirm = await screen.findByRole("alertdialog", {
+        name: "This workflow may run often",
+      });
+      changeChannels([{ ...live, archived: true }]);
+      await user.click(
+        within(confirm).getByRole("button", { name: "Turn on" }),
+      );
+      expect(fixture.calls.save).toBe(0);
+      // The card says why nothing changed.
+      expect(
+        await screen.findByRole("dialog", {
+          name: "This channel is archived, so its workflows can't run.",
+        }),
+      ).toBeVisible();
     } finally {
       target.remove();
     }

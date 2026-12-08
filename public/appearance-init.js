@@ -55,6 +55,17 @@
   }
   document.documentElement.dataset.colorLevel =
     contrast === "low" ? "touch" : contrast;
+  let messageWidth = "52rem";
+  try {
+    if (localStorage.getItem("buzz-message-width.v1") === "wide")
+      messageWidth = "78rem";
+  } catch {
+    /* Narrow remains usable without storage. */
+  }
+  document.documentElement.style.setProperty(
+    "--buzz-message-width",
+    messageWidth,
+  );
   let density = "default";
   try {
     if (localStorage.getItem("buzz-message-density.v1") === "compact")
@@ -63,6 +74,14 @@
     /* Default spacing remains usable without storage. */
   }
   document.documentElement.dataset.messageDensity = density;
+  let avatarSize = "small";
+  try {
+    const value = localStorage.getItem("buzz-message-avatar-size.v1");
+    if (value === "medium" || value === "large") avatarSize = value;
+  } catch {
+    /* Default picture size remains usable without storage. */
+  }
+  document.documentElement.dataset.messageAvatarSize = avatarSize;
   let scale = 1;
   try {
     const value = Number(localStorage.getItem("buzz-font-scale.v1"));

@@ -4,6 +4,8 @@ import {
 } from "./message-actions.mjs";
 import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
+import { animationsSettled } from "./animations.mjs";
+import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 
 test("reaction plus opens a visible emoji-only picker, restores focus and publishes custom emoji", async ({
   page,
@@ -15,6 +17,7 @@ test("reaction plus opens a visible emoji-only picker, restores focus and publis
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22"><circle cx="11" cy="11" r="10" fill="purple"/></svg>',
     }),
   );
+  await chooseDefaultSkinTone(page);
   await page.goto("/tests/fixtures/emoji.html?reactions");
   const root = page
     .locator("[data-message-id]")
@@ -57,9 +60,13 @@ test("reaction plus opens a visible emoji-only picker, restores focus and publis
       const { x, y, width, height } = node.getBoundingClientRect();
       return { x, y, width, height };
     });
-  await actions.evaluate((bar) =>
-    Promise.all(bar.getAnimations().map((animation) => animation.finished)),
-  );
+  // Hover reveals the bar in a later render, and only then does its entrance
+  // animation start. Waiting for animations before the bar opens returns at
+  // once and measures a closed or still-animating bar.
+  await expect
+    .poll(() => actions.evaluate((bar) => bar.matches(":popover-open")))
+    .toBe(true);
+  await animationsSettled(actions);
   const actionsBefore = await bounds(actions);
   const plusBefore = await bounds(plus);
   await plus.click();
@@ -236,7 +243,11 @@ test("reaction plus opens a visible emoji-only picker, restores focus and publis
   await chooseReaction();
   const firstRetry = emptyRow.getByRole("button", { name: "Retry reaction" });
   await expect(firstRetry).toBeVisible();
-  await expect(emptyRow.getByRole("status")).toHaveCSS("overflow", "visible");
+  await expect(
+    emptyRow
+      .getByRole("status")
+      .filter({ hasText: "Couldn’t update reaction." }),
+  ).toHaveCSS("overflow", "visible");
   await firstRetry.click();
   const sole = emptyRow.getByRole("button", {
     name: `${chosen}: You`,

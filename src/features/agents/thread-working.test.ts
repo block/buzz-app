@@ -2,12 +2,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createAgentActivity } from "./activity";
 import { threadWorkingAgents } from "./thread-working";
 import { messageActivity } from "../../bundled/agent-activity/message-activity";
+import { requestWork } from "./request-work";
 
 const agent = "a".repeat(64),
   root = "b".repeat(64),
   request = "c".repeat(64),
   sibling = "d".repeat(64);
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 function fixture() {
   vi.useFakeTimers();
   vi.setSystemTime(1_800_000_000_000);
@@ -142,12 +146,15 @@ it("keeps pulse-only and other-thread agents without animating stale known reque
   f.message(sibling);
   f.send("turn_started", "two", sibling);
   await vi.advanceTimersByTimeAsync(31_000);
-  expect(f.bubble(sibling)[0]?.working).toBe(false);
+  expect(f.bubble(sibling)).toEqual([]);
+  expect(requestWork(f.snapshot(), "channel", sibling)[0]?.state).toBe(
+    "unknown",
+  );
   expect(f.thread()).toEqual([]);
   f.send("turn_liveness", "two");
   expect(f.thread()).toEqual([agent]);
   f.activity.state({ status: "retrying", routes: [] });
-  expect(f.bubble(sibling)[0]?.working).toBe(false);
+  expect(f.bubble(sibling)).toEqual([]);
   f.activity.state(f.connected);
   expect(f.thread()).toEqual([]);
   f.activity.dispose();
@@ -159,6 +166,14 @@ it("does not let ambiguous duplicate starts produce a thread animation absent fr
   f.send("turn_started");
   expect(f.bubble()).toEqual([]);
   expect(f.thread()).toEqual([]);
+  // Evict the first start, then both: retained associations must not revive it.
+  for (let i = 0; i < 199; i++) f.send("acp_read", "other", sibling);
+  expect(f.bubble()).toEqual([]);
+  expect(f.thread()).toEqual([]);
+  f.send("acp_read", "other", sibling);
+  f.send("turn_completed");
+  expect(f.bubble()).toEqual([]);
+  expect(f.thread()).toEqual([]);
   f.activity.dispose();
 });
 it("keeps the public indicator when the activity plugin is unavailable", () => {
@@ -166,3 +181,25 @@ it("keeps the public indicator when the activity plugin is unavailable", () => {
     agent,
   ]);
 });
+it("indexes a published snapshot's turns and records once in a production build", () => {
+  vi.stubEnv("DEV", false);
+  const f = fixture();
+  f.message();
+  f.send("turn_started");
+  const snapshot = f.snapshot();
+  const turns = snapshot.turns as Mutable<typeof snapshot.turns>;
+  const records = snapshot.records as Mutable<typeof snapshot.records>;
+  expect(f.thread([])).toEqual([agent]);
+  expect(requestWork(snapshot, "channel", request).map((w) => w.agent)).toEqual(
+    [agent],
+  );
+  turns[0] = { ...turns[0], requests: [] } as (typeof turns)[number];
+  expect(f.thread([])).toEqual([agent]);
+  const first = records[0] as (typeof records)[number];
+  records.push({ ...first, id: "e".repeat(64), agent: sibling });
+  expect(requestWork(snapshot, "channel", request).map((w) => w.agent)).toEqual(
+    [agent],
+  );
+  f.activity.dispose();
+});
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };

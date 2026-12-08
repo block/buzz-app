@@ -1,4 +1,11 @@
+import {
+  remoteDmVoiceCalls,
+  withRemoteDmVoiceCalls,
+} from "../../features/huddle/remote-dm-voice";
+import { dmVoiceAgent } from "../../features/huddle/dm-agent";
+import { createHuddleVoices } from "../../features/huddle/voice";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { openFromPanel } from "../../features/panels/opening-pane";
 import { createHuddleRing } from "../../features/huddle/ring";
 import type { PluginModule } from "../../plugins/api";
 import { nativeHuddles } from "../../features/huddle/bridge";
@@ -22,10 +29,28 @@ export const inject = [
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
   if (!nativeHuddles.available) return;
-  const huddles = createHuddles(ctx.relay, nativeHuddles, openHuddleAudio);
+  const huddles = createHuddles(
+    ctx.relay,
+    nativeHuddles,
+    openHuddleAudio,
+    (connection, destination) =>
+      dmVoiceAgent(connection, destination, ctx.agents)?.pubkey,
+  );
+  const remoteVoices = remoteDmVoiceCalls(ctx.relay, ctx.agents);
+  const stopVoices = createHuddleVoices(
+    withRemoteDmVoiceCalls(huddles, remoteVoices),
+    ctx.agents,
+    ctx.relay,
+    nativeHuddles,
+    (call, error) => {
+      if (remoteVoices.snapshot().id === call) huddles.remoteVoiceError(error);
+      else huddles.voiceError(call, error);
+    },
+  );
   provideHuddleStatus(ctx, huddles);
   const stopRing = createHuddleRing(huddles);
-  const openLink = (url: string) => {
+  // The Huddle window has no pane; the side column's panel passes its own.
+  const openLink = (url: string, pane?: "main" | "side") => {
     const connection = ctx.relay.snapshot();
     if (!connection.viewer || !connection.origin) return false;
     const target = buzzLinkTarget(url, {
@@ -33,7 +58,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       communityOrigin: connection.origin,
     });
     if (!target) return false;
-    void ctx.navigation.open(target);
+    openFromPanel(ctx.navigation, target, pane);
     return true;
   };
   const companion = createHuddleWindow(
@@ -69,7 +94,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.effect(() => async () => {
     stopRing();
-    await Promise.all([companion.dispose(), huddles.dispose()]);
+    remoteVoices.dispose();
+    await Promise.all([stopVoices(), companion.dispose(), huddles.dispose()]);
   });
   ctx.conversation.registerChatMenu((props) => (
     <SoloHuddleMenu
@@ -82,6 +108,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.panels.register({
     id: "huddles",
     title: "Huddles",
+    // A live call: it stays a tab until it survives a dialog closing.
+    inline: false,
     matches: (target) => !!parseHuddleTarget(target),
     toolbar: () => (
       <HuddleCapsule
@@ -92,6 +120,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     channelLauncher: (props) => (
       <HuddleLauncher
+        agents={ctx.agents}
         {...props}
         relay={ctx.relay}
         huddles={huddles}

@@ -10,6 +10,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { SmileyIcon } from "../../shared/design-system/icons";
+import { useReadyImage } from "../../shared/design-system/useReadyImage";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { ReactionDelivery, ReactionTool } from "../conversation/ReactionTool";
@@ -23,12 +25,13 @@ import type {
   MessageReaction,
   Profile,
 } from "../relay/contracts";
-import type { CustomEmoji } from "../relay/emoji";
+import { isReactionShortcode, type CustomEmoji } from "../relay/emoji";
 import type { RelaySession } from "../relay/session";
 import type { OutgoingEvent } from "../relay/outbox";
 import { selectProfiles } from "../relay/profile-selection";
 import styles from "./Messages.module.css";
 import { isUnicodeEmojiOnly } from "./emoji-size";
+import { catalogEmoji, useReactionEmoji } from "./reaction-emoji";
 
 type Props = {
   row: ChannelMessage;
@@ -39,8 +42,6 @@ type Props = {
   inline: ContributionReader<InlineRenderer>;
 };
 const noSubscribe = () => () => {};
-const noOperations = Object.freeze([]);
-const empty = () => noOperations;
 
 function useReactionAction({ row, session, disabled }: Props) {
   const presented = useConversationPresentation();
@@ -55,27 +56,30 @@ function useReactionAction({ row, session, disabled }: Props) {
     },
     [],
   );
-  const operations = useSyncExternalStore(
-    session.outbox?.subscribe ?? noSubscribe,
-    session.outbox?.snapshot ?? empty,
-    session.outbox?.snapshot ?? empty,
-  );
   const blocksToggle = (item: OutgoingEvent) =>
-    ["sending", "failed", "unknown"].includes(item.delivery) &&
+    (item.delivery === "sending" ||
+      item.delivery === "failed" ||
+      item.delivery === "unknown") &&
     session.messages.reactionTarget(item.event) === row.id;
-  const busy = operations.some(blocksToggle);
+  const isBusy = () => session.outbox?.snapshot?.().some(blocksToggle) ?? false;
+  const busy = useSyncExternalStore(
+    session.outbox?.subscribe ?? noSubscribe,
+    isBusy,
+    isBusy,
+  );
+  const mine = (content: string, emoji?: CustomEmoji) =>
+    row.reactions
+      .find(
+        (reaction) =>
+          reaction.content === content && reaction.emoji?.url === emoji?.url,
+      )
+      ?.events.filter((event) => event.authorId === session.viewer) ?? [];
   const toggle = (content: string, emoji?: CustomEmoji) => {
     if (!active.current || session.outbox?.snapshot().some(blocksToggle))
       return false;
     try {
-      const group = row.reactions.find(
-        (reaction) =>
-          reaction.content === content && reaction.emoji?.url === emoji?.url,
-      );
-      const mine =
-        group?.events.filter((event) => event.authorId === session.viewer) ??
-        [];
-      if (mine.length) session.messages.remove(mine.map((event) => event.id));
+      const own = mine(content, emoji);
+      if (own.length) session.messages.remove(own.map((event) => event.id));
       else {
         session.messages.react(row.id, content, emoji);
       }
@@ -90,22 +94,7 @@ function useReactionAction({ row, session, disabled }: Props) {
       return false;
     }
   };
-  return { toggle, disabled: disabled || busy, error };
-}
-
-const catalogIndexes = new WeakMap<
-  readonly CustomEmoji[],
-  ReadonlyMap<string, CustomEmoji>
->();
-/** Resolve picker selections against one index per custom-emoji catalog snapshot. */
-function catalogEmoji(entries: readonly CustomEmoji[], content: string) {
-  if (!content.startsWith(":")) return undefined;
-  let index = catalogIndexes.get(entries);
-  if (!index) {
-    index = new Map(entries.map((entry) => [`:${entry.shortcode}:`, entry]));
-    catalogIndexes.set(entries, index);
-  }
-  return index.get(content.toLowerCase());
+  return { toggle, mine, disabled: disabled || busy, busy, error };
 }
 
 /** The emoji contribution owns the single reaction-picker action. */
@@ -119,6 +108,8 @@ export function MessageReactionControls(props: Props) {
   const action = useReactionAction(props);
   const select = (content: string) =>
     action.toggle(content, catalogEmoji(catalog.entries, content));
+  const reacted = (content: string) =>
+    action.mine(content, catalogEmoji(catalog.entries, content)).length > 0;
   return (
     <>
       <ReactionTool
@@ -128,6 +119,7 @@ export function MessageReactionControls(props: Props) {
         messageId={row.id}
         disabled={action.disabled}
         select={select}
+        reacted={reacted}
         showDelivery={false}
       />
       {action.error && <span role="alert">{action.error}</span>}
@@ -142,29 +134,53 @@ function ReactionGlyph({
   reaction: MessageReaction;
   session: RelaySession;
 }) {
-  const source = reaction.emoji ? session.media(reaction.emoji.url) : undefined;
-  const [failed, setFailed] = useState<string>();
-  return source && source !== failed ? (
-    <img
-      className={styles.reactionCustomEmoji}
-      src={source}
-      alt=""
-      draggable={false}
-      onError={() => setFailed(source)}
-    />
+  const emoji = useReactionEmoji(reaction, session);
+  const source = emoji ? session.media(emoji.url) : undefined;
+  return source ? (
+    <ReactionImage key={source} source={source} reaction={reaction} />
   ) : (
+    <ReactionText reaction={reaction} />
+  );
+}
+
+function ReactionImage({
+  source,
+  reaction,
+}: {
+  source: string;
+  reaction: MessageReaction;
+}) {
+  const { status, failing, image } = useReadyImage(source, "eager");
+  // A source that failed keeps the placeholder until a retry loads.
+  const placeholder = failing && status !== "loaded";
+  return (
+    <>
+      {placeholder && <ReactionText reaction={reaction} />}
+      {status !== "failed" && (
+        <img
+          {...image}
+          className={styles.reactionCustomEmoji}
+          alt=""
+          draggable={false}
+          hidden={placeholder}
+        />
+      )}
+    </>
+  );
+}
+
+function ReactionText({ reaction }: { reaction: MessageReaction }) {
+  // A shortcode is never a reaction's visible content: refused, failed and
+  // unknown images get a neutral glyph, and the shortcode stays in the label.
+  if (isReactionShortcode(reaction.content))
+    return <SmileyIcon className={styles.reactionPlaceholder} />;
+  return (
     <span
-      className={
-        reaction.emoji
-          ? styles.reactionFallbackEmoji
-          : styles.reactionNativeEmoji
-      }
-      data-reaction-artwork={
-        (!reaction.emoji && isUnicodeEmojiOnly(reaction.content)) || undefined
-      }
+      className={styles.reactionNativeEmoji}
+      data-reaction-artwork={isUnicodeEmojiOnly(reaction.content) || undefined}
       aria-hidden="true"
     >
-      {reaction.emoji ? `:${reaction.emoji.shortcode}:` : reaction.content}
+      {reaction.content}
     </span>
   );
 }
@@ -294,7 +310,7 @@ function ReactionEmoji({
   session,
   profiles,
   disabled,
-  unavailable,
+  busy,
   toggle,
   onFocusedRemoval,
   previewWarm,
@@ -308,7 +324,7 @@ function ReactionEmoji({
   session: RelaySession;
   profiles?: ReadonlyMap<string, Profile> | undefined;
   disabled: boolean;
-  unavailable: boolean;
+  busy: boolean;
   toggle(content: string, emoji?: CustomEmoji): boolean;
   onFocusedRemoval?: (() => void) | undefined;
   previewWarm: boolean;
@@ -324,7 +340,9 @@ function ReactionEmoji({
   const emojiAnchor = useRef<HTMLSpanElement>(null);
   const peopleList = useRef<HTMLElement>(null);
   const [overflowing, setOverflowing] = useState(false);
-  const shown = previewOpen && !previewDismissed && !unavailable;
+  const unavailable = disabled || busy;
+  // Who reacted stays readable to people who cannot react.
+  const shown = previewOpen && !previewDismissed && !busy;
   const grouped = authorIds.length > 1;
   const labelProfiles = useMemo(
     () => selectProfiles(session.profiles, grouped ? [] : authorIds),
@@ -344,12 +362,18 @@ function ReactionEmoji({
         authorId.slice(0, 10));
   const revealName = () => {
     if (reaction.emoji) return;
-    void import("./reaction-name").then(({ reactionName }) =>
-      setName(reactionName(reaction.content)),
+    // A failed load keeps the raw content; the next hover or focus tries
+    // again (see use-reaction-name.ts: only a new document refetches).
+    void import("./reaction-name").then(
+      ({ reactionName }) => setName(reactionName(reaction.content)),
+      (error) => console.warn("The reaction name table didn't load", error),
     );
   };
   return (
-    <span className={`${styles.reactionItem} buzz-compact-controls`}>
+    <span
+      className={`${styles.reactionItem} buzz-compact-controls`}
+      data-mine={mine || undefined}
+    >
       <PreviewCard
         side="top"
         align="center"
@@ -379,8 +403,9 @@ function ReactionEmoji({
             data-reaction-url={reaction.emoji?.url}
             aria-label={`${reaction.content}: ${grouped ? `${authorIds.length} people` : user}`}
             aria-pressed={mine}
+            // Not disabled: hover, focus and Tab into the preview stay
+            // available, and keys reach ancestors. onClick rejects activation.
             aria-disabled={unavailable}
-            disabled={disabled}
             onMouseEnter={(event) => {
               setPreviewDismissed(false);
               const tilt = `${Math.random() * 20 - 10}deg`;
@@ -460,6 +485,8 @@ export function MessageReactions(
   const select = (content: string) => {
     return action.toggle(content, catalogEmoji(catalog.entries, content));
   };
+  const reacted = (content: string) =>
+    action.mine(content, catalogEmoji(catalog.entries, content)).length > 0;
   // Count people, not duplicate events. Each emoji shares one control and preview.
   const reactions = useMemo(
     () =>
@@ -481,6 +508,17 @@ export function MessageReactions(
       data-populated={(active && reactions.length > 0) || undefined}
       role="group"
       aria-label="Reactions"
+      // Copies keep each reaction and how many people chose it.
+      data-copy-text={
+        active
+          ? reactions
+              .map(
+                ({ reaction, authorIds }) =>
+                  `${reaction.content} ${authorIds.length}`,
+              )
+              .join(", ")
+          : ""
+      }
       onMouseEnter={() => setPointerInRow(true)}
       onMouseLeave={() => {
         setPointerInRow(false);
@@ -507,7 +545,7 @@ export function MessageReactions(
               session={session}
               profiles={props.profiles}
               disabled={props.disabled}
-              unavailable={action.disabled}
+              busy={action.busy}
               toggle={action.toggle}
               onFocusedRemoval={props.onFocusedRemoval}
               // Who reacted is a preview (DESIGN.md "Hover timing"): once one is
@@ -552,6 +590,7 @@ export function MessageReactions(
               messageId={row.id}
               disabled={action.disabled}
               select={select}
+              reacted={reacted}
               showDelivery={false}
             />
           </span>

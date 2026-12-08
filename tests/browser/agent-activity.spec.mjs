@@ -4,6 +4,7 @@ import { open, wheel, virtuaIdle } from "./timeline.mjs";
 import { closeSettings } from "./navigation.mjs";
 import { npubEncode } from "nostr-tools/nip19";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { animationsSettled } from "./animations.mjs";
 test.use({
   productionBroker: true,
   // Navigation can publish read positions through the real broker.
@@ -13,7 +14,9 @@ test.use({
 
 // Agent responses live in history; human typing stays beside the composer.
 const channelComposer = (page) =>
-  page.getByRole("tabpanel", { name: "Alpha", exact: true });
+  page
+    .getByRole("region", { name: "Alpha", exact: true })
+    .or(page.getByRole("tabpanel", { name: "Alpha", exact: true }));
 const activityTrigger = (scope) =>
   scope.locator("[data-agent-activity-trigger]");
 const responseAvatars = (trigger) =>
@@ -195,7 +198,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
     .toBe(true);
   await page
     .locator(
-      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
     )
     .click();
   // A busy skip followed by a successful retry must not masquerade as recovery.
@@ -223,11 +226,9 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
     await expect(agentRow(popup, agent)).toHaveAccessibleName(
       /^View .+ activity$/,
     );
-    await expect(agentRow(popup, agent)).toContainText(
-      "No current step details received.",
-    );
-    await expect(agentRow(popup, agent)).toContainText(
-      "Work with unconfirmed thread",
+    // Unscoped work has no conversation to name, so the status ends the row.
+    await expect(agentRow(popup, agent)).toHaveText(
+      /No current step details received\.$/,
     );
     await expect(agentActivityAction(popup, agent)).toHaveCount(1);
   }
@@ -252,7 +253,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
 
   await page
     .locator(
-      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
     )
     .click();
   // The popup's action has unmounted; focus returns to its floating trigger.
@@ -261,12 +262,14 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
   await expectProfile(page, second);
   await page
     .locator(
-      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
     )
     .click();
   await expect(trigger).toBeFocused();
 
-  const sockets = app.relay.sockets.length;
+  const sockets = app.relay.sockets.filter(
+    (s) => s.community === "primary",
+  ).length;
   await page.getByRole("button", { name: "Your profile", exact: true }).click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page
@@ -286,7 +289,9 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
   await expect
     .poll(() => app.relay.hasRoute("primary", "observer"))
     .toBe(false);
-  expect(app.relay.sockets).toHaveLength(sockets);
+  expect(
+    app.relay.sockets.filter((s) => s.community === "primary"),
+  ).toHaveLength(sockets);
   await closeSettings(page);
   await page.locator('[data-channel-id="alpha"]').click();
   await expect(
@@ -322,7 +327,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
   // order, are the barrier for each transition. The route survives closing the profile.
   await page
     .locator(
-      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+      '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
     )
     .click();
   app.observer(activity("turn_liveness", "alpha", "parallel"), firstKey);
@@ -560,11 +565,7 @@ test.describe("thread activity", () => {
     await expect(threadStatus).toBeEmpty();
     await expect(channelTrigger).toHaveCount(0);
     // Finish panel entrance before starting the eight-second working signal.
-    await page.locator("[data-panel-dock]").evaluate(async (element) => {
-      await Promise.all(
-        element.getAnimations().map((animation) => animation.finished),
-      );
-    });
+    await animationsSettled(page.locator("[data-panel-dock]"));
     const typing = sendTyping(root.id);
     await expect(threadTrigger).toHaveAccessibleName(onlyAgent);
     await expect(threadStatus).toHaveText(/ is working$/);
@@ -600,8 +601,8 @@ test.describe("thread activity", () => {
     app.observer(activity("turn_liveness", "alpha", "parallel-two"), key);
     sendTyping(root.id);
     await openWorkingNow(page, composer);
-    await expect(agentRow(popup, agent)).toContainText(
-      "Work with unconfirmed thread",
+    await expect(agentRow(popup, agent)).toHaveText(
+      /No current step details received\.$/,
     );
     await expect(agentRow(popup, agent)).not.toContainText("Thread ·");
     await expect(threadTrigger).toHaveAccessibleName(onlyAgent);
@@ -613,7 +614,7 @@ test.describe("thread activity", () => {
     await expectProfile(page, agent);
     await page
       .locator(
-        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
       )
       .click();
     // The profile and Thread share the detail pane; return to the thread.
@@ -634,7 +635,7 @@ test.describe("thread activity", () => {
     await expectProfile(page, agent);
     await page
       .locator(
-        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
       )
       .click();
     await openThread();
@@ -653,7 +654,7 @@ test.describe("thread activity", () => {
     await expectProfile(page, agent);
     await page
       .locator(
-        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button:not([role="tab"])',
+        '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
       )
       .click();
     // The reply summary opens the thread; channel activity never guesses
@@ -661,7 +662,7 @@ test.describe("thread activity", () => {
     await openThread();
     await page
       .locator(
-        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"])',
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .click();
     await expect(thread).toHaveCount(0);
@@ -680,8 +681,12 @@ test.describe("thread activity", () => {
     app.observer(activity("turn_completed", "alpha", "parallel-two"), key);
     sendEvent(9, root.id, key, "Thread work finished");
     await expect(threadTrigger).toHaveCount(0);
-    sendTyping();
-    await expect(marker).toBeVisible();
+    // A thread reply also quiets the agent's channel-level typing for two
+    // seconds, so channel work shows from its first pulse after that.
+    await expect(async () => {
+      sendTyping();
+      await expect(marker).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 10_000 });
     const workingBox = await marker.boundingBox();
     expect(workingBox).toEqual(
       expect.objectContaining({ width: 26, height: 15 }),
@@ -829,11 +834,7 @@ test.describe("thread activity", () => {
     await expect(humanTyping(thread)).not.toContainText("Worker");
     await expect(workingStatus).toHaveText(/ are working\. .+ is typing$/);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("[data-panel-dock]").evaluate(async (element) => {
-      await Promise.all(
-        element.getAnimations().map((animation) => animation.finished),
-      );
-    });
+    await animationsSettled(page.locator("[data-panel-dock]"));
     for (const key of keys) publish(key, roots[0]);
     publish(human, roots[0]);
     await expect(threadTrigger).toHaveAccessibleName(
@@ -863,7 +864,7 @@ test.describe("thread activity", () => {
     await expect(humanTyping(thread)).toHaveCount(0);
     await page
       .locator(
-        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"])',
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .click();
     await openThread(roots[1]);
@@ -874,7 +875,7 @@ test.describe("thread activity", () => {
     await expect(workingStatus).toBeEmpty();
     await page
       .locator(
-        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"])',
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .click();
     await openThread(roots[0]);
@@ -894,21 +895,29 @@ test.describe("thread activity", () => {
     await expect(humanTyping(thread)).toHaveCount(0);
     await page
       .locator(
-        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"])',
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .click();
     // The channel composer uses the same floating control and popup rows.
     const channelStatus = composer.locator("[data-agent-working-status]");
-    publish(keys[0]);
-    await expect(channelTrigger).toHaveAccessibleName(
-      "Activity: Worker 1 working",
-    );
+    // Their thread replies also quieted the agents' channel-level typing for
+    // two seconds, so channel work shows from the first pulse after that.
+    await expect(async () => {
+      publish(keys[0]);
+      await expect(channelTrigger).toHaveAccessibleName(
+        "Activity: Worker 1 working",
+        { timeout: 1000 },
+      );
+    }).toPass({ timeout: 10_000 });
     await expect(channelStatus).toHaveText("Worker 1 is working");
     await expect(humanTyping(composer)).toHaveCount(0);
-    publish(keys[1]);
-    await expect(channelTrigger).toHaveAccessibleName(
-      "Activity: 2 agents working",
-    );
+    await expect(async () => {
+      publish(keys[1]);
+      await expect(channelTrigger).toHaveAccessibleName(
+        "Activity: 2 agents working",
+        { timeout: 1000 },
+      );
+    }).toPass({ timeout: 10_000 });
     await expect(channelStatus).toHaveText(
       /^Worker [12], Worker [12] are working$/,
     );

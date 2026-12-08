@@ -156,6 +156,11 @@ const TEXT_ROLES = [
  * every fill it can actually sit on, and hover is one of them.
  */
 const PAIRS = [
+  ...["--text-standard", "--text-subtle", "--text-metadata"].map((role) => [
+    role,
+    "--surface-inset-subtle",
+  ]),
+  ["--text-metadata", "--surface-preview-paper"],
   ["--text-control-selected", "--surface-control-selected"],
   ...[
     "affordance-call-join",
@@ -194,6 +199,8 @@ const PAIRS = [
   ].map((role) => [role, "--affordance-navigation-selected"]),
   // Small status/count badges on a selected row keep their own readable pair.
   ["--text-row-selected-detail", "--surface-row-selected-detail"],
+  ["--text-dock-count", "--surface-dock-count"],
+  ["--text-corner-count", "--surface-corner-count"],
   ["--text-subtle", "--affordance-popover-selected"],
   ...["control", "control-hover", "control-pressed", "selected"].map(
     (state) => ["--text-standard", `--affordance-floating-${state}`],
@@ -201,6 +208,8 @@ const PAIRS = [
   ["--text-standard", "--affordance-floating-hover"],
   ["--text-danger", "--affordance-floating-hover"],
   ["--text-inverse", "--surface-inverse"],
+  ["--text-on-status-success", "--surface-status-success"],
+  ["--text-on-status", "--surface-status-danger"],
   ["--text-link", "--affordance-link-hover"],
   // Mentions: ink on the highlight, and the own-bubble pairing, at rest and hover.
   ...["", "-hover"].flatMap((state) => [
@@ -212,6 +221,8 @@ const PAIRS = [
   // quieter overlay under the pointer.
   ["--text-standard", "--affordance-reaction"],
   ["--text-message-own", "--affordance-reaction-own"],
+  ["--text-reaction-self", "--affordance-reaction-self"],
+  ["--text-reaction-self-own", "--affordance-reaction-self-own"],
   ["--text-message-own", "--affordance-message-own-hover"],
   // An arrival cue lays the regular step across the whole bubble.
   ["--text-standard", "--affordance-message-highlight"],
@@ -238,7 +249,7 @@ const PAIRS = [
 /**
  * Tint surfaces and the coloured text that sits on them, as steps.
  *
- * DESIGN.md: "tint carries a meaning and takes coloured text". The accent tint
+ * A tint carries a meaning and takes coloured text. The accent tint
  * and its hover are both real surfaces — a chip at rest and a chip under the
  * cursor — and the hover is the harder one, which is where the gap was.
  */
@@ -276,11 +287,18 @@ const BOUNDARY_ROLES = [
   "--chart-series-2",
   "--chart-series-3",
   "--chart-series-4",
+  // Categorical glyphs and dots stand on the palette's surfaces.
+  "--icon-categorical-blue",
+  "--icon-categorical-green",
+  "--icon-categorical-amber",
+  "--icon-categorical-orange",
   ...MESSAGE_ICON_ROLES,
 ];
 
 const TINT_PAIRS = [
   ["--text-warning", "--affordance-warning"],
+  ["--text-on-find-match", "--surface-find-match"],
+  ["--text-on-find-match", "--surface-find-match-active"],
   ["--text-success", "--affordance-success"],
   ["--text-success", "--affordance-success-hover"],
   ["--text-success", "--affordance-success-pressed"],
@@ -292,6 +310,13 @@ const TINT_PAIRS = [
   ["--green-12", "--green-3"],
   ["--purple-12", "--purple-3"],
   ["--purple-12", "--purple-4"],
+  ["--text-categorical-blue", "--surface-categorical-blue"],
+  ["--text-categorical-blue", "--surface-categorical-blue-hover"],
+  ["--text-categorical-green", "--surface-categorical-green"],
+  ["--text-categorical-green", "--surface-categorical-green-hover"],
+  ["--text-categorical-amber", "--surface-categorical-amber"],
+  ["--text-categorical-amber", "--surface-categorical-amber-hover"],
+  ["--text-search-match", "--surface-search-match"],
 ];
 
 const css = readFileSync(TOKENS, "utf8");
@@ -530,6 +555,8 @@ const accentFamilies = [
   ),
 ];
 const ACCENT_PAIRS = [
+  ["--text-dock-count", "--surface-dock-count"],
+  ["--text-corner-count", "--surface-corner-count"],
   ["--text-on-selection", "--surface-text-selection"],
   ["--text-on-selection-own", "--surface-text-selection-own"],
   ["--text-sidebar-selected", "--surface-sidebar-selected"],

@@ -17,14 +17,25 @@ import {
   CheckIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
 import type { ComposerSession } from "../../features/messages/composer-session";
-import { outsideMentionDetail } from "./mention-candidates";
+import { withHumanMentionSelection } from "../../features/messages/mention-draft";
+import {
+  outsideMentionDetail,
+  remoteMentionDetail,
+} from "./mention-candidates";
+import {
+  allowsOutsideMentions,
+  directMessageAddsAgents,
+  FixedDirectMessage,
+  outsideMentionReferences,
+} from "../../features/messages/mention-admission";
 import { matchPerson } from "../../features/search/person-match";
 import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
+import { useCheckedAtOpen } from "../../features/search/checked-first";
 import "../../shared/design-system/styles/scrollbars.css";
 import styles from "./Mentions.module.css";
 
@@ -65,6 +76,15 @@ export function MentionPicker({
   // The picker stays mounted while closed; each opening is its own lifetime.
   const [opening, setOpening] = useState(0);
   const lifetime = `picker:${useId()}:${opening}`;
+  // Agents addressed at opening, or when the search last changed, list first.
+  const addressedAtOpen = useCheckedAtOpen(
+    audience?.recipients ?? [],
+    `${opening}:${search.trim()}`,
+  );
+  const addressed = useMemo(
+    () => new Set(addressedAtOpen.map((person) => person.pubkey)),
+    [addressedAtOpen],
+  );
   const model = useMentionChoices(
     session,
     channelId,
@@ -72,6 +92,8 @@ export function MentionPicker({
     search,
     lifetime,
     open && !disabled,
+    addressed,
+    !audience,
   );
   const {
     profiles,
@@ -90,6 +112,12 @@ export function MentionPicker({
     open && !disabled && !!selectTeam,
   );
   const parentAdmission = !!channel && channel.channelType !== "solo";
+  // A DM adds the agents tagged in it; its people stay references.
+  const addsAgents = directMessageAddsAgents(
+    session,
+    channel,
+    useContext(FixedDirectMessage),
+  );
   const members =
     draftRoster?.map((person) => person.pubkey) ?? channel?.members;
   // Only an open chooser demands names; typing must not join every member.
@@ -121,7 +149,11 @@ export function MentionPicker({
       audience.toggle(recipient);
       return;
     }
-    if (select(recipient)) {
+    // An agent tag stops a DM send whose profile check fails.
+    const agent = candidates.some(
+      (choice) => choice.recipient.pubkey === recipient.pubkey && choice.agent,
+    );
+    if (select(agent ? { ...recipient, agent: true } : recipient)) {
       accepted.current = true;
       setOpen(false);
     }
@@ -141,7 +173,7 @@ export function MentionPicker({
   };
   const personKey = (pubkey: string) => `person:${pubkey}`;
   const teamKey = (id: string) => `team:${id}`;
-  // Order stays rankMentions', shared with inline @ completion and mobile.
+  // Highlight follows the installed order, including addressed-first rows.
   // The highlight skips rows that cannot be chosen, as the arrow keys did.
   const highlight = useSearchHighlight({
     query: search,
@@ -293,11 +325,12 @@ export function MentionPicker({
               variant="capsule"
               inputRef={searchInput}
               label={
-                draftRoster
-                  ? "Search recipients"
-                  : inviteAgents
-                    ? "Search members and agents"
-                    : "Search community people and agents"
+                !audience &&
+                allowsOutsideMentions(channel, draftRoster, inviteAgents)
+                  ? "Search community people and agents"
+                  : draftRoster
+                    ? "Search recipients"
+                    : "Search members and agents"
               }
               value={search}
               onValueChange={setSearch}
@@ -307,7 +340,11 @@ export function MentionPicker({
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.preventDefault();
                 // Shift+Enter and Shift+arrows stay text keys, as before.
-                const handled = !event.shiftKey && highlight.keyDown(event);
+                const handled =
+                  !event.shiftKey &&
+                  withHumanMentionSelection(event.nativeEvent, () =>
+                    highlight.keyDown(event),
+                  );
                 // Keep these keys from the composer behind the popup.
                 if (handled || event.key === "Enter") event.stopPropagation();
               }}
@@ -389,9 +426,11 @@ export function MentionPicker({
                   agent,
                   elsewhere,
                   disabled: reason,
-                  fullName,
+                  otherName,
+                  execution,
                 }) => {
                   const managedBy = model.managedBy.get(recipient.pubkey);
+                  const remoteDetail = remoteMentionDetail(execution);
                   // Each addressed agent's row shows a check; fill is only
                   // the keyboard and pointer highlight.
                   const addressed = !!audience?.recipients.some(
@@ -412,7 +451,11 @@ export function MentionPicker({
                       aria-current={false}
                       aria-pressed={audience ? addressed : undefined}
                       disabled={disabled || !!reason}
-                      onClick={() => chooseRecipient(recipient)}
+                      onClick={(event) =>
+                        withHumanMentionSelection(event.nativeEvent, () =>
+                          chooseRecipient(recipient),
+                        )
+                      }
                       label={
                         <span className="flex flex-col whitespace-normal">
                           {/* One element, so the flex column keeps the
@@ -433,21 +476,32 @@ export function MentionPicker({
                             {agent && <span className="sr-only"> Agent</span>}
                           </span>
                           {reason && <small>{reason}</small>}
-                          {((fullName && fullName !== label) ||
+                          {(remoteDetail ||
+                            otherName ||
                             managedBy ||
                             !members?.includes(recipient.pubkey)) && (
                             <small className="text-caption text-subtle">
-                              {/* A verified full name sits beside the detail. */}
+                              {/* The other verified name sits beside the detail. */}
                               {[
-                                fullName !== label ? fullName : undefined,
+                                otherName,
+                                remoteDetail,
                                 managedBy,
                                 members?.includes(recipient.pubkey)
                                   ? undefined
-                                  : inviteAgents
+                                  : inviteAgents &&
+                                      !outsideMentionReferences(
+                                        channel,
+                                        agents.identities,
+                                        recipient.pubkey,
+                                      )
                                     ? parentAdmission
                                       ? "Adds to channel when you send"
                                       : "Adds to chat when you send"
-                                    : outsideMentionDetail(channel, elsewhere),
+                                    : outsideMentionDetail(
+                                        channel,
+                                        elsewhere,
+                                        agent && addsAgents,
+                                      ),
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}
@@ -470,11 +524,7 @@ export function MentionPicker({
                             session.media,
                           )}
                           size="large"
-                          shape={
-                            agent || !members?.includes(recipient.pubkey)
-                              ? "squircle"
-                              : "circle"
-                          }
+                          shape={agent ? "squircle" : "circle"}
                         />
                       }
                     />
@@ -509,7 +559,11 @@ export function MentionPicker({
                     </span>
                   }
                   aria-label={`${team.name} · ${team.detail}`}
-                  onClick={() => chooseTeam(team)}
+                  onClick={(event) =>
+                    withHumanMentionSelection(event.nativeEvent, () =>
+                      chooseTeam(team),
+                    )
+                  }
                 />
               ))}
               {members && !candidates.length && !teams.choices.length && (

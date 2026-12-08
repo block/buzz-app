@@ -201,13 +201,29 @@ test.each([
     "resolution",
   ],
   [422, "video too long: duration exceeds 600 seconds", "duration"],
-  [415, "unsupported container: only MP4 is accepted", "rejected"],
-])("names the relay's %i video rule: %s", async (status, error, code) => {
+  [415, "unsupported container: only MP4 is accepted", "type"],
+  [415, "disallowed content type: application/x-msdownload", "type"],
+  // Relays older than block/buzz#2006 answer this one with 400.
+  [400, "unknown content type", "type"],
+])("names the relay's %i content rule: %s", async (status, error, code) => {
   const h = await harness(() => Response.json({ error }, { status }));
   try {
     const response = await h.post();
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ code });
+  } finally {
+    await h.close();
+  }
+});
+
+test("names an image over the relay's pixel limit from its 413 text", async () => {
+  const h = await harness(() =>
+    Response.json({ error: "image dimensions too large" }, { status: 413 }),
+  );
+  try {
+    const response = await h.post();
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ code: "dimensions" });
   } finally {
     await h.close();
   }
@@ -485,3 +501,37 @@ test.each(["text/html"])(
     }
   },
 );
+
+test("an upload the community refuses marks its response for the connection", async () => {
+  let reply;
+  const h = await harness(async () => reply());
+  try {
+    for (const [status, body, mark] of [
+      [403, "authorization denied\n", "access"],
+      [401, "authentication required\n", "sign-in"],
+      [403, "evidence rejected\n", "sign-in"],
+      // The media route's own membership refusal (non-member or banned).
+      [403, JSON.stringify({ error: "relay membership required" }), "access"],
+      // The REST refusal, at 97 bytes past the old 64-byte copy bound.
+      [
+        403,
+        JSON.stringify({
+          error: "relay_membership_required",
+          message: "You must be a relay member to access this relay",
+        }),
+        "access",
+      ],
+      // An item's or an edge's refusal says nothing about the community.
+      [403, JSON.stringify({ error: "restricted: p-gated" }), null],
+      [403, "<html>Forbidden</html>", null],
+    ]) {
+      reply = () => new Response(body, { status });
+      const response = await h.post();
+      // The route still reports its own upload error.
+      expect(await response.json()).toEqual({ code: "denied" });
+      expect(response.headers.get("x-buzz-refusal")).toBe(mark);
+    }
+  } finally {
+    await h.close();
+  }
+});

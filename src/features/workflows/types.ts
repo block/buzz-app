@@ -29,6 +29,12 @@ export interface WorkflowView<T> {
     status: "idle" | "loading" | "ready" | "error" | "unavailable";
     data: T;
     error?: string;
+    /** With `error`, a read that can recover without the user: the stream
+     * dropped or the read was cancelled (`interrupted`), relay admission asked
+     * for a delay (`paused`), or a channel stopped being readable (`access`). */
+    cause?: "interrupted" | "paused" | "access";
+    /** With `paused`: the earliest the same read can be admitted. */
+    retryAfterMs?: number;
   }>;
   subscribe(listener: () => void): () => void;
   refresh(options?: { ifStale?: boolean }): Promise<void>;
@@ -86,10 +92,17 @@ export type WorkflowAvailability = Readonly<{
 /** Bundled UI contract. No socket, signer, arbitrary HTTP, scheduler or approval writes. */
 export interface WorkflowCapability {
   readonly availability: WorkflowAvailability;
+  /** Local verified ownership evidence; the relay authorizes every deletion. */
+  readonly permissions: Readonly<{
+    canDelete(workflow: WorkflowReference): boolean;
+    subscribe(listener: () => void): () => void;
+  }>;
   /** Arrays page a batch of up to 128 channels; single-channel detail reads stay bounded. */
   definitions(
     channelId: string | readonly string[],
   ): WorkflowView<WorkflowDefinitions>;
+  /** The live stream is back after a drop, so interrupted reads can resume. */
+  onReconnect(listener: () => void): () => void;
   runs(
     workflow: WorkflowReference,
     cursor?: WorkflowRunCursor,

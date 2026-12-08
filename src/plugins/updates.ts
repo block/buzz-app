@@ -271,6 +271,7 @@ const gitSource = (source: PluginUpdateSource | undefined) =>
   source && "repository" in source ? source : undefined;
 
 const MAX_RETAINED_UPDATE_QUEUES = 50;
+const FOLDER_READ_WAIT_MS = 15_000;
 const MAX_RETAINED_UPDATE_REQUESTS = 1024;
 const MAX_RETAINED_UPDATE_OWNERS = 16;
 
@@ -302,9 +303,18 @@ export function createPluginUpdates(
   let observedChecks: PluginUpdateChecks | undefined;
   let unsubscribeChecks = () => {};
   let checking = false;
-  // Saved-folder reads in flight; they count as checking.
+  // Saved-folder reads in flight. They stay out of the shared status so a
+  // slow volume never blocks Git updates; explicit waits are bounded.
   const folderReads = new Set<Promise<void>>();
-  const allFolderReads = () => Promise.all([...folderReads]).then(() => {});
+  const allFolderReads = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      Promise.all([...folderReads]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, FOLDER_READ_WAIT_MS);
+      }),
+    ]).then(() => clearTimeout(timer));
+  };
   let lastCheck: number | undefined;
   let lastSources = "";
   let freshnessTimer: ReturnType<typeof setTimeout> | undefined;
@@ -349,6 +359,15 @@ export function createPluginUpdates(
           }),
         )
       : "";
+  };
+  const hasGitSources = () => {
+    const { configuration } = plugins.snapshot();
+    return (
+      configuration.status === "ready" &&
+      configuration.catalog.plugins.some((plugin) =>
+        gitSource(pluginUpdateSource(plugins, plugin.manifest.id)),
+      )
+    );
   };
   const getEligibleCount = () => {
     const { configuration } = plugins.snapshot();
@@ -396,7 +415,7 @@ export function createPluginUpdates(
     const { configuration } = plugins.snapshot();
     if (closed || !plugins.imports || configuration.status !== "ready")
       return "unavailable";
-    if (checking || folderReads.size) return "checking";
+    if (checking) return "checking";
     if (!getEligibleCount()) return "disabled";
     const at = freshnessAt();
     if (
@@ -655,6 +674,8 @@ export function createPluginUpdates(
         .check(plugin, authorizeGit, eligible)
         .finally(() => {
           folderReads.delete(read);
+          // With no Git sources, the folder reads are the whole check.
+          if (!folderReads.size && !hasGitSources()) lastCheck = Date.now();
           publish();
         });
       folderReads.add(read);
@@ -667,14 +688,7 @@ export function createPluginUpdates(
     const { configuration } = plugins.snapshot();
     if (configuration.status !== "ready") return;
     // Folder-only catalogs complete offline: checkFolders reads them locally.
-    if (
-      !force &&
-      !online() &&
-      configuration.catalog.plugins.some((plugin) =>
-        gitSource(pluginUpdateSource(plugins, plugin.manifest.id)),
-      )
-    )
-      return;
+    if (!force && !online() && hasGitSources()) return;
     const now = Date.now();
     const sources = getSources();
     const remaining = delay(false);
@@ -1181,7 +1195,7 @@ export function createPluginUpdates(
     refresh() {
       if (refreshing) return refreshing;
       // A background check never waits on a stalled folder; an explicit
-      // refresh answers with every folder read in flight.
+      // refresh answers with the folder reads in flight, up to a bound.
       const run = check(true);
       const next = Promise.all([run, allFolderReads()]).then(readSnapshot);
       const coalesced = next.finally(() => {
@@ -1275,7 +1289,7 @@ export function createPluginUpdates(
       publish([...updates]);
     },
     check,
-    /** Settles when every folder read in flight has published. */
+    /** Settles when every folder read in flight has published, or after a bound. */
     folderReads: allFolderReads,
     nextCheck: () => delay(!!pending),
     dispose() {

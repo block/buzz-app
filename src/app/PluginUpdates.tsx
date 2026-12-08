@@ -467,6 +467,7 @@ export function PluginUpdates({
     setChecking((ids) => (ids.includes(id) ? ids : [...ids, id]));
     try {
       await store.check(true);
+      await store.folderReads();
     } finally {
       setChecking((ids) => ids.filter((item) => item !== id));
     }

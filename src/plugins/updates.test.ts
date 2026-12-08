@@ -718,11 +718,54 @@ it("answers refresh with folder results and completes folder-only checks offline
   try {
     const refreshed = updates.capability.refresh();
     await vi.waitFor(() => expect(checkFolder).toHaveBeenCalledOnce());
-    expect(updates.capability.getSnapshot().status).toBe("checking");
     finish();
     const snapshot = await refreshed;
     expect(snapshot.candidates).toMatchObject([{ candidateRevision: "new" }]);
     expect(snapshot.status).toBe("fresh");
+  } finally {
+    updates.dispose();
+  }
+});
+
+it("stops waiting on a stalled folder read after a bound", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  const checkFolder = vi.fn(() => new Promise<typeof f.candidate>(() => {}));
+  Object.assign(f.imports, { checkFolder });
+  const updates = createPluginUpdates(f.manager, f.authorize, () => false);
+  try {
+    let settled = false;
+    const refreshed = updates.capability.refresh().then((snapshot) => {
+      settled = true;
+      return snapshot;
+    });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(checkFolder).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await refreshed).status).not.toBe("checking");
+  } finally {
+    updates.dispose();
+  }
+});
+
+it("keeps a folder-only catalog fresh across hourly checks", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  const checkFolder = vi.fn(async () => ({ ...f.candidate, revision: "new" }));
+  Object.assign(f.imports, { checkFolder });
+  const updates = createPluginUpdates(f.manager, f.authorize, () => false);
+  try {
+    await updates.check();
+    await updates.folderReads();
+    expect(updates.capability.getSnapshot().status).toBe("fresh");
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await updates.check();
+    await updates.folderReads();
+    expect(checkFolder).toHaveBeenCalledTimes(2);
+    expect(updates.capability.getSnapshot().status).toBe("fresh");
   } finally {
     updates.dispose();
   }

@@ -904,7 +904,7 @@ export function PluginImport({
     if (!imports) return;
     setOpen(true);
     if (savedSource && "root" in savedSource && updateId) {
-      void load(() => imports.previewFolder(updateId));
+      void load(() => imports.previewFolder(updateId), !!updateAction);
       return;
     }
     checkSavedSource(false);

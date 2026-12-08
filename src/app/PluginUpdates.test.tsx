@@ -332,6 +332,69 @@ it("reviews and installs a queued folder update from its saved folder", async ()
   }
 });
 
+it("closes a queued folder review while its folder is still loading", async () => {
+  const f = managedFixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  f.imports.checkFolder.mockImplementation(async () => f.candidate);
+  f.imports.previewFolder.mockImplementation(() => new Promise(() => {}));
+  const view = f.mount();
+  try {
+    await screen.findByRole("button", {
+      name: "Update Notes. You confirm before it installs.",
+    });
+    const capability = f.installRequests.updates;
+    const token = capability?.getSnapshot().candidates[0]?.token;
+    if (!capability || !token) throw new Error("Expected a folder candidate");
+    let queue: ReturnType<typeof capability.queueUpdates>;
+    act(() => {
+      queue = capability.queueUpdates([token]);
+    });
+    const accepted = queue;
+    if (!accepted) throw new Error("Expected an admitted queue");
+    await waitFor(() => expect(f.imports.previewFolder).toHaveBeenCalled());
+    const review = await screen.findByRole("dialog");
+    fireEvent.click(within(review).getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(capability.getQueue(accepted.id)?.status).toBe("cancelled"),
+    );
+    expect(f.imports.install).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    await f.dispose();
+  }
+});
+
+it("keeps a folder row clear until Check again's folder read finishes", async () => {
+  const f = managedFixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  f.candidate.revision = f.plugin.revision;
+  let finish!: () => void;
+  f.imports.checkFolder
+    .mockRejectedValueOnce(new Error("Folder unavailable"))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(f.candidate);
+        }),
+    );
+  const view = f.mount();
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(f.imports.checkFolder).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByText("Couldn’t check for updates.")).toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(document.querySelector('[aria-busy="true"]')).toBeNull(),
+    );
+    expect(screen.queryByText("Couldn’t check for updates.")).toBeNull();
+  } finally {
+    view.unmount();
+    await f.dispose();
+  }
+});
+
 it("keeps a confirmed native install reviewing after its watchdog and cancellation until late success", async () => {
   const f = managedFixture();
   let finish!: (result: StorageResult) => void;

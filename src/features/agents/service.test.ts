@@ -26574,16 +26574,24 @@ describe("synced teams", () => {
       expect(channels.saveTeam).toHaveBeenCalledTimes(2);
     });
 
-    it("doesn't retry a move that something other than a reconnect asks for during it", async () => {
+    it("doesn't retry a move for another community's reconnect or another team's hold", async () => {
       const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
       const first = runnerGate<unknown>();
       const channels = teamChannels(async (edit) => {
         await edit.saving?.(sent);
         return first.promise;
       });
-      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
+      await vi.waitFor(() =>
+        expect(channels.made.has(f.second.origin)).toBe(true),
+      );
       await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
-      // Releasing another team's hold asks every community to move its teams.
+      // Another community reconnecting, or another team's hold being
+      // released, asks for moves; neither is this move's own reconnect.
+      f.second.recover();
       f.service.holdTeam("other")();
       first.resolve({ ...fail, uncertain: true });
       await vi.waitFor(() =>

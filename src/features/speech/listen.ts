@@ -41,6 +41,20 @@ export const isCallSeconds = (value: unknown): value is number =>
 
 export type ListenState = "starting" | "listening" | "idle";
 
+/** How long the model may wait for more speech before it writes a word,
+ * shortest first. A longer delay shows words later and gets more of them
+ * right. */
+export type SpeechDelay = "minimal" | "low" | "medium" | "high" | "xhigh";
+export const SPEECH_DELAYS: readonly SpeechDelay[] = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+export const isSpeechDelay = (value: unknown): value is SpeechDelay =>
+  SPEECH_DELAYS.includes(value as SpeechDelay);
+
 export type ListenOptions = Readonly<{
   /** The Buzz community (its relay URL) the speech is for. Providers that
    * bill the community, such as Builderlab, need it. */
@@ -53,6 +67,10 @@ export type ListenOptions = Readonly<{
   /** The cap the provider granted this call, in seconds, once it
    * answers. It hangs up then, and listening ends with what was heard. */
   onCallLimit?(maxSeconds: number): void;
+  /** How long the model may wait for more speech before it writes a word.
+   * Dictation can ask for a longer delay than a voice command, for more
+   * accurate words. Without it the provider's default applies. */
+  delay?: SpeechDelay;
   /** The transcript so far, each time it changes. */
   onText(text: string): void;
   /** The transcript so far, once speech pauses briefly; listening goes on.

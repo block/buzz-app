@@ -91,7 +91,7 @@ Each line is the main call. Read the types for every field.
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
-| `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
+| `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
 | `pluginInstaller` (optional) | Inspect one installed plugin package digest | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
@@ -284,14 +284,15 @@ connect, Settings? })` adds it to Settings > Speech to text, and the user
 chooses it there. Builderlab is the default; audio never goes to a provider
 the user didn't choose.
 
-`connect({ offer, community?, maxSeconds?, timeoutMs }, { signal })` gets the
-host's SDP offer and resolves with `{ outcome: "answered", sdp, maxSeconds? }`,
-an OpenAI Realtime transcription session's SDP answer, or `{ outcome: "failed",
-reason }`. The session must send Realtime transcription events (`…delta`,
-`…completed`, `input_audio_buffer.committed`) and leave turn detection off: the
-host commits the audio at each pause and at the end. `status()` reports
-`ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is its
-sign-in or setup UI.
+`connect({ offer, community?, maxSeconds?, delay?, timeoutMs }, { signal })`
+gets the host's SDP offer and resolves with `{ outcome: "answered", sdp,
+maxSeconds? }`, an OpenAI Realtime transcription session's SDP answer, or
+`{ outcome: "failed", reason }`. The session must send Realtime transcription
+events (`…delta`, `…completed`, `input_audio_buffer.committed`) and leave turn
+detection off: the host commits the audio at each pause and at the end. Use
+`delay` as the session's transcription delay if the model has one; otherwise
+ignore it. `status()` reports `ready`, `checking`, `unconfirmed` or
+`needs-setup`, and `Settings` is its sign-in or setup UI.
 
 ## Add custom emoji without replacing an entry
 

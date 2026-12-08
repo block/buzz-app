@@ -977,7 +977,7 @@ describe("Markdown profile mentions", () => {
     const html = render("**@Mic Smith**, _@Mic_! @Other @Missing @Microscopic");
     expect(html).toContain("<strong><button");
     expect(html).toContain('aria-label="View Mic Smith profile"');
-    expect(html).toContain("</svg>M</span>ic Smith</button></strong>");
+    expect(html).toContain("</svg></span>M</span>ic Smith</button></strong>");
     // The raw helper conservatively treats trailing underscore as a name suffix.
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain("<em>@Mic</em>");
@@ -994,7 +994,9 @@ describe("Markdown profile mentions", () => {
       extensions,
     });
     expect(html).toContain(`aria-label="View ${name} profile"`);
-    expect(html).toContain(`</svg>M</span>${name.slice(1)}</button></strong>`);
+    expect(html).toContain(
+      `</svg></span>M</span>${name.slice(1)}</button></strong>`,
+    );
     expect(html).not.toContain("<em>");
     expect(html).not.toContain("<img");
   });
@@ -1635,15 +1637,9 @@ it("renders tagged agent library names and profile names with the same agent ico
     const html = render(`@${name} can you also join`, options);
     expect(html).toContain('data-mention-kind="agent"');
     expect(html).toContain(`aria-label="View ${name} profile"`);
+    expect(html).toContain('role="img" aria-label="agent @"');
     expect(html).toContain(
-      renderToStaticMarkup(
-        <RobotIcon
-          role="img"
-          aria-label="agent @"
-          aria-hidden={false}
-          className={referenceStyles.icon}
-        />,
-      ),
+      renderToStaticMarkup(<RobotIcon className={referenceStyles.icon} />),
     );
   }
   expect(

@@ -38,14 +38,25 @@ import type { BlockFormat } from "./composer-dom";
 import type { ComposerMarkdownMode } from "./composer-markdown";
 
 /** The selection a block toggle formats. One ending at the very start of a
- * line selects none of that line's text, so it ends with the line before.
- * When that line is a table, which holds no caret, it ends just past it. */
-function blockSelection(doc: EditorNode, selection: Selection): Selection {
+ * line with text selects none of it, so it ends with the line before, or just
+ * past a table there, which holds no caret. */
+function blockSelection(doc: EditorNode, current: Selection): Selection {
+  // Select all is the text from the first caret to the last, as a toggle uses.
+  const selection =
+    current instanceof AllSelection
+      ? TextSelection.between(
+          Selection.atStart(doc).$from,
+          Selection.atEnd(doc).$to,
+        )
+      : current;
   if (selection.empty) return selection;
   const source = projectComposerDocument(doc);
   const start = source.source(selection.from),
     end = source.source(selection.to);
-  if (end <= start || source.draft.text[end - 1] !== "\n") return selection;
+  const text = source.draft.text;
+  // An empty line holds no text to leave out, so reaching it selects it whole.
+  const empty = end === text.length || text[end] === "\n";
+  if (end <= start || text[end - 1] !== "\n" || empty) return selection;
   const table = source.tables.find((table) => table.end === end - 1);
   const to = table
     ? table.to

@@ -1,7 +1,8 @@
 import type { Node as EditorNode } from "prosemirror-model";
-import { EditorState, TextSelection } from "prosemirror-state";
+import { AllSelection, EditorState, TextSelection } from "prosemirror-state";
 import { expect, it } from "vitest";
 import {
+  activeBlockFormats,
   composerBlockPrefix,
   composerCodeBlockExit,
   composerJoinBackward,
@@ -474,5 +475,36 @@ it.each([
     ).toBe("ne\n| a |\n| - |\n| 1 |\n");
     const off = toggleComposerBlock(next, format);
     expect(next.apply(off as NonNullable<typeof off>).doc.eq(node)).toBe(true);
+  },
+);
+
+// Select all over a block that ends with an empty line, as Enter leaves one,
+// shows the block's format, and the toggle turns all of it off, empty line
+// included.
+it.each([
+  ["blockquote", blockquote.create(null, [prose("one"), paragraph.create()])],
+  [
+    "bullet_list",
+    bullet_list.create(null, [
+      list_item.create(null, prose("one")),
+      list_item.create(null, paragraph.create()),
+    ]),
+  ],
+  ["code_block", code("one\n")],
+] as const)(
+  "shows %s for select all ending in an empty line",
+  (format, block) => {
+    const node = doc.create(null, block);
+    const state = EditorState.create({
+      doc: node,
+      selection: new AllSelection(node),
+    });
+    expect(activeBlockFormats(state)).toContain(format);
+    const off = toggleComposerBlock(state, format);
+    const next = state.apply(off as NonNullable<typeof off>);
+    expect(activeBlockFormats(next)).not.toContain(format);
+    next.doc.descendants((child) => {
+      expect(child.type.name).not.toBe(format);
+    });
   },
 );

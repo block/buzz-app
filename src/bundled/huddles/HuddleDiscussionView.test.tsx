@@ -306,3 +306,27 @@ it("opens a message's thread in place and returns to the room", () => {
   fireEvent.click(back);
   expect(closeThread).toHaveBeenCalledOnce();
 });
+
+it("leaves focus alone on mount and keeps thread recovery off the hidden composer", () => {
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
+  const value = discussion("failed");
+  const view = (next: HuddleDiscussion) => (
+    <HuddleDiscussionView
+      discussion={next}
+      composer={<textarea aria-label="Message this Huddle" />}
+      older={() => {}}
+      retry={() => {}}
+      recover={() => {}}
+    />
+  );
+  const mounted = render(view(value));
+  expect(document.activeElement).toBe(outside);
+  mounted.rerender(view({ ...value, thread: "ef".repeat(32) }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(document.activeElement).toBe(
+    screen.getByRole("log", { name: "Thread messages" }),
+  );
+  outside.remove();
+});

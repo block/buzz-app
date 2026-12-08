@@ -49,19 +49,23 @@ export function HuddleDiscussionView({
   const log = useRef<HTMLDivElement>(null);
   const composerHost = useRef<HTMLDivElement>(null);
   const focusConversation = () => {
-    const editor = composerHost.current?.querySelector<HTMLElement>(
-      '[role="textbox"]:not([aria-disabled="true"]), textarea:not(:disabled)',
-    );
+    const editor = discussion.thread
+      ? null
+      : composerHost.current?.querySelector<HTMLElement>(
+          '[role="textbox"]:not([aria-disabled="true"]), textarea:not(:disabled)',
+        );
     (editor ?? log.current)?.focus({ preventScroll: true });
   };
   const back = useRef<HTMLButtonElement>(null);
   const following = useRef(true);
   const newest = discussion.rows.at(-1)?.id;
   const thread = discussion.thread;
+  const shownThread = useRef(thread);
   useEffect(() => {
+    if (shownThread.current === thread) return;
+    shownThread.current = thread;
     following.current = true;
-    if (thread) back.current?.focus({ preventScroll: true });
-    else log.current?.focus({ preventScroll: true });
+    (thread ? back : log).current?.focus({ preventScroll: true });
   }, [thread]);
   useEffect(() => {
     if (newest && tab === "thread" && following.current)

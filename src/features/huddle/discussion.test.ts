@@ -686,3 +686,30 @@ it("shows a message's replies and swaps the room for that thread until closed", 
   }
   expect(h.threadView.dispose).toHaveBeenCalledTimes(2);
 });
+
+it("reloads the room when Retry follows lost access in an open thread", async () => {
+  const h = harness();
+  const root = "ef".repeat(32);
+  try {
+    await vi.waitFor(() => expect(h.discussion.snapshot().writable).toBe(true));
+    h.discussion.openThread(root);
+    h.threadView.refresh.mockClear();
+    h.metadata({
+      id: "room",
+      name: "Huddle",
+      huddle: true,
+      parentChannelId: "other",
+    });
+    expect(h.discussion.snapshot().thread).toBeUndefined();
+    h.discussion.retry();
+    expect(h.threadView.refresh).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(h.discussion.snapshot()).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("Couldn’t load"),
+      }),
+    );
+  } finally {
+    h.dispose();
+  }
+});

@@ -327,7 +327,7 @@ export function createHuddleDiscussion(
       notify();
     },
     retry: () => {
-      if (thread) {
+      if (thread && available()) {
         void thread.view.refresh();
         return;
       }

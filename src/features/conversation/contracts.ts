@@ -439,6 +439,7 @@ export type ConversationExtensions = Readonly<{
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
+  linkedSources?: ContributionReader<LinkedSource>;
 }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
  * agent that leads a channel. While the composer holds nothing the viewer
@@ -508,6 +509,34 @@ export type DetailsPolicy = Readonly<{
     message: ChannelMessage,
     context: DetailsPolicyContext,
   ): true | undefined;
+}>;
+/** A Solo chat started from a source, as Start Solo chat saves it. */
+export type LinkedSourceRef = Readonly<{ channelId: string; link: string }>;
+/** Whether an agent can open a linked source: already able to, able once
+ * the viewer shares it, or not something the viewer can share. */
+export type LinkedSourceAccess = "member" | "grantable" | "blocked";
+/** Lets the plugin behind a linked source say which agents a new Solo chat
+ * addresses can't open it, and share it with them when the chat starts. The
+ * draft asks before any share: `share` runs only for agents the viewer
+ * switched on, before the chat exists, and must write nothing once `proceed`
+ * answers false. A rejected `share` keeps the draft. */
+export type LinkedSource = Readonly<{
+  id: string;
+  /** How the notice names the source, as in "can't open this doc". */
+  label: string;
+  matches(source: LinkedSourceRef): boolean;
+  access(
+    session: RelaySession,
+    source: LinkedSourceRef,
+    agent: string,
+    signal: AbortSignal,
+  ): Promise<LinkedSourceAccess>;
+  share(
+    session: RelaySession,
+    source: LinkedSourceRef,
+    agent: string,
+    proceed: () => boolean,
+  ): Promise<void>;
 }>;
 
 /** One document revision of the draft an annotator may mark: the projected text

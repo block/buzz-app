@@ -77,7 +77,7 @@ import readerStyles from "./DocsPage.module.css";
 import { DocMarkdown } from "./DocMarkdown";
 import { DocImageNotice, useDocImages } from "./doc-images";
 import styles from "./WorkingDocs.module.css";
-import { useDocStartChat } from "./DocStartChat";
+import { DocStartChatItem } from "./DocStartChat";
 import type { DocumentView } from "./working-route";
 
 const DOC_SIZE_WARNING_BYTES = Math.ceil(MAX_DOC_BYTES * 0.9);
@@ -143,7 +143,6 @@ export function DocDocument({
   const initialDoc = created?.doc;
   const cachedDraft = useRef(workspace.drafts.get(docKey(address))).current;
   const [doc, setDoc] = useState(cachedDraft?.base ?? initialDoc);
-  const startChat = useDocStartChat({ doc, workspace, navigator });
   const [title, setTitle] = useState(
     cachedDraft?.title ?? initialDoc?.title ?? "",
   );
@@ -1009,7 +1008,11 @@ export function DocDocument({
                   {onOpenInDocs && (
                     <MenuItem onClick={onOpenInDocs}>Open in Docs</MenuItem>
                   )}
-                  {startChat.menuItem}
+                  <DocStartChatItem
+                    doc={doc}
+                    workspace={workspace}
+                    navigator={navigator}
+                  />
                   {canEdit && !doc.deleted && (
                     <MenuItem
                       onClick={() => {
@@ -1125,7 +1128,6 @@ export function DocDocument({
             onRestore={(revision) => void save(revision)}
           />
         )}
-        {!unavailable && startChat.dialog}
         {doc && !unavailable && dialog === "delete" && (
           <Dialog
             open

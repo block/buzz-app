@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { gate, render, workspaceFixture } from "./ui-testing";
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, workspaceFixture } from "./ui-testing";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { Navigation } from "../../features/navigation/controller";
 import { soloDraft } from "../../features/channel-navigation/routes";
-import { setDefaultAgent } from "../../features/solo/default-agent";
 import {
   linkedDraftKey,
   readLinkedChat,
@@ -28,25 +27,13 @@ function fakeNavigation() {
         Navigation["snapshot"]
       >,
   };
-  return {
-    open,
-    navigator,
-    /** Another destination wins without going through this action. */
-    elsewhere: () => {
-      attempt++;
-    },
-  };
+  return { open, navigator };
 }
 
-async function setup(
-  agentsInDoc: boolean,
-  before?: (f: Awaited<ReturnType<typeof workspaceFixture>>) => void,
-) {
+it("opens a Solo draft holding the doc's link at once, granting nothing", async () => {
   const f = await workspaceFixture();
-  const doc = f.seed("Plan", "Body", agentsInDoc);
-  setDefaultAgent(f.session.scope, f.carl.pubkey);
-  before?.(f);
-  const { open, navigator, elsewhere } = fakeNavigation();
+  const doc = f.seed("Plan", "Body", false);
+  const { open, navigator } = fakeNavigation();
   render(
     <DocDocument
       address={doc}
@@ -55,137 +42,68 @@ async function setup(
       navigator={navigator}
     />,
   );
+  const user = userEvent.setup();
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Doc actions" })).toBeEnabled(),
   );
-  const user = userEvent.setup();
-  const start = async () => {
-    await user.click(screen.getByRole("button", { name: "Doc actions" }));
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Start Solo chat" }),
-    );
-  };
-  const opened = () => {
-    const destination = open.mock.calls.at(-1)?.[0];
-    const draft =
-      destination?.kind === "page"
-        ? soloDraft(destination.route?.params)
-        : undefined;
-    return {
-      draft,
-      source: readLinkedChat(
-        f.session.scope,
-        linkedDraftKey(draft?.linked ?? ""),
-      ),
-    };
-  };
-  return { f, doc, open, user, start, opened, elsewhere };
-}
-
-it("asks before letting Bestie read your doc, then starts a Solo chat with Bestie and the doc's link", async () => {
-  const { f, doc, open, user, start, opened } = await setup(false);
-  const roles = () => f.channels.get(doc.channel)?.roles ?? {};
-
-  await start();
-  let dialog = await screen.findByRole("alertdialog");
-  expect(dialog).toHaveTextContent(/read this doc\?/);
-  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  expect(open).not.toHaveBeenCalled();
-  expect(roles()[f.carl.pubkey]).toBeUndefined();
-
-  await start();
-  dialog = await screen.findByRole("alertdialog");
+  await user.click(screen.getByRole("button", { name: "Doc actions" }));
   await user.click(
-    within(dialog).getByRole("button", { name: "Allow reading" }),
+    await screen.findByRole("menuitem", { name: "Start Solo chat" }),
   );
   await waitFor(() => expect(open).toHaveBeenCalledOnce());
-  expect(roles()[f.carl.pubkey]).toBe("guest");
-  const { draft, source } = opened();
-  expect(draft?.agent).toBe(f.carl.pubkey);
-  expect(source).toEqual({
-    channelId: doc.channel,
-    link: docUrl(doc, f.origin),
-  });
-});
-
-it("starts the chat at once when Bestie can already read the doc", async () => {
-  const { f, open, start, opened } = await setup(true);
-  await start();
-  await waitFor(() => expect(open).toHaveBeenCalledOnce());
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(opened().draft?.agent).toBe(f.carl.pubkey);
+  const destination = open.mock.calls[0]?.[0];
+  const draft =
+    destination?.kind === "page"
+      ? soloDraft(destination.route?.params)
+      : undefined;
+  expect(draft?.agent).toBeUndefined();
+  expect(
+    readLinkedChat(f.session.scope, linkedDraftKey(draft?.linked ?? "")),
+  ).toEqual({ channelId: doc.channel, link: docUrl(doc, f.origin) });
+  expect(f.channels.get(doc.channel)?.roles[f.carl.pubkey]).toBeUndefined();
 });
 
-it("tells a reader who can't share the doc that Bestie can't read it, and grants nothing", async () => {
-  const { f, doc, open, user, start, opened } = await setup(false);
-  const storage = f.channels.get(doc.channel);
+it("says which agents can open a doc, can be given it, or can't", async () => {
+  const f = await workspaceFixture();
+  const member = f.seed("Shared", "Body", true);
+  const own = f.seed("Mine", "Body", false);
+  const theirs = f.seed("Theirs", "Body", false);
+  const storage = f.channels.get(theirs.channel);
   if (!storage) throw new Error("Missing doc storage");
   storage.roles = { [f.sam.pubkey]: "owner", [f.viewer.pubkey]: "guest" };
-
-  await start();
-  const dialog = await screen.findByRole("alertdialog");
-  expect(dialog).toHaveTextContent(/can’t read this doc yet/);
-  expect(
-    within(dialog).queryByRole("button", { name: "Allow reading" }),
-  ).toBeNull();
-  await user.click(
-    within(dialog).getByRole("button", { name: "Start chat anyway" }),
-  );
-  await waitFor(() => expect(open).toHaveBeenCalledOnce());
-  expect(storage.roles[f.carl.pubkey]).toBeUndefined();
-  expect(opened().source?.link).toBe(docUrl(doc, f.origin));
-});
-
-it.each([
-  ["is labelled for another doc", "label"],
-  ["holds another doc's head", "head"],
-])("offers no grant when the doc's storage %s", async (_label, shape) => {
-  const { f, doc, user, start } = await setup(false);
-  if (shape === "label")
-    f.channels
-      .get(doc.channel)
-      ?.labels.push(`buzz.docs.${crypto.randomUUID()}`);
-  else {
-    const other = f.seed("Other", "Unrelated", false);
-    const head = f.heads.get(other.id);
-    if (!head) throw new Error("Missing other head");
-    f.heads.set(other.id, {
-      ...head,
-      tags: head.tags.map((tag) =>
-        tag[0] === "h" ? ["h", doc.channel] : [...tag],
-      ),
-    });
-  }
-  await start();
-  const dialog = await screen.findByRole("alertdialog");
-  expect(dialog).toHaveTextContent(/can’t read this doc yet/);
-  expect(
-    within(dialog).queryByRole("button", { name: "Allow reading" }),
-  ).toBeNull();
-  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-});
-
-it("leaves a newer destination alone when the access check finishes late", async () => {
-  const { f, open, start, elsewhere } = await setup(true);
-  const held = gate();
-  const sharing = f.workspace.sharing;
-  vi.spyOn(f.workspace, "sharing").mockImplementation(async (...args) => {
-    await held.promise;
-    return sharing(...args);
+  const crowded = f.seed("Crowded", "Body", false);
+  const other = f.seed("Other", "Body", false);
+  const head = f.heads.get(other.id);
+  if (!head) throw new Error("Missing other head");
+  f.heads.set(other.id, {
+    ...head,
+    tags: head.tags.map((tag) =>
+      tag[0] === "h" ? ["h", crowded.channel] : [...tag],
+    ),
   });
-  await start();
-  await waitFor(() => expect(f.workspace.sharing).toHaveBeenCalledOnce());
-  elsewhere();
-  held.release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(open).not.toHaveBeenCalled();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  const access = (doc: typeof own) =>
+    f.workspace.agentAccess(doc, f.carl.pubkey);
+  expect(await access(member)).toBe("member");
+  expect(await access(own)).toBe("grantable");
+  expect(await access(theirs)).toBe("blocked");
+  expect(await access(crowded)).toBe("blocked");
 });
 
-it("waits for the agent list before offering a chat", async () => {
-  await setup(true, (f) => f.unavailableInventory());
-  await userEvent.click(screen.getByRole("button", { name: "Doc actions" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Start Solo chat" }),
-  ).toHaveAttribute("aria-disabled", "true");
+it("shares a doc with your own agent only while the switch still holds at the write", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Plan", "Body", false);
+  const later = f.seed("Later", "Body", false);
+  await f.workspace.shareWithAgent(doc, f.carl.pubkey, () => true);
+  expect(f.channels.get(doc.channel)?.roles[f.carl.pubkey]).toBe("guest");
+  // Already a member counts as shared, with nothing written.
+  await f.workspace.shareWithAgent(doc, f.carl.pubkey, () => false);
+  await expect(
+    f.workspace.shareWithAgent(later, f.carl.pubkey, () => false),
+  ).rejects.toThrow(/turned off/);
+  expect(f.channels.get(later.channel)?.roles[f.carl.pubkey]).toBeUndefined();
+  await expect(
+    f.workspace.shareWithAgent(later, f.sam.pubkey, () => true),
+  ).rejects.toThrow();
+  expect(f.channels.get(later.channel)?.roles[f.sam.pubkey]).toBeUndefined();
 });

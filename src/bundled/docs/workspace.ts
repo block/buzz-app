@@ -276,6 +276,8 @@ export function createDocsWorkspace(session: RelaySession) {
     caller?: AbortSignal,
     options: {
       expectedRole?: MemberChange["expectedRole"];
+      /** Checked last, just before the write is queued; false writes nothing. */
+      proceed?: () => boolean;
     } = {},
   ) {
     if (!PUBKEY.test(key)) throw new Error("Choose a valid public key.");
@@ -303,6 +305,8 @@ export function createDocsWorkspace(session: RelaySession) {
       );
     const role =
       access === "read" ? "guest" : access === "admin" ? "admin" : "member";
+    if (options.proceed && !options.proceed())
+      throw new Error("Sharing was turned off before it was sent.");
     if (previous) {
       if (access === "remove" || previous !== role)
         await session.memberAdministration.run(address.channel, {
@@ -545,11 +549,35 @@ export function createDocsWorkspace(session: RelaySession) {
     generalAccess,
     drafts,
     setMember,
-    /** Whether `setMember` can share this doc: its storage is its own and
-     * holds no other doc. */
-    async canShareMembers(address: DocAddress, caller?: AbortSignal) {
+    /** Whether `agent` can open a doc: already a member or able to read a
+     * community-viewable doc, able once you share it, or neither. */
+    async agentAccess(
+      address: DocAddress,
+      agent: string,
+      caller?: AbortSignal,
+    ): Promise<"member" | "grantable" | "blocked"> {
       const state = await sharing(address.channel, caller);
-      return independent(address, state) && (await soleDoc(address, caller));
+      if (!state.private || state.authority.roles[agent]) return "member";
+      return state.authority.canManage &&
+        independent(address, state) &&
+        (await soleDoc(address, caller))
+        ? "grantable"
+        : "blocked";
+    },
+    /** Lets your own agent read a doc you manage. One already a member counts
+     * as shared; `proceed` is checked just before the write. */
+    async shareWithAgent(
+      address: DocAddress,
+      agent: string,
+      proceed: () => boolean,
+      caller?: AbortSignal,
+    ) {
+      await verifyCreatingAgent(agent, caller);
+      if ((await authority(address.channel, caller)).roles[agent]) return;
+      await setMember(address, agent, "read", caller, {
+        expectedRole: "absent",
+        proceed,
+      });
     },
     open: async (address: DocAddress, caller?: AbortSignal) => {
       await resolve(address, caller);

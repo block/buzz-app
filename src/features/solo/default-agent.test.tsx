@@ -16,7 +16,6 @@ import {
   savedAgentStore,
   setDefaultAgent,
   useDefaultAgent,
-  useDefaultAgentState,
   useSavedAgentState,
 } from "./default-agent";
 
@@ -425,8 +424,9 @@ function accountSession(
     },
   } as unknown as RelaySession;
   function Selection() {
-    const { agent, decided } = useDefaultAgentState(session, "account");
-    return <output data-decided={decided}>{agent?.name ?? "none"}</output>;
+    return (
+      <output>{useDefaultAgent(session, "account")?.name ?? "none"}</output>
+    );
   }
   return { account, session, Selection };
 }
@@ -535,11 +535,8 @@ it("an adopted choice waits for archives, which may show it deleted", async () =
   render(<Selection />);
   await act(async () => account.resolve());
   expect(screen.getByRole("status").textContent).toBe("none");
-  // Not "no agent": Start Solo chat waits for this before checking access.
-  expect(screen.getByRole("status")).toHaveAttribute("data-decided", "false");
   act(() => account.archive(["b".repeat(64)]));
   expect(screen.getByRole("status").textContent).toBe("First");
-  expect(screen.getByRole("status")).toHaveAttribute("data-decided", "true");
 });
 
 it("keeps an adopted or chosen main agent through later archive reads", async () => {

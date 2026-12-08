@@ -1,27 +1,15 @@
 import { useState } from "react";
 import type { Navigation } from "../../features/navigation/controller";
-import { useDefaultAgentState } from "../../features/solo/default-agent";
 import { openLinkedChat } from "../../features/solo/linked-chat";
-import { ChatCircleIcon } from "../../shared/design-system/icons";
-import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
-import { Button } from "../../shared/design-system/ui/Button";
-import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
+import { MenuItem } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { docUrl, type Doc } from "./model";
 import type { DocsWorkspace } from "./workspace";
 
-type Question = {
-  agent: string;
-  name: string;
-  canGrant: boolean;
-  owned: string;
-};
-
-/** Doc actions → Start Solo chat: an unsent Solo draft holding the doc's link,
- * started with the agent a new chat would use, normally Bestie. The agent
- * reads the doc as itself, so it must be a member; a manager is asked before
- * it's added, and nobody else can add it. */
-export function useDocStartChat({
+/** Doc actions → Start Solo chat: an unsent Solo draft holding the doc's link.
+ * The draft says when an agent it addresses can't open the doc, and shares it
+ * on Send if you switch that on. */
+export function DocStartChatItem({
   doc,
   workspace,
   navigator,
@@ -30,110 +18,28 @@ export function useDocStartChat({
   workspace: DocsWorkspace;
   navigator: Navigation | undefined;
 }) {
-  const { session } = workspace;
-  // The same pick Solo makes, once it's final, so access is checked for the
-  // agent the chat actually starts with, never one still loading or archived.
-  const { agent, decided } = useDefaultAgentState(session, session.scope);
   const notify = useToastNotification();
   const [busy, setBusy] = useState(false);
-  const [question, setQuestion] = useState<Question>();
+  if (!navigator || !doc || doc.deleted) return null;
+  const { session } = workspace;
   const community = session.scope.replace(/:[0-9a-f]{64}$/, "");
-
-  async function run(owned: string, step: () => Promise<unknown>) {
-    if (busy || !navigator) return;
+  const start = async () => {
+    if (busy) return;
     setBusy(true);
     try {
-      await step();
+      await openLinkedChat(session.scope, navigator, {
+        channelId: doc.channel,
+        link: docUrl(doc, community),
+      });
     } catch (error) {
-      if (navigator.snapshot().attempt.id === owned)
-        notify(error instanceof Error ? error.message : String(error), "error");
+      notify(error instanceof Error ? error.message : String(error), "error");
     } finally {
       setBusy(false);
     }
-  }
-  const open = (owned: string, pubkey: string | undefined) =>
-    navigator && doc
-      ? openLinkedChat(
-          session.scope,
-          navigator,
-          { channelId: doc.channel, link: docUrl(doc, community) },
-          pubkey,
-          owned,
-        )
-      : undefined;
-  const start = () => {
-    if (!navigator || !doc) return;
-    const owned = navigator.snapshot().attempt.id;
-    void run(owned, async () => {
-      if (!agent) return open(owned, undefined);
-      const state = await workspace.sharing(doc.channel);
-      if (navigator.snapshot().attempt.id !== owned) return;
-      if (!state.private || state.authority.roles[agent.pubkey])
-        return open(owned, agent.pubkey);
-      const canGrant =
-        state.authority.canManage && (await workspace.canShareMembers(doc));
-      if (navigator.snapshot().attempt.id !== owned) return;
-      setQuestion({ agent: agent.pubkey, name: agent.name, canGrant, owned });
-    });
   };
-  const answer = (access: "read" | "edit" | undefined) => {
-    const asked = question;
-    setQuestion(undefined);
-    if (!asked || !doc) return;
-    void run(asked.owned, async () => {
-      if (navigator?.snapshot().attempt.id !== asked.owned) return;
-      if (access)
-        await workspace.setMember(doc, asked.agent, access, undefined, {
-          expectedRole: "absent",
-        });
-      return open(asked.owned, asked.agent);
-    });
-  };
-
-  const menuItem =
-    navigator && doc && !doc.deleted ? (
-      <MenuItem disabled={busy || !decided} onClick={start}>
-        <MenuIcon>
-          <ChatCircleIcon size={16} aria-hidden="true" />
-        </MenuIcon>
-        Start Solo chat
-      </MenuItem>
-    ) : null;
-  const dialog = question ? (
-    <AlertDialog
-      title={
-        question.canGrant
-          ? `Let ${question.name} read this doc?`
-          : `${question.name} can’t read this doc yet`
-      }
-      description={
-        question.canGrant
-          ? `${question.name} opens docs as itself, so it needs access. You can change its access later in Share doc.`
-          : `Only the doc’s owner or admins can give ${question.name} access. The chat starts with the doc’s link, and ${question.name} will say if it can’t open it.`
-      }
-      onClose={() => setQuestion(undefined)}
-      actions={
-        <>
-          <Button variant="ghost" onClick={() => setQuestion(undefined)}>
-            Cancel
-          </Button>
-          {question.canGrant ? (
-            <>
-              <Button variant="subtle" onClick={() => answer("edit")}>
-                Allow editing
-              </Button>
-              <Button variant="prominent" onClick={() => answer("read")}>
-                Allow reading
-              </Button>
-            </>
-          ) : (
-            <Button variant="prominent" onClick={() => answer(undefined)}>
-              Start chat anyway
-            </Button>
-          )}
-        </>
-      }
-    />
-  ) : null;
-  return { menuItem, dialog };
+  return (
+    <MenuItem disabled={busy} onClick={() => void start()}>
+      Start Solo chat
+    </MenuItem>
+  );
 }

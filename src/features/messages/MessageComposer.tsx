@@ -5179,8 +5179,44 @@ function Composer({
                   formatting={!markdownAsTyped}
                   disabled={editingDisabled}
                   singleRow={chatPresentation || !!trailingTool}
-                  // Conversation controls (Berd's project) follow the tools.
-                  trailing={!editing.target ? trailingTool : undefined}
+                  // Schedule follows the formatting toggle, then conversation
+                  // controls (Berd's project).
+                  trailing={
+                    !editing.target ? (
+                      <>
+                        {scheduler && (
+                          <ScheduleSend
+                            scheduled={scheduler}
+                            channelId={channelId}
+                            {...(threadRootId
+                              ? { rootId: sourceRootId ?? threadRootId }
+                              : {})}
+                            notify={(title) => notify(title, "success")}
+                            disabled={
+                              disabled ||
+                              replyHeld ||
+                              (stickyPicks &&
+                                (pickReadPending || pickReadFailed)) ||
+                              untagged ||
+                              compacting ||
+                              !!accepted ||
+                              conflict ||
+                              sendPending ||
+                              admitting ||
+                              sending ||
+                              attachments.blocked ||
+                              (!draft.trim() &&
+                                !chatCards?.length &&
+                                !attachments.items.length &&
+                                !gifs?.length)
+                            }
+                            onSchedule={(at) => void send(true, at)}
+                          />
+                        )}
+                        {trailingTool}
+                      </>
+                    ) : undefined
+                  }
                   activeFormats={activeFormats}
                   toggleFormat={(format) => input.current?.toggleFormat(format)}
                   editLink={() => {
@@ -5240,34 +5276,6 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
-              {scheduler && (
-                <ScheduleSend
-                  scheduled={scheduler}
-                  channelId={channelId}
-                  {...(threadRootId
-                    ? { rootId: sourceRootId ?? threadRootId }
-                    : {})}
-                  notify={(title) => notify(title, "success")}
-                  disabled={
-                    disabled ||
-                    replyHeld ||
-                    (stickyPicks && (pickReadPending || pickReadFailed)) ||
-                    untagged ||
-                    compacting ||
-                    !!accepted ||
-                    conflict ||
-                    sendPending ||
-                    admitting ||
-                    sending ||
-                    attachments.blocked ||
-                    (!draft.trim() &&
-                      !chatCards?.length &&
-                      !attachments.items.length &&
-                      !gifs?.length)
-                  }
-                  onSchedule={(at) => void send(true, at)}
-                />
-              )}
               <IconButton
                 variant={
                   draft.trim() ||

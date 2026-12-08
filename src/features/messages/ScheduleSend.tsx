@@ -342,7 +342,7 @@ export function ScheduleSend({
             disabled={cannotSchedule && !attention}
             render={
               <IconButton
-                size="toolbar"
+                size="sm"
                 aria-label={label}
                 title={attention ? label : (blocked ?? label)}
                 focusableWhenDisabled={(!!blocked && !attention) || undefined}
@@ -352,7 +352,7 @@ export function ScheduleSend({
           />
           <CountBadge count={attention} label={label} placement="corner" />
         </span>
-        <MenuPopup align="end">
+        <MenuPopup align="start">
           {attention > 0 && (
             <>
               <MenuItem onClick={openList}>

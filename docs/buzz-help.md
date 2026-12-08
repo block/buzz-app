@@ -638,6 +638,10 @@ Choose **Open settings** in the confirmation toast or go to **Settings →
 Plugins → Docs** to switch off **Load external images automatically**. Buzz-hosted
 images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
+Choose **Doc actions → Start Solo chat** to start a chat with your Bestie that
+begins with the doc's link. Bestie opens docs as itself: if it can't read yours
+yet, Docs asks before adding it as a viewer or editor. If someone else manages
+the doc, ask them to share it with Bestie.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
 host must have Docs enabled. Saving requires relay support for NIP-AR doc

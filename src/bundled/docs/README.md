@@ -32,6 +32,9 @@ Conflicting saves preserve your draft and require reconciliation with the latest
 Doc links open beside the conversation. Back and Forward restore the document;
 explicitly closing its tab retires that visit. A standalone link opens Docs.
 
+**Doc actions → Start Solo chat** opens a Solo chat draft with the doc's link
+and Bestie. If Bestie can't read the doc, Docs asks a manager before adding it.
+
 Agents use `doc_help`, `doc_get`, `doc_set`, `doc_history` and `doc_delete`.
 They verify a save, return its Doc reference and update that same address on
 follow-ups. Creating a doc does not post a message or change sharing.

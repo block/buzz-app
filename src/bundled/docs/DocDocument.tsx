@@ -72,10 +72,12 @@ import {
   docDisplayTitle,
 } from "./DocMetadata";
 import { DocTitle } from "./DocTitle";
+import type { Navigation } from "../../features/navigation/controller";
 import readerStyles from "./DocsPage.module.css";
 import { DocMarkdown } from "./DocMarkdown";
 import { DocImageNotice, useDocImages } from "./doc-images";
 import styles from "./WorkingDocs.module.css";
+import { useDocStartChat } from "./DocStartChat";
 import type { DocumentView } from "./working-route";
 
 const DOC_SIZE_WARNING_BYTES = Math.ceil(MAX_DOC_BYTES * 0.9);
@@ -118,6 +120,7 @@ export function DocDocument({
   active = true,
   headerActionsTarget,
   created,
+  navigator,
 }: {
   address: DocAddress;
   workspace: DocsWorkspace;
@@ -132,12 +135,15 @@ export function DocDocument({
   active?: boolean;
   headerActionsTarget?: HTMLElement | null;
   created?: CreatedDoc | undefined;
+  /** Opens a Solo chat from the doc; without it, Doc actions offers none. */
+  navigator?: Navigation | undefined;
 }) {
   const notify = useToastNotification();
   const panelHeading = usePanelHeading();
   const initialDoc = created?.doc;
   const cachedDraft = useRef(workspace.drafts.get(docKey(address))).current;
   const [doc, setDoc] = useState(cachedDraft?.base ?? initialDoc);
+  const startChat = useDocStartChat({ doc, workspace, navigator });
   const [title, setTitle] = useState(
     cachedDraft?.title ?? initialDoc?.title ?? "",
   );
@@ -1003,6 +1009,7 @@ export function DocDocument({
                   {onOpenInDocs && (
                     <MenuItem onClick={onOpenInDocs}>Open in Docs</MenuItem>
                   )}
+                  {startChat.menuItem}
                   {canEdit && !doc.deleted && (
                     <MenuItem
                       onClick={() => {
@@ -1118,6 +1125,7 @@ export function DocDocument({
             onRestore={(revision) => void save(revision)}
           />
         )}
+        {!unavailable && startChat.dialog}
         {doc && !unavailable && dialog === "delete" && (
           <Dialog
             open

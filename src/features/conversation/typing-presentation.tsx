@@ -32,9 +32,15 @@ type Conversation = Readonly<{
   channelId: string;
   threadRootId: string | undefined;
 }>;
-/** A request whose row leaves an agent's running work to that agent's anchor
- * row in the same conversation. */
-type Handoff = Conversation & { agent: string; request: ChannelMessage };
+/** A request whose row leaves an agent's running work to the row of
+ * `anchorId`, a later message of that agent's in the same conversation. */
+type Handoff = Conversation & {
+  agent: string;
+  anchorId: string;
+  request: ChannelMessage;
+};
+/** For a request, the message each agent's running work shows under. */
+type WorkPlaces = ReadonlyMap<string, ReadonlyMap<string, string>>;
 const sameConversation = (a: Conversation, b: Conversation) =>
   a.session === b.session &&
   a.channelId === b.channelId &&
@@ -43,7 +49,8 @@ function createPresentation() {
   const entries = new Map<symbol, Replacement>();
   const latest = new Map<symbol, Conversation & { messageId: string }>();
   const endCues = new Map<symbol, Conversation & { agents: string }>();
-  const anchors = new Map<symbol, Conversation & { agent: string }>();
+  const places = new Map<symbol, Conversation & { places: WorkPlaces }>();
+  const anchors = new Map<symbol, Conversation & { messageId: string }>();
   let handoffs: readonly Handoff[] = [];
   const listeners = new Set<() => void>();
   let snapshot: readonly Replacement[] = [];
@@ -98,19 +105,32 @@ function createPresentation() {
         if (endCues.delete(token)) publish();
       };
     },
-    /** The agents with a mounted anchor row in a conversation, as a
+    /** Where the conversation's host shows the work a request started. */
+    workPlace: (conversation: Conversation, requestId: string) =>
+      [...places.values()]
+        .find((entry) => sameConversation(entry, conversation))
+        ?.places.get(requestId),
+    placeWork(value: Conversation & { places: WorkPlaces }) {
+      const token = Symbol();
+      places.set(token, value);
+      publish();
+      return () => {
+        if (places.delete(token)) publish();
+      };
+    },
+    /** The messages with a mounted anchor row in a conversation, as a
      * `:`-joined key. */
     anchored: (conversation: Conversation) =>
       [
         ...new Set(
           [...anchors.values()]
             .filter((entry) => sameConversation(entry, conversation))
-            .map((entry) => entry.agent),
+            .map((entry) => entry.messageId),
         ),
       ]
         .sort()
         .join(":"),
-    anchor(value: Conversation & { agent: string }) {
+    anchor(value: Conversation & { messageId: string }) {
       const token = Symbol();
       anchors.set(token, value);
       publish();
@@ -307,21 +327,53 @@ export function useEndCueAgents(
 }
 const noHandoffs: readonly Handoff[] = [];
 const noRequests: readonly ChannelMessage[] = [];
-/** A mounted row that shows `agent`'s running work under it: the agent's
- * latest message in the conversation. Returns the requests whose rows have
- * handed that work to it. Without an agent, it is no anchor. */
+/** A host that shows an agent's running work under that agent's messages says
+ * where: for each request, the message each agent's work shows under. */
+export function useWorkPlaces(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  places: WorkPlaces,
+) {
+  const store = useContext(ActivityPresentation);
+  useLayoutEffect(() => {
+    if (!store || !places.size) return;
+    return store.placeWork({ session, channelId, threadRootId, places });
+  }, [store, session, channelId, threadRootId, places]);
+}
+/** The message each agent's running work on `requestId` shows under, as the
+ * conversation's host places it. Off, it reads nothing and never re-renders
+ * on the store. */
+export function useWorkPlace(
+  session: object,
+  channelId: string,
+  threadRootId: string | undefined,
+  requestId: string | undefined,
+  enabled = true,
+) {
+  const context = useContext(ActivityPresentation);
+  const store = enabled ? context : undefined;
+  const get = () =>
+    requestId
+      ? store?.workPlace({ session, channelId, threadRootId }, requestId)
+      : undefined;
+  return useSyncExternalStore(store?.subscribe ?? noopSubscribe, get, get);
+}
+/** A mounted row that shows its author's running work under it. Returns the
+ * requests whose rows have handed that work to it. Without a message, it is
+ * no anchor. */
 export function useWorkAnchor(
   session: object,
   channelId: string,
   threadRootId: string | undefined,
-  agent: string | undefined,
+  messageId: string | undefined,
 ) {
   const context = useContext(ActivityPresentation);
-  const store = agent ? context : undefined;
+  const store = messageId ? context : undefined;
   useLayoutEffect(() => {
-    if (!store || !agent) return;
-    return store.anchor({ session, channelId, threadRootId, agent });
-  }, [store, session, channelId, threadRootId, agent]);
+    if (!store || !messageId) return;
+    return store.anchor({ session, channelId, threadRootId, messageId });
+  }, [store, session, channelId, threadRootId, messageId]);
   const getHandoffs = () => store?.handoffs() ?? noHandoffs;
   const handoffs = useSyncExternalStore(
     store?.subscribe ?? noopSubscribe,
@@ -329,19 +381,21 @@ export function useWorkAnchor(
     getHandoffs,
   );
   return useMemo(() => {
-    const requests = handoffs
-      .filter(
-        (entry) =>
-          entry.agent === agent &&
-          sameConversation(entry, { session, channelId, threadRootId }),
-      )
-      .map((entry) => entry.request);
-    return requests.length ? requests : noRequests;
-  }, [handoffs, session, channelId, threadRootId, agent]);
+    const requests = new Map(
+      handoffs
+        .filter(
+          (entry) =>
+            entry.anchorId === messageId &&
+            sameConversation(entry, { session, channelId, threadRootId }),
+        )
+        .map((entry) => [entry.request.id, entry.request]),
+    );
+    return requests.size ? [...requests.values()] : noRequests;
+  }, [handoffs, session, channelId, threadRootId, messageId]);
 }
-/** Agents whose anchor row is mounted in this conversation. Off, it reads
+/** Messages whose anchor row is mounted in this conversation. Off, it reads
  * nothing and never re-renders on the store. */
-export function useAnchoredAgents(
+export function useMountedAnchors(
   session: object,
   channelId: string,
   threadRootId: string | undefined,
@@ -358,22 +412,24 @@ export function useAnchoredAgents(
   );
   return useMemo(() => keySet(key), [key]);
 }
-/** A request's row hands these agents' running work to their anchor rows. */
+/** A request's row hands each agent's running work to the row of
+ * `anchorId`. */
 export function useWorkHandoff(
   session: object,
   channelId: string,
   threadRootId: string | undefined,
   request: ChannelMessage | undefined,
-  agents: readonly string[],
+  work: readonly { agent: string; anchorId: string }[],
 ) {
   const store = useContext(ActivityPresentation);
-  const key = agents.join(":");
+  const key = work.map(({ agent, anchorId }) => `${agent}:${anchorId}`).join();
   useLayoutEffect(() => {
     if (!store || !request || !key) return;
     return store.handOff(
-      ...key
-        .split(":")
-        .map((agent) => ({ session, channelId, threadRootId, agent, request })),
+      ...key.split(",").map((pair) => {
+        const [agent = "", anchorId = ""] = pair.split(":");
+        return { session, channelId, threadRootId, agent, anchorId, request };
+      }),
     );
   }, [store, session, channelId, threadRootId, request, key]);
 }

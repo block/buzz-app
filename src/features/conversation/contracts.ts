@@ -310,15 +310,19 @@ export type ComposerAccessoryProps = Readonly<{
    * follow that reply instead of this message. */
   repliedAgents?: readonly string[] | undefined;
   /** Agents with a later public message in this message's conversation,
-   * whatever it answers; their work still running shows below it, in the
-   * conversation's own activity cue. */
+   * whatever it answers. A host passes one of these two lists, by where it
+   * shows their work still running.
+   *
+   * `followingAgents`: in the conversation's own activity cue, at its end.
+   * The work stays under this message until that cue shows it. */
   followingAgents?: readonly string[] | undefined;
-  /** As `followingAgents`, where the host marks each agent's latest message
-   * with `anchorsWork`: their work still running shows under that message
-   * while its row is mounted, and stays under this one otherwise. */
+  /** `anchoredAgents`: under a later message of the agent's, which the host
+   * names with `useWorkPlaces` and marks with `anchorsWork`. The work stays
+   * under this message while the host names none or its row is not mounted,
+   * and never goes to the conversation's cue. */
   anchoredAgents?: readonly string[] | undefined;
-  /** This row is its author's latest public message in its conversation: the
-   * author's work still running on earlier messages shows under it. */
+  /** This row is where its host places its author's work still running on an
+   * earlier message. */
   anchorsWork?: boolean | undefined;
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */

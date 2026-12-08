@@ -1385,15 +1385,19 @@ for (const requestIs of [
         .getByRole("button", { name: /^View 1 reply/ });
     const openBranch = (parent) => branch(parent).click();
     let request = top;
+    // A reply above the request, which holds the request in its branch or,
+    // later, the agent's answer to it.
+    const earlier = ["a reply", "a reply in a branch"].includes(requestIs)
+      ? app.sign(inThread("Earlier reply", false))
+      : undefined;
     if (requestIs !== "the thread root") {
-      const earlier =
-        requestIs === "a reply in a branch"
-          ? app.sign(inThread("Earlier reply", false))
-          : undefined;
+      const nested = requestIs === "a reply in a branch";
       if (earlier) app.relay.publish("primary", earlier);
-      request = app.sign(inThread("Thread request", true, earlier));
+      request = app.sign(
+        inThread("Thread request", true, nested ? earlier : undefined),
+      );
       app.relay.publish("primary", request);
-      if (earlier) await openBranch(earlier);
+      if (nested) await openBranch(earlier);
     }
     await expect
       .poll(() =>
@@ -1473,11 +1477,29 @@ for (const requestIs of [
     // Another person's message does not move it from the agent's reply.
     someoneSays("Thanks");
     await under("Checking that now", "Thanks");
-    // The agent's next message does.
+    // The agent's next message does, and takes the keyboard focus that was
+    // on the work's Stop.
+    const stop = cues.getByRole("button", { name: /^Stop / });
+    await stop.focus();
     agentSays("Still checking");
     await under("Still checking");
+    await expect(stop).toBeFocused();
     someoneSays("No rush");
     await under("Still checking", "No rush");
+    // The agent's latest message can be inside the branch of a reply above
+    // the request. Closed, that branch mounts no row for it; open, its row is
+    // above the request. The work stays under the agent's latest message
+    // below the request both times.
+    if (requestIs === "a reply") {
+      agentSays("About the earlier one", earlier);
+      await expect(branch(earlier)).toBeVisible();
+      await under("Still checking", "No rush");
+      await openBranch(earlier);
+      await expect(
+        thread.getByText("About the earlier one", { exact: true }),
+      ).toBeVisible();
+      await under("Still checking", "No rush");
+    }
     expect(
       await page.evaluate(() => {
         cancelAnimationFrame(window.workFrames.next);

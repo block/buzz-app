@@ -31,6 +31,7 @@ import {
   ActivityIndicatorPresentation,
   TypingPresentation,
   useLatestMessageName,
+  useWorkPlaces,
 } from "../../features/conversation/typing-presentation";
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
 import {
@@ -2630,7 +2631,7 @@ it("keeps a queued request's acknowledgement under it when its agent posts about
   }
 });
 
-it("shows an agent's running work under its latest message in a thread, once", () => {
+it("shows an agent's running work under the message its thread places it at, once", () => {
   const local = createLocalAgentActivity();
   const f = fixture(local);
   const typing: never[] = [];
@@ -2647,11 +2648,28 @@ it("shows an agent's running work under its latest message in a thread, once", (
     authorId,
     threadRootId: root,
   });
+  // The thread says where each request's work shows once Blossom has posted.
+  function Places({ place }: { place: string | undefined }) {
+    useWorkPlaces(
+      session,
+      "c",
+      root,
+      new Map(
+        place ? [root, next].map((id) => [id, new Map([[A, place]])]) : [],
+      ),
+    );
+    return null;
+  }
   // A thread's rows in order: the request at its root, a second request, then
-  // Blossom's two messages. `latest` is the one whose row the host marks, when
-  // that row is mounted.
-  const ui = (anchoredAgents?: string[], latest?: "first" | "second") => (
+  // Blossom's two messages. `place` is the one the thread places the work at,
+  // and marks when its row is `mounted`.
+  const ui = (
+    anchoredAgents?: string[],
+    place?: "first" | "second",
+    mounted = true,
+  ) => (
     <ActivityIndicatorPresentation>
+      <Places place={place} />
       <div data-testid="request">
         <ActivityAccessory
           {...props}
@@ -2675,7 +2693,7 @@ it("shows an agent's running work under its latest message in a thread, once", (
             threadRootId={root}
             message={row(id, A)}
             messageLayout="thread"
-            anchorsWork={latest === id}
+            anchorsWork={mounted && place === id}
           />
         </div>
       ))}
@@ -2699,7 +2717,10 @@ it("shows an agent's running work under its latest message in a thread, once", (
         threadRootId: root,
       });
     const work = begin(root);
-    act(() => work.step("Read", "file.ts"));
+    act(() => {
+      work.interruptible(vi.fn());
+      work.step("Read", "file.ts");
+    });
     f.send(B, "here", 1, "turn_started", { triggeringEventIds: [root] });
     const under = (id: string) =>
       within(screen.getByTestId(id)).queryByRole("button", {
@@ -2723,12 +2744,17 @@ it("shows an agent's running work under its latest message in a thread, once", (
       "View agent activity: Blossom, Reading file.ts",
     );
     expect(cue()).toBeNull();
-    // Its next message takes the work with it.
+    // Its next message takes the work with it, and the keyboard focus that
+    // was on the work's Stop.
+    const stop = () => screen.getByRole("button", { name: "Stop Blossom" });
+    act(() => stop().focus());
     view.rerender(ui([A], "second"));
     expect(under("first")).toBeNull();
     expect(under("second")).toHaveAccessibleName(
       "View agent activity: Blossom, Reading file.ts",
     );
+    expect(screen.getByTestId("second")).toContainElement(stop());
+    expect(stop()).toHaveFocus();
     expect(cue()).toBeNull();
     // A request queued behind that work has not started, so nothing posted
     // answers it: it still says it was received.
@@ -2739,8 +2765,16 @@ it("shows an agent's running work under its latest message in a thread, once", (
     expect(under("second")).toHaveAccessibleName(
       "View agent activity: Blossom, Reading file.ts",
     );
-    // With no row mounted for its latest message, such as one in a closed
-    // branch, the work stays under the request.
+    // While that message has no row to show it, the work stays under the
+    // request.
+    view.rerender(ui([A], "second", false));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(under("second")).toBeNull();
+    expect(cue()).toBeNull();
+    // So it does while the thread places it nowhere: the agent's messages
+    // are hidden, or shown above the request.
     view.rerender(ui([A]));
     expect(under("request")).toHaveAccessibleName(
       "View agent activity: Blossom, Reading file.ts; Bubbles, working",
@@ -2749,6 +2783,7 @@ it("shows an agent's running work under its latest message in a thread, once", (
     // Work that fails leaves the agent's message; its outcome stays on the
     // request.
     view.rerender(ui([A], "second"));
+    expect(under("second")).not.toBeNull();
     act(() => work.finish({ ok: false, error: "Provider unavailable" }));
     expect(
       within(screen.getByTestId("request")).getByText("Couldn’t finish"),

@@ -3,6 +3,11 @@
   min-width: 0;
   flex-shrink: 0;
 }
+/* Work that moved under its agent's message was already showing: no arrival. */
+.moved,
+.moved > * {
+  animation: none;
+}
 .previews {
   display: flex;
   flex-direction: column;

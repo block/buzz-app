@@ -9,6 +9,7 @@ import {
   agentsPostingAfter,
   useActivityPresentation,
   useStableRowActivity,
+  workAnchors,
   type ActivityRowPresentation,
 } from "./activity-presentation";
 import { useActivityIndicator } from "./use-activity-indicator";
@@ -339,7 +340,7 @@ it("maps each request to its agents' latest public replies", () => {
   expect(repliedAgents.has("later")).toBe(false);
 });
 
-it("lists the agents that posted after each message, unchanged while they take turns, and each agent's latest message", () => {
+it("lists the agents that posted after each message, unchanged while they take turns", () => {
   const human = "h".repeat(64);
   const other = "9".repeat(64);
   const agents = new Set([agent, other]);
@@ -354,19 +355,17 @@ it("lists the agents that posted after each message, unchanged while they take t
     message("later", human, { threadRootId: "root" }),
   ];
   const first = agentsPostingAfter(thread, agents);
-  expect(first.after.get("root")).toEqual([agent]);
-  expect(first.after.get("asked")).toEqual([agent]);
-  expect(first.after.has("answer")).toBe(false);
-  expect(first.after.has("later")).toBe(false);
-  // A person's later message leaves the agent's latest message as it was.
-  expect([...first.latest]).toEqual(["answer"]);
+  expect(first.get("root")).toEqual([agent]);
+  expect(first.get("asked")).toEqual([agent]);
+  expect(first.has("answer")).toBe(false);
+  expect(first.has("later")).toBe(false);
   // Each agent's next message leaves every earlier message's list as it was,
   // so the memoized rows above it are not rendered again.
   const { result } = renderHook(() => useStableRowActivity());
   const stable = (rows: ChannelMessage[]) =>
     result.current.agents(
       "following:asked",
-      agentsPostingAfter(rows, agents).after.get("asked"),
+      agentsPostingAfter(rows, agents).get("asked"),
     );
   const reply = (id: string, authorId: string) =>
     message(id, authorId, { threadRootId: "root", replyParentId: "root" });
@@ -374,13 +373,56 @@ it("lists the agents that posted after each message, unchanged while they take t
   const both = stable(turns);
   expect(both).toHaveLength(2);
   expect(stable([...turns, reply("b2", other)])).toBe(both);
-  const more = [...turns, reply("b2", other), reply("a3", agent)];
-  expect(stable(more)).toBe(both);
-  // Only an agent's own next message moves its latest one.
-  expect([...agentsPostingAfter(more, agents).latest].sort()).toEqual([
-    "a3",
-    "b2",
+  expect(stable([...turns, reply("b2", other), reply("a3", agent)])).toBe(both);
+});
+
+it("places an agent's running work under its latest message shown below the request", () => {
+  const human = "h".repeat(64);
+  const agents = new Set([agent]);
+  const reply = (id: string, authorId: string, replyParentId = "root") =>
+    message(id, authorId, { threadRootId: "root", replyParentId });
+  // In posting order. The agent's last message answers `early` inside that
+  // reply's branch, which the thread shows above `asked`.
+  const thread = [
+    message("root", human),
+    reply("early", human),
+    reply("asked", human),
+    reply("first", agent),
+    reply("nested", agent, "early"),
+  ];
+  // The branch is closed, so the thread mounts no row for `nested`: the
+  // agent's earlier message, still shown below both requests, is the place.
+  const closed = workAnchors(thread, agents, [
+    "root",
+    "early",
+    "asked",
+    "first",
   ]);
+  expect(closed.places.get("early")?.get(agent)).toBe("first");
+  expect(closed.places.get("asked")?.get(agent)).toBe("first");
+  expect([...closed.rows]).toEqual(["first"]);
+  // Open, `nested` is below `early` but above `asked`, whose work never
+  // shows above it.
+  const open = workAnchors(thread, agents, [
+    "root",
+    "early",
+    "nested",
+    "asked",
+    "first",
+  ]);
+  expect(open.places.get("early")?.get(agent)).toBe("nested");
+  expect(open.places.get("asked")?.get(agent)).toBe("first");
+  // With no message of the agent's shown below the request, there is no
+  // place and the work stays under it, whether or not the branch is open.
+  const only = thread.filter((row) => row.id !== "first");
+  for (const displayed of [
+    ["root", "early", "nested", "asked"],
+    ["root", "early", "asked"],
+  ]) {
+    const placed = workAnchors(only, agents, displayed);
+    expect(placed.after.get("asked")).toEqual([agent]);
+    expect(placed.places.has("asked")).toBe(false);
+  }
 });
 
 it("binds an agent update to the request it claims only when that is a loaded human request in its conversation", () => {

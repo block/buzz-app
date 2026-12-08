@@ -162,10 +162,8 @@ clients break, people need to install a new build by hand.
 ## External release tags
 
 Builds outside GitHub Actions use separate `desktop-vX.Y.Z` (or
-`desktop-vX.Y.Z-beta.N`) tags, which never start a workflow. Create one with
-**Desktop release tag** from `main`, giving the version and a full commit SHA
-in `main`. Until the release GitHub App is set up, an admin tags by hand the same
-way as above, with a `desktop-v` prefix.
+`desktop-vX.Y.Z-beta.N`) tags, which never start a workflow. An admin creates
+them by hand the same way as above, with a `desktop-v` prefix.
 
 ## One-time setup
 
@@ -184,12 +182,10 @@ A repository admin does these before the first release:
   workflow could then create a stable tag. Activate the ruleset before any `v*`
   tag exists.
 - **`desktop-v*` ruleset:** a separate one with no exclusions, restricting
-  create, update, delete and non-fast-forward, with the release App as its only
-  bypass actor. The workflow can't see the bypass list, so check it by hand.
-- **Environments:** `desktop-stable-feed` with required reviewers and only
-  `main` allowed to deploy; `desktop-release-tag`, also `main` only, holding the
-  `BUZZ_RELEASE_TAGGER_CLIENT_ID` variable and `BUZZ_RELEASE_TAGGER_PRIVATE_KEY`
-  secret.
+  create, update, delete and non-fast-forward, allowing only the admin role to
+  bypass.
+- **Environment:** `desktop-stable-feed` with required reviewers and only
+  `main` allowed to deploy.
 - **Sign-in servers:** builds sign in to `https://app.builderlab.xyz`. A
   nonempty `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG` Actions variable adds more
   (see [configuration](configuration.md#federated-identity-build-input)).

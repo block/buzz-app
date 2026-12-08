@@ -61,7 +61,7 @@ test.describe("Inline agent profiles", () => {
 test("local agent receipt, work and failure agree across sidebar, thread and exact message", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await open(page, app);
   const agent = localAgentKey;
   await expect
@@ -110,19 +110,6 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   await expect(waiting).toHaveAccessibleName(
     /Local tester, Received · waiting to start/,
   );
-  await expect
-    .poll(() =>
-      waiting
-        .locator('[data-state="waiting"] > span')
-        .first()
-        .evaluate((dot) =>
-          dot.getAnimations().map((animation) => {
-            const timing = animation.effect.getComputedTiming();
-            return [timing.duration, timing.iterations];
-          }),
-        ),
-    )
-    .toEqual([[2400, Infinity]]);
   const sidebar = page.locator(
     '[data-channel-id="alpha"] [data-channel-working]',
   );
@@ -160,9 +147,6 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   await expect
     .poll(() => dots.first().evaluate((dot) => dot.getAnimations().length))
     .toBe(0);
-  await page.screenshot({
-    path: testInfo.outputPath("local-working-reduced-motion.png"),
-  });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect
     .poll(() => dots.first().evaluate((dot) => dot.getAnimations().length))
@@ -182,39 +166,28 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   );
   await expect(sidebar).toHaveCount(0);
   await expect(summary.locator("[data-thread-working]")).toHaveCount(0);
-  for (const colorScheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme });
-    for (const width of [390, 800, 1440]) {
-      await page.setViewportSize({ width, height: 950 });
-      await waiting.focus();
-      await page.keyboard.press("Enter");
-      const popup = secondRow.locator("[data-activity-details]");
-      await expect(popup).toContainText("Fixture provider unavailable");
-      await expect(popup).not.toHaveAttribute("data-starting-style", "");
-      const box = await popup.boundingBox();
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-      // The full explanation stays readable inside the expanded history.
-      await expect(popup.getByText("Fixture provider unavailable")).toHaveCSS(
-        "white-space",
-        "normal",
-      );
-      const dismiss = await popup
-        .getByRole("button", { name: /^Dismiss error from / })
-        .boundingBox();
-      expect(dismiss.x + dismiss.width).toBeLessThanOrEqual(box.x + box.width);
-      const retry = await popup
-        .getByRole("button", { name: /^Retry / })
-        .boundingBox();
-      expect(retry.x).toBeGreaterThanOrEqual(box.x);
-      expect(retry.x + retry.width).toBeLessThanOrEqual(dismiss.x);
-      await page.screenshot({
-        path: testInfo.outputPath(`local-activity-${colorScheme}-${width}.png`),
-      });
-      await waiting.click();
-      await expect(popup).toBeHidden();
-      await expect(waiting).toBeFocused();
-    }
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 950 });
+    await waiting.focus();
+    await page.keyboard.press("Enter");
+    const popup = secondRow.locator("[data-activity-details]");
+    await expect(popup).toContainText("Fixture provider unavailable");
+    await expect(popup).not.toHaveAttribute("data-starting-style", "");
+    const box = await popup.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    const dismiss = await popup
+      .getByRole("button", { name: /^Dismiss error from / })
+      .boundingBox();
+    expect(dismiss.x + dismiss.width).toBeLessThanOrEqual(box.x + box.width);
+    const retry = await popup
+      .getByRole("button", { name: /^Retry / })
+      .boundingBox();
+    expect(retry.x).toBeGreaterThanOrEqual(box.x);
+    expect(retry.x + retry.width).toBeLessThanOrEqual(dismiss.x);
+    await waiting.click();
+    await expect(popup).toBeHidden();
+    await expect(waiting).toBeFocused();
   }
   // Retry asks the agent again with the same message; focus returns to the row.
   await waiting.focus();

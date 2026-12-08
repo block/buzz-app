@@ -447,7 +447,11 @@ function ChannelSidebarItemCore({
       selected={selected}
       held={held}
       presenceDescription={
-        presence === "unknown" ? undefined : `Presence: ${presence}`
+        dm && "count" in dm
+          ? `${dm.count} other participants`
+          : presence === "unknown"
+            ? undefined
+            : `Presence: ${presence}`
       }
       onPrepare={(id) => session.channels.prepare?.(id)}
       onSelect={onSelect}

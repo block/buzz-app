@@ -446,13 +446,16 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
       />,
     );
     expect(row.querySelector(".buzz-avatar")).toBeNull();
-    expect(row).not.toHaveAccessibleDescription();
     expect(row).toHaveAccessibleName("Alice");
     if (participants.length) {
+      expect(row).toHaveAccessibleDescription("2 other participants");
       expect(
         row.querySelector("[title='2 other participants']"),
       ).toHaveTextContent("2");
-    } else expect(row.querySelector("svg")).toBeInTheDocument();
+    } else {
+      expect(row).not.toHaveAccessibleDescription();
+      expect(row.querySelector("svg")).toBeInTheDocument();
+    }
   }
 });
 

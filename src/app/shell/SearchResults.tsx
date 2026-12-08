@@ -1768,8 +1768,9 @@ export function SearchResults({
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
       : "Direct message";
   };
-  // A DM shows who it is with, as person rows do and as its name does: their
-  // avatar for one (squircle for an agent), the people icon for more.
+  // A DM shows who it is with, as its sidebar row does: the avatar of its one
+  // other member (squircle for an agent), or the people icon when it has more,
+  // agents included.
   const dmFace = (
     channel: ChannelSummary,
   ): Pick<SearchDestination, "icon" | "avatar"> => {

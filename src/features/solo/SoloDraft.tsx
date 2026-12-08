@@ -630,6 +630,11 @@ function SoloDraftEditor({
             still,
           );
         } catch (reason) {
+          // Switched off before the write: nothing was shared, nothing to say.
+          if (!still()) {
+            if (!mounted.current) return;
+            continue;
+          }
           throw new Error(
             `Couldn't confirm that ${agentName(key)} can open ${linkedProvider?.label}. Check the Share button on it before trying again. Your draft is kept.`,
             { cause: reason },

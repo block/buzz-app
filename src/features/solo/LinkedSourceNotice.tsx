@@ -22,6 +22,7 @@ import {
   NoteIcon,
   WarningCircleIcon,
 } from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import styles from "../messages/OutsideMentions.module.css";
 
@@ -97,22 +98,35 @@ export function LinkedSourceNotice({
     Readonly<Record<string, LinkedSourceAccess | "failed">>
   >({});
   const requested = useRef(new Set<string>());
+  const failed = useRef(new Set<string>());
   const [on, setOn] = useState<readonly string[]>([]);
+  const [retries, setRetries] = useState(0);
+  // Reads belong to this notice's life, not to one set of agents: changing
+  // who the draft addresses never cancels a read still wanted.
+  const reads = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    const present = keys ? keys.split(",") : [];
-    setAccess((current) => {
-      const failed = Object.keys(current).filter(
-        (key) => current[key] === "failed" && present.includes(key),
-      );
-      if (!failed.length) return current;
-      const next = { ...current };
-      for (const key of failed) {
-        requested.current.delete(key);
-        delete next[key];
-      }
-      return next;
-    });
     const controller = new AbortController();
+    reads.current = controller;
+    requested.current = new Set();
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    const controller = reads.current;
+    if (!controller) return;
+    const present = keys ? keys.split(",") : [];
+    // Try again, or the agents changing, reads failed ones afresh.
+    void retries;
+    const retry = present.filter((key) => failed.current.has(key));
+    for (const key of retry) {
+      failed.current.delete(key);
+      requested.current.delete(key);
+    }
+    if (retry.length)
+      setAccess((current) => {
+        const next = { ...current };
+        for (const key of retry) delete next[key];
+        return next;
+      });
     for (const key of present) {
       if (requested.current.has(key)) continue;
       requested.current.add(key);
@@ -123,8 +137,9 @@ export function LinkedSourceNotice({
           (): "failed" => "failed",
         )
         .then((result) => {
-          if (controller.signal.aborted) requested.current.delete(key);
-          else setAccess((current) => ({ ...current, [key]: result }));
+          if (controller.signal.aborted) return;
+          if (result === "failed") failed.current.add(key);
+          setAccess((current) => ({ ...current, [key]: result }));
         });
     }
     // A choice covers an agent only while it stays addressed: dropped and
@@ -134,8 +149,7 @@ export function LinkedSourceNotice({
         ? current
         : current.filter((key) => present.includes(key)),
     );
-    return () => controller.abort();
-  }, [keys, provider, session, source]);
+  }, [keys, provider, session, source, retries]);
   const missing = agents.filter(
     (person) =>
       access[person.pubkey] !== undefined && access[person.pubkey] !== "member",
@@ -207,7 +221,16 @@ export function LinkedSourceNotice({
                 </>
               )}
             </span>
-            {grantable ? (
+            {state === "failed" ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={sending}
+                onClick={() => setRetries((count) => count + 1)}
+              >
+                Try again
+              </Button>
+            ) : grantable ? (
               <span className={styles.toggle}>
                 <label htmlFor={control}>Share when I send</label>
                 <Switch

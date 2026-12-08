@@ -3,6 +3,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { hoverMessage } from "./message-actions.mjs";
 import { test, expect } from "./fixture.mjs";
 import { activate, open } from "./timeline.mjs";
+import { openPage } from "./navigation.mjs";
 import { animationsSettled } from "./animations.mjs";
 
 const localAgentKey =
@@ -1005,5 +1006,82 @@ test.describe("Inline threads", () => {
       side.getByRole("textbox", { name: "Reply to thread", exact: true }),
     ).toBeVisible();
     await expect(page.locator("[data-details-sheet-surface]")).toHaveCount(0);
+  });
+});
+
+// Starting a Solo chat adds its agent just after the first message, so the
+// "added" note lands while the agent works on that message.
+test.describe("A membership note during a Solo chat turn", () => {
+  test.use({ soloChannels: ["alpha"] });
+  test("keeps the request's live bubble as the turn's one working indicator", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page.getByRole("button", { name: /^Alpha\b/ }).click();
+    await expect(page.locator("[data-channel-timeline]")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => !!window.localAgentFixture))
+      .toBe(true);
+    const now = Math.floor(Date.now() / 1000);
+    const request = app.sign({
+      kind: 9,
+      content: "Is there an update all option?",
+      created_at: now,
+      tags: [
+        ["h", "alpha"],
+
+        ["p", localAgentKey],
+      ],
+    });
+    app.relay.publish("primary", request);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.localAgentFixture.pending().length),
+      )
+      .toBe(1);
+    await page.evaluate((id) => {
+      window.localAgentFixture.handover(id);
+      window.localAgentFixture.step(id, "Read", "notes.txt");
+    }, request.id);
+    const timeline = page.locator("[data-channel-timeline]");
+    const bubble = timeline
+      .locator(`[data-message-id="${request.id}"]`)
+      .getByRole("button", { name: /^View agent activity:/ });
+    const working = timeline.locator('[data-state="working"]');
+    const end = page.locator("[data-conversation-activity]");
+    await expect(bubble).toBeVisible();
+    await expect(working).toHaveCount(1);
+    app.relay.publish(
+      "primary",
+      app.signRelay({
+        kind: 40099,
+        created_at: now + 1,
+        tags: [["h", "alpha"]],
+        content: JSON.stringify({
+          type: "member_joined",
+          actor: app.viewer,
+          target: localAgentKey,
+        }),
+      }),
+    );
+    await expect(timeline.locator("[data-membership-row]")).toBeVisible();
+    // The note sits beside the work: the request keeps the bubble, and the
+    // end of the chat does not show the same work again.
+    await expect(bubble).toBeVisible();
+    await expect(working).toHaveCount(1);
+    await expect(end.getByRole("button")).toHaveCount(0);
+    // A real follow-up still brings the turn's cue to the end of the chat.
+    app.relay.publish(
+      "primary",
+      app.sign({
+        kind: 9,
+        content: "Also, one more thing",
+        created_at: now + 2,
+        tags: [["h", "alpha"]],
+      }),
+    );
+    await expect(end.getByRole("button")).toHaveCount(1);
   });
 });

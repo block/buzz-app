@@ -241,9 +241,10 @@ if that desktop app is up and running.
   Emoticons in code and links stay as typed. Turn this off in
   **Settings → Appearance → Convert emoticons to emoji**.
 - **Schedule send.** Where the community supports it, the clock beside Send
-  posts the message later, even if your devices are off then. **N scheduled**
-  beside it lists that conversation's scheduled messages to edit, reschedule,
-  send now or cancel, and shows ones that didn't send.
+  posts the message later, even if your devices are off then. A count on the
+  clock means that conversation has scheduled messages: **Scheduled messages**
+  in its menu lists them by day to edit, reschedule, send now or cancel, and
+  shows ones that didn't send.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my

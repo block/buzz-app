@@ -33,10 +33,12 @@
   padding-inline-end: var(--space-2);
 }
 
+[data-find-on-screen-scope]::highlight(buzz-find),
 [data-find-on-screen-scope] ::highlight(buzz-find) {
   background-color: var(--surface-find-match);
   color: var(--text-on-find-match);
 }
+[data-find-on-screen-scope]::highlight(buzz-find-active),
 [data-find-on-screen-scope] ::highlight(buzz-find-active) {
   background-color: var(--surface-find-match-active);
   color: var(--text-on-find-match);

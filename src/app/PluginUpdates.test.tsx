@@ -319,6 +319,7 @@ it("reviews and installs a queued folder update from its saved folder", async ()
     expect(f.imports.previewFolder).toHaveBeenCalledExactlyOnceWith(
       f.plugin.manifest.id,
     );
+    expect(f.imports.install).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(update);
     });

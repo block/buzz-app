@@ -674,6 +674,64 @@ it("checks saved folders under the background owner and offers their updates", a
   updates.dispose();
 });
 
+it("answers refresh with folder results and completes folder-only checks offline", async () => {
+  const f = fixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  let finish!: () => void;
+  const checkFolder = vi.fn(
+    () =>
+      new Promise<typeof f.candidate>((resolve) => {
+        finish = () => resolve({ ...f.candidate, revision: "new" });
+      }),
+  );
+  Object.assign(f.imports, { checkFolder });
+  const updates = createPluginUpdates(f.manager, f.authorize, () => false);
+  try {
+    const refreshed = updates.capability.refresh();
+    await vi.waitFor(() => expect(checkFolder).toHaveBeenCalledOnce());
+    expect(updates.capability.getSnapshot().status).toBe("checking");
+    finish();
+    const snapshot = await refreshed;
+    expect(snapshot.candidates).toMatchObject([{ candidateRevision: "new" }]);
+    expect(snapshot.status).toBe("fresh");
+  } finally {
+    updates.dispose();
+  }
+});
+
+it("waits for an in-flight folder read even after a throttled check", async () => {
+  const f = fixture();
+  f.plugin.updateSource = { root: "/plugins/notes", path: "." };
+  let finish!: () => void;
+  const checkFolder = vi.fn(
+    () =>
+      new Promise<typeof f.candidate>((resolve) => {
+        finish = () => resolve({ ...f.candidate, revision: "new" });
+      }),
+  );
+  Object.assign(f.imports, { checkFolder });
+  const updates = createPluginUpdates(f.manager, f.authorize, () => false);
+  try {
+    void updates.check();
+    await vi.waitFor(() => expect(checkFolder).toHaveBeenCalledOnce());
+    await updates.check();
+    expect(checkFolder).toHaveBeenCalledOnce();
+    let settled = false;
+    const reads = updates.folderReads().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await reads;
+    expect(updates.capability.getSnapshot().candidates).toMatchObject([
+      { candidateRevision: "new" },
+    ]);
+  } finally {
+    updates.dispose();
+  }
+});
+
 it("keeps newer explicit results when a sibling consumes an older repository snapshot", async () => {
   const f = fixture();
   const state = f.get();

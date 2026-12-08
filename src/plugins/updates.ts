@@ -306,6 +306,9 @@ export function createPluginUpdates(
   let observedChecks: PluginUpdateChecks | undefined;
   let unsubscribeChecks = () => {};
   let checking = false;
+  // Saved-folder reads in flight; they count as checking.
+  const folderReads = new Set<Promise<void>>();
+  const allFolderReads = () => Promise.all([...folderReads]).then(() => {});
   let lastCheck: number | undefined;
   let lastSources = "";
   let freshnessTimer: ReturnType<typeof setTimeout> | undefined;
@@ -397,7 +400,7 @@ export function createPluginUpdates(
     const { configuration } = plugins.snapshot();
     if (closed || !plugins.imports || configuration.status !== "ready")
       return "unavailable";
-    if (checking) return "checking";
+    if (checking || folderReads.size) return "checking";
     if (!getEligibleCount()) return "disabled";
     const at = freshnessAt();
     if (
@@ -613,6 +616,7 @@ export function createPluginUpdates(
   function checkFolders(force: boolean) {
     const { configuration } = plugins.snapshot();
     if (closed || !plugins.imports || configuration.status !== "ready") return;
+    let started = false;
     const checks = updateChecks();
     const now = Date.now();
     for (const id of checked.keys())
@@ -651,13 +655,30 @@ export function createPluginUpdates(
             JSON.stringify(plugin.updateSource)
         );
       };
-      void checks.check(plugin, authorizeGit, eligible);
+      const read: Promise<void> = checks
+        .check(plugin, authorizeGit, eligible)
+        .finally(() => {
+          folderReads.delete(read);
+          publish();
+        });
+      folderReads.add(read);
+      started = true;
     }
+    if (started) publish();
   }
   async function run(force: boolean) {
-    if (closed || !plugins.imports || (!force && !online())) return;
+    if (closed || !plugins.imports) return;
     const { configuration } = plugins.snapshot();
     if (configuration.status !== "ready") return;
+    // Folder-only catalogs complete offline: checkFolders reads them locally.
+    if (
+      !force &&
+      !online() &&
+      configuration.catalog.plugins.some((plugin) =>
+        gitSource(pluginUpdateSource(plugins, plugin.manifest.id)),
+      )
+    )
+      return;
     const now = Date.now();
     const sources = getSources();
     const remaining = delay(false);
@@ -1163,7 +1184,10 @@ export function createPluginUpdates(
     },
     refresh() {
       if (refreshing) return refreshing;
-      const next = check(true).then(readSnapshot);
+      // A background check never waits on a stalled folder; an explicit
+      // refresh answers with every folder read in flight.
+      const run = check(true);
+      const next = Promise.all([run, allFolderReads()]).then(readSnapshot);
       const coalesced = next.finally(() => {
         if (refreshing === coalesced) refreshing = undefined;
       });
@@ -1255,6 +1279,8 @@ export function createPluginUpdates(
       publish([...updates]);
     },
     check,
+    /** Settles when every folder read in flight has published. */
+    folderReads: allFolderReads,
     nextCheck: () => delay(!!pending),
     dispose() {
       closed = true;

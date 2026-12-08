@@ -164,7 +164,11 @@ export function PluginUpdates({
     // forced check follows its failure.
     let reconnect = false;
     let running = 0;
-    const failed = () => updates.snapshot().some((update) => update.error);
+    // Only a Git check can fail from the connection; a folder error stays.
+    const failed = () =>
+      updates
+        .snapshot()
+        .some((update) => update.error && "repository" in update.source);
     const check = async (force = false) => {
       clearTimeout(timer);
       if (!ready()) return;
@@ -230,6 +234,7 @@ export function PluginUpdates({
     try {
       const checking = store.capability.getSnapshot().status === "checking";
       await store.check(!checking);
+      await store.folderReads();
       if (pendingAction.current !== intent) return;
       const current = store
         .snapshot()

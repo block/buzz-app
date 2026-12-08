@@ -37,19 +37,46 @@ import {
 import type { BlockFormat } from "./composer-dom";
 import type { ComposerMarkdownMode } from "./composer-markdown";
 
+/** The selection a block toggle formats. One ending at the very start of a
+ * line selects none of that line's text, so it ends with the line before.
+ * When that line is a table, which holds no caret, it ends just past it. */
+function blockSelection(doc: EditorNode, selection: Selection): Selection {
+  if (selection.empty) return selection;
+  const source = projectComposerDocument(doc);
+  const start = source.source(selection.from),
+    end = source.source(selection.to);
+  if (end <= start || source.draft.text[end - 1] !== "\n") return selection;
+  const table = source.tables.find((table) => table.end === end - 1);
+  const to = table
+    ? table.to
+    : Math.max(selection.from, source.position(end - 1, -1));
+  const backward = selection.anchor > selection.head;
+  return TextSelection.create(
+    doc,
+    backward ? to : selection.from,
+    backward ? selection.from : to,
+  );
+}
+
+/** The block formats a toggle would turn off: the formats of the lines it
+ * would format. */
 export function activeBlockFormats(state: EditorState): BlockFormat[] {
+  return formatsAt(state.doc, blockSelection(state.doc, state.selection));
+}
+
+function formatsAt(doc: EditorNode, current: Selection): BlockFormat[] {
   const selection =
-    state.selection instanceof AllSelection
+    current instanceof AllSelection
       ? TextSelection.between(
-          Selection.atStart(state.doc).$from,
-          Selection.atEnd(state.doc).$to,
+          Selection.atStart(doc).$from,
+          Selection.atEnd(doc).$to,
         )
-      : state.selection;
+      : current;
   const { $from, from, to } = selection;
   const active: BlockFormat[] = [];
   if ($from.parent.type === schema.nodes.code_block) {
     let all = true;
-    state.doc.nodesBetween(from, to, (node) => {
+    doc.nodesBetween(from, to, (node) => {
       if (node.isTextblock && node.type !== schema.nodes.code_block)
         all = false;
     });
@@ -98,21 +125,14 @@ function lineAround(
 }
 
 /** Block toggles isolate every whole line the selection touches, or the
- * caret's line, and never the rest of a multi-line paragraph. A selection
- * ending at the very start of a line leaves that line out, as it selects none
- * of its text. Splits and the format itself remain a single history
- * transaction, and the selection stays where it was. */
+ * caret's line, and never the rest of a multi-line paragraph. Splits and the
+ * format itself remain a single history transaction, and the selection stays
+ * where it was. */
 function isolate(tr: Transaction) {
   const selection = tr.selection;
   let { from, to } = selection;
   const backward = selection.anchor > selection.head;
   const source = projectComposerDocument(tr.doc);
-  if (!selection.empty) {
-    const start = source.source(from),
-      end = source.source(to);
-    if (end > start && source.draft.text[end - 1] === "\n")
-      to = Math.max(from, source.position(end - 1, -1));
-  }
   // The range the user selected, kept once the lines around it are isolated.
   let kept = { from, to };
   if (tr.doc.resolve(from).parent.type === schema.nodes.paragraph)
@@ -250,8 +270,23 @@ export function toggleComposerBlock(
   state: EditorState,
   format: BlockFormat,
 ): Transaction | undefined {
+  const selection = blockSelection(state.doc, state.selection);
+  const tr = toggleBlock(state, format, selection);
+  // A selection ending past a table formats up to the table's end, where no
+  // caret can rest, so the user's own selection comes back afterwards.
+  if (tr && !selection.$to.parent.inlineContent)
+    tr.setSelection(state.selection.map(tr.doc, tr.mapping));
+  return tr;
+}
+
+function toggleBlock(
+  state: EditorState,
+  format: BlockFormat,
+  selection: Selection,
+): Transaction | undefined {
   const tr = state.tr;
-  const formats = activeBlockFormats(state);
+  if (selection !== state.selection) tr.setSelection(selection);
+  const formats = formatsAt(state.doc, selection);
   const active = formats.includes(format);
   const list = format === "bullet_list" || format === "ordered_list";
   const inList = formats.some(
@@ -262,7 +297,7 @@ export function toggleComposerBlock(
       return apply(tr, liftListItem(schema.nodes.list_item)) ? tr : undefined;
     // Switch the selected list owner in place, never lift into an ancestor
     // merely because that ancestor already uses the requested marker style.
-    const { $from } = state.selection;
+    const { $from } = selection;
     for (let depth = $from.depth; depth > 0; depth--) {
       if (["bullet_list", "ordered_list"].includes($from.node(depth).type.name))
         return tr.setNodeMarkup($from.before(depth), schema.nodes[format]);
@@ -795,7 +830,7 @@ export function composerBlockLineBreak(
     }
     return tr.insertText("\n");
   }
-  const formats = activeBlockFormats(state);
+  const formats = formatsAt(state.doc, state.selection);
   if (
     formats.some((name) => name === "bullet_list" || name === "ordered_list")
   ) {

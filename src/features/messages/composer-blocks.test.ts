@@ -6,6 +6,7 @@ import {
   composerCodeBlockExit,
   composerJoinBackward,
   composerJoinForward,
+  toggleComposerBlock,
 } from "./composer-blocks";
 import {
   projectComposerDocument,
@@ -441,3 +442,37 @@ it("deletes a blank line above a list or quote without unwrapping its first bloc
   );
   expect(joined.selection.$from.parent.textContent).toBe("two");
 });
+
+// A table holds no caret, so a selection through one that ends at the start of
+// the next line ends with the table: the table is formatted, that next line is
+// not, the selection stays put, and the toggle turns back off.
+it.each([
+  ["blockquote", 'blockquote(paragraph("one"), markdown_table)'],
+  ["bullet_list", 'bullet_list(list_item(paragraph("one"), markdown_table))'],
+  ["ordered_list", 'ordered_list(list_item(paragraph("one"), markdown_table))'],
+  ["code_block", 'code_block("one"), markdown_table'],
+] as const)(
+  "formats a table a selection ends just past with %s",
+  (format, formatted) => {
+    const node = doc.create(null, [
+      prose("one"),
+      schema.nodes.markdown_table.create({ source: "| a |\n| - |\n| 1 |" }),
+      prose("after"),
+    ]);
+    const source = projectComposerDocument(node);
+    const end = source.position(source.draft.text.indexOf("after"));
+    const state = at(node, end, 2);
+    const on = toggleComposerBlock(state, format);
+    const next = state.apply(on as NonNullable<typeof on>);
+    expect(next.doc.toString()).toBe(`doc(${formatted}, paragraph("after"))`);
+    const projected = projectComposerDocument(next.doc);
+    expect(
+      projected.draft.text.slice(
+        projected.source(next.selection.from),
+        projected.source(next.selection.to),
+      ),
+    ).toBe("ne\n| a |\n| - |\n| 1 |\n");
+    const off = toggleComposerBlock(next, format);
+    expect(next.apply(off as NonNullable<typeof off>).doc.eq(node)).toBe(true);
+  },
+);

@@ -1816,6 +1816,30 @@ it("unquotes only the touched lines of a multi-line quote", () => {
   expect(h.markdown()).toBe("one\n\n> two\n> three");
 });
 
+// A selection ending at the start of the line after a block, as Shift+Down
+// leaves it, selects only the block's lines, so the toolbar shows the block's
+// format and the toggle turns it off.
+it.each([
+  ["bullet_list", "- one\n- two\n\nthree"],
+  ["ordered_list", "1. one\n2. two\n\nthree"],
+  ["blockquote", "> one\n> two\n\nthree"],
+  ["code_block", "```\none\ntwo\n```\n\nthree"],
+] as const)(
+  "turns %s off over its lines up to the next line's start",
+  (format, formatted) => {
+    const h = mount("one\ntwo\nthree");
+    act(() => {
+      h.input.setSelectionRange(0, 7);
+      h.input.toggleFormat(format);
+    });
+    expect(h.markdown()).toBe(formatted);
+    act(() => h.input.setSelectionRange(0, h.input.value.indexOf("three")));
+    expect(h.formats()).toContain(format);
+    act(() => h.input.toggleFormat(format));
+    expect(h.markdown()).toBe("one\ntwo\nthree");
+  },
+);
+
 it("quotes or lists a list item's whole line and lists typed lines whole", async () => {
   const h = mount("one\ntwo\nthree");
   act(() => {

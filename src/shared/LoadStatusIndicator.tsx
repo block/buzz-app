@@ -12,7 +12,7 @@ export type LoadStatusIndicatorProps = {
   /** Accessible button label, such as "Retry thread" or "Refresh". */
   label: string;
   /** Tooltip on hover devices, announced to screen readers, and shown as text
-   * on no-hover devices. */
+   * on no-hover devices or when `onRetry` is omitted. */
   reason: string;
   pending?: boolean | undefined;
   /** Omit when retrying cannot fix the failure (for example, a deleted target). */
@@ -55,28 +55,37 @@ export function LoadStatusIndicator({
     : styles.indicator;
   return (
     <span className={rootClass} {...(role ? { role } : {})}>
-      {state === "error" ? (
-        <span className={`sr-only ${styles.text} text-caption text-subtle`}>
-          {reason}
-        </span>
-      ) : state === "reconnecting" ? (
-        <span className="sr-only">{reason}</span>
-      ) : null}
       {onRetry ? (
-        <IconButton
-          ref={buttonRef}
-          size="xs"
-          variant={state === "error" ? "destructive" : "ghost"}
-          aria-label={label}
-          title={reason}
-          loading={pending}
-          icon={icon}
-          onClick={onRetry}
-        />
+        <>
+          {state === "error" ? (
+            <span className={`sr-only ${styles.text} text-caption text-subtle`}>
+              {reason}
+            </span>
+          ) : state === "reconnecting" ? (
+            <span className="sr-only">{reason}</span>
+          ) : null}
+          <IconButton
+            ref={buttonRef}
+            size="xs"
+            variant={state === "error" ? "destructive" : "ghost"}
+            aria-label={label}
+            title={reason}
+            loading={pending}
+            icon={icon}
+            onClick={onRetry}
+          />
+        </>
       ) : (
-        <span className={styles.icon} title={reason}>
-          <WarningCircleIcon size={16} aria-hidden="true" />
-        </span>
+        <>
+          <span className={styles.icon} aria-hidden="true">
+            {state === "error" ? (
+              <WarningCircleIcon size={16} aria-hidden="true" />
+            ) : (
+              icon
+            )}
+          </span>
+          <span className="text-caption text-subtle">{reason}</span>
+        </>
       )}
     </span>
   );

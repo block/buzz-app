@@ -883,11 +883,16 @@ export function createThreadView({
     }
   }
 
-  /** Demand for an older page. It waits out a quiet failure, whose retry is
-   * session recovery's. */
+  /** Demand for an older page. A failed refresh waits on session recovery; an
+   * explicit demand after a failed older-page continuation retries at once. */
   async function more(through?: () => number) {
     if (!failed) return run(false, false, through);
     older = through ?? (older || true);
+    if (failed === "older") {
+      const next = older === true ? undefined : older;
+      older = false;
+      return run(false, false, next);
+    }
     // The wait shows as the read it is for.
     publishStatus({ status: "loading", readKind: "older" });
   }

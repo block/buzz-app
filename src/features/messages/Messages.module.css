@@ -1286,11 +1286,9 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .threadHistory > .threadStatus {
   padding-inline: 0;
 }
-/* An inline thread sheet's reader runs under its fixed header; keep an empty
-   thread's status indicator clear of that header. */
-[data-details-sheet-surface][data-height="content"][data-contained-composer]
-  .threadHistory:not(:has([data-message-id]))
-  .threadStatus {
+/* Allocation-error status sits directly under .thread without .threadHistory's
+   --thread-reader-top padding; clear the sheet's fixed header. */
+[data-details-sheet-surface][data-contained-composer] .thread > .threadStatus {
   padding-top: calc(var(--sheet-header-height) + var(--space-3));
 }
 /* Reset only the thread's own reply lists, never lists inside message text. */

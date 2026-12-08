@@ -4051,3 +4051,79 @@ it("reveals an inline thread sheet immediately when first open enters recovering
   );
   h.unmount();
 });
+
+it("shows selection notice with retry when a same-message reveal retargets transiently on an ordinary view", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("transient");
+
+  // Trigger an exact reveal on the already-open ordinary (non-exact) root view.
+  Object.assign(h.props, { revealSelected: true, revealRequest: 1 });
+  await act(async () => h.rerenderProps());
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn’t open that message.",
+  );
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  // Retrying reruns retarget and clears the notice once selected.
+  reader.retarget.mockResolvedValue("selected");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  expect(reader.retarget).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  h.unmount();
+});
+
+it("renders unavailable selection reason visibly and restores focus when Retry message settles to unavailable", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("error");
+
+  const next = { ...ordinaryNavigation(), entryId: "to-unavailable" };
+  next.target.messageId = "c".repeat(64);
+  h.props.messageId = next.target.messageId;
+  h.props.navigation = next;
+  await act(async () => h.rerenderProps());
+
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  retryBtn.focus();
+  expect(retryBtn).toHaveFocus();
+
+  reader.retarget.mockResolvedValue("unavailable");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("That message is no longer available.");
+  expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  expect(alert.querySelector(".sr-only")).toBeNull();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
+  h.unmount();
+});
+
+it("remounts the status indicator when recovery ends in a terminal error and keeps focus on the retry control", () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.render();
+  const statusEl = screen.getByRole("status");
+  const refreshBtn = screen.getByRole("button", { name: "Refresh thread" });
+  refreshBtn.focus();
+  expect(refreshBtn).toHaveFocus();
+
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay request failed (404)";
+  h.render();
+
+  const alertEl = screen.getByRole("alert");
+  expect(alertEl).not.toBe(statusEl);
+  expect(alertEl).toHaveTextContent("Relay request failed (404)");
+  expect(screen.getByRole("button", { name: "Retry thread" })).toHaveFocus();
+  h.unmount();
+});

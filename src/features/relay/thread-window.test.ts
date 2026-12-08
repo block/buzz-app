@@ -2596,3 +2596,59 @@ it("classifies transient retarget failures separately from terminal errors and m
     view.dispose();
   }
 });
+
+it("retries a stream-drop cancelled older-page read immediately on explicit loadMore even while disconnected", async () => {
+  const rows = Array.from({ length: 15 }, (_, n) => filler(n));
+  let cancelNext = false;
+  const h = await setup((f) => {
+    if (cancelNext && f.thread_window && f.until !== undefined) {
+      cancelNext = false;
+      throw Object.assign(new Error("Relay read cancelled"), {
+        name: "AbortError",
+      });
+    }
+    return serving(rows)(f);
+  });
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    canLoadMore: true,
+  });
+  const initialCount = view.snapshot().replies.length;
+
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    cancelNext = true;
+    h.traffic.state({ status: "retrying", routes: [] });
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      readKind: "older",
+      error: undefined,
+    });
+    // Disconnected timed retries stay quiet while stream is down.
+    const callsAfterDrop = h.requests.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.requests).toHaveLength(callsAfterDrop);
+
+    // Explicit "Refresh older replies" retries at once even before the stream reconnects.
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "ready",
+      recovering: undefined,
+      error: undefined,
+      canLoadMore: false,
+    });
+    expect(view.snapshot().replies.length).toBeGreaterThan(initialCount);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});

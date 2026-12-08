@@ -329,6 +329,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
   const [failure, setFailure] = useState<{
     unavailable: boolean;
     messageId: string;
+    needsTarget?: boolean;
   }>();
   // Retry keeps its control mounted and focused until the new attempt settles.
   const [pending, setPending] = useState(false);
@@ -367,8 +368,11 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         snap.status === "ready" &&
         !snap.error &&
         !snap.recovering &&
-        (snap.root?.id === failure.messageId ||
-          snap.target?.id === failure.messageId)
+        (failure.needsTarget
+          ? snap.targetStatus === "ready" &&
+            snap.target?.id === failure.messageId
+          : snap.root?.id === failure.messageId ||
+            snap.target?.id === failure.messageId)
       );
     };
     if (isReady()) return;
@@ -394,7 +398,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setError(undefined);
       setFailure(undefined);
     }
-    const settle = (next?: { unavailable: boolean }, message?: string) => {
+    const settle = (
+      next?: { unavailable: boolean; needsTarget?: boolean },
+      message?: string,
+    ) => {
       retrying.current = false;
       setPending(false);
       setFailure(next ? { ...next, messageId } : undefined);
@@ -448,25 +455,37 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           differentThread.current(messageId, prior.messageId);
           return;
         }
+        const needsTarget =
+          !!revealSelected ||
+          (!!navigation &&
+            !(
+              navigation.target.kind === "conversation" &&
+              navigation.target.threadRootId === messageId
+            ));
         if (result === "transient" && prior.messageId === messageId) {
-          // Same-message route confirmation failed transiently: the open view
-          // owns retrying this thread quietly without a selection alert.
-          const next = {
-            ...prior,
-            navigation,
-            revealRequest,
-            unreadRequest,
-          };
-          current.current = next;
-          setOpening(next);
-          settle();
           const snap = prior.view.snapshot();
-          if (snap.status !== "loading" && !snap.recovering)
-            void prior.view.refresh();
-          return;
+          if (
+            !needsTarget ||
+            (snap.targetStatus === "ready" && snap.target?.id === messageId)
+          ) {
+            // Same-message route confirmation failed transiently and needs no
+            // new exact lookup: let the open view recover quietly.
+            const next = {
+              ...prior,
+              navigation,
+              revealRequest,
+              unreadRequest,
+            };
+            current.current = next;
+            setOpening(next);
+            settle();
+            if (snap.status !== "loading" && !snap.recovering)
+              void prior.view.refresh();
+            return;
+          }
         }
         if (result !== "different") {
-          settle({ unavailable: result === "unavailable" });
+          settle({ unavailable: result === "unavailable", needsTarget });
           navigation?.complete({
             status: "failed",
             reason: result === "unavailable" ? "not-found" : "unavailable",
@@ -2714,7 +2733,7 @@ function ThreadMessages({
         ? "older-error"
         : showOlderPageStatus && snapshot.recovering
           ? "older-reconnecting"
-          : selectionNotice
+          : selectionNotice && !selectionNotice.unavailable
             ? "selection"
             : "none";
   useLayoutEffect(() => {
@@ -2973,6 +2992,7 @@ function ThreadMessages({
                         {...statusFocusHandlers}
                       >
                         <LoadStatusIndicator
+                          key={snapshot.error ? "error" : "reconnecting"}
                           buttonRef={retryButton}
                           state={snapshot.error ? "error" : "reconnecting"}
                           label={
@@ -3062,6 +3082,7 @@ function ThreadMessages({
           {(historyError || (snapshot.recovering && !showOlderPageStatus)) && (
             <div className={styles.threadStatus} {...statusFocusHandlers}>
               <LoadStatusIndicator
+                key={historyError ? "error" : "reconnecting"}
                 buttonRef={retryButton}
                 state={historyError ? "error" : "reconnecting"}
                 label={historyError ? "Retry thread" : "Refresh thread"}

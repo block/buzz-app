@@ -13,6 +13,7 @@ import { ActivityExpansion } from "./ActivityExpansion";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
+  agentsPostingAfter,
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
@@ -1802,6 +1803,13 @@ function ThreadMessages({
       ),
     [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
   );
+  // One answer for the whole thread, as its cue is at the end of all of it: a
+  // request in a branch is followed by a reply at the top level, and a request
+  // there by a reply in its branch.
+  const followingAgents = useMemo(
+    () => agentsPostingAfter(loadedRows, agentPubkeys),
+    [loadedRows, agentPubkeys],
+  );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -2468,7 +2476,7 @@ function ThreadMessages({
             )}
             followingAgents={stableActivity.agents(
               `following:${row.id}`,
-              presentation.followingAgents.get(row.id),
+              followingAgents.get(row.id),
             )}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
@@ -3050,7 +3058,7 @@ function ThreadMessages({
                     )}
                     followingAgents={stableActivity.agents(
                       `following:${snapshot.root.id}`,
-                      rootReplies.followingAgents.get(snapshot.root.id),
+                      followingAgents.get(snapshot.root.id),
                     )}
                     recordedActivity={stableActivity.activity(
                       snapshot.root.id,

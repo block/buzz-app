@@ -6,6 +6,7 @@ import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   activityPresentation,
+  agentsPostingAfter,
   useActivityPresentation,
   useStableRowActivity,
   type ActivityRowPresentation,
@@ -299,58 +300,79 @@ it("only updates mounted activity rows in the channel that received a tool step"
   }
 });
 
-it("maps each request to its agents' latest public replies, and each message to the agents that posted after it", () => {
-  const message = (
-    id: string,
-    authorId: string,
-    extra: Partial<ChannelMessage> = {},
-  ) =>
-    ({
-      id,
-      channelId: "channel",
-      authorId,
-      createdAt: 1,
-      content: id,
-      mentions: [],
-      attachments: [],
-      reactions: [],
-      participants: [],
-      replyCount: 0,
-      ...extra,
-    }) as ChannelMessage;
+const message = (
+  id: string,
+  authorId: string,
+  extra: Partial<ChannelMessage> = {},
+) =>
+  ({
+    id,
+    channelId: "channel",
+    authorId,
+    createdAt: 1,
+    content: id,
+    mentions: [],
+    attachments: [],
+    reactions: [],
+    participants: [],
+    replyCount: 0,
+    ...extra,
+  }) as ChannelMessage;
+
+it("maps each request to its agents' latest public replies", () => {
   const human = "h".repeat(64);
-  const { repliedAgents, replyRequests, followingAgents } =
-    activityPresentation(
-      [
-        message("request", human),
-        message("first", agent),
-        message("update", agent, { audience: "agents" }),
-        message("latest", agent),
-        message("later", human),
-      ],
-      undefined,
-      new Set([agent]),
-    );
+  const { repliedAgents, replyRequests } = activityPresentation(
+    [
+      message("request", human),
+      message("first", agent),
+      message("update", agent, { audience: "agents" }),
+      message("latest", agent),
+      message("later", human),
+    ],
+    undefined,
+    new Set([agent]),
+  );
   expect(repliedAgents.get("request")).toEqual([agent]);
   expect(replyRequests.get("latest")).toBe("request");
   expect(replyRequests.has("first")).toBe(false);
   expect(replyRequests.has("update")).toBe(false);
   expect(repliedAgents.has("later")).toBe(false);
-  expect(followingAgents.get("request")).toEqual([agent]);
-  expect(followingAgents.has("later")).toBe(false);
-  // A thread reply links to the thread's root, whichever request it answers.
-  const thread = activityPresentation(
-    [
-      message("asked", human, { threadRootId: "root" }),
-      message("answer", agent, { threadRootId: "root", replyParentId: "root" }),
-    ],
-    undefined,
-    new Set([agent]),
-    "root",
-  );
-  expect(thread.repliedAgents.has("asked")).toBe(false);
-  expect(thread.followingAgents.get("asked")).toEqual([agent]);
-  expect(thread.followingAgents.get("root")).toEqual([agent]);
+});
+
+it("lists the agents that posted after each message, unchanged while they take turns", () => {
+  const human = "h".repeat(64);
+  const other = "9".repeat(64);
+  const agents = new Set([agent, other]);
+  // A thread reply links to the thread's root, whichever request it answers
+  // and whichever branch that request is in.
+  const thread = [
+    message("root", human),
+    message("earlier", human, { threadRootId: "root" }),
+    message("asked", human, { threadRootId: "root", replyParentId: "earlier" }),
+    message("update", agent, { threadRootId: "root", audience: "agents" }),
+    message("answer", agent, { threadRootId: "root", replyParentId: "root" }),
+    message("later", human, { threadRootId: "root" }),
+  ];
+  const first = agentsPostingAfter(thread, agents);
+  expect(first.get("root")).toEqual([agent]);
+  expect(first.get("asked")).toEqual([agent]);
+  expect(first.has("answer")).toBe(false);
+  expect(first.has("later")).toBe(false);
+  // Each agent's next message leaves every earlier message's list as it was,
+  // so the memoized rows above it are not rendered again.
+  const { result } = renderHook(() => useStableRowActivity());
+  const stable = (rows: ChannelMessage[]) =>
+    result.current.agents(
+      "following:asked",
+      agentsPostingAfter(rows, agents).get("asked"),
+    );
+  const reply = (id: string, authorId: string) =>
+    message(id, authorId, { threadRootId: "root", replyParentId: "root" });
+  const turns = [...thread, reply("b1", other), reply("a2", agent)];
+  const both = stable(turns);
+  expect(both).toHaveLength(2);
+  expect(stable([...turns, reply("b2", other)])).toBe(both);
+  expect(stable([...turns, reply("b2", other), reply("a3", agent)])).toBe(both);
 });
 
 it("binds an agent update to the request it claims only when that is a loaded human request in its conversation", () => {

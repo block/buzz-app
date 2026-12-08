@@ -309,9 +309,9 @@ export type ComposerAccessoryProps = Readonly<{
   /** Agents with a later public reply to this request; their outcome captions
    * follow that reply instead of this message. */
   repliedAgents?: readonly string[] | undefined;
-  /** Agents with a later public message where this message is shown, whatever
-   * it answers; their work still running shows below it, in the conversation's
-   * own activity cue. */
+  /** Agents with a later public message in this message's conversation,
+   * whatever it answers; their work still running shows below it, in the
+   * conversation's own activity cue. */
   followingAgents?: readonly string[] | undefined;
   /** The request this row is its author's latest public reply to; that
    * author's outcome caption follows this row. */

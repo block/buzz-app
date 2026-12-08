@@ -1317,8 +1317,15 @@ test.describe("A membership note during a Solo chat turn", () => {
 });
 
 // The thread's rows, the bubble under a request and the thread's own cue are
-// three owners that must agree on one place for a working agent.
-for (const requestIs of ["a reply", "the thread root"])
+// three owners that must agree on one place for a working agent. A reply's
+// branch is another list of rows, and the agent's reply need not be in the
+// list its request is in.
+for (const requestIs of [
+  "a reply",
+  "the thread root",
+  "a reply in a branch",
+  "a reply answered in its own branch",
+])
   test(`an agent's work shows below its replies in a thread when its request is ${requestIs}`, async ({
     page,
     app,
@@ -1329,7 +1336,7 @@ for (const requestIs of ["a reply", "the thread root"])
       .toBe(true);
     const now = Math.floor(Date.now() / 1000);
     const top =
-      requestIs === "a reply"
+      requestIs !== "the thread root"
         ? app.histories
             .get("primary/alpha")
             .find((row) => row.content.startsWith("Thread root"))
@@ -1342,20 +1349,20 @@ for (const requestIs of ["a reply", "the thread root"])
               ["p", localAgentKey],
             ],
           });
-    if (requestIs !== "a reply") {
+    if (requestIs === "the thread root") {
       app.histories.get("primary/alpha").push(top);
       app.relay.publish("primary", top);
     }
     // Each message a second after the last, so the thread keeps their order.
     let sent = 0;
-    const inThread = (content, mention) => ({
+    const inThread = (content, mention, parent = top) => ({
       kind: 9,
       content,
       created_at: now + ++sent,
       tags: [
         ["h", "alpha"],
         ["e", top.id, "", "root"],
-        ["e", top.id, "", "reply"],
+        ["e", parent.id, "", "reply"],
         ...(mention ? [["p", localAgentKey]] : []),
       ],
     });
@@ -1371,10 +1378,22 @@ for (const requestIs of ["a reply", "the thread root"])
     await expect(
       thread.getByRole("textbox", { name: "Reply to thread", exact: true }),
     ).toBeVisible();
+    const openBranch = (parent) =>
+      thread
+        .getByRole("listitem")
+        .filter({ has: page.locator(`[data-message-id="${parent.id}"]`) })
+        .getByRole("button", { name: /^View 1 reply/ })
+        .click();
     let request = top;
-    if (requestIs === "a reply") {
-      request = app.sign(inThread("Thread request", true));
+    if (requestIs !== "the thread root") {
+      const earlier =
+        requestIs === "a reply in a branch"
+          ? app.sign(inThread("Earlier reply", false))
+          : undefined;
+      if (earlier) app.relay.publish("primary", earlier);
+      request = app.sign(inThread("Thread request", true, earlier));
       app.relay.publish("primary", request);
+      if (earlier) await openBranch(earlier);
     }
     await expect
       .poll(() =>
@@ -1408,12 +1427,15 @@ for (const requestIs of ["a reply", "the thread root"])
     await below(request.content);
     const key = new Uint8Array(32);
     key[31] = 1;
-    const agentSays = (content) =>
+    const agentSays = (content, parent) =>
       app.relay.publish(
         "primary",
-        finalizeEvent(inThread(content, false), key),
+        finalizeEvent(inThread(content, false, parent), key),
       );
-    agentSays("Checking that now");
+    if (requestIs === "a reply answered in its own branch") {
+      agentSays("Checking that now", request);
+      await openBranch(request);
+    } else agentSays("Checking that now");
     await below("Checking that now");
     agentSays("Still checking");
     await below("Still checking");

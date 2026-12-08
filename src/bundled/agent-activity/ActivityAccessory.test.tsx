@@ -2572,6 +2572,64 @@ it("moves an agent's running work below its later message, into the conversation
   }
 });
 
+it("keeps a queued request's acknowledgement under it when its agent posts about earlier work", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  // The agent's message about the first request is below both requests.
+  const view = render(
+    <ActivityIndicatorPresentation>
+      {[root, next].map((id) => (
+        <ActivityAccessory
+          key={id}
+          {...props}
+          message={{ ...props.message, id }}
+          messageLayout="timeline"
+          followingAgents={[A]}
+        />
+      ))}
+      <TypingIndicator
+        session={session}
+        channelId="c"
+        audience="agents"
+        inFlow
+      />
+    </ActivityIndicatorPresentation>,
+  );
+  try {
+    const begin = (messageId: string) =>
+      local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: messageId,
+      });
+    const work = begin(root);
+    act(() => work.step("Read", "file.ts"));
+    act(() => void begin(next));
+    // The running work moved to the cue. The second request has not started,
+    // so nothing posted answers it: it still says it was received.
+    expect(
+      screen.getByRole("button", { name: /^View agent activity:/ }),
+    ).toHaveAccessibleName(
+      "View agent activity: Blossom, Received · waiting to start",
+    );
+    expect(
+      screen.getByRole("button", { name: "Reading file.ts" }),
+    ).toBeVisible();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {
   const owner = createRelaySession(null);

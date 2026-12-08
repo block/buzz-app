@@ -253,8 +253,10 @@ function MessageWork(
   const visible = (entry: RequestWork) => {
     if (!canOpen(profileActivityViewTarget(entry.agent) ?? "")) return false;
     if (recorded.has(entry.agent)) return false;
+    // Only running work moves. A queued request has not started, so no later
+    // message answers it, and a failure stays on the request that failed.
     if (
-      !settledOutcome(entry) &&
+      entry.state === "working" &&
       following?.includes(entry.agent) &&
       cued.has(entry.agent)
     )
@@ -433,10 +435,11 @@ function MessageWork(
         {shown.map((entry) => (
           <TypingReplacement
             // A settled outcome is not working, so it leaves the cue alone, as
-            // does work the cue is to show below the agent's later message.
+            // does running work the cue is to show below the agent's later
+            // message. A queued request's acknowledgement stays its own cue.
             shared={
-              (entry.working || entry.state === "waiting") &&
-              !following?.includes(entry.agent)
+              entry.state === "waiting" ||
+              (entry.working && !following?.includes(entry.agent))
             }
             requestId={
               entry.lifecycle ||

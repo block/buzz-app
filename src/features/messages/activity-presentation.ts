@@ -172,6 +172,41 @@ function activityStatus(
   return { retired, working, outcomes };
 }
 
+/** Authors that loaded evidence shows acting as an agent. */
+const authorsOf = (list: readonly ChannelMessage[]) =>
+  new Set(
+    list
+      .filter((row) => row.audience === "agents" || row.agentEnvelope)
+      .map((row) => row.authorId),
+  );
+
+/** For each message, the agents with a public message after it, whichever
+ * request that message answers. `rows` is one whole conversation in the order
+ * it was posted, a thread's with its root and every branch: a thread reply's
+ * link is flattened to the thread's root, so neither the link nor the level a
+ * reply is displayed at says which request it answers. */
+export function agentsPostingAfter(
+  rows: readonly ChannelMessage[],
+  agents: ReadonlySet<string> | undefined,
+) {
+  const authors = authorsOf(rows);
+  const after = new Map<string, readonly string[]>();
+  let following: readonly string[] = [];
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (!row || row.membership || row.audience === "agents") continue;
+    if (following.length) after.set(row.id, following);
+    if (
+      (authors.has(row.authorId) || agents?.has(row.authorId)) &&
+      !following.includes(row.authorId)
+    )
+      // Sorted, so agents taking turns to post leave each earlier message's
+      // list equal and its memoized row alone.
+      following = [...following, row.authorId].sort();
+  }
+  return after;
+}
+
 /** Shared projection for timeline and thread; hosts own scrolling and disclosure state. */
 export function activityPresentation(
   rows: readonly ChannelMessage[],
@@ -196,7 +231,6 @@ export function activityPresentation(
       byRow: new Map<string, ActivityRowPresentation>(),
       representedAgents: new Map<string, string[]>(),
       repliedAgents: new Map<string, string[]>(),
-      followingAgents: new Map<string, string[]>(),
       replyRequests: new Map<string, string>(),
       bubbleAnchors: new Set<string>(),
     };
@@ -224,12 +258,6 @@ export function activityPresentation(
   const representedAgents = new Map<string, string[]>();
   // Each request's latest public reply row per agent.
   const publicReplies = new Map<string, Map<string, string>>();
-  const authorsOf = (list: readonly ChannelMessage[]) =>
-    new Set(
-      list
-        .filter((row) => row.audience === "agents" || row.agentEnvelope)
-        .map((row) => row.authorId),
-    );
   const activityAuthors = authorsOf(rows);
   const isAgent = (row: ChannelMessage) =>
     activityAuthors.has(row.authorId) || agents?.has(row.authorId);
@@ -289,19 +317,6 @@ export function activityPresentation(
     repliedAgents.set(requestId, [...replies.keys()]);
     for (const id of replies.values()) replyRequests.set(id, requestId);
   }
-  // Agents with a public message after each row here, whichever request that
-  // message answers: a thread reply's flattened link cannot say.
-  const followingAgents = new Map<string, string[]>();
-  let following: string[] = [];
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index];
-    if (!row || row.membership || row.audience === "agents") continue;
-    if (following.length) followingAgents.set(row.id, following);
-    if (isAgent(row) && !following.includes(row.authorId))
-      following = [...following, row.authorId];
-  }
-  if (rootId && following.length && !followingAgents.has(rootId))
-    followingAgents.set(rootId, following);
   const groups: ActivityPresentation[] = [];
   const activityKey = (row: ChannelMessage) =>
     JSON.stringify([
@@ -421,7 +436,6 @@ export function activityPresentation(
     byRow,
     representedAgents,
     repliedAgents,
-    followingAgents,
     replyRequests,
     bubbleAnchors,
   };

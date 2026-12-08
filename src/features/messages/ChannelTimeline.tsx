@@ -24,6 +24,7 @@ import {
   withoutStartingAgents,
 } from "./membership-rows";
 import {
+  agentsPostingAfter,
   useActivityPresentation,
   useStableRowActivity,
 } from "./activity-presentation";
@@ -920,6 +921,10 @@ function Timeline({
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+  );
+  const followingAgents = useMemo(
+    () => agentsPostingAfter(chronologicalRows, agentPubkeys),
+    [chronologicalRows, agentPubkeys],
   );
   // Relayed runs fold, focus and restore through the same disclosures as activity.
   const activity = useMemo(
@@ -2937,7 +2942,7 @@ function Timeline({
                   )}
                   followingAgents={stableActivity.agents(
                     `following:${row.id}`,
-                    presentation.followingAgents.get(row.id),
+                    followingAgents.get(row.id),
                   )}
                   stoppedRequest={stoppedRequest(row.id)}
                   recordedActivity={stableActivity.activity(

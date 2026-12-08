@@ -399,25 +399,17 @@ test("only releases with calendar timers are marked as rollback targets", (t) =>
   assert.equal(execute("verify", undefined, "true").status, 0);
   assert.match(execute("verify").stderr, /Wrong/);
 
-  // A served release confirmed to preserve history gains the field in place,
-  // keeping its notes and date; nothing else about it may change.
+  // A served release keeps its manifest: the field can't be added or removed.
   const current = join(dir, "current.json");
   writeFileSync(current, without);
-  assert.equal(execute("generate", current, "true").status, 0);
-  assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), {
-    ...JSON.parse(without),
-    [field]: true,
-  });
-  assert.equal(execute("verify", current, "true").status, 0);
-  writeFileSync(
-    manifest,
-    marked.replace(/"pub_date": "[^"]+"/, '"pub_date": "x"'),
-  );
-  assert.match(execute("verify", current, "true").stderr, /differs/);
-  // The field is never removed from a served release.
+  assert.match(execute("generate", current, "true").stderr, /Wrong/);
+  assert.equal(execute("generate", current).status, 0);
+  assert.equal(readFileSync(manifest, "utf8"), without);
   writeFileSync(current, marked);
   assert.match(execute("generate", current).stderr, /Wrong/);
   assert.equal(execute("generate", current, "true").status, 0);
   assert.equal(readFileSync(manifest, "utf8"), marked);
   assert.equal(execute("verify", current, "true").status, 0);
+  writeFileSync(manifest, without);
+  assert.match(execute("verify", current).stderr, /differs|Wrong/);
 });

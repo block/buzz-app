@@ -173,14 +173,6 @@ function validate(manifest, platforms) {
   assert.equal(manifest[field], preserves || undefined, `Wrong ${field}`);
 }
 
-// A same-version manifest stays byte-for-byte, except that a release
-// confirmed to preserve calendar timer history may gain the field.
-function sameVersionManifest(currentText) {
-  const current = JSON.parse(currentText);
-  if (!preserves || current[field]) return currentText;
-  return `${JSON.stringify({ ...current, [field]: true }, null, 2)}\n`;
-}
-
 if (command !== "generate" && command !== "verify") throw new Error(usage);
 assert.ok(
   preserves !== undefined && assetDir && manifestPath && binaryPath,
@@ -205,9 +197,8 @@ if (command === "generate") {
   if (currentPath) {
     const current = JSON.parse(readFileSync(currentPath, "utf8"));
     if (current.version === version) {
-      const text = sameVersionManifest(readFileSync(currentPath, "utf8"));
-      validate(JSON.parse(text), platforms);
-      writeFileSync(manifestPath, text);
+      validate(current, platforms);
+      writeFileSync(manifestPath, readFileSync(currentPath, "utf8"));
       process.exit(0);
     }
   }
@@ -234,7 +225,7 @@ if (command === "generate") {
     if (order === 0) {
       assert.equal(
         readFileSync(manifestPath, "utf8"),
-        sameVersionManifest(readFileSync(currentPath, "utf8")),
+        readFileSync(currentPath, "utf8"),
         "Same-version manifest differs",
       );
     }

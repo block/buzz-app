@@ -180,6 +180,30 @@ function hostDeclarations(
           },
         ]
       : []),
+    ...(manifest.host?.webhookGateway
+      ? [
+          {
+            key: "webhookGateway",
+            signature:
+              "Webhook gateway: the gateway a community advertises · create, update, list and delete your webhooks · signed as you",
+            title: "Webhook gateway:",
+            label: "Create, list and delete your webhooks in a community",
+            hint: "Buzz can create, update, list and delete your webhooks at the webhook gateway a community advertises, signed as you.",
+            icon: GlobeIcon,
+            details: (
+              <p className="m-0">
+                The plugin names one of your communities rather than an address,
+                and Buzz checks that it is one. A plugin that gets around that
+                check could name another relay. Buzz reads the relay's info for
+                its webhook gateway, then creates, updates, lists and deletes
+                your webhooks there, signing each request with your identity.
+                Settings the plugin sends, including a provider's secret, go to
+                the gateway.
+              </p>
+            ),
+          },
+        ]
+      : []),
     ...(manifest.host?.deviceSettingWrites
       ? [
           {
@@ -211,14 +235,27 @@ function hostDeclarations(
     ),
     ...(manifest.host?.processes ?? []).map((process) => ({
       key: `process:${process.id}`,
-      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
+      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""}${process.chosen ? " (any program the plugin names)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
       title: `Process ${process.id}:`,
-      label: `Start ${process.program}`,
+      label: process.chosen
+        ? "Start any program the plugin names"
+        : `Start ${process.program}`,
       hint: "Can start a background process with additional arguments, using your account’s full access.",
       icon: TerminalWindowIcon,
       details: (
         <>
-          <ProgramDetails program={process.program} args={process.args ?? []} />
+          {process.chosen ? (
+            <p className="mb-0 mt-1">
+              Starts a program the plugin names, by name on PATH or by its path,
+              with any arguments and standard input, using your account’s full
+              access.
+            </p>
+          ) : (
+            <ProgramDetails
+              program={process.program}
+              args={process.args ?? []}
+            />
+          )}
           {process.bundled && <p className="mb-0 mt-2">Bundled with Buzz.</p>}
           {process.artifact && (
             <div className="mt-2 break-all">
@@ -270,10 +307,12 @@ function hostDeclarations(
               )}
             </div>
           )}
-          <p className="mb-0 mt-2">
-            Allows further arguments and standard input, with your account’s
-            full access.
-          </p>
+          {!process.chosen && (
+            <p className="mb-0 mt-2">
+              Allows further arguments and standard input, with your account’s
+              full access.
+            </p>
+          )}
         </>
       ),
     })),

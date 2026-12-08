@@ -42,7 +42,7 @@ import type {
   StepOrigin,
   WorkOutcome,
 } from "./local-activity";
-import type { MentionRefusal } from "./owner-attestation";
+import { mayDirect, type MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
 import { threadReference } from "../relay/thread-reference";
 import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
@@ -87,6 +87,7 @@ import {
   checkedWrite,
   AttentionError,
   interestIds,
+  objectAt,
   show,
   watchSummaries,
   type ClassifierAvailability,
@@ -165,7 +166,7 @@ const SEEN_LIMIT = 2_048;
 /** Watched events each agent keeps while their channel's roster is only the one
  * saved on disk, until the relay confirms it. */
 const HELD_LIMIT = 256;
-/** Delivered mentions, and watched messages, remembered per agent. */
+/** Delivered mentions remembered per agent. */
 const DELIVERED_LIMIT = 2000;
 const remember = (ids: Set<string>, id: string) => {
   ids.add(id);
@@ -219,6 +220,9 @@ const SEEN_CHANNELS = 128;
  * each other. */
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
+/** Seconds a mention stays worth answering once missed: catch-up and replay
+ * pass over older ones rather than answer stale asks. */
+const MISSED_MENTION_MAX_AGE = 60 * 60;
 /** How long catch-up waits for room in a full queue before it looks again. */
 const CATCH_UP_WAIT_MS = 1_000;
 /** Missed events one catch-up turn holds at most, and their most JSON
@@ -292,13 +296,7 @@ export type MentionDelivery =
   | Readonly<{ status: "delivered" }>
   | Readonly<{
       status: "dropped";
-      reason:
-        | "unavailable"
-        | "not-owner"
-        | "tagged"
-        | "delivered"
-        | "watched"
-        | "busy";
+      reason: "unavailable" | "not-owner" | "tagged" | "delivered" | "busy";
     }>;
 type WakeDropReason = Extract<WakeOutcome, { status: "dropped" }>["reason"];
 type Job = {
@@ -449,9 +447,6 @@ type Runner = {
   /** Owner messages plugins delivered as mentions (`deliverMention`), so
    * each reaches the agent once, and never also as a watch. */
   readonly delivered: Set<string>;
-  /** Messages a watch turn was queued for, which a plugin then can't also
-   * deliver as a mention. */
-  readonly watched: Set<string>;
   /** Replayed events waiting, oldest first, until the agent has room for the
    * jobs each makes. */
   readonly backlog: PendingEvent[];
@@ -640,6 +635,8 @@ export type RunnerHost = {
   ): Promise<void>;
   /** Whether the event is in a DM only the agent, not its owner, can read. */
   ownerHidden?(agent: Agent, event: RelayEvent): boolean;
+  /** A profile the agent's community has already read, with no new read. */
+  profile?(agent: Agent, pubkey: string): RelayEvent | undefined;
   /** Whether the event's channel is a DM between the agent and one other. */
   dm(agent: Agent, event: RelayEvent): boolean;
   /** Whether the event came as it would have with no watch keeping channels
@@ -1146,9 +1143,8 @@ export class AgentRunners {
       return { status: "dropped", reason: "tagged" };
     if (runner.mentioned.has(event.id) || runner.delivered.has(event.id))
       return { status: "dropped", reason: "delivered" };
-    // A watch already woke it for this message.
-    if (runner.watched.has(event.id))
-      return { status: "dropped", reason: "watched" };
+    // Even when a watch already woke it for this message: like a tag, the
+    // mention is owed a reply, which a watch turn never is.
     const queued = this.enqueue(runner, {
       trigger: { type: "mention", event },
       channelId,
@@ -1588,7 +1584,6 @@ export class AgentRunners {
       seenIn: new Map(),
       mentioned: new Map(),
       delivered: new Set(),
-      watched: new Set(),
       backlog: [],
       working: 0,
       typing: new Map(),
@@ -1834,7 +1829,19 @@ export class AgentRunners {
               ...this.before(runner, agent, event),
             ])
           : entry.done;
-        const heard = this.heard(runner, agent, event, addressable, done);
+        const all = this.heard(runner, agent, event, addressable, done);
+        // A replay's mentions are missed ones, as catch-up's are: past
+        // MISSED_MENTION_MAX_AGE they are passed over, before `takes`, so a
+        // stale one needs no room and holds nothing up.
+        const heard =
+          replay && event.created_at < seconds() - MISSED_MENTION_MAX_AGE
+            ? {
+                ...all,
+                triggers: all.triggers.filter(
+                  (trigger) => trigger.type !== "mention",
+                ),
+              }
+            : all;
         if (
           (heard.held && runner.held.size >= HELD_LIMIT) ||
           !this.takes(runner, heard.triggers)
@@ -2460,13 +2467,20 @@ export class AgentRunners {
                 `Agent ${name()} skipped the oldest events ${slug} missed: catch-up reads at most ${CATCH_UP_PAGES} pages`,
               );
             progress(stream.key, window.checkpoint);
-            // A mention the owner's app would not hear for the owner wakes
-            // only watches, which their own pass reads: the mention pass
-            // passes it, so a full Interest cannot hold up the mentions.
+            // A mention the owner's app would not hear for the owner, or
+            // from someone who can't direct the agent, wakes only watches,
+            // which their own pass reads: the mention pass passes it, so a
+            // full Interest cannot hold up the mentions, and the watch's own
+            // checkpoint moves past it. A one-to-one DM stays a mention.
+            const agent = this.host.agent(runner.key);
             const events = window.events.filter(
               (event) =>
                 inStream(stream, event) &&
-                (!stream.mentions || !!this.readAddressable.get(event)),
+                (!stream.mentions ||
+                  (!!agent &&
+                    !!this.readAddressable.get(event) &&
+                    (this.takesAsMention(agent, event) ||
+                      (event.kind === 9 && this.host.dm(agent, event))))),
             );
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
@@ -2523,7 +2537,8 @@ export class AgentRunners {
    * goes to its watches a few at a time. Each watch they match gets one
    * job with all of its events, oldest first, so a long absence does not
    * cost a turn per message. One from before the listener started wakes only
-   * watches, so a mention from before the app listened is not answered late.
+   * watches, so a mention from before the app listened is not answered late;
+   * nor is one older than MISSED_MENTION_MAX_AGE.
    * A later one live would have heard, mentions too; catch-up may read it
    * before replay does, which then skips it as seen. Returns how many events
    * were taken, or 0 when an edit since ends the watches' pass: the next one
@@ -2593,11 +2608,13 @@ export class AgentRunners {
           done: new Set([...(fanning?.done ?? []), ...heard.discarded]),
         };
       }
-      const listened = event.created_at >= pass.community.connection.start;
+      const answerable =
+        event.created_at >= pass.community.connection.start &&
+        event.created_at >= seconds() - MISSED_MENTION_MAX_AGE;
       const triggers = heard.triggers.filter((trigger) =>
         trigger.type === "watch"
           ? !fanning?.done.has(trigger.slug) && this.missed(runner, trigger)
-          : !fanning && listened,
+          : !fanning && answerable,
       );
       if (heard.held) {
         if (!taken) this.fanOut(runner, agent, event, triggers, slug, skipped);
@@ -3088,11 +3105,13 @@ export class AgentRunners {
     // An addressed event the owner's app hears for the owner never reaches a
     // watch. Only conversation starts a run, not an encrypted DM (kind 4) it
     // cannot read yet. A reaction to its message is not addressed, so a watch
-    // can still hear it.
-    if (addressable && addressedTo(event, agent.pubkey))
-      return CHAT_KINDS.includes(event.kind)
-        ? { triggers: [{ type: "mention", event }] }
-        : { triggers: [] };
+    // can still hear it. One from someone who can't direct the agent is heard
+    // as if untagged: a watch takes it only as what it watches for.
+    if (addressable && addressedTo(event, agent.pubkey)) {
+      if (!CHAT_KINDS.includes(event.kind)) return { triggers: [] };
+      if (this.takesAsMention(agent, event))
+        return { triggers: [{ type: "mention", event }] };
+    }
     // Nor does one a plugin delivered as a mention.
     if (runner.delivered.has(event.id)) return { triggers: [] };
     // An agent whose Attention waits for startup, or for its attention on the
@@ -3151,6 +3170,16 @@ export class AgentRunners {
       ),
       ...(destinations.includes(undefined) ? { held: true as const } : {}),
     };
+  }
+  /** Whether a tagged chat event goes to the agent's mention path: one that
+   * may be its owner's (`mayDirect`), or in a DM its owner can't read, which
+   * no watch hears. */
+  private takesAsMention(agent: Agent, event: RelayEvent) {
+    return (
+      mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
+        this.host.profile?.(agent, pubkey),
+      ) || !!this.host.ownerHidden?.(agent, event)
+    );
   }
   /** The job as it should run now, or undefined when it should not run: a
    * watch's event is matched again against the agent's current attention, so
@@ -3326,11 +3355,13 @@ export class AgentRunners {
 
   /** Queues `job`, or drops it when the lane is full; returns whether queued. */
   private enqueue(runner: Runner, job: Job) {
-    // One message is one turn: a watch's, or the mention a plugin delivered
-    // (`deliverMention`), whichever is queued first.
-    const watched =
-      job.trigger.type === "watch" ? job.trigger.event.id : undefined;
-    if (watched && runner.delivered.has(watched)) return true;
+    // Like a tag, a mention a plugin delivered (`deliverMention`) means no
+    // watch turn for the same message.
+    if (
+      job.trigger.type === "watch" &&
+      runner.delivered.has(job.trigger.event.id)
+    )
+      return true;
     if (job.trigger.type === "mention")
       runner.mentioned.set(job.trigger.event.id, job.trigger.event.created_at);
     const now = Date.now();
@@ -3366,7 +3397,6 @@ export class AgentRunners {
     rate.admitted++;
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
-    if (watched) remember(runner.watched, watched);
     void this.drain(runner);
     return true;
   }
@@ -4888,11 +4918,13 @@ export class AgentRunners {
         ) => {
           // The token is checked against the newest saved record, in turn
           // with the other changes to it, so no change lands between.
+          let existed = false;
           const after = await this.host.change(
             key,
             async (before) => {
               lifetime.throwIfAborted();
               check?.();
+              existed = objectAt(before, slug, seconds()) !== null;
               const next = await checkedWrite(
                 before,
                 slug,
@@ -4957,7 +4989,7 @@ export class AgentRunners {
             },
             true,
           );
-          return show(after, slug, seconds());
+          return { ...(await show(after, slug, seconds())), existed };
         },
       },
       () => lifetime.throwIfAborted(),

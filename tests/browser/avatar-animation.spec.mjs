@@ -6,6 +6,9 @@ import { test, expect } from "./source-fixture.mjs";
 const animationPath = fileURLToPath(
   new URL("../fixtures/attachment-media/animated.webp", import.meta.url),
 );
+const thumbnailPath = fileURLToPath(
+  new URL("../fixtures/attachment-media/profile.webp", import.meta.url),
+);
 // The source fixture carries nested metadata; real uploads prepare it first.
 const animationBytes = Buffer.from(
   await cleanWebp(
@@ -13,52 +16,69 @@ const animationBytes = Buffer.from(
     true,
   ).arrayBuffer(),
 );
+const thumbnailUrl = "**/api/relay/**.thumb.webp";
+const originalUrl = /\/api\/relay\/.*[a-f\d]{64}\.webp$/;
 
-// jsdom cannot prove native blob image decoding or the shared Avatar's visible
-// still/foreground switching. Container and budget permutations stay in Vitest.
-test("decodes a validated avatar blob and restores the still when motion stops", async ({
-  page,
-}) => {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route("**/avatar-animation-original.webp", async (route) => {
-    await held;
-    await route.fulfill({ body: animationBytes, contentType: "image/webp" });
-  });
-  await page.goto("/tests/fixtures/avatar-animation.html");
-  const avatar = page.getByRole("img", {
-    name: "Responding agent",
-    exact: true,
-  });
-  const still = avatar.locator('img[src$="/assets/avatar.png"]');
-  await expect(still).toHaveAttribute("data-loaded", "true");
-  await expect(still).toHaveCSS("opacity", "1");
+// A real browser must decode the uploaded original and both fallback states.
+for (const hasThumbnail of [true, false]) {
+  test(`plays a responding avatar and restores ${hasThumbnail ? "the still" : "initials"} with Reduce Motion`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.route(thumbnailUrl, (route) =>
+      route.fulfill(
+        hasThumbnail
+          ? { path: thumbnailPath, contentType: "image/webp" }
+          : { status: 404 },
+      ),
+    );
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    let originalRequests = 0;
+    await page.route(originalUrl, async (route) => {
+      originalRequests++;
+      await held;
+      await route.fulfill({ body: animationBytes, contentType: "image/webp" });
+    });
+    const thumbnailResponse = page.waitForResponse(thumbnailUrl);
+    await page.goto("/tests/fixtures/avatar-animation.html");
+    const avatar = page.getByRole("img", { name: "Responding agent" });
+    const still = avatar.locator('img[src$=".thumb.webp"]');
+    const initials = avatar.getByText("A", { exact: true });
+    const animation = avatar.locator('img[src^="blob:"]');
+    const fallback = hasThumbnail ? still : initials;
+    expect((await thumbnailResponse).status()).toBe(hasThumbnail ? 200 : 404);
+    if (hasThumbnail) {
+      await expect
+        .poll(() => still.evaluate((image) => image.naturalWidth))
+        .toBeGreaterThan(0);
+      await expect(initials).toHaveCount(0);
+    } else {
+      await expect(still).toHaveCount(0);
+    }
+    await expect(fallback).toBeVisible();
+    expect(originalRequests).toBe(0);
 
-  const originalRequested = page.waitForRequest(
-    "**/avatar-animation-original.webp",
-  );
-  try {
-    await page.getByRole("button", { name: "Start response" }).click();
-    expect((await originalRequested).resourceType()).toBe("fetch");
-    await expect(avatar.locator('img[src^="blob:"]')).toHaveCount(0);
-    await expect(still).toHaveCSS("opacity", "1");
-  } finally {
-    release();
-  }
+    const originalRequested = page.waitForRequest(originalUrl);
+    try {
+      await page.getByRole("button", { name: "Start response" }).click();
+      expect((await originalRequested).resourceType()).toBe("fetch");
+      await expect(animation).toHaveCount(0);
+      await expect(fallback).toBeVisible();
+    } finally {
+      release();
+    }
 
-  const animation = avatar.locator('img[src^="blob:"]');
-  await expect(animation).toHaveAttribute("data-loaded", "true");
-  await expect(animation).toHaveAttribute("data-avatar-foreground", "true");
-  await expect
-    .poll(() => animation.evaluate((image) => image.naturalWidth))
-    .toBeGreaterThan(0);
-  await expect(animation).toHaveCSS("opacity", "1");
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(animation).toHaveCount(0);
-  await expect(still).toHaveAttribute("data-loaded", "true");
-  await expect(still).toHaveCSS("opacity", "1");
-  await expect(still).toBeVisible();
-});
+    await expect
+      .poll(() => animation.evaluate((image) => image.naturalWidth))
+      .toBeGreaterThan(0);
+    await expect(animation).toBeVisible();
+    await expect(fallback).toBeHidden();
+    if (hasThumbnail) await expect(still).toHaveCount(1);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(animation).toHaveCount(0);
+    await expect(fallback).toBeVisible();
+  });
+}

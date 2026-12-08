@@ -1,13 +1,14 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { communityMedia } from "../../src/features/profiles/avatar-upload";
 import { useChatAvatar } from "../../src/features/profiles/use-chat-avatar";
 import { Avatar } from "../../src/shared/design-system/ui/Avatar";
 import "../../src/shared/styles/globals.css";
 
-const picture = `https://community.example/media/${"a".repeat(64)}.webp`;
-const still = "/tests/fixtures/design-system/assets/avatar.png";
-const media = (_source: string, size?: "small") =>
-  size ? still : "/avatar-animation-original.webp";
+const community = "https://community.example";
+const picture = `${community}/media/${"a".repeat(64)}.webp`;
+const media = communityMedia(community);
+const still = media(picture, "small");
 
 function Fixture() {
   const [responding, setResponding] = useState(false);
@@ -22,6 +23,8 @@ function Fixture() {
         fallbackSrc={still}
         alt="Responding agent"
         fallback="Agent"
+        artworkSurface="transparent"
+        shape="squircle"
         loading="eager"
       />
     </main>

@@ -1111,16 +1111,19 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 
 /* Small status/count badges on a selected sidebar destination use a quieter
    paired surface so working never resembles the overflow glyph. */
-[class~="buzz-sidebar-navigation"]
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoids [class~=] attribute invalidation across every classed element in the sidebar. */
+:global(.buzz-sidebar-navigation)
   [data-selected]
   :is(.dmCount, .typing, .thinkingBadge) {
   background: var(--surface-row-selected-detail);
   color: var(--text-row-selected-detail);
 }
-[class~="buzz-sidebar-navigation"] [data-selected] .typing > span {
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+:global(.buzz-sidebar-navigation) [data-selected] .typing > span {
   background: currentColor;
 }
-[class~="buzz-sidebar-navigation"] [data-selected] .needsYouDot {
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+:global(.buzz-sidebar-navigation) [data-selected] .needsYouDot {
   background: var(--text-row-selected);
 }
 
@@ -1160,7 +1163,7 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 }
 /* The pinned row takes the place of the first row past the edge, which then
    shows through only once a drag puts the pinned row back. */
-.cardRows:has([data-card-pinned]) [data-card-clipped] {
+.cardRows[data-card-has-pinned] [data-card-clipped] {
   visibility: hidden;
 }
 /* A card shown as icons: every row as an identity tile, wrapping. Room above
@@ -1281,4 +1284,9 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   content: "";
   display: block;
   block-size: var(--sidebar-scroll-tail, 0px);
+}
+
+/* Match Base UI ContextMenuTrigger's touch-callout suppression on portaled rows. */
+.rowContext {
+  -webkit-touch-callout: none;
 }

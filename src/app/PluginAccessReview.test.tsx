@@ -368,6 +368,29 @@ it.each([
     ).toBeVisible();
   },
 );
+const webhookGateway = (granted: boolean): PluginManifest => ({
+  ...manifest(false),
+  host: { webhookGateway: granted },
+});
+it("discloses webhook gateway access and that the community check can be bypassed", async () => {
+  render(<PluginAccessReview manifest={webhookGateway(true)} />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /Create, list and delete your webhooks in a community/,
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.getByText(/could name another relay/)).toBeVisible(),
+  );
+});
+it("shows no webhook gateway access when it isn't declared", () => {
+  render(<PluginAccessReview manifest={webhookGateway(false)} />);
+  expect(
+    screen.queryByRole("button", {
+      name: /Create, list and delete your webhooks in a community/,
+    }),
+  ).toBeNull();
+});
 
 const copy = (
   managed?: NonNullable<
@@ -435,3 +458,40 @@ it.each([
     ).toBeVisible();
   },
 );
+
+const harness = (chosen: boolean): PluginManifest => ({
+  ...manifest(false),
+  host: { processes: [{ id: "harness", program: "harness", chosen }] },
+});
+it("shows a chosen process as any program the plugin names", async () => {
+  render(<PluginAccessReview manifest={harness(true)} />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /Start any program the plugin names/,
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        /by name on PATH or by its path, with any arguments and standard input, using your account’s full access/,
+      ),
+    ).toBeVisible(),
+  );
+  expect(
+    screen.queryByText(/Allows further arguments/),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("harness")).not.toBeInTheDocument();
+});
+it("counts choosing the program as changed access", () => {
+  render(
+    <PluginAccessReview
+      manifest={harness(true)}
+      previousManifest={harness(false)}
+    />,
+  );
+  expect(
+    within(
+      screen.getByRole("region", { name: "Changed declarations" }),
+    ).getByRole("button", { name: /Start any program the plugin names/ }),
+  ).toBeVisible();
+});

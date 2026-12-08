@@ -1,5 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { type CSSProperties, useEffect, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
 import { GlobeIcon, XIcon } from "../../shared/design-system/icons";
 import { ContentCard } from "../../shared/design-system/ui/ContentCard";
@@ -59,6 +64,7 @@ export function LinkPreview({
   url,
   open,
   dismiss,
+  report,
   loader,
 }: DraftLinkPreviewProps & { loader: Loader }) {
   const notify = useToastNotification();
@@ -75,6 +81,10 @@ export function LinkPreview({
       lease.release();
     };
   }, [loader, url]);
+  // Before paint, so a card the host hides never flashes.
+  useLayoutEffect(() => {
+    report?.(page === undefined ? "loading" : page ? "found" : "empty");
+  }, [report, page]);
   const domain = domainOf(url);
   const siteName =
     page?.siteName && page.siteName.toLowerCase() !== domain.toLowerCase()

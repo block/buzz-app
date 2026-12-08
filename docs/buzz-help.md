@@ -213,6 +213,8 @@ if that desktop app is up and running.
   draft reply of its own, or its original thread was found deleted. A link
   written as `<https://…>` gets no preview. **Link previews** draws a card for
   each linked web page; your Buzz reads the page, so the site sees your IP.
+  A page with nothing to read gets a card only when no other link in the
+  message got one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.

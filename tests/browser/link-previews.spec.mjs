@@ -52,10 +52,11 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await expect(
       second.getByRole("link", { name: /Docs reached through a redirect/ }),
     ).toBeVisible();
+    // A link whose page couldn't be read has no card beside one that could.
     await expect(
       second.getByRole("link", { name: /evil\.example\.com\// }),
-    ).toBeVisible();
-    await expect(second.getByRole("link")).toHaveCount(2);
+    ).toBeHidden();
+    await expect(second.getByRole("link")).toHaveCount(1);
     const asked = await page.evaluate(() => window.linkPreviewFixture.asked);
     expect(asked).not.toContain("https://quiet.example.com/");
     expect(asked).not.toContain("https://code.example.com/");

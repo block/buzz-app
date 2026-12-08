@@ -6,11 +6,12 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ContributionReader,
+  LinkPreviewContent,
   LinkPreviewProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
@@ -150,6 +151,63 @@ it("keeps keyboard focus in the previews when a focused card goes away", () => {
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Open https://2.example/" }),
   );
+});
+
+it("hides empty cards beside a card that found something, and keeps the first when all are empty", () => {
+  const set = new Map<string, (content: LinkPreviewContent) => void>();
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    const [content, setContent] = useState<LinkPreviewContent>("loading");
+    set.set(url, setContent);
+    useLayoutEffect(() => report?.(content), [report, content]);
+    return <button type="button">{url}</button>;
+  };
+  const [a, b, c] = [
+    "https://a.example/",
+    "https://b.example/",
+    "https://c.example/",
+  ];
+  render(
+    <LinkPreviews
+      links={[a, b, c].map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  const shown = () =>
+    screen.getAllByRole("button").map((button) => button.textContent);
+  const settle = (url: string, content: LinkPreviewContent) =>
+    act(() => set.get(url)?.(content));
+  expect(shown()).toEqual([a, b, c]);
+  settle(a, "empty");
+  settle(b, "empty");
+  // A card still loading may yet find nothing, so the first empty one waits.
+  expect(shown()).toEqual([a, c]);
+  settle(c, "empty");
+  expect(shown()).toEqual([a]);
+  settle(c, "found");
+  expect(shown()).toEqual([c]);
+});
+
+it("keeps an empty card that draws when the first empty one draws nothing", () => {
+  const [a, b] = ["https://a.example/", "https://b.example/"];
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(() => report?.("empty"), [report]);
+    return url === a ? <span hidden /> : <button type="button">{url}</button>;
+  };
+  const { container } = render(
+    <LinkPreviews
+      links={[a, b].map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([entry("web", () => true, 100, Card)])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    [
+      ...container.querySelectorAll<HTMLElement>("[data-link-preview-card]"),
+    ].map((card) => card.hidden),
+  ).toEqual([true, false]);
 });
 
 it("lets a card open its plugin's own target while its link opens as before", () => {

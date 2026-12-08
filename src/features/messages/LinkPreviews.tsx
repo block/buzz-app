@@ -15,6 +15,7 @@ import {
 import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import type {
   ContributionReader,
+  LinkPreviewContent,
   LinkPreviewRenderer,
   LinkPreviewSettings,
   LinkPreviewStatus,
@@ -38,6 +39,7 @@ function LinkPreviewCard({
   renderer,
   open,
   dismiss,
+  report,
 }: {
   url: string;
   messageId: string | undefined;
@@ -45,9 +47,10 @@ function LinkPreviewCard({
   renderer: Contribution<LinkPreviewRenderer>;
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
+  report(content: LinkPreviewContent): void;
 }) {
   const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
-  const props = { url, open, opener, dismiss };
+  const props = { url, open, opener, dismiss, report };
   if (renderer.drafts) {
     const Preview = renderer.component;
     return <Preview {...props} messageId={messageId} />;
@@ -216,6 +219,42 @@ export function LinkPreviews({
       { url, at, renderer, status, key: `${contributionKey(renderer)}:${url}` },
     ];
   });
+  const [contents, setContents] = useState<
+    ReadonlyMap<string, LinkPreviewContent>
+  >(() => new Map());
+  const reporters = useRef(
+    new Map<string, (content: LinkPreviewContent) => void>(),
+  );
+  const reporter = (id: string) => {
+    let report = reporters.current.get(id);
+    if (!report) {
+      report = (content) =>
+        setContents((all) =>
+          all.get(id) === content ? all : new Map(all).set(id, content),
+        );
+      reporters.current.set(id, report);
+    }
+    return report;
+  };
+  // Blank cards stay mounted, so a card that draws again is seen at once.
+  const blanks = new Set(blank.split("\n"));
+  const shown = cards.flatMap(({ key: id, status }) => {
+    if (blanks.has(id)) return [];
+    const content = status === "ready" ? contents.get(id) : undefined;
+    return [{ id, content: content ?? "found" }];
+  });
+  // Links with nothing to read keep one card between them, and none beside a
+  // card that found something. A card still loading hides nothing.
+  const found = shown.some(({ content }) => content === "found");
+  const firstEmpty = shown.find(({ content }) => content === "empty");
+  const hidden = new Set(
+    shown
+      .filter(
+        ({ id, content }) =>
+          content === "empty" && (found || id !== firstEmpty?.id),
+      )
+      .map(({ id }) => id),
+  );
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = container.current;
@@ -268,8 +307,6 @@ export function LinkPreviews({
     root.focus({ preventScroll: true });
   });
   if (!registry || !matched.length) return null;
-  // Blank cards stay mounted, so a card that draws again is seen at once.
-  const blanks = new Set(blank.split("\n"));
   const drawn = cards.some(({ key }) => !blanks.has(key));
   return (
     <ScrollRow
@@ -305,11 +342,12 @@ export function LinkPreviews({
           );
         }
         return (
+          // Kept mounted while hidden, so the card goes on reporting.
           <div
             key={cardKey}
             ref={guardFocus}
             className={styles.card}
-            hidden={blanks.has(cardKey)}
+            hidden={blanks.has(cardKey) || hidden.has(cardKey)}
             data-link-preview-card={cardKey}
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
@@ -328,6 +366,7 @@ export function LinkPreviews({
                     ? () => dismissLink({ url, at })
                     : undefined
                 }
+                report={reporter(cardKey)}
               />
             </ContributionBoundary>
           </div>

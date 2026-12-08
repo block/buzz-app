@@ -190,6 +190,11 @@ export type LinkPreviewProps = Readonly<{
   /** The message's `TargetOpener`, for targets other than `url`, such as the
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
+  /** Tells the host what the card has to show. Among a message's cards the
+   * host hides the empty ones, keeping only the first when every card is
+   * empty. A card that never reports counts as `found`. Absent on hosts that
+   * predate it. */
+  report?: ((content: LinkPreviewContent) => void) | undefined;
   /** Present only when the viewer may edit the message and the link that
    * earned this card can be rewritten without losing anything the author wrote.
    * Publishes one edit that rewrites that link to `<url>`, which asks for no
@@ -199,6 +204,9 @@ export type LinkPreviewProps = Readonly<{
 }>;
 /** What a renderer that sets `drafts` gets: `messageId` is absent while the
  * card previews a link in the composer's draft, which no message holds yet. */
+/** What a link preview has to show: `empty` when its link had nothing to
+ * read, `loading` until it knows. */
+export type LinkPreviewContent = "loading" | "found" | "empty";
 export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
   Readonly<{ messageId?: string | undefined }>;
 /** Whether a link preview renderer can draw its cards. */

@@ -61,6 +61,7 @@ import {
   deviceTimeZone,
   shareDeviceTimeZone,
 } from "../../features/profiles/share-time-zone";
+import { TimeZoneChangePrompt } from "../../features/profiles/TimeZoneChangePrompt";
 
 const noSubscription = () => () => {};
 // The parent row retains the icon for the saved appearance preference.
@@ -574,6 +575,18 @@ export function ProfileButton({
             .map(renderAction)}
         </MenuPopup>
       </MenuRoot>
+      {profiles && selected && viewer && connection.status === "ready" && (
+        <TimeZoneChangePrompt
+          key={`${selected}\n${viewer}`}
+          communities={communities}
+          profile={`${selected}\n${viewer}`}
+          saved={communityProfile?.tz}
+          inspect={() => communityApi.inspectProfile(selected, session)}
+          publish={(profile, existing) =>
+            communityApi.publishProfile(selected, profile, existing)
+          }
+        />
+      )}
       {ActionDialog && (
         <ActionDialog
           open

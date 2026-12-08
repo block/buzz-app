@@ -1,12 +1,13 @@
 import { profileFromEvent } from "../communities/api";
 import {
+  backgroundProfileWrites,
   profileSaveGeneration,
   profileSavedSince,
   trackBackgroundProfileWrite,
 } from "../communities/profile-saves";
 import type { Communities, PersonalProfile } from "../communities/service";
 import { newer, type EventData } from "../relay/events";
-import { profileTimeZone } from "./local-time";
+import { profileTimeZone, sameTimeZone } from "./local-time";
 
 export const deviceTimeZone = () =>
   profileTimeZone(new Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -168,6 +169,46 @@ async function attemptShare({
     storeSettled();
     return false;
   }
+}
+
+/** Replaces the profile's saved zone with `zone` because its owner asked, as
+ * a Settings save of the zone alone does: a strong read supplies what is
+ * published, and a second confirms it. A profile that shares no zone, or
+ * already shares `zone`, is left alone. Resolves whether it published; throws
+ * when the zone was not saved. */
+export async function updateTimeZone({
+  communities,
+  zone,
+  inspect,
+  publish,
+}: {
+  communities: Communities;
+  zone: string;
+  inspect(): Promise<ProfileRead>;
+  publish(
+    profile: PersonalProfile,
+    existing: Record<string, unknown>,
+  ): Promise<void>;
+}): Promise<boolean> {
+  // A background write already handed to the writer would land after this.
+  await backgroundProfileWrites(communities);
+  const saves = profileSaveGeneration(communities);
+  const current = await inspect();
+  const saved = profileTimeZone(current.existing.tz);
+  if (!saved || sameTimeZone(saved, zone)) return false;
+  const name = current.profile.name.trim();
+  // A profile save in Settings publishes its own read; do not write over it.
+  if (!name || profileSavedSince(communities, saves))
+    throw new Error("The profile is being edited");
+  const write = publish(
+    { ...current.profile, name, about: current.profile.about?.trim() ?? "" },
+    { ...current.existing, tz: zone },
+  );
+  trackBackgroundProfileWrite(communities, write);
+  await write;
+  if ((await inspect()).existing.tz !== zone)
+    throw new Error("The time zone change is not current");
+  return true;
 }
 
 /** Test seam: forget which communities were settled. */

@@ -11,6 +11,7 @@ import { keypair, profile } from "../relay/testing";
 import {
   resetSharedTimeZones,
   shareDeviceTimeZone,
+  updateTimeZone,
   withDeviceTimeZone,
 } from "./share-time-zone";
 
@@ -316,4 +317,63 @@ it("publishes nothing after a failed publication and tries again on the next rea
   const next = share(Promise.resolve(events));
   expect(await next.shared).toBe(true);
   expect(next.publish).toHaveBeenCalledOnce();
+});
+
+function update(
+  content: Record<string, unknown>,
+  communities = {} as Communities,
+) {
+  const publish = vi.fn(
+    async (_profile: unknown, existing: Record<string, unknown>) => {
+      content = existing;
+    },
+  );
+  return {
+    publish,
+    updated: updateTimeZone({
+      communities,
+      zone,
+      inspect: async () => profileFromEvent(profile(viewer, content)),
+      publish,
+    }),
+  };
+}
+
+it("replaces a saved zone with the requested one, keeping the profile's fields", async () => {
+  const { publish, updated } = update({
+    name: " Mic ",
+    website: "https://example.org",
+    tz: "Pacific/Honolulu",
+  });
+  expect(await updated).toBe(true);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    { name: "Mic", picture: "", about: "" },
+    { name: " Mic ", website: "https://example.org", tz: zone },
+  );
+});
+
+it.each([
+  ["has no zone", { name: "Mic" }],
+  ["opted out", { name: "Mic", tz: "" }],
+  [
+    "already shares the zone under its old name",
+    { name: "Mic", tz: "Asia/Calcutta" },
+  ],
+])("leaves a profile that %s as it is", async (_case, content) => {
+  const { publish, updated } = update(content);
+  expect(await updated).toBe(false);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("refuses to update while a profile save is running or when the write is not confirmed", async () => {
+  const communities = {} as Communities;
+  beginProfileSave(communities);
+  const running = update({ name: "Mic", tz: "Pacific/Honolulu" }, communities);
+  await expect(running.updated).rejects.toThrow();
+  expect(running.publish).not.toHaveBeenCalled();
+  endProfileSave(communities);
+
+  const unconfirmed = update({ name: "Mic", tz: "Pacific/Honolulu" });
+  unconfirmed.publish.mockImplementationOnce(async () => {});
+  await expect(unconfirmed.updated).rejects.toThrow();
 });

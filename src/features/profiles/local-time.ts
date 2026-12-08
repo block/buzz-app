@@ -18,6 +18,42 @@ export function profileTimeZone(value: unknown): string | undefined {
   return zone;
 }
 
+// Renamed zones some engines still list only by their old name (V8 lists
+// Asia/Calcutta, not Asia/Kolkata), so search finds either spelling and
+// comparison treats both as one zone.
+export const renamedTimeZones: Readonly<Record<string, string>> = {
+  "Africa/Asmera": "Africa/Asmara",
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "America/Godthab": "America/Nuuk",
+  "America/Indianapolis": "America/Indiana/Indianapolis",
+  "America/Louisville": "America/Kentucky/Louisville",
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Europe/Kiev": "Europe/Kyiv",
+  "Pacific/Enderbury": "Pacific/Kanton",
+  "Pacific/Ponape": "Pacific/Pohnpei",
+  "Pacific/Truk": "Pacific/Chuuk",
+};
+
+/** Whether two zone names are the same zone; an alias such as Asia/Calcutta
+ * equals Asia/Kolkata whichever of the two the engine resolves to. */
+export function sameTimeZone(a: string, b: string): boolean {
+  const canonical = (zone: string) => {
+    try {
+      const resolved = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+      }).resolvedOptions().timeZone;
+      return renamedTimeZones[resolved] ?? resolved;
+    } catch {
+      return zone;
+    }
+  };
+  return canonical(a) === canonical(b);
+}
+
 /** Minutes the zone is ahead of UTC at `at`, including daylight saving;
  * undefined when the engine's offset name is not recognized. */
 function utcOffset(timeZone: string, at: Date): number | undefined {

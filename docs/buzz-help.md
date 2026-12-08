@@ -132,6 +132,11 @@ if that desktop app is up and running.
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.
+- **Time zone**: **Settings → Profile** shows your local time on your profile
+  in a time zone you choose. When this computer moves to another time zone,
+  Buzz asks once whether to update it: **Update** saves the new zone to the
+  community you have open, and **Not now** keeps yours until the computer
+  moves again.
 
 ## Getting started
 

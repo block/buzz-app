@@ -173,3 +173,40 @@ test.describe("local time shared by default", () => {
       });
   });
 });
+
+// Real windows share one lock and one storage area; unit tests model both.
+test.describe("time zone change prompt", () => {
+  test.use({
+    profileTimeZone: "Pacific/Honolulu",
+    timezoneId: "America/New_York",
+  });
+
+  test("asks in one window and Update publishes the browser's time zone", async ({
+    page,
+    context,
+    app,
+  }, testInfo) => {
+    const question = { name: "Your time zone changed to America/New York" };
+    await page.goto(app.origin);
+    const prompt = page.getByRole("dialog", question);
+    await expect(prompt).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath("time-zone-change-prompt.png"),
+    });
+
+    const other = await context.newPage();
+    app.watchPageErrors(other);
+    await other.goto(app.origin);
+    await expect(
+      other.getByRole("button", { name: "Your profile", exact: true }),
+    ).toBeVisible();
+    await expect(other.getByRole("dialog", question)).toHaveCount(0);
+
+    await prompt.getByRole("button", { name: "Update", exact: true }).click();
+    await expect
+      .poll(() => app.ownProfile("primary").tz)
+      .toBe("America/New_York");
+    await expect(prompt).toHaveCount(0);
+    await expect(other.getByRole("dialog", question)).toHaveCount(0);
+  });
+});

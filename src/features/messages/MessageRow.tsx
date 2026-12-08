@@ -1602,7 +1602,7 @@ function MessageRowContent({
                   />
                 ) : (
                   <span className={styles.authorWithStatus}>
-                    <strong className={styles.author}>
+                    <strong className={styles.author} data-row-author="">
                       {clickable && !stackPrevious ? (
                         // The avatar is the group's keyboard stop and preview;
                         // the name only answers a click. Text, not a button, so

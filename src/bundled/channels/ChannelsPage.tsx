@@ -28,7 +28,7 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { useReturnHighlight } from "../../features/messages/use-return-highlight";
 import { useMessageOpening } from "../../features/messages/use-message-opening";
 import {
-  useInputSince,
+  useOpeningFocus,
   usePendingRequest,
 } from "../../features/messages/use-pending-request";
 import { ChannelBody } from "./ChannelBody";
@@ -872,6 +872,11 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation"
       ? navigation.target.threadRootId
       : undefined;
+  // The inline thread an opening draws over the conversation.
+  const requestedInline =
+    navigation?.target.kind === "conversation"
+      ? navigation.target.inline
+      : undefined;
   // The bound request arrives after the composer's first render.
   const openingFocus = navigation?.focus ?? navigator?.snapshot().attempt.focus;
   // A thread's channel link names its root alone: the message is shown in
@@ -1319,40 +1324,22 @@ function ChannelWorkspace({
     ],
   );
   // A composer-focused opening focuses the conversation composer unless its
-  // message opens in a thread, which then owns focus. A live reader waits for
-  // the exact placement; a cached one uses what it has.
+  // message opens in a thread, inline or not, which then owns focus, or the connection can
+  // only read, leaving no box to focus. A live reader waits for the exact
+  // placement; a cached one uses what it has.
   const composerOwnsOpening =
     !requestedThread &&
+    !requestedInline &&
     !routedThread &&
+    !readingOnly &&
     (!requestedMessage || cached || !!current?.cached || !!exact);
-  // Input while the opening loads hands focus to the person instead.
-  const composerOpeningInterrupted = useInputSince(
-    navigation?.focus === "composer" ? navigation.openingId : undefined,
-  );
   // The conversation already shown keeps its composer mounted, so autofocus
-  // cannot take it; request it once per opening. Opening the shown visit
-  // again asks again; a session rebinding the same opening does not.
-  const composerVisit = useRef<string>(undefined);
-  useEffect(() => {
-    if (
-      navigation?.focus !== "composer" ||
-      navigation.signal.aborted ||
-      composerOpeningInterrupted ||
-      composerVisit.current === navigation.openingId ||
-      !currentId ||
-      currentId !== requestedChannel ||
-      !composerOwnsOpening
-    )
-      return;
-    composerVisit.current = navigation.openingId;
-    setComposerFocus((value) => value + 1);
-  }, [
+  // cannot take it; request it once per opening.
+  useOpeningFocus(
     navigation,
-    currentId,
-    requestedChannel,
-    composerOwnsOpening,
-    composerOpeningInterrupted,
-  ]);
+    !!currentId && currentId === requestedChannel && composerOwnsOpening,
+    () => setComposerFocus((value) => value + 1),
+  );
   // A visit in the channel's context shows its root in the timeline, reading
   // older pages to find it: the root alone, which the timeline reveals as any
   // exact message, or beside its thread, which keeps focus. Members covers
@@ -3417,7 +3404,7 @@ function ChannelWorkspace({
               ) &&
               !current.readOnly &&
               (openingFocus === "composer"
-                ? composerOwnsOpening && !composerOpeningInterrupted
+                ? composerOwnsOpening && !navigation?.interrupted
                 : openingFocus !== "preserve" &&
                   !requestedMessage &&
                   !requestedThread &&
@@ -3481,6 +3468,11 @@ function ChannelWorkspace({
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
           linkNavigation={inlineLinkNavigation}
+          composerOpening={
+            openingFocus === "composer" && inlineThread === requestedInline
+              ? navigation
+              : undefined
+          }
           // A layer over the thread grows the thread to fit it.
           tall={
             !!layerTarget &&

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PageNavigation } from "../navigation/service";
 
 const actions = ["pointerdown", "keydown"];
 
@@ -18,18 +19,28 @@ export function usePendingRequest(request: number | undefined) {
   return request === expired ? undefined : request;
 }
 
-/** Whether the person has clicked or pressed a key since `opening` began, so a
- * request made only once its target is ready leaves focus where they moved it. */
-export function useInputSince(opening: string | undefined) {
-  const [input, setInput] = useState<string>();
+/** Calls `request` once per composer-focused opening, when `ready`. An opening
+ * the person interrupted by clicking or typing asks nothing: focus is theirs.
+ * Opening the shown visit again asks again; a session rebinding does not. */
+export function useOpeningFocus(
+  navigation: PageNavigation | undefined,
+  ready: boolean,
+  request: () => void,
+) {
+  const opening =
+    navigation?.focus === "composer" &&
+    !navigation.interrupted &&
+    !navigation.signal.aborted
+      ? navigation.openingId
+      : undefined;
+  const latest = useRef(request);
   useLayoutEffect(() => {
-    if (opening === undefined) return;
-    const interact = () => setInput(opening);
-    for (const type of actions) document.addEventListener(type, interact, true);
-    return () => {
-      for (const type of actions)
-        document.removeEventListener(type, interact, true);
-    };
-  }, [opening]);
-  return opening !== undefined && input === opening;
+    latest.current = request;
+  });
+  const asked = useRef<string>(undefined);
+  useEffect(() => {
+    if (!opening || !ready || asked.current === opening) return;
+    asked.current = opening;
+    latest.current();
+  }, [opening, ready]);
 }

@@ -29,6 +29,9 @@ export type PageNavigation = Readonly<{
   signal: AbortSignal;
   /** Suppress destination autofocus when the opening control retains focus. */
   focus?: NavigationFocus;
+  /** The person has clicked or pressed a key since this opening began, so
+   * focus is theirs: a request made once its target is ready leaves it. */
+  interrupted?: boolean;
   /** Back/Forward returned to this visit. A consumer that kept its state may
    * restore it rather than replay the visit's opening. */
   traversal?: true;
@@ -89,6 +92,20 @@ export function provideNavigation(
     host ? createBrowserHistory(host) : createMemoryHistory(),
   );
   ctx.provide("navigation", controller.navigation);
+  // Input marks the opening then current. An opening a click or key starts
+  // begins after it, so only later input interrupts that one. Resolving an
+  // opening's target keeps its ID, and so the mark.
+  let interrupted: string | undefined;
+  const interact = () => {
+    interrupted = controller.navigation.snapshot().attempt.id;
+  };
+  const inputs = ["pointerdown", "keydown"] as const;
+  for (const type of inputs)
+    host?.document.addEventListener(type, interact, true);
+  ctx.effect(() => () => {
+    for (const type of inputs)
+      host?.document.removeEventListener(type, interact, true);
+  });
   const positions = new Map<string, JsonValue>();
   type ReloadRegistration = {
     invoke(): boolean;
@@ -172,6 +189,9 @@ export function provideNavigation(
             return active === attempt
               ? (attempt.focus ?? "content")
               : "preserve";
+          },
+          get interrupted() {
+            return interrupted === attempt.id;
           },
           position: (key) => position(visit(key)),
           savePosition: (key, value) => savePosition(visit(key), value),
@@ -318,6 +338,9 @@ function bindPresentation(
     ...(parent.traversal && { traversal: parent.traversal }),
     get focus() {
       return parent.focus ?? "content";
+    },
+    get interrupted() {
+      return parent.interrupted === true;
     },
     position: parent.position,
     savePosition: parent.savePosition,

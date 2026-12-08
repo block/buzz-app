@@ -444,6 +444,28 @@ it("opens a details row when any policy says to, and warns once for a policy tha
   expect(shown()).toBe("Show less");
 });
 
+it("shows a row as Buzz does when it can't be copied for policies", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const always = vi.fn(() => true as const);
+  render(
+    <DetailsMessage
+      messageId="uncopyable"
+      message={{ id: "uncopyable", content: long, open: () => {} } as never}
+      policies={policies(policy(always))}
+      conversationKind="solo"
+      preview={
+        <div>
+          <p>Findings brief</p>
+          <p>More of the findings follow.</p>
+        </div>
+      }
+    />,
+  );
+  expect(shown()).toBe("Show more");
+  expect(always).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a details row a policy opened open when the policy stops answering, until the reader folds it", () => {
   const latest = policy((_, { isLatest }) => (isLatest ? true : undefined));
   const registry = policies(latest);

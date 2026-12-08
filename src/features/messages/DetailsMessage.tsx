@@ -22,12 +22,35 @@ const NO_POLICIES: readonly Contribution<DetailsPolicy>[] = [];
 const noPolicies = () => NO_POLICIES;
 const unsubscribed = () => () => {};
 const warned = new Set<string>();
+const warnOnce = (key: string, text: string, error: unknown) => {
+  if (warned.has(key)) return;
+  warned.add(key);
+  console.warn(text, error);
+};
 
+// Frozen before its values, so a cycle ends at an object already frozen.
 const freeze = <T extends object>(item: T): T => {
+  if (Object.isFrozen(item)) return item;
+  Object.freeze(item);
   for (const nested of Object.values(item))
     if (nested && typeof nested === "object") freeze(nested);
-  return Object.freeze(item);
+  return item;
 };
+
+/** A frozen copy for policies, or undefined when the row can't be copied, so
+ * the row shows as it would without them. */
+function sharedCopy(message: ChannelMessage) {
+  try {
+    return freeze(structuredClone(message));
+  } catch (error) {
+    warnOnce(
+      `copy:${message.id}`,
+      "Details policies skipped a message that can't be copied",
+      error,
+    );
+    return undefined;
+  }
+}
 
 /** The lines of the brief, from the style sheet. */
 const briefLines = (clip: HTMLElement) =>
@@ -127,7 +150,7 @@ export function DetailsMessage({
   const asks =
     !policyOpened && conversationKind !== undefined && active.length > 0;
   const shared = useMemo(
-    () => (asks && message ? freeze(structuredClone(message)) : undefined),
+    () => (asks && message ? sharedCopy(message) : undefined),
     [asks, message],
   );
   const policyOpens =
@@ -142,10 +165,11 @@ export function DetailsMessage({
           }) === true
         );
       } catch (error) {
-        if (!warned.has(policy.key)) {
-          warned.add(policy.key);
-          console.warn(`Details policy ${policy.key} failed`, error);
-        }
+        warnOnce(
+          `${policy.key}:${policy.revision}`,
+          `Details policy ${policy.key} failed`,
+          error,
+        );
         return false;
       }
     });

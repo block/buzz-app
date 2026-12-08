@@ -1510,12 +1510,14 @@ export function SearchResults({
     return named.length === 1 && agentUnavailable(session, named[0] ?? "");
   };
   // Until the archive list is read, an archived person looks live, so a pick
-  // of a person or DM could replace a live pick.
+  // of a person or DM could replace a live pick. Offline the list is never
+  // read, even when the store reports unavailable.
   const archiveStatus = session.archives?.snapshot().status;
   const archivesSettled =
-    !archiveStatus ||
-    archiveStatus === "ready" ||
-    archiveStatus === "unavailable";
+    !offline &&
+    (!archiveStatus ||
+      archiveStatus === "ready" ||
+      archiveStatus === "unavailable");
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row, and an archived DM's
   // pick neither leads nor shadows an older live one.

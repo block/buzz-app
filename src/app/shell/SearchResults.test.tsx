@@ -1,7 +1,7 @@
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { createRef, useState } from "react";
+import { createRef, type ReactNode, useState } from "react";
 import {
   act,
   cleanup,
@@ -9644,6 +9644,148 @@ it("treats a DM shown as an archived person as archived: beside an agent, in bla
         ),
       ).toBeVisible(),
     );
+  } finally {
+    localStorage.clear();
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("records a person or DM pick once archive state is known, never offline, and a channel pick always", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    gone = keypair(),
+    bot = keypair();
+  // The agent keeps the DM its own row beside the person's.
+  const profiles = [
+    profile(gone, { name: "Sam Gone" }),
+    profile(bot, { name: "Helper", is_agent: true }),
+  ];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      return profiles.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const t = peopleSession(owner.session, [
+    { pubkey: gone.pubkey, name: "Sam Gone" },
+  ]);
+  const base = t.session.channels.list();
+  const list = {
+    ...base,
+    channels: [
+      ...base.channels,
+      {
+        id: "dm-gone",
+        name: "",
+        channelType: "dm" as const,
+        participants: [gone.pubkey, bot.pubkey],
+        lastActivityAt: Math.floor(Date.now() / 1000),
+      },
+      { id: "sam-ops", name: "sam-ops", channelType: "stream" as const },
+    ],
+  };
+  const sessionWith = (
+    archives: typeof t.session.archives | undefined,
+  ): typeof t.session =>
+    ({
+      ...t.session,
+      channels: { ...t.session.channels, list: () => list },
+      archives,
+    }) as typeof t.session;
+  const withStatus = (status: "unavailable" | "loading") => {
+    const known = { status, archived: [] };
+    return sessionWith({
+      ...t.session.archives,
+      snapshot: () => known,
+    } as typeof t.session.archives);
+  };
+  const scope = "pick-scope";
+  const keys = new Set([
+    personKey(gone.pubkey),
+    "channel:dm-gone",
+    "channel:sam-ops",
+  ]);
+  const picked = (text: string) => readSearchUsage(scope).pick(text, keys);
+  const open = (
+    session: typeof t.session,
+    query: string,
+    offline?: ReactNode,
+  ) =>
+    render(
+      <SearchResults
+        session={session}
+        onQueryChange={() => {}}
+        input={createRef<HTMLInputElement>()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+        usageScope={scope}
+        query={query}
+        offline={offline}
+      />,
+    );
+  // Clicks the DM row under "sa" and the person row under "sam".
+  const pickBoth = async (session: typeof t.session) => {
+    for (const [query, index] of [
+      ["sa", 0],
+      ["sam", 1],
+    ] as const) {
+      open(session, query);
+      const rows = await waitFor(() => {
+        const found = within(
+          screen.getByRole("group", { name: "People" }),
+        ).getAllByRole("option", { name: /Sam Gone/ });
+        expect(found).toHaveLength(2);
+        return found;
+      });
+      fireEvent.click(rows[index] as HTMLElement);
+      cleanup();
+    }
+  };
+  try {
+    await owner.session.profiles.ensure([gone.pubkey, bot.pubkey]);
+    for (const session of [withStatus("unavailable"), sessionWith(undefined)]) {
+      localStorage.clear();
+      await pickBoth(session);
+      expect(new Set([picked("sa"), picked("sam")])).toEqual(
+        new Set([personKey(gone.pubkey), "channel:dm-gone"]),
+      );
+      open(session, "sam");
+      expect(
+        within(await screen.findByRole("group", { name: "People" })).getByText(
+          /You picked this before/,
+        ),
+      ).toBeVisible();
+      cleanup();
+    }
+    // Offline the archive list is never read, so the saved DM records nothing.
+    localStorage.clear();
+    const offline = <p>Only saved conversations are searched.</p>;
+    open(withStatus("unavailable"), "sam", offline);
+    fireEvent.click(
+      await within(
+        await screen.findByRole("group", { name: "People" }),
+      ).findByRole("option", { name: /Sam Gone/ }),
+    );
+    cleanup();
+    expect(picked("sam")).toBeUndefined();
+    // A channel pick never waits on archives.
+    for (const [text, session, gate] of [
+      ["sam-o", withStatus("loading"), undefined],
+      ["sam-op", withStatus("unavailable"), offline],
+    ] as const) {
+      open(session, text, gate);
+      fireEvent.click(
+        await within(
+          await screen.findByRole("group", { name: "Channels" }),
+        ).findByRole("option", { name: /sam-ops/ }),
+      );
+      cleanup();
+      expect(picked(text)).toBe("channel:sam-ops");
+    }
   } finally {
     localStorage.clear();
     cleanup();

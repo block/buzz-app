@@ -1108,10 +1108,13 @@
     color: var(--text-categorical-amber);
   }
 
-  /* Cutout artwork may reveal its host surface; loading and error fallbacks
-     keep the normal avatar fill so initials remain legible. */
+  /* A loaded foreground can cover the still image's fallback. Only visible
+     initials need a filled surface. */
   .buzz-avatar[data-artwork-surface="transparent"]:not(
     :has([data-avatar-fallback])
+  ),
+  .buzz-avatar[data-artwork-surface="transparent"]:has(
+    > img[data-avatar-foreground][data-loaded="true"]
   ) {
     background: transparent;
   }
@@ -1162,6 +1165,13 @@
 
   .buzz-avatar img[data-loaded="true"] {
     opacity: 1;
+  }
+
+  /* Keep the decoded still mounted through source swaps. Hide it only when
+     the displayed alternate is ready, including for transparent artwork. */
+  .buzz-avatar:has(> img[data-avatar-foreground][data-loaded="true"])
+  > :not([data-avatar-foreground]) {
+    visibility: hidden;
   }
 
   .buzz-avatar-status {

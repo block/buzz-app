@@ -87,6 +87,34 @@ const presentsAllWork = (
     work.every((ids) => ids.some((id) => presented.has(`${agent}\n${id}`)))
   );
 };
+// A request already shown in history must not set the state of a different
+// request's activity indicator or its compact avatar.
+function uncoveredLocalWork(
+  local: readonly LocalWork[] | undefined,
+  presented: ReadonlySet<string>,
+  channelId: string,
+  threadRootId: string | undefined,
+  includeThreads: boolean,
+) {
+  if (!presented.size || !local?.length) return undefined;
+  return localActivity(
+    {
+      local: local.filter(
+        (work) =>
+          (threadRootId || includeThreads || !work.thread) &&
+          !presented.has(`${work.agent}\n${work.messageId}`),
+      ),
+    },
+    channelId,
+    threadRootId,
+  );
+}
+const activeWorkLabel = (work: LocalWork | undefined) =>
+  work && (work.state === "working" || work.state === "waiting")
+    ? localWorkLabel(work)
+    : undefined;
+const isWaitingStep = (step: string | undefined) =>
+  step === "Received · waiting to start" || step === "Starting";
 const sameActivity = (
   a: ReadonlyMap<string, CurrentActivity>,
   b: ReadonlyMap<string, CurrentActivity>,
@@ -176,6 +204,23 @@ export function useLiveConversationAgents(
   includeThreads = true,
   latestMessageId?: string,
 ): readonly string[] {
+  return useLiveConversationActivity(
+    session,
+    channelId,
+    threadRootId,
+    includeThreads,
+    latestMessageId,
+  ).agents;
+}
+
+/** The same scoped cue owns its visible group avatar in compact conversations. */
+export function useLiveConversationActivity(
+  session: AgentSession,
+  channelId: string,
+  threadRootId: string | undefined,
+  includeThreads = true,
+  latestMessageId?: string,
+) {
   const presented = usePresentedAgents(
     session,
     channelId,
@@ -226,7 +271,7 @@ export function useLiveConversationAgents(
       includeThreads,
       threadRootsOf(channelRowsOf(session, channelId, watchChannel)),
     );
-    return [...details.keys()]
+    const agents = [...details.keys()]
       .filter(
         (key) =>
           !presented.has(key) &&
@@ -239,11 +284,27 @@ export function useLiveConversationAgents(
             includeThreads,
           ),
       )
-      .sort()
-      .join(",");
+      .sort();
+    const uncovered = uncoveredLocalWork(
+      activity?.local,
+      presentedRequests,
+      channelId,
+      threadRootId,
+      includeThreads,
+    );
+    const responding = agents.filter(
+      (agent) =>
+        !isWaitingStep(
+          activeWorkLabel(uncovered?.get(agent)) ?? details.get(agent)?.label,
+        ),
+    );
+    return JSON.stringify([agents, responding]);
   };
   const key = useSyncExternalStore(subscribe, getKey, getKey);
-  return useMemo(() => (key ? key.split(",") : []), [key]);
+  return useMemo(() => {
+    const [agents, responding] = JSON.parse(key) as [string[], string[]];
+    return { agents, responding };
+  }, [key]);
 }
 
 /** Agents working in one conversation, over existing stores; no reads or capture. */
@@ -681,33 +742,23 @@ export const TypingIndicator = memo(function TypingIndicator({
           ", ",
         )}${humans.length > 2 ? ` and ${humans.length - 2} others` : ""}${humans.length === 1 ? " is typing" : " are typing"}`
     : "";
-  const uncovered =
-    firstAgent && presentedRequests.size
-      ? localActivity(
-          {
-            local:
-              activity?.local?.filter(
-                (work) =>
-                  (threadRootId || !inFlow || !work.thread) &&
-                  !presentedRequests.has(`${work.agent}\n${work.messageId}`),
-              ) ?? noRows,
-          },
-          channelId,
-          threadRootId,
-        ).get(firstAgent)
-      : undefined;
-  const uncoveredStep =
-    uncovered &&
-    (uncovered.state === "working" || uncovered.state === "waiting")
-      ? localWorkLabel(uncovered)
-      : undefined;
+  const uncovered = firstAgent
+    ? uncoveredLocalWork(
+        activity?.local,
+        presentedRequests,
+        channelId,
+        threadRootId,
+        !inFlow,
+      )?.get(firstAgent)
+    : undefined;
+  const uncoveredStep = activeWorkLabel(uncovered);
   const firstStep =
     uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
+  const waiting = isWaitingStep(firstStep);
   const previewText =
     (firstAgent && replaced.has(firstAgent) && !uncoveredStep) ||
     firstStep === "Working" ||
-    firstStep === "Received · waiting to start" ||
-    firstStep === "Starting"
+    waiting
       ? undefined
       : firstStep;
   const visibleStep = activityStepLabel(previewText);
@@ -838,6 +889,14 @@ export const TypingIndicator = memo(function TypingIndicator({
                 profiles.get(firstAgent)?.picture,
                 session.media,
               )}
+              responding={
+                waiting
+                  ? undefined
+                  : {
+                      source: profiles.get(firstAgent)?.picture,
+                      media: session.media,
+                    }
+              }
               layout={threadRootId ? "thread" : "timeline"}
             >
               <AgentChooser
@@ -866,12 +925,7 @@ export const TypingIndicator = memo(function TypingIndicator({
                           />
                         )
                       }
-                      state={
-                        firstStep === "Received · waiting to start" ||
-                        firstStep === "Starting"
-                          ? "waiting"
-                          : "working"
-                      }
+                      state={waiting ? "waiting" : "working"}
                       text={previewText}
                     />
                   )

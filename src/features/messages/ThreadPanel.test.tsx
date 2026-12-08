@@ -16,6 +16,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
+import { useLiveConversationActivity } from "./TypingIndicator";
 import { selectNewestMessage } from "./message-selection";
 import type { MessageRowProps } from "./MessageRow";
 import type { MessageComposerProps } from "./MessageComposer";
@@ -47,8 +48,11 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 // reduced here; MessageRow/MessageComposer retain their own mounted suites.
 // Activity rendering/subscriptions have their own mounted integration suite.
 vi.mock("./TypingIndicator", () => ({
-  TypingIndicator: () => null,
+  TypingIndicator: ({ previousAuthor }: { previousAuthor?: string }) => (
+    <div data-thread-response-cue="" data-previous-author={previousAuthor} />
+  ),
   useLiveConversationAgents: () => [],
+  useLiveConversationActivity: vi.fn(() => ({ agents: [], responding: [] })),
 }));
 vi.mock("../relay/react", () => {
   const profiles = new Map();
@@ -61,8 +65,13 @@ vi.mock("./MessageRow", () => ({
     retry,
     onReply,
     onOpenMediaReview,
+    responseAvatar,
   }: MessageRowProps) => (
-    <article data-message-id={row.id} data-scope={scope}>
+    <article
+      data-message-id={row.id}
+      data-scope={scope}
+      data-response-avatar={responseAvatar || undefined}
+    >
       <span>{row.content}</span>
       <button type="button" onClick={() => onReply?.(row.id)}>
         Reply to {row.content}
@@ -335,6 +344,56 @@ function messagesHarness(
     },
   };
 }
+it("keeps the responding avatar on the cue until its message is visible", () => {
+  const h = messagesHarness();
+  vi.mocked(useLiveConversationActivity).mockReturnValue({
+    agents: [row.authorId],
+    responding: [row.authorId],
+  });
+  try {
+    h.render();
+    expect(
+      h.element.querySelector(`[data-message-id="${row.id}"]`),
+    ).toHaveAttribute("data-response-avatar", "true");
+    const parent = {
+      ...row,
+      id: "d".repeat(64),
+      authorId: viewer,
+      threadRootId: row.id,
+      createdAt: 2,
+    };
+    const child = {
+      ...row,
+      id: "e".repeat(64),
+      threadRootId: row.id,
+      replyParentId: parent.id,
+      createdAt: 3,
+    };
+    h.snapshot.replies = [parent, child];
+    h.render();
+    const cue = h.element.querySelector("[data-thread-response-cue]");
+    const shownChild = () =>
+      h.element.querySelector(`[data-message-id="${child.id}"]`);
+    expect(shownChild()).toBeNull();
+    expect(cue).not.toHaveAttribute("data-previous-author");
+    fireEvent.click(screen.getByRole("button", { name: /^View 1 reply/ }));
+    expect(shownChild()).toHaveAttribute("data-response-avatar", "true");
+    expect(cue).toHaveAttribute("data-previous-author", child.authorId);
+    vi.mocked(useLiveConversationActivity).mockReturnValue({
+      agents: [],
+      responding: [],
+    });
+    h.render();
+    expect(shownChild()).not.toHaveAttribute("data-response-avatar");
+  } finally {
+    vi.mocked(useLiveConversationActivity).mockReturnValue({
+      agents: [],
+      responding: [],
+    });
+    h.unmount();
+  }
+});
+
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();
   renderToString(<ThreadPanel {...h.props} />);

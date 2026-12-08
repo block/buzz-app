@@ -1682,6 +1682,86 @@ it.each([
   },
 );
 
+// Block toggles format every whole line a selection touches, and only the
+// caret's own line of a multi-line paragraph, then toggle off to the original
+// text. One undo restores the draft each time, and the selection stays put.
+const blockLines = {
+  bullet_list: (lines: string[]) => lines.map((line) => `- ${line}`),
+  ordered_list: (lines: string[]) => lines.map((l, i) => `${i + 1}. ${l}`),
+  blockquote: (lines: string[]) => lines.map((line) => `> ${line}`),
+  code_block: (lines: string[]) => ["```", ...lines, "```"],
+};
+it.each(
+  (Object.keys(blockLines) as (keyof typeof blockLines)[]).flatMap((format) =>
+    (
+      [
+        ["a caret", 12, 12, [1]],
+        ["part of one line", 11, 13, [1]],
+        ["lines from mid-word to mid-word", 3, 14, [0, 1]],
+        ["lines selected backward", 14, 3, [0, 1]],
+        ["up to the next line's start", 3, 19, [0, 1]],
+        ["every line", 0, 30, [0, 1, 2]],
+      ] as const
+    ).map(
+      ([shape, anchor, head, touched]) =>
+        [format, shape, anchor, head, touched] as const,
+    ),
+  ),
+)("toggles %s on whole lines from %s", (format, _, anchor, head, touched) => {
+  const text = "alpha one\nbeta two\ngamma three";
+  const lines = text.split("\n");
+  const h = mount(text);
+  const [start, end] = [Math.min(anchor, head), Math.max(anchor, head)];
+  const selected = text.slice(start, end).replace(/\n$/, "");
+  act(() => {
+    h.input.setSelectionRange(
+      start,
+      end,
+      anchor > head ? "backward" : "forward",
+    );
+    h.input.toggleFormat(format);
+  });
+  const first = touched[0],
+    last = touched.at(-1) ?? first;
+  const expected = [
+    lines.slice(0, first).join("\n"),
+    blockLines[format](lines.slice(first, last + 1)).join("\n"),
+    lines.slice(last + 1).join("\n"),
+  ].filter(Boolean);
+  expect(h.markdown()).toBe(expected.join("\n\n"));
+  const { selectionStart, selectionEnd } = h.input;
+  expect(h.input.value.slice(selectionStart ?? 0, selectionEnd ?? 0)).toBe(
+    selected,
+  );
+  const formatted = h.markdown();
+  act(() => h.input.toggleFormat(format));
+  expect(h.markdown()).toBe(text);
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe(formatted);
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe(text);
+});
+
+it("quotes or lists a list item's whole line and lists typed lines whole", async () => {
+  const h = mount("one\ntwo\nthree");
+  act(() => {
+    h.input.setSelectionRange(0, 13);
+    h.input.toggleFormat("bullet_list");
+    h.input.setSelectionRange(5, 6);
+    h.input.toggleFormat("blockquote");
+  });
+  expect(h.markdown()).toBe("- one\n\n> two\n\n- three");
+  const typed = mount();
+  await typed.user.keyboard(
+    "alpha{Shift>}{Enter}{/Shift}beta{Shift>}{Enter}{/Shift}gamma",
+  );
+  act(() => {
+    typed.input.setSelectionRange(2, 8);
+    typed.input.toggleFormat("ordered_list");
+  });
+  expect(typed.markdown()).toBe("1. alpha\n2. beta\n\ngamma");
+});
+
 it("switches an existing list in place, including a nested list's first item", async () => {
   const h = mount("one\ntwo\nthree");
   act(() => {

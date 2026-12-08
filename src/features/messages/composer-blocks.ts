@@ -67,29 +67,53 @@ export function activeBlockFormats(state: EditorState): BlockFormat[] {
   return active;
 }
 
-/** Block toggles isolate the selected prose, or the caret's newline-delimited
- * line. Splits and the format itself remain a single history transaction. */
+/** The newline-delimited line holding `position` in its paragraph, as editor
+ * positions. A paragraph keeps authored line breaks as raw newlines or hard
+ * breaks, so one paragraph can hold several lines. */
+function lineAround(
+  source: ReturnType<typeof projectComposerDocument>,
+  position: number,
+) {
+  const text = source.draft.text,
+    offset = source.source(position);
+  const block = source.blocks.find(
+    (block) => position >= block.from && position <= block.to,
+  );
+  if (!block) return;
+  const start = Math.max(
+    block.start,
+    offset ? text.lastIndexOf("\n", offset - 1) + 1 : 0,
+  );
+  const newline = text.indexOf("\n", offset);
+  return {
+    from: source.position(start),
+    to:
+      newline < 0 ? block.to : Math.min(block.to, source.position(newline, -1)),
+  };
+}
+
+/** Block toggles isolate every whole line the selection touches, or the
+ * caret's line, and never the rest of a multi-line paragraph. A selection
+ * ending at the very start of a line leaves that line out, as it selects none
+ * of its text. Splits and the format itself remain a single history
+ * transaction, and the selection stays where it was. */
 function isolate(tr: Transaction) {
   const selection = tr.selection;
   let { from, to } = selection;
   const backward = selection.anchor > selection.head;
-  if (
-    selection.empty &&
-    selection.$from.parent.type === schema.nodes.paragraph
-  ) {
-    const source = projectComposerDocument(tr.doc);
-    const text = source.draft.text,
-      caret = source.source(from);
-    const block = source.blocks.find(
-      (block) => from >= block.from && from <= block.to,
-    );
-    if (!block) return;
-    const start = Math.max(block.start, text.lastIndexOf("\n", caret - 1) + 1);
-    const newline = text.indexOf("\n", caret);
-    from = source.position(start);
-    to =
-      newline < 0 ? block.to : Math.min(block.to, source.position(newline, -1));
+  const source = projectComposerDocument(tr.doc);
+  if (!selection.empty) {
+    const start = source.source(from),
+      end = source.source(to);
+    if (end > start && source.draft.text[end - 1] === "\n")
+      to = Math.max(from, source.position(end - 1, -1));
   }
+  // The range the user selected, kept once the lines around it are isolated.
+  let kept = { from, to };
+  if (tr.doc.resolve(from).parent.type === schema.nodes.paragraph)
+    from = lineAround(source, from)?.from ?? from;
+  if (tr.doc.resolve(to).parent.type === schema.nodes.paragraph)
+    to = lineAround(source, to)?.to ?? to;
   // Raw newlines are existing prose, not extra empty paragraphs around a block.
   const split = (position: number, before: boolean) => {
     const $pos = tr.doc.resolve(position);
@@ -116,7 +140,6 @@ function isolate(tr: Transaction) {
     }
     tr.split(position);
   };
-  let caret = selection.from;
   const isolateEdge = (position: number, before: boolean) => {
     const steps = tr.steps.length;
     split(position, before);
@@ -124,15 +147,20 @@ function isolate(tr: Transaction) {
       bias = before ? 1 : -1;
     from = mapping.map(from, bias);
     to = mapping.map(to, bias);
-    caret = mapping.map(caret, bias);
+    kept = {
+      from: mapping.map(kept.from, bias),
+      to: mapping.map(kept.to, bias),
+    };
   };
   isolateEdge(to, false);
   isolateEdge(from, true);
-  if (selection.empty) tr.setSelection(TextSelection.create(tr.doc, caret));
-  else
-    tr.setSelection(
-      TextSelection.create(tr.doc, backward ? to : from, backward ? from : to),
-    );
+  tr.setSelection(
+    TextSelection.create(
+      tr.doc,
+      backward ? kept.to : kept.from,
+      backward ? kept.from : kept.to,
+    ),
+  );
 }
 
 /** Use native ProseMirror block commands, composing their steps into the same

@@ -802,7 +802,7 @@ it("keeps a deleted doc hidden and restores a selected revision after a failed w
 it("reports a rejected Trash restore without showing an autosave pause", async () => {
   const f = await historyFixture(true);
   f.save.mockRejectedValueOnce(new ArtifactFrameTooLarge());
-  fireEvent.click(screen.getByRole("button", { name: "Restore", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: /^Restore$/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This revision exceeds the community’s save limit.",
   );

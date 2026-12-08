@@ -323,10 +323,10 @@ it("asks nothing once the question is turned off, in every window", async () => 
     </ToastProvider>,
   );
   await screen.findByRole("dialog", question("America/New York"));
-  act(() => setTimeZonePromptPreference(false));
+  act(() => setTimeZonePromptPreference("never"));
   expect(prompts()).toHaveLength(0);
 
-  act(() => setTimeZonePromptPreference(true));
+  act(() => setTimeZonePromptPreference("ask"));
   expect(
     await screen.findByRole("dialog", question("America/New York")),
   ).toBeVisible();
@@ -342,4 +342,42 @@ it("asks about a move between zones that keep the same clock", async () => {
   expect(
     await screen.findByRole("dialog", question("Europe/Paris")),
   ).toBeVisible();
+});
+
+it("set to always update, updates the profile without asking, once in one window", async () => {
+  setTimeZonePromptPreference("always");
+  const store = profileStore("Pacific/Honolulu");
+  render(
+    <ToastProvider>
+      <Prompt store={store} />
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText("Time zone updated to America/New York"),
+  ).toBeVisible();
+  expect(store.publish).toHaveBeenCalledOnce();
+  expect(store.saved()).toBe("America/New_York");
+  expect(screen.queryByRole("dialog", question("America/New York"))).toBeNull();
+});
+
+it("set to always update, asks once when the update is not saved", async () => {
+  setTimeZonePromptPreference("always");
+  const store = profileStore("Pacific/Honolulu");
+  store.publish.mockRejectedValueOnce(new Error("Relay refused"));
+  render(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText(/Your profile couldn’t be updated/),
+  ).toBeVisible();
+  // Focus does not try again on its own.
+  await moveDevice("America/New_York");
+  expect(store.publish).toHaveBeenCalledOnce();
+
+  await userEvent.click(screen.getByRole("button", { name: "Update" }));
+  expect(await screen.findByText("Time zone updated")).toBeVisible();
+  expect(store.saved()).toBe("America/New_York");
 });

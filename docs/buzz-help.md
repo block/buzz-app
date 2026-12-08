@@ -136,9 +136,10 @@ if that desktop app is up and running.
   in a time zone you choose. When this computer is in another time zone,
   Buzz asks once whether to update it: **Update** saves the computer’s zone to
   the community you have open, and **Not now** keeps yours until the computer
-  moves again. Choosing a zone in Settings also settles it. Turn off **Ask to
-  update my time zone when this computer’s differs** there to stop being asked
-  on this computer.
+  moves again. Choosing a zone in Settings also settles it. **When this
+  computer’s time zone differs from my profile** there chooses what happens on
+  this computer: **Ask**, **Always update** (updates without asking), or
+  **Never**.
 
 ## Getting started
 

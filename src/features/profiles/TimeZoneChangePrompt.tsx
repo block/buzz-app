@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Communities } from "../communities/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -34,8 +40,9 @@ function subscribeDevice(listener: () => void) {
 /** Asks whether the profile's shared time zone should follow this device once
  * the two differ. Either answer settles that device zone for
  * this profile, so it asks again only after the device moves to another zone.
- * Nothing is asked of a profile that shares no zone, or once the question is
- * turned off in Settings. */
+ * Set to always update in Settings, it updates the profile without asking and
+ * asks only when that fails. Nothing happens for a profile that shares no
+ * zone, or once the question is turned off in Settings. */
 export function TimeZoneChangePrompt({
   communities,
   scope,
@@ -63,8 +70,9 @@ export function TimeZoneChangePrompt({
     () => timeZoneAnswer(scope),
   );
   const zone = profileTimeZone(saved);
+  const preference = useTimeZonePromptPreference();
   const asking =
-    useTimeZonePromptPreference() &&
+    preference !== "never" &&
     !!zone &&
     !!device &&
     answered !== device &&
@@ -108,7 +116,36 @@ export function TimeZoneChangePrompt({
   const [updating, setUpdating] = useState(false);
   const [failed, setFailed] = useState<string>();
   const notify = useToastNotification();
+  const update = (zone: string, automatic: boolean) => {
+    setUpdating(true);
+    setFailed(undefined);
+    updateTimeZone({ communities, zone, inspect, publish })
+      .then(
+        (updated) => {
+          answerTimeZone(scope, zone);
+          if (updated)
+            notify(
+              automatic
+                ? `Time zone updated to ${zoneLabel(zone)}`
+                : "Time zone updated",
+              "success",
+            );
+        },
+        () => setFailed(zone),
+      )
+      .finally(() => setUpdating(false));
+  };
+  // Always update: the window that would ask updates instead, once per zone.
+  const automatic = preference === "always";
+  const tried = useRef<string>(undefined);
+  useEffect(() => {
+    if (!automatic || !asking || !held || away || tried.current === device)
+      return;
+    tried.current = device;
+    update(device, true);
+  });
   if (!asking || !held || !zone || !device || away) return null;
+  if (automatic && failed !== device) return null;
   return (
     <ToastNotice
       key={device}
@@ -123,19 +160,7 @@ export function TimeZoneChangePrompt({
       <Button
         size="sm"
         loading={updating}
-        onClick={() => {
-          setUpdating(true);
-          setFailed(undefined);
-          updateTimeZone({ communities, zone: device, inspect, publish })
-            .then(
-              (updated) => {
-                answerTimeZone(scope, device);
-                if (updated) notify("Time zone updated", "success");
-              },
-              () => setFailed(device),
-            )
-            .finally(() => setUpdating(false));
-        }}
+        onClick={() => update(device, false)}
       >
         Update
       </Button>

@@ -204,10 +204,10 @@ test.describe("time zone change prompt", () => {
       .locator("[data-profile-menu]")
       .getByRole("menuitem", { name: /, edit profile$/ })
       .click();
-    const setting = settingsDialog(page).getByRole("switch", {
-      name: "Ask to update my time zone when this computer’s differs",
+    const setting = settingsDialog(page).getByRole("combobox", {
+      name: "When this computer’s time zone differs from my profile",
     });
-    await expect(setting).toBeChecked();
+    await expect(setting).toHaveText("Ask");
     await setting.scrollIntoViewIfNeeded();
     await expect(prompt).toHaveCount(0);
     await page.screenshot({
@@ -230,6 +230,40 @@ test.describe("time zone change prompt", () => {
       .toBe("America/New_York");
     await expect(prompt).toHaveCount(0);
     await expect(other.getByRole("dialog", question)).toHaveCount(0);
+  });
+
+  test("set to always update, publishes the browser's time zone unasked", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await expect(
+      page.getByRole("dialog", {
+        name: "This computer’s time zone is America/New York",
+      }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Your profile", exact: true })
+      .click();
+    await page
+      .locator("[data-profile-menu]")
+      .getByRole("menuitem", { name: /, edit profile$/ })
+      .click();
+    await settingsDialog(page)
+      .getByRole("combobox", {
+        name: "When this computer’s time zone differs from my profile",
+      })
+      .click();
+    await page
+      .getByRole("option", { name: "Always update", exact: true })
+      .click();
+    await closeSettings(page);
+    await expect
+      .poll(() => app.ownProfile("primary").tz)
+      .toBe("America/New_York");
+    await expect(
+      page.getByText("Time zone updated to America/New York"),
+    ).toBeVisible();
   });
 
   // WebKit keeps a link such as US/Eastern where V8 resolves it.

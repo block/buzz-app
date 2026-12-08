@@ -1,3 +1,5 @@
+import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import { Select } from "../shared/design-system/ui/Select";
 import { useProfileGeneration } from "../features/relay/react";
 import { ProfileBackdrop } from "../features/profiles/ProfileBackdrop";
 import hero from "../features/profiles/ProfileHero.module.css";
@@ -38,7 +40,6 @@ import {
 import type { Membership } from "../features/communities/service";
 import { communityName } from "../features/communities/names";
 import { profileTimeZone } from "../features/profiles/local-time";
-import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import { TimeZoneField } from "../features/profiles/TimeZoneField";
 import {
   setTimeZonePromptPreference,
@@ -46,6 +47,7 @@ import {
 } from "../features/profiles/time-zone-prompt-preference";
 import {
   answerTimeZone,
+  forgetTimeZoneAnswer,
   deviceTimeZone,
   withDeviceTimeZone,
 } from "../features/profiles/share-time-zone";
@@ -140,7 +142,7 @@ export function ProfileSettings({
   >(community ? "idle" : "ready");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
-  const askTimeZone = useTimeZonePromptPreference();
+  const timeZonePreference = useTimeZonePromptPreference();
   const [draft, setDraft] = useState<PersonalProfile | null>(null);
   // Unset until the time zone is edited; null clears the shared zone.
   const [tzDraft, setTzDraft] = useState<string | null>();
@@ -558,11 +560,43 @@ export function ProfileSettings({
               </SettingsGroup>
               {community && (
                 <SettingsGroup>
-                  <SwitchPreferenceRow
-                    label="Ask to update my time zone when this computer’s differs"
-                    description="Applies to every community on this computer."
-                    checked={askTimeZone}
-                    onCheckedChange={setTimeZonePromptPreference}
+                  <PreferenceRow
+                    title="When this computer’s time zone differs from my profile"
+                    subtitle="Applies to every community on this computer."
+                    trailing={
+                      <Select
+                        variant="compact"
+                        label="When this computer’s time zone differs from my profile"
+                        value={timeZonePreference}
+                        groups={[
+                          {
+                            label: "Time zone",
+                            options: [
+                              { value: "ask", label: "Ask" },
+                              { value: "always", label: "Always update" },
+                              { value: "never", label: "Never" },
+                            ],
+                          },
+                        ]}
+                        onValueChange={(value) => {
+                          if (
+                            value !== "ask" &&
+                            value !== "always" &&
+                            value !== "never"
+                          )
+                            return;
+                          // An earlier Not now does not hold back Always update.
+                          const { scope } = communities.relay.snapshot();
+                          if (value === "always" && scope)
+                            try {
+                              forgetTimeZoneAnswer(scope);
+                            } catch {
+                              // Kept: the next move to another zone updates.
+                            }
+                          setTimeZonePromptPreference(value);
+                        }}
+                      />
+                    }
                   />
                 </SettingsGroup>
               )}

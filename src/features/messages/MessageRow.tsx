@@ -253,8 +253,9 @@ type MessageContentProps = MessageRowProps & {
       toolbar: ReactNode;
       rowRef: RefObject<HTMLDivElement | null>;
       /** The plugin action that claims this row's open tap, with `opensRow`.
-       * Activate it instead of opening the thread. */
-      open: Readonly<{ title: string; activate(): void }> | undefined;
+       * Activate it instead of opening the thread; false when it no longer
+       * can, so the row opens the thread after all. */
+      open: Readonly<{ title: string; activate(): boolean }> | undefined;
     }>,
   ) => ReactElement;
   /** A rendered message gets the row's toolbar in its parts: Reply,
@@ -764,19 +765,21 @@ function MessageRowContent({
       Report
     </MenuItem>
   );
+  /** False when the action is gone or no longer matches this row. */
   const activateAction = (action: RowAction) => {
     if (
       !session ||
       !active ||
       !extensions?.actions?.snapshot().includes(action)
     )
-      return;
+      return false;
     try {
-      if (action.matches(row, session))
-        setOpenAction({ action, session, messageId: row.id });
+      if (!action.matches(row, session)) return false;
     } catch {
-      // A failed matcher makes this action unavailable.
+      return false; // A failed matcher makes this action unavailable.
     }
+    setOpenAction({ action, session, messageId: row.id });
+    return true;
   };
   // Each part that shows actions reads them itself, so a plugin that
   // re-registers an action renders only the parts that show it.
@@ -2455,8 +2458,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                 aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
-                  if (open) open.activate();
-                  else onOpenThread?.(row.id, row.id);
+                  if (!open?.activate()) onOpenThread?.(row.id, row.id);
                 }}
               />
               <span className={styles.relayedAvatar} aria-hidden="true">

@@ -764,6 +764,17 @@ it("lets a plugin action placed open claim a thread title's tap, but not its sum
       screen.getByRole("button", { name: "View thread: 23 replies" }),
     );
     expect(openThread).toHaveBeenLastCalledWith(id, id);
+    // A claim that stopped matching since the row drew opens the thread.
+    openThread.mockClear();
+    let current = true;
+    const stale = { ...opener("open-task", true), matches: () => current };
+    rerender(draw([stale]));
+    current = false;
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Go to task: Thread by Alex/ }),
+    );
+    expect(openThread).toHaveBeenCalledWith(id, id);
+    expect(screen.queryByText("task opened")).toBeNull();
     // Without a matching claim, the line opens the thread as before.
     openThread.mockClear();
     rerender(draw([opener("open-task", false)]));

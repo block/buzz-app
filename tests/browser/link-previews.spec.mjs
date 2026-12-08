@@ -90,12 +90,13 @@ test("link previews draw web cards below messages and let a plugin claim its own
       .toBe(true);
     await expect(spoof.locator("img")).toHaveCount(0);
 
+    // Five cards share one row; the last starts past its edge and scrolls in.
     const third = rows.nth(3);
-    await expect(third.getByRole("link")).toHaveCount(3);
-    await third.getByRole("button", { name: "Show 2 more previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(5);
-    await third.getByRole("button", { name: "Show fewer previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(3);
+    const cards = third.getByRole("link");
+    await expect(cards).toHaveCount(5);
+    await expect(cards.last()).not.toBeInViewport();
+    await cards.last().focus();
+    await expect(cards.last()).toBeInViewport({ ratio: 0.9 });
 
     // On a narrow card, the site name and then the subdomains give way, but
     // the label that identifies the host and its suffix stay whole.

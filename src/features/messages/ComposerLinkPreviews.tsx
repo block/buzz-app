@@ -11,7 +11,6 @@ import {
 import { angleLinkEdit, linkAt } from "./link-forms";
 import { LinkPreviews } from "./LinkPreviews";
 import { httpsUrl, previewCards } from "./preview-links";
-import styles from "./ComposerLinkPreviews.module.css";
 
 /** Previews wait for typing to pause, so a half-typed address is never read. */
 export const SETTLE_MS = 600;
@@ -69,7 +68,6 @@ export function ComposerLinkPreviews({
         registry={registry}
         settings={settings}
         onOpenLink={onOpenLink}
-        className={styles.previews}
       />
     </LinkDismissContext.Provider>
   );

@@ -20,13 +20,9 @@ import type {
   LinkPreviewStatus,
 } from "../conversation/contracts";
 import { useTargetOpener } from "../conversation/opener";
-import { Button } from "../../shared/design-system/ui/Button";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
-
-/** A message shows this many cards before the rest fold behind one button. */
-export const FOLD_AFTER = 3;
 
 const none: readonly Contribution<LinkPreviewRenderer>[] = [];
 const noSubscribe = () => () => {};
@@ -137,7 +133,6 @@ export function LinkPreviews({
   registry,
   onOpenLink,
   settings,
-  className,
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -146,16 +141,13 @@ export function LinkPreviews({
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
   settings?: LinkPreviewSettings | undefined;
-  /** Added to the group, for a host that bounds where the cards sit. */
-  className?: string | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
     registry?.snapshot ?? noSnapshot,
     registry?.snapshot ?? noSnapshot,
   );
-  const [open, setOpen] = useState(false);
-  // Cards whose renderer currently draws nothing; they take no place in the fold.
+  // Cards whose renderer currently draws nothing; they take no place in the row.
   const [blank, setBlank] = useState("");
   const live = useRef(true);
   useEffect(() => {
@@ -249,7 +241,7 @@ export function LinkPreviews({
     return () => observer.disconnect();
   });
   const focusLost = useRef(false);
-  // A card or the fold button that leaves while focused hands focus back here.
+  // A card that leaves while focused hands focus back here.
   const [guardFocus] = useState(() => (node: HTMLElement | null) => () => {
     if (node?.contains(node.ownerDocument.activeElement))
       focusLost.current = true;
@@ -277,26 +269,19 @@ export function LinkPreviews({
   if (!registry || !matched.length) return null;
   // Blank cards stay mounted, so a card that draws again is seen at once.
   const blanks = new Set(blank.split("\n"));
-  let room = FOLD_AFTER;
-  const shown = cards.filter(
-    ({ key }) => open || blanks.has(key) || room-- > 0,
-  );
-  const hidden = cards.length - shown.length;
-  const drawn = cards.filter(({ key }) => !blanks.has(key)).length;
+  const drawn = cards.some(({ key }) => !blanks.has(key));
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
     <div
       ref={container}
-      className={
-        className ? `${styles.previews} ${className}` : styles.previews
-      }
+      className={`${styles.previews} buzz-snap-row buzz-thin-scrollbar`}
       role="group"
       aria-label="Link previews"
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
       data-drawn={drawn ? "" : undefined}
     >
-      {shown.map(({ url, at, renderer, status, key: cardKey }) => {
+      {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);
         const section = sectionOf.get(renderer);
         if (status === "needs-setup" && settings && section) {
@@ -323,6 +308,7 @@ export function LinkPreviews({
             key={cardKey}
             ref={guardFocus}
             className={styles.card}
+            hidden={blanks.has(cardKey)}
             data-link-preview-card={cardKey}
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
@@ -346,19 +332,6 @@ export function LinkPreviews({
           </div>
         );
       })}
-      {drawn > FOLD_AFTER && (
-        <Button
-          ref={guardFocus}
-          variant="ghost"
-          size="sm"
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open
-            ? "Show fewer previews"
-            : `Show ${hidden} more ${hidden === 1 ? "preview" : "previews"}`}
-        </Button>
-      )}
     </div>
   );
 }

@@ -113,7 +113,7 @@ export function ComposerAttachments({
             }}
           >
             <ul
-              className={`${styles.list} buzz-thin-scrollbar`}
+              className={`${styles.list} buzz-snap-row buzz-thin-scrollbar`}
               data-compact-media={mixed || undefined}
             >
               <AnimatePresence initial={!instant && !restored} propagate>

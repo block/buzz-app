@@ -10,6 +10,21 @@
   scrollbar-color: var(--scrollbar-thumb-quiet) transparent;
 }
 
+/* One row of tiles that scrolls sideways and stops on a tile's edge. A wheel
+   still scrolls the page, so a host keeps its next tile peeking past the edge
+   to show the row holds more. */
+.buzz-snap-row {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+}
+.buzz-snap-row > * {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+
 /* Match the sidebar's quiet thumb without changing geometry on hover.
    Keep this with the defaults: picker imports also load outside the base layer. */
 .buzz-tabs[data-variant="navigation"] .buzz-tabs-list {

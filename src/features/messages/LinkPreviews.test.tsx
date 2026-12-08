@@ -74,7 +74,7 @@ it("lets the lowest order claim a link ahead of the default card", () => {
   expect(screen.queryByText("web https://special.example/")).toBeNull();
 });
 
-it("folds past three cards and opens links through the host", () => {
+it("draws every link's card and opens links through the host", () => {
   const onOpenLink = vi.fn(() => true);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);
   render(
@@ -85,18 +85,14 @@ it("folds past three cards and opens links through the host", () => {
       onOpenLink={onOpenLink}
     />,
   );
-  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(3);
-  fireEvent.click(screen.getByRole("button", { name: "Show 2 more previews" }));
   expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(5);
   fireEvent.click(
     screen.getByRole("button", { name: "web https://5.example/" }),
   );
   expect(onOpenLink).toHaveBeenCalledWith("https://5.example/");
-  fireEvent.click(screen.getByRole("button", { name: "Show fewer previews" }));
-  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(3);
 });
 
-it("leaves cards that draw nothing out of the fold", async () => {
+it("hides cards that draw nothing and keeps them mounted", async () => {
   const Removable = ({ url }: LinkPreviewProps) => {
     const [removed, setRemoved] = useState(false);
     return removed ? (
@@ -107,8 +103,8 @@ it("leaves cards that draw nothing out of the fold", async () => {
       </button>
     );
   };
-  const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);
-  render(
+  const urls = [1, 2, 3].map((n) => `https://${n}.example/`);
+  const { container } = render(
     <LinkPreviews
       links={urls.map((url) => ({ url }))}
       messageId="m"
@@ -122,69 +118,37 @@ it("leaves cards that draw nothing out of the fold", async () => {
         screen.getByRole("button", { name: `Remove https://${n}.example/` }),
       );
     });
+  const hidden = () =>
+    [
+      ...container.querySelectorAll<HTMLElement>("[data-link-preview-card]"),
+    ].map((card) => card.hidden);
+  const group = () => screen.getByRole("group", { name: "Link previews" });
   await remove(1);
-  expect(screen.getAllByRole("button", { name: /^Remove/ })).toHaveLength(3);
-  expect(
-    screen.getByRole("button", { name: "Show 1 more preview" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Show 1 more preview" }));
-  for (const n of [2, 3, 4, 5]) await remove(n);
-  expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /previews?$/ })).toBeNull();
-  expect(
-    screen
-      .getByRole("group", { name: "Link previews" })
-      .hasAttribute("data-drawn"),
-  ).toBe(false);
+  expect(hidden()).toEqual([true, false, false]);
+  expect(group().hasAttribute("data-drawn")).toBe(true);
+  for (const n of [2, 3]) await remove(n);
+  expect(hidden()).toEqual([true, true, true]);
+  expect(group().hasAttribute("data-drawn")).toBe(false);
 });
 
-it("keeps keyboard focus in the previews when the fold button goes away", () => {
-  const Card = ({ url }: LinkPreviewProps) =>
-    /[45]/.test(url) ? (
-      <span hidden />
-    ) : (
-      <button type="button">Open {url}</button>
-    );
-  render(
+it("keeps keyboard focus in the previews when a focused card goes away", () => {
+  const Card = ({ url }: LinkPreviewProps) => (
+    <button type="button">Open {url}</button>
+  );
+  const registry = reader([entry("web", () => true, 100, Card)]);
+  const draw = (ns: number[]) => (
     <LinkPreviews
-      links={[1, 2, 3, 4, 5].map((n) => ({ url: `https://${n}.example/` }))}
+      links={ns.map((n) => ({ url: `https://${n}.example/` }))}
       messageId="m"
-      registry={reader([entry("web", () => true, 100, Card)])}
+      registry={registry}
       onOpenLink={() => true}
-    />,
+    />
   );
-  const fold = screen.getByRole("button", { name: "Show 2 more previews" });
-  fold.focus();
-  fireEvent.click(fold);
-  expect(screen.queryByRole("button", { name: /previews?$/ })).toBeNull();
+  const { rerender } = render(draw([1, 2]));
+  screen.getByRole("button", { name: "Open https://1.example/" }).focus();
+  rerender(draw([2]));
   expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Open https://1.example/" }),
-  );
-});
-
-it("keeps keyboard focus in the previews when a focused card folds away", async () => {
-  let drawFirst = () => {};
-  const Card = ({ url }: LinkPreviewProps) => {
-    const first = url.includes("1.");
-    const [drawn, setDrawn] = useState(!first);
-    if (first) drawFirst = () => setDrawn(true);
-    return drawn ? <button type="button">Open {url}</button> : <span hidden />;
-  };
-  render(
-    <LinkPreviews
-      links={[1, 2, 3, 4].map((n) => ({ url: `https://${n}.example/` }))}
-      messageId="m"
-      registry={reader([entry("web", () => true, 100, Card)])}
-      onOpenLink={() => true}
-    />,
-  );
-  screen.getByRole("button", { name: "Open https://4.example/" }).focus();
-  await act(async () => drawFirst());
-  expect(
-    screen.getByRole("button", { name: "Show 1 more preview" }),
-  ).toBeTruthy();
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Open https://1.example/" }),
+    screen.getByRole("button", { name: "Open https://2.example/" }),
   );
 });
 
@@ -473,37 +437,6 @@ it("treats a status that throws as ready", () => {
     />,
   );
   expect(screen.getByText("tracker https://tracker.example/1")).toBeTruthy();
-});
-
-it("folds only the links that draw, and keeps folded links' status live", () => {
-  const state = provider("checking");
-  const urls = [1, 2, 3, 4].map((n) => `https://tracker.example/${n}`);
-  render(
-    <LinkPreviews
-      links={[...urls, "https://web.example/"].map((url) => ({ url }))}
-      messageId="m"
-      registry={reader([
-        withStatus(
-          entry("tracker", (url) => url.includes("tracker"), 0, card("t")),
-          state,
-        ),
-        entry("web", () => true, 100, card("web")),
-      ])}
-      onOpenLink={() => true}
-      settings={settingsWith()}
-    />,
-  );
-  expect(screen.getByText("web https://web.example/")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /more preview/ })).toBeNull();
-  act(() => state.set("needs-setup"));
-  expect(
-    screen.getAllByRole("button", { name: /^Set up Tracker/ }),
-  ).toHaveLength(3);
-  expect(screen.queryByText("web https://web.example/")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Show 2 more previews" }));
-  act(() => state.set("checking"));
-  expect(screen.queryAllByRole("button", { name: /^Set up/ })).toHaveLength(0);
-  expect(screen.getByText("web https://web.example/")).toBeTruthy();
 });
 
 it("draws the setup card again after a ready preview failed to render", () => {

@@ -9,7 +9,7 @@ const inView = (locator) =>
     return box.top >= 0 && box.bottom <= window.innerHeight;
   });
 
-test("a draft's link previews scroll in place and never push the input or Send out of the window", async ({
+test("a draft's link previews share one row and never push the input or Send out of the window", async ({
   page,
   app,
 }) => {
@@ -28,23 +28,15 @@ test("a draft's link previews scroll in place and never push the input or Send o
     .locator("[data-link-previews]")
     .filter({ has: page.locator("[data-page-card]") });
   const cards = previews.locator("[data-page-card]");
-  await expect(cards).toHaveCount(3);
-  await previews.getByRole("button", { name: "Show 3 more previews" }).click();
   await expect(cards).toHaveCount(6);
-
-  // Six cards are far taller than the window allows, so the group scrolls.
   expect(await inView(composer)).toBe(true);
   expect(await inView(send)).toBe(true);
 
-  // The fold button at the end of the list is reached by scrolling the group.
-  const fewer = previews.getByRole("button", { name: "Show fewer previews" });
-  await fewer.scrollIntoViewIfNeeded();
-  expect(
-    await previews.evaluate((element) => element.scrollTop),
-  ).toBeGreaterThan(0);
+  // The row scrolls sideways to its last card.
+  await expect(cards.last()).not.toBeInViewport();
+  await cards.last().scrollIntoViewIfNeeded();
+  await expect(cards.last()).toBeInViewport({ ratio: 1 });
   expect(await inView(composer)).toBe(true);
-  await page.screenshot({ path: test.info().outputPath("expanded.png") });
-  await fewer.click();
-  await expect(cards).toHaveCount(3);
   expect(await inView(send)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("row.png") });
 });

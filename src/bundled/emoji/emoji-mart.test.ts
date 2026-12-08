@@ -181,6 +181,7 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
       "buzz-custom/fixture/stamp": 10,
       "buzz-custom/fixture/books-pile": 9,
       "buzz-custom/fixture/stamp-books": 4,
+      "buzz-custom/fixture/stack-of-books-tall": 3,
       smile: 10,
     }),
   );
@@ -198,6 +199,7 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
     entries: [
       ...crowd,
       "stack-of-books",
+      "stack-of-books-tall",
       "stamp",
       "stamp-books",
       "books-pile",
@@ -237,13 +239,15 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
     // Unchosen equal matches keep Mart's A–Z order behind the chosen ones.
     expect(results().slice(1, 4)).toEqual([
       ":stamp-books:",
+      ":stack-of-books-tall:",
       ":sta-00:",
-      ":sta-01:",
     ]);
     // An exact name still beats a more chosen prefix match.
     await search("books", "Books");
-    // Mart scores only the last word; usage breaks its ties.
+    // A multi-word query matches no name; picks lead its matches.
     await search("books st", ":stamp-books:");
+    // A typed shortcode stays first even when a longer one is picked more.
+    await search("stack-of-books", ":stack-of-books:");
     // Among keyword matches, which Mart scores by offset, picks lead.
     await search("happy", "Grinning Face with Smiling Eyes");
   } finally {

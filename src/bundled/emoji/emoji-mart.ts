@@ -7,7 +7,7 @@ import data from "@emoji-mart/data";
 import english from "@emoji-mart/data/i18n/en.json";
 import { Data, FrequentlyUsed, Picker, SearchIndex } from "emoji-mart";
 import type { CustomEmoji } from "../../features/relay/emoji";
-import { rankShortcodes } from "./emoji-search";
+import { normalize, rankShortcodes } from "./emoji-search";
 import {
   addEmojiUsage,
   customEmojiId,
@@ -26,33 +26,22 @@ import { rootFontSize, spaciousGrid } from "./picker-layout";
 
 const martSearch = SearchIndex.search;
 /** Like colon suggestions: exact names, then name prefixes, then other
- * matches, each ordered by the reader's picks, then by Mart's score (where the
- * last query word starts a search term; Mart scores only that word). */
-function rankByUsage<T extends { id: string; search?: string }>(
+ * matches, each ordered by the reader's picks. The sort is stable, so equal
+ * matches keep Mart's order: its score, then ID. */
+function rankByUsage<T extends { id: string }>(
   value: string,
   results: readonly T[],
   name: (emoji: T) => string,
   uses: (id: string) => number,
 ) {
-  const words = value
-    .toLowerCase()
-    .replace(/(\w)-/, "$1 ")
-    .split(/[\s|,]+/)
-    .filter((word, i, all) => word.trim() && all.indexOf(word) === i);
-  const word = words.at(-1);
-  if (!word) return [...results];
+  const query = normalize(value.replaceAll(":", ""));
   const tier = (emoji: T) => {
-    const shown = name(emoji).toLowerCase();
-    return shown === word ? 0 : shown.startsWith(word) ? 1 : 2;
+    const shown = normalize(name(emoji));
+    return shown === query ? 0 : shown.startsWith(query) ? 1 : 2;
   };
   return results
-    .map((emoji) => ({
-      emoji,
-      tier: tier(emoji),
-      uses: uses(emoji.id),
-      score: (emoji.search ?? "").indexOf(`,${word}`),
-    }))
-    .sort((a, b) => a.tier - b.tier || b.uses - a.uses || a.score - b.score)
+    .map((emoji) => ({ emoji, tier: tier(emoji), uses: uses(emoji.id) }))
+    .sort((a, b) => a.tier - b.tier || b.uses - a.uses)
     .map(({ emoji }) => emoji);
 }
 /** Mart 5.6's private Picker component; `dispose` cancels its prop timer. */

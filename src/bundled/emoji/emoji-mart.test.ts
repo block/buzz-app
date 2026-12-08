@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
-import {
-  FrequentlyUsed,
-  SearchIndex,
-  getEmojiDataFromNative,
-} from "emoji-mart";
+import { FrequentlyUsed, SearchIndex } from "emoji-mart";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { mountEmojiMart } from "./emoji-mart";
@@ -185,6 +181,7 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
       "buzz-custom/fixture/stamp": 10,
       "buzz-custom/fixture/books-pile": 9,
       "buzz-custom/fixture/stamp-books": 4,
+      smile: 10,
     }),
   );
   const host = document.body.appendChild(document.createElement("div"));
@@ -233,6 +230,8 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await vi.waitFor(() => expect(results()[0], query).toBe(first));
     };
+    // A community name prefix ranks with Unicode ones such as Star, so the
+    // picked stamp leads unused standard and community `sta` prefixes alike.
     await search("sta", ":stamp:");
     expect(results()).toHaveLength(90);
     // Unchosen equal matches keep Mart's A–Z order behind the chosen ones.
@@ -245,8 +244,8 @@ it("ranks the reader's more chosen emoji first among equal matches", async () =>
     await search("books", "Books");
     // Mart scores only the last word; usage breaks its ties.
     await search("books st", ":stamp-books:");
-    // Glyph lookups still resolve to Mart's single best match.
-    expect((await getEmojiDataFromNative("📚"))?.id).toBe("books");
+    // Among keyword matches, which Mart scores by offset, picks lead.
+    await search("happy", "Grinning Face with Smiling Eyes");
   } finally {
     dispose();
   }

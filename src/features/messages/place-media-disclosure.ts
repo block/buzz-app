@@ -226,6 +226,8 @@ export function placeMediaDisclosure(
     if (retryGallery) retryInClip(...retryGallery);
     return;
   }
+  const preview = position(first.getBoundingClientRect(), first);
+  if (!preview.width || !preview.height) return;
   const style = getComputedStyle(button);
   // The inline Button's padding supplies the same spacing as the media inset.
   const inset = Number.parseFloat(style.paddingInlineStart);
@@ -270,8 +272,6 @@ export function placeMediaDisclosure(
     if (retryGallery) retryInClip(...retryGallery);
     return;
   }
-  const preview = position(first.getBoundingClientRect(), first);
-  if (!preview.width || !preview.height) return;
   const normal = {
     start: preview.start + inset,
     top: preview.top + inset,

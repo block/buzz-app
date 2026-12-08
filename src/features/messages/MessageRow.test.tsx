@@ -702,6 +702,83 @@ it("draws a thread-title root as one line that opens its thread, and in full in 
     cleanup();
   }
 });
+it("lets a plugin action placed open claim a thread title's tap, but not its summary", async () => {
+  const openThread = vi.fn();
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const owner = createRelaySession(null);
+  const session = owner.session;
+  const id = "ab".repeat(32);
+  const opener = (id: string, matches: boolean) => ({
+    id,
+    title: "Go to task",
+    key: `test.plugin/${id}`,
+    pluginId: "test.plugin",
+    revision: "one",
+    placement: "open" as const,
+    matches: () => matches,
+    component: ({ close }: { close(): void }) => (
+      <button type="button" onClick={close}>
+        task opened
+      </button>
+    ),
+  });
+  const draw = (actions: ReturnType<typeof opener>[]) => (
+    <MessageRow
+      row={{ ...row, id, content: "Fix the login test", threadTitle: true }}
+      session={session}
+      profile={{ name: "Alex" }}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+      onOpenThread={openThread}
+      extensions={{
+        tools: empty,
+        inline: empty,
+        actions: { snapshot: () => actions, subscribe: () => () => {} },
+      }}
+    />
+  );
+  try {
+    const { rerender } = renderDom(draw([opener("open-task", true)]));
+    const line = screen.getByRole("button", {
+      name: /^Go to task: Thread by Alex: Fix the login test, /,
+    });
+    line.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("task opened")).toBeInTheDocument();
+    expect(openThread).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByText("task opened"));
+    // The open action is the line's tap alone: no toolbar button or menu item.
+    expect(screen.queryByRole("button", { name: "Go to task" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Go to task" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "View thread: 23 replies" }),
+    );
+    expect(openThread).toHaveBeenLastCalledWith(id, id);
+    // Without a matching claim, the line opens the thread as before.
+    openThread.mockClear();
+    rerender(draw([opener("open-task", false)]));
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Thread by Alex: Fix the login test, /,
+      }),
+    );
+    expect(openThread).toHaveBeenCalledWith(id, id);
+    expect(screen.queryByText("task opened")).toBeNull();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
 it("leaves the title's author out of its line's repliers, but not a message's", () => {
   const props = {
     profile: { name: "Alex" },

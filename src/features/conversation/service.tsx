@@ -121,6 +121,9 @@ export type Conversation = {
   registerCodeBlock(renderer: CodeBlockRenderer): void;
   actions: ContributionReader<MessageAction>;
   registerMessageAction(action: MessageAction): void;
+  /** `registerMessageAction` accepts `placement: "open"`. Absent on older
+   * hosts, which list such an action in the message menu instead. */
+  readonly messageOpenActions?: true;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
@@ -229,6 +232,7 @@ function validate(
 const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
 export class ConversationService extends Service implements Conversation {
+  readonly messageOpenActions = true as const;
   readonly attachments;
   private readonly attachmentEntries;
   readonly messages;

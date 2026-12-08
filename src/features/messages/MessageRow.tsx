@@ -252,11 +252,17 @@ type MessageContentProps = MessageRowProps & {
        * Mount them inside the element given `rowRef`, which owns hover. */
       toolbar: ReactNode;
       rowRef: RefObject<HTMLDivElement | null>;
+      /** The plugin action that claims this row's open tap, with `opensRow`.
+       * Activate it instead of opening the thread. */
+      open: Readonly<{ title: string; activate(): void }> | undefined;
     }>,
   ) => ReactElement;
   /** A rendered message gets the row's toolbar in its parts: Reply,
    * reactions and actions, as a full message has them. */
   withToolbar?: boolean;
+  /** The row's tap opens its thread, so a plugin action placed `open` may
+   * claim it. */
+  opensRow?: boolean;
 };
 
 /** A reply is not completion evidence. Read the exact request's lifecycle. */
@@ -311,6 +317,7 @@ function MessageRowContent({
   withoutReactions = false,
   summaryWithoutAuthor = false,
   withToolbar = false,
+  opensRow = false,
   renderMessage,
   getThreadRoot,
   session,
@@ -683,6 +690,12 @@ function MessageRowContent({
   useEffect(() => {
     if (openAction && !opened) setOpenAction(undefined);
   }, [openAction, opened]);
+  const [rowOpener] = useRowActions(
+    opensRow && active ? extensions?.actions : undefined,
+    row,
+    session,
+    isOpenAction,
+  );
   // Media events from attachment players, plugin ones included, reach the
   // attachment list through React, but only players inside its DOM count: a
   // plugin player portalled elsewhere never pins the row. load() and src swaps
@@ -774,6 +787,7 @@ function MessageRowContent({
       session={session}
       select={(action) =>
         actionGroup(action) === group &&
+        !isOpenAction(action) &&
         (action.placement !== "toolbar" || contextMenu)
       }
       render={(action) =>
@@ -1798,6 +1812,10 @@ function MessageRowContent({
           reactions: withoutReactions ? null : reactionContent,
           toolbar: withToolbar ? messageActions() : null,
           rowRef,
+          open: rowOpener && {
+            title: rowOpener.title,
+            activate: () => activateAction(rowOpener),
+          },
         }),
         withToolbar,
       )}
@@ -2383,7 +2401,8 @@ const titleLine = (
 /** A top-level message whose signer marked it as only its thread's title
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
- * full; the message menu keeps its usual actions. */
+ * full, unless a plugin action placed `open` claims it; Reply and the summary
+ * still open the thread. The message menu keeps its usual actions. */
 function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
@@ -2401,6 +2420,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       {...props}
       shownRow={row}
       withToolbar
+      opensRow
       summaryWithoutAuthor
       alignViewer={false}
       day={false}
@@ -2410,7 +2430,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       renderMessage={(
         _message,
         trigger,
-        { summary, response, reactions, toolbar, rowRef },
+        { summary, response, reactions, toolbar, rowRef, open },
       ) => (
         <div
           className={styles.relayedRow}
@@ -2432,10 +2452,11 @@ function ThreadTitleRow(props: MessageRowProps) {
                 type="button"
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
-                aria-label={`Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                aria-label={`${open ? `${open.title}: ` : ""}Thread by ${name}: ${title}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
-                  onOpenThread?.(row.id, row.id);
+                  if (open) open.activate();
+                  else onOpenThread?.(row.id, row.id);
                 }}
               />
               <span className={styles.relayedAvatar} aria-hidden="true">
@@ -2647,6 +2668,7 @@ function RowActions({
 }) {
   return useRowActions(registry, row, session, select).map(render);
 }
+const isOpenAction = (action: MessageAction) => action.placement === "open";
 const actionOrder = (action: MessageAction) =>
   Number.isFinite(action.order) ? (action.order ?? 0) : 0;
 // A group this host does not know, from a newer plugin, joins the default.

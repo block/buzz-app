@@ -334,8 +334,14 @@ export type MessageAction = Readonly<{
    * already visible message, such as after an asynchronous check settles. */
   subscribe?: (listener: () => void) => () => void;
   /** `menu` mounts inside the menu. `toolbar` uses a host icon button.
+   * `open` takes over the tap on a message row that opens its thread, such as
+   * a one-line thread title: the host mounts the component instead of
+   * opening the thread, and keeps Reply and the reply count opening the
+   * thread. The first matching `open` action by `order`, then contribution
+   * key, wins; it shows in no menu or toolbar. Hosts that support it set
+   * `conversation.messageOpenActions`; older hosts list it in the menu.
    * Without a placement, the host adds a menu entry that opens the component. */
-  placement?: "menu" | "toolbar";
+  placement?: "menu" | "toolbar" | "open";
   /** Where the action sits in the message menu, beside the host's items:
    * `primary`, the first and most prominent group (mark as unread), `share`
    * (reply, forward, copy) or `more` (follow thread, pin, view activity),

@@ -472,7 +472,7 @@ it.each([401, 403, 429, 500])(
     const pending = h.view.refresh();
     await vi.advanceTimersByTimeAsync(7000);
     await pending;
-    if (status === 401 || status === 403) {
+    if (status === 403) {
       expect(h.view.snapshot()).toMatchObject({
         status: "idle",
         root: undefined,
@@ -482,7 +482,7 @@ it.each([401, 403, 429, 500])(
     } else expect(h.view.snapshot().status).toBe("error");
     expect(h.requests).toHaveLength(1);
     vi.stubGlobal("fetch", original);
-    if (status !== 401 && status !== 403) {
+    if (status !== 403) {
       await h.view.refresh();
       expect(h.view.snapshot().status).toBe("ready");
     }
@@ -2247,7 +2247,14 @@ it("treats stream-drop read cancellation as transient without an error and recov
 });
 
 it("classifies transient auth/pause failures apart from terminal denials and malformed responses", async () => {
-  let mode: "none" | "proxy401" | "paused" | "denied" | "malformed" = "none";
+  let mode:
+    | "none"
+    | "proxy401"
+    | "relay401"
+    | "paused"
+    | "signInRefusal"
+    | "denied"
+    | "malformed" = "none";
   const h = await setup(serving([filler(0)]));
   const answer = h.fetcher.getMockImplementation();
   assert.exists(answer);
@@ -2259,14 +2266,31 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
           status: 401,
           headers: { "Content-Type": "text/html" },
         });
+      if (mode === "relay401")
+        // An ordinary JSON 401 (e.g. a failed request proof) is transient and
+        // does not prove loss of channel membership.
+        return new Response(
+          JSON.stringify({
+            error: "authentication failed",
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        );
       if (mode === "paused") throw new ApiPaused(5_000);
-      if (mode === "denied")
+      if (mode === "signInRefusal")
         return new Response(
           JSON.stringify({
             error: "auth-required: authentication required",
-            denied: true,
+            admission: "sign-in",
           }),
           { status: 401, headers: { "Content-Type": "application/json" } },
+        );
+      if (mode === "denied")
+        return new Response(
+          JSON.stringify({
+            error: "restricted: not a channel member",
+            denied: true,
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
         );
       if (mode === "malformed")
         return new Response(JSON.stringify("not-an-array"), {
@@ -2285,6 +2309,27 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
   try {
     // Edge/proxy 401 is transient and recovers automatically.
     mode = "proxy401";
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    mode = "none";
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+        }),
+      { interval: 0 },
+    );
+
+    // Ordinary JSON 401 (non-admission request proof failure) is also transient
+    // and recovers without revoking channel membership.
+    mode = "relay401";
     void view.refresh();
     await vi.advanceTimersByTimeAsync(7_000);
     expect(view.snapshot()).toMatchObject({
@@ -2339,7 +2384,21 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.fetcher.mock.calls).toHaveLength(afterMalformed);
 
-    // Relay denial revokes/purges the channel immediately with no retry loop.
+    // Recognized community sign-in refusal stops retrying without revoking channel membership.
+    mode = "signInRefusal";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    expect(view.snapshot().error).toBe(
+      "auth-required: authentication required",
+    );
+    const afterSignInRefusal = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(afterSignInRefusal);
+
+    // Relay-shaped 403 denial revokes/purges the channel immediately with no retry loop.
     mode = "denied";
     void view.refresh();
     await vi.waitFor(() => expect(view.snapshot().status).toBe("idle"), {

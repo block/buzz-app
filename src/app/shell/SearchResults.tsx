@@ -1774,8 +1774,7 @@ export function SearchResults({
     channel: ChannelSummary,
   ): Pick<SearchDestination, "icon" | "avatar"> => {
     const identity =
-      channel.channelType === "dm" &&
-      dmIdentity(channel.participants ?? [], profiles);
+      channel.channelType === "dm" && dmIdentity(channel.participants ?? []);
     if (!identity) return { icon: channelIcon(channel) };
     if (!("face" in identity)) return { icon: UsersIcon };
     const pubkey = identity.face;

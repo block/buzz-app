@@ -3041,6 +3041,8 @@ export class AgentsService extends Service implements Agents {
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
+  /** The latest list request still being read. */
+  private latestList?: Promise<void> | undefined;
   /** Each running cleanup of a deleted membership, by key, how to stop it,
    * and whether it finished. */
   private cleaning = new Map<
@@ -4208,6 +4210,7 @@ export class AgentsService extends Service implements Agents {
         clearInterval(tick);
         // A list still being read is stale: it must not reopen communities.
         this.listed++;
+        this.latestList = undefined;
         for (const stop of stops) stop();
         for (const origin of [...this.bound.keys()]) this.unbind(origin);
         runnersOf(this).clear();
@@ -10308,8 +10311,18 @@ export class AgentsService extends Service implements Agents {
   async refresh() {
     if (!this.native) return;
     const turn = ++this.listed;
+    const run = this.readList(this.native, turn).finally(() => {
+      if (this.latestList === run) this.latestList = undefined;
+    });
+    this.latestList = run;
+    await run;
+    // A newer read replaced this one: its caller waits for the latest to land.
+    while (turn !== this.listed && this.latestList) await this.latestList;
+  }
+
+  private async readList(native: AgentsNative, turn: number) {
     try {
-      const rows = await this.native.list();
+      const rows = await native.list();
       // A newer list is on its way; this one may predate a change.
       if (turn !== this.listed) return;
       // One still joining, or a Join a crash cut short, is no membership.

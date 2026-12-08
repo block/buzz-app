@@ -9931,6 +9931,94 @@ it("reads the list again on refresh and clears the error a failed read left", as
   expect(service.snapshot().error).toBeUndefined();
 });
 
+describe("overlapping list reads", () => {
+  const identity = {
+    pubkey: bot,
+    relay: "wss://relay.example.test",
+    owner: viewer,
+    type: "example/echo",
+    name: "Echo",
+    deleted: false,
+  };
+  function start() {
+    const ctx = new Context();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+    });
+    const native = fakeNative([identity]);
+    const reads: {
+      resolve: (rows: AgentIdentity[]) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    native.list.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          reads.push({ resolve, reject });
+        }),
+    );
+    const service = new AgentsService(
+      ctx,
+      fakeCommunities(fakeRelay()).communities,
+      native,
+      memoryStorage(),
+    );
+    return { ctx, service, reads };
+  }
+  const settled = (promise: Promise<unknown>) => {
+    let done = false;
+    void promise.then(() => {
+      done = true;
+    });
+    return () => done;
+  };
+
+  it("holds a superseded refresh until the newest read lands", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const newest = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    expect(service.local().status).toBe("loading");
+    newest?.resolve([identity]);
+    await Promise.all([first, second]);
+    expect(service.local()).toMatchObject({
+      status: "ready",
+      agents: [{ pubkey: bot }],
+    });
+  });
+
+  it("gives every overlapping refresh the newest read's failure", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    for (const read of reads.slice(0, -1)) read.resolve([identity]);
+    reads.at(-1)?.reject(new Error("Newer read failed"));
+    await Promise.all([first, second]);
+    expect(service.local()).toMatchObject({
+      status: "error",
+      error: "Newer read failed",
+    });
+  });
+
+  it("lets a superseded refresh settle on its own read once stopped", async () => {
+    const { ctx, service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const disposed = ctx.fiber.dispose();
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await first;
+    reads.at(-1)?.resolve([]);
+    await Promise.all([second, disposed]);
+  });
+});
+
 it("rereads agent execution bindings only after one may have changed", async () => {
   const storage = memoryStorage();
   const get = vi.spyOn(storage, "get");

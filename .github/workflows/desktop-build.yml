@@ -37,6 +37,9 @@ env:
   # the stable feed, previews the preview feed; both trust the same key.
   BUZZ_UPDATER_PUBLIC_KEY: ${{ !inputs.candidates && 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJDQjQ2RDZFMUEwOERFMTEKUldRUjNnZ2FibTIwTE10QkVaMzFyYkZlY0R4ajhmbFBjdncvNVRCYnNpSm9kaFNBaHQzemZlZHkK' || '' }}
   BUZZ_UPDATER_ENDPOINT: ${{ !inputs.candidates && (inputs.release_version && 'https://github.com/block/buzz-app/releases/download/stable-feed/latest.json' || 'https://github.com/block/buzz-app/releases/download/preview-feed/latest.json') || '' }}
+  # Every updater build offers both feeds, so a saved choice survives updates.
+  # The endpoint above stays the default for a fresh install.
+  BUZZ_UPDATER_CHANNELS: ${{ !inputs.candidates && '[{"id":"stable","label":"Stable","endpoint":"https://github.com/block/buzz-app/releases/download/stable-feed/latest.json"},{"id":"beta","label":"Beta","endpoint":"https://github.com/block/buzz-app/releases/download/preview-feed/latest.json"}]' || '' }}
   # Read by scripts/candidate-version.mjs; an empty RELEASE_VERSION selects PREVIEW_VERSION.
   RELEASE_VERSION: ${{ inputs.release_version }}
   PREVIEW_VERSION: ${{ inputs.preview_version }}

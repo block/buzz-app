@@ -5,9 +5,9 @@ preview installs automatically. **Stable** releases (and betas) are cut by an
 admin from a tag, and reach installed apps only after a second, approved step
 promotes them to the stable updater feed.
 
-Public builds use one compiled updater feed. Distributors can also supply
-[selectable channels](#distributor-channel-selection). Without that setting,
-the installed build decides which feed Buzz uses.
+Public builds offer two [selectable channels](#distributor-channel-selection):
+**Stable** (the stable feed) and **Beta** (the preview feed). A fresh install
+starts on the feed of the build it came from.
 
 | Feed | URL |
 | --- | --- |
@@ -47,8 +47,7 @@ and matching `plugins.updater` configuration too. The endpoint must match one
 entry; that entry is the default when no choice has been saved. All channels
 must serve builds with the same app/data identity and updater signing key.
 Keep channel IDs stable across releases. Each destination build must retain the
-channel list to keep offering the choice. No public release workflow enables
-this setting automatically.
+channel list to keep offering the choice.
 
 Settings → Software updates shows **Update channel** for configured builds.
 The choice is saved in this app's local WebView storage on this device, across

@@ -578,19 +578,22 @@ export function ProfileButton({
             .map(renderAction)}
         </MenuPopup>
       </MenuRoot>
-      {profiles && selected && connection.scope && (
-        <TimeZoneChangePrompt
-          key={connection.scope}
-          communities={communities}
-          scope={connection.scope}
-          saved={communityProfile?.tz}
-          hidden={settingsOpen}
-          inspect={() => communityApi.inspectProfile(selected, session)}
-          publish={(profile, existing) =>
-            communityApi.publishProfile(selected, profile, existing)
-          }
-        />
-      )}
+      {profiles &&
+        selected &&
+        connection.scope &&
+        connection.status === "ready" && (
+          <TimeZoneChangePrompt
+            key={connection.scope}
+            communities={communities}
+            scope={connection.scope}
+            saved={communityProfile?.tz}
+            hidden={settingsOpen}
+            inspect={() => communityApi.inspectProfile(selected, session)}
+            publish={(profile, existing) =>
+              communityApi.publishProfile(selected, profile, existing)
+            }
+          />
+        )}
       {ActionDialog && (
         <ActionDialog
           open

@@ -178,7 +178,7 @@ async function attemptShare({
 
 /** Replaces the profile's saved zone with `zone` because its owner asked: a
  * strong read supplies what is published, and a second confirms it. A profile
- * that shares no zone, or already keeps `zone`'s clock, is left alone.
+ * that shares no zone, or already shares `zone`, is left alone.
  * Resolves whether it published. Throws when the zone was not saved: the
  * writer would change another field, or a profile save is running. */
 export async function updateTimeZone({
@@ -231,21 +231,30 @@ export function timeZoneAnswer(scope: string): string | undefined {
   }
 }
 
-/** Remembers the answer for `zone`, or forgets it. Every window shares it. */
-export function answerTimeZone(scope: string, zone?: string) {
+/** Remembers the answer for `zone`. Every window shares it. */
+export function answerTimeZone(scope: string, zone: string) {
   unsavedAnswers.delete(scope);
   try {
-    if (zone) localStorage.setItem(answerKey(scope), zone);
-    else localStorage.removeItem(answerKey(scope));
+    localStorage.setItem(answerKey(scope), zone);
   } catch {
-    if (zone) unsavedAnswers.set(scope, zone);
+    unsavedAnswers.set(scope, zone);
   }
   window.dispatchEvent(new Event(answerEvent));
 }
 
+/** Forgets the answer, as when the device moves on or the community is left.
+ * Throws when storage refuses. */
+export function forgetTimeZoneAnswer(scope: string) {
+  unsavedAnswers.delete(scope);
+  localStorage.removeItem(answerKey(scope));
+  globalThis.window?.dispatchEvent(new Event(answerEvent));
+}
+
 export function subscribeTimeZoneAnswer(scope: string, listener: () => void) {
   const storage = (event: StorageEvent) => {
-    if (event.key === answerKey(scope) || event.key === null) listener();
+    if (event.key !== answerKey(scope) && event.key !== null) return;
+    unsavedAnswers.delete(scope);
+    listener();
   };
   window.addEventListener(answerEvent, listener);
   window.addEventListener("storage", storage);

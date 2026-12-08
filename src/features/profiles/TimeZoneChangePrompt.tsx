@@ -8,6 +8,7 @@ import {
 import { profileTimeZone, sameTimeZone } from "./local-time";
 import {
   answerTimeZone,
+  forgetTimeZoneAnswer,
   deviceTimeZone,
   subscribeTimeZoneAnswer,
   timeZoneAnswer,
@@ -31,7 +32,7 @@ function subscribeDevice(listener: () => void) {
 }
 
 /** Asks whether the profile's shared time zone should follow this device once
- * the two keep different clocks. Either answer settles that device zone for
+ * the two differ. Either answer settles that device zone for
  * this profile, so it asks again only after the device moves to another zone.
  * Nothing is asked of a profile that shares no zone, or once the question is
  * turned off in Settings. */
@@ -70,7 +71,12 @@ export function TimeZoneChangePrompt({
     !sameTimeZone(zone, device);
   // An answer lasts while the device stays in the zone it was given for.
   useEffect(() => {
-    if (device && answered && answered !== device) answerTimeZone(scope);
+    if (!device || !answered || answered === device) return;
+    try {
+      forgetTimeZoneAnswer(scope);
+    } catch {
+      // Still kept, it no longer matches the device, so it quiets nothing.
+    }
   }, [scope, answered, device]);
   const [held, setHeld] = useState(false);
   useEffect(() => {

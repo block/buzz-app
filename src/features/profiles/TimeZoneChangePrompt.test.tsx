@@ -303,3 +303,15 @@ it("asks nothing once the question is turned off, in every window", async () => 
     await screen.findByRole("dialog", question("America/New York")),
   ).toBeVisible();
 });
+
+it("asks about a move between zones that keep the same clock", async () => {
+  device.zone = "Europe/Paris";
+  render(
+    <ToastProvider>
+      <Prompt store={profileStore("Europe/Berlin")} />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByRole("dialog", question("Europe/Paris")),
+  ).toBeVisible();
+});

@@ -1,4 +1,5 @@
 import type { HourCycle } from "../../shared/clock-preference";
+import { timeZoneLinks } from "./time-zone-links";
 
 // Zone names repeat across a roster; each check constructs a formatter.
 const zones = new Map<string, string | undefined>();
@@ -18,27 +19,21 @@ export function profileTimeZone(value: unknown): string | undefined {
   return zone;
 }
 
-/** Whether two zones keep the same clock from `now` through the next year,
- * as a zone and its aliases do. Engines disagree on which names they resolve
- * (WebKit keeps US/Pacific where V8 answers America/Los_Angeles), so this
- * compares what the zones do, not what they are called. */
-export function sameTimeZone(a: string, b: string, now = new Date()): boolean {
-  if (a === b) return true;
-  const clock = (timeZone: string) => {
-    const format = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      timeZoneName: "longOffset",
-    });
-    let offsets = "";
-    for (let week = 0; week <= 52; week++)
-      offsets += format.format(now.getTime() + week * 604_800_000);
-    return offsets;
+/** Whether two names are one zone: equal once each is resolved by the engine
+ * and then through the links it may have kept, so an alias such as US/Pacific
+ * or Asia/Kolkata equals its zone in every engine. */
+export function sameTimeZone(a: string, b: string): boolean {
+  const canonical = (zone: string) => {
+    try {
+      const resolved = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+      }).resolvedOptions().timeZone;
+      return timeZoneLinks.get(resolved) ?? resolved;
+    } catch {
+      return zone;
+    }
   };
-  try {
-    return clock(a) === clock(b);
-  } catch {
-    return false;
-  }
+  return canonical(a) === canonical(b);
 }
 
 /** Minutes the zone is ahead of UTC at `at`, including daylight saving;

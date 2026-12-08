@@ -12277,6 +12277,108 @@ it("asks about the link for someone switched on to join, before adding them", as
   expect(add).toHaveBeenCalledWith("channel", first.pubkey);
 });
 
+it("asks about the link for an agent picked in a Solo chat's toolbar, before adding it", async () => {
+  const view = mount();
+  const me = "d".repeat(64);
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        visibility: "private",
+        private: true,
+        members: [me],
+      },
+      {
+        id: "pricing",
+        name: "pricing",
+        channelType: "stream",
+        private: true,
+        visibility: "private",
+        members: [me],
+      },
+    ],
+  };
+  const library = { status: "ready", definitions: [], identities: [first] };
+  const addAgents = vi.fn(async () => {});
+  const session = {
+    ...view.session,
+    viewer: me,
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    },
+    agentLibrary: {
+      snapshot: () => library,
+      subscribe: () => () => {},
+      refresh: async () => {},
+      retain: () => () => {},
+    },
+    channelWrites: {
+      addAgents,
+      refreshMembership: vi.fn(async () => list.channels[0]),
+    },
+  } as unknown as RelaySession;
+  view.retarget({ session, soloConversation: true });
+  // Held by the toolbar, not tagged in the text.
+  act(() => view.commands().audience?.only([first]));
+  pasteText(view.input(), "Notes: buzz://channel/pricing");
+  expect(view.commands().recipients).toEqual([]);
+  view.submit();
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "isn't in pricing.",
+  );
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await act(async () => {});
+  expect(addAgents).not.toHaveBeenCalled();
+  expect(view.messages.send).not.toHaveBeenCalled();
+});
+
+it("asks about the link for an agent switched on to join a DM, and not for one left off", async () => {
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  const other = { pubkey: "e".repeat(64), name: "Bramble" };
+  const pricing = {
+    id: "pricing",
+    name: "pricing",
+    channelType: "stream",
+    private: true,
+    visibility: "private",
+    members: ["d".repeat(64), second.pubkey],
+  };
+  const dm = h.session.channels.list().channels[0];
+  const list = { status: "ready", channels: [dm, pricing] };
+  Object.assign(h.session, {
+    channels: {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel?.id === id),
+      subscribeList: () => () => {},
+    },
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [other.pubkey, { name: "Bramble", isAgent: true }],
+    ]),
+  );
+  pasteText(h.input(), "Notes: buzz://channel/pricing ");
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(other);
+  });
+  await h.user.click(addSwitch("Honey"));
+  fireEvent.submit(screen.getByRole("form"));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("Honey isn't in pricing.");
+  expect(dialog).not.toHaveTextContent("Bramble");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await act(async () => {});
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it("keeps the draft when the link prompt is closed", async () => {
   const h = mount();
   const list = {

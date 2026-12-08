@@ -491,6 +491,12 @@ export function useOutsideMentions({
       const channel = session.channels
         .list()
         .channels.find((item) => item.id === channelId);
+      if (channel?.channelType === "dm")
+        return directMessageAddsAgents(session, channel, fixed)
+          ? missing
+              .filter((person) => chosenRef.current.includes(person.pubkey))
+              .map((person) => person.pubkey)
+          : [];
       if (!channel || !canAddMembers(session, channel)) return [];
       const mine = ownAgents(session);
       const picked = chosenRef.current;

@@ -3806,15 +3806,16 @@ function Composer({
         );
         // Those this send adds below read the link too: picked agents in a
         // Solo chat, agents brought from elsewhere, people switched on.
-        const outsiders = captured.recipients.filter(
-          (person) => !here?.members?.includes(person.pubkey),
-        );
+        const solo = soloConversation || ownSoloConversation;
+        const outsiders = (
+          solo ? capturedRecipients : captured.recipients
+        ).filter((person) => !here?.members?.includes(person.pubkey));
         const keys = (list: readonly { pubkey: string }[] | undefined) =>
           new Set((list ?? []).map(({ pubkey }) => pubkey));
         const joining =
           !here?.members || !outsiders.length
             ? []
-            : soloConversation || ownSoloConversation
+            : solo
               ? outsiders
                   .filter((person) =>
                     keys(session.agentChoices.snapshot().selectable).has(
@@ -3823,8 +3824,10 @@ function Composer({
                   )
                   .map((person) => person.pubkey)
               : [
-                  // Bring it here adds them to the channel only where you can.
-                  ...(here.channelType === "dm" || !canAddMembers(session, here)
+                  // Bring it here adds them to the conversation only where you can.
+                  ...(!(here.channelType === "dm"
+                    ? directMessageAddsAgents(session, here, fixedDm)
+                    : canAddMembers(session, here))
                     ? []
                     : outsiders
                         .filter((person) =>

@@ -21,8 +21,8 @@ mod quit_signal;
 mod seen;
 mod sharing;
 use browser::{
-    browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
-    browser_set_media_suspended, browser_status,
+    browser_action, browser_attach, browser_control_available, browser_detach, browser_navigate,
+    browser_set_bounds, browser_set_media_suspended, browser_status,
 };
 mod agent_control;
 mod agent_state;
@@ -1415,13 +1415,20 @@ pub fn run() {
                 browser_detach,
                 browser_navigate,
                 browser_action,
-                browser_status
+                browser_status,
+                browser_control_available
             ];
             let mesh_commands = mesh_compute::commands();
             // Browser embeds a real native view; existing commands also support MockRuntime.
             move |request: tauri::ipc::Invoke<tauri::Wry>| {
                 if request.message.command().starts_with("mesh_compute_") {
                     return mesh_commands(request);
+                }
+                #[cfg(target_os = "macos")]
+                if request.message.command().starts_with("browser_control_")
+                    && request.message.command() != "browser_control_available"
+                {
+                    return browser::control::handle(request);
                 }
                 if request.message.command().starts_with("browser_") {
                     browser_commands(request)

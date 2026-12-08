@@ -1,6 +1,8 @@
 //! Remote website content embedded in the main window without a Tauri bridge.
 
 mod builderlab;
+#[cfg(target_os = "macos")]
+pub(crate) mod control;
 mod platform;
 mod policy;
 
@@ -30,6 +32,11 @@ thread_local! {
 const MAX_GUESTS: usize = 8;
 
 static DOCUMENT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// One counter for every guest, so a ref from a closed or evicted guest never
+/// names an element in its replacement.
+#[cfg(target_os = "macos")]
+static DOCUMENT_REVISION: AtomicU64 = AtomicU64::new(0);
 
 fn reset_document<Session>(
     label: &str,
@@ -76,6 +83,8 @@ pub struct BrowserSnapshot {
     pub notice: Option<String>,
     /// The page asked to open a Builderlab page, which Open in browser opens.
     pub held: bool,
+    pub control_granted: bool,
+    pub control_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -103,6 +112,35 @@ struct BrowserSession {
     // WebKit requires suspend and resume calls in pairs.
     media_suspended: Cell<bool>,
     presentation: Presentation,
+    visible: std::cell::Cell<bool>,
+    #[cfg(target_os = "macos")]
+    control: RefCell<Option<String>>,
+    #[cfg(target_os = "macos")]
+    control_revision: std::cell::Cell<u64>,
+    #[cfg(target_os = "macos")]
+    document_revision: Rc<std::cell::Cell<u64>>,
+    /// Set while an agent action runs, so a second one fails with `busy`.
+    #[cfg(target_os = "macos")]
+    control_busy: std::cell::Cell<bool>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum RevokeReason {
+    Hide,
+    Resize,
+    Command,
+}
+
+#[cfg(target_os = "macos")]
+impl RevokeReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Hide => "hide",
+            Self::Resize => "resize",
+            Self::Command => "command",
+        }
+    }
 }
 
 /// The latest presentation the host asked for while WebKit owned a fullscreen
@@ -132,6 +170,42 @@ impl Presentation {
 }
 
 impl BrowserSession {
+    /// The revision of the document the guest last committed. Wry reports a
+    /// commit as `PageLoadEvent::Started`, so a load in progress keeps the old one.
+    #[cfg(target_os = "macos")]
+    fn document_revision(&self) -> u64 {
+        self.document_revision.get()
+    }
+
+    /// The first 8 characters of the session ID, enough to tell log lines apart.
+    #[cfg(target_os = "macos")]
+    fn log_prefix(&self) -> &str {
+        self.instance.get(..8).unwrap_or(&self.instance)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn revoke_control(&self, reason: RevokeReason) {
+        if self.control.borrow_mut().take().is_some() {
+            self.control_revision.set(self.control_revision.get() + 1);
+            eprintln!(
+                "browser_control revoke reason={} session={}",
+                reason.as_str(),
+                self.log_prefix()
+            );
+        }
+    }
+
+    /// The person's toolbar and agent control share one history path.
+    fn history(&self, action: BrowserAction) -> Result<(), String> {
+        self.snapshot.borrow_mut().error = None;
+        match action {
+            BrowserAction::Reload => self.guest.reload().map_err(|error| error.to_string()),
+            BrowserAction::Back => platform::back(&self.guest),
+            BrowserAction::Forward => platform::forward(&self.guest),
+            BrowserAction::Open => Ok(()),
+        }
+    }
+
     /// Loading a page is not a user action by itself: callers acting for one,
     /// such as a typed address, also reset the approvals.
     fn navigate(&self, target: &str, fallback_to_http: bool) -> Result<(), String> {
@@ -169,6 +243,11 @@ impl BrowserSession {
         {
             snapshot.loading = platform::loading(&self.guest);
         }
+        #[cfg(target_os = "macos")]
+        {
+            snapshot.control_granted = self.control.borrow().is_some();
+            snapshot.control_revision = self.control_revision.get();
+        }
         Ok(snapshot)
     }
 
@@ -204,13 +283,24 @@ impl BrowserSession {
         self.guest
             .set_visible(false)
             .map_err(|error| error.to_string())?;
+        self.visible.set(false);
         if !visible {
+            #[cfg(target_os = "macos")]
+            self.revoke_control(RevokeReason::Hide);
             return Ok(());
         }
-        platform::resize_guest(&self.guest, &self.host, bounds)?;
-        self.guest
-            .set_visible(true)
-            .map_err(|error| error.to_string())
+        let shown = platform::resize_guest(&self.guest, &self.host, bounds).and_then(|()| {
+            self.guest
+                .set_visible(true)
+                .map_err(|error| error.to_string())
+        });
+        #[cfg(target_os = "macos")]
+        if shown.is_err() {
+            self.revoke_control(RevokeReason::Hide);
+        }
+        shown?;
+        self.visible.set(true);
+        Ok(())
     }
 }
 
@@ -296,6 +386,9 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                     if platform::fullscreen(&browser.guest) {
                         continue;
                     }
+                    browser.visible.set(false);
+                    #[cfg(target_os = "macos")]
+                    browser.revoke_control(RevokeReason::Resize);
                     if let Err(error) = browser.guest.set_visible(false) {
                         browser.snapshot.borrow_mut().error = Some(error.to_string());
                     }
@@ -535,6 +628,10 @@ fn build_contents(
         location: OnceCell::new(),
     });
     let navigation_handoff = handoff.clone();
+    #[cfg(target_os = "macos")]
+    let document_revision = Rc::new(std::cell::Cell::new(0));
+    #[cfg(target_os = "macos")]
+    let load_revision = document_revision.clone();
     // No URL is loaded until native permission handlers replace Wry's defaults.
     // In particular, this builder receives no IPC handler or host initialization scripts.
     let builder = platform::with_storage(WebViewBuilder::new(), storage)
@@ -555,6 +652,10 @@ fn build_contents(
             title_snapshot.borrow_mut().title = title;
         })
         .with_on_page_load_handler(move |event, url| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, PageLoadEvent::Started) {
+                load_revision.set(DOCUMENT_REVISION.fetch_add(1, Ordering::SeqCst) + 1);
+            }
             let mut snapshot = load_snapshot.borrow_mut();
             snapshot.url = url;
             snapshot.loading = matches!(event, PageLoadEvent::Started);
@@ -590,6 +691,15 @@ fn build_contents(
         handoff,
         media_suspended: Cell::new(false),
         presentation: Presentation::default(),
+        visible: std::cell::Cell::new(false),
+        #[cfg(target_os = "macos")]
+        control: RefCell::new(None),
+        #[cfg(target_os = "macos")]
+        control_revision: std::cell::Cell::new(0),
+        #[cfg(target_os = "macos")]
+        document_revision,
+        #[cfg(target_os = "macos")]
+        control_busy: std::cell::Cell::new(false),
     };
     platform::resize_guest(&browser.guest, &browser.host, bounds)?;
     if !defer_navigation {
@@ -741,16 +851,16 @@ pub async fn browser_action(
                         std::mem::take(&mut *browser.handoff.approvals.borrow_mut()).pending;
                     match approval {
                         Some(approval) => browser.navigate(&approval.app, false),
-                        None => browser.guest.reload().map_err(|error| error.to_string()),
+                        None => browser.history(action),
                     }
                 }
                 BrowserAction::Back => {
                     browser.handoff.approvals.borrow_mut().reset();
-                    platform::back(&browser.guest)
+                    browser.history(action)
                 }
                 BrowserAction::Forward => {
                     browser.handoff.approvals.borrow_mut().reset();
-                    platform::forward(&browser.guest)
+                    browser.history(action)
                 }
                 BrowserAction::Open => {
                     let held = browser.handoff.approvals.borrow_mut().held.take();
@@ -1155,4 +1265,9 @@ mod presentation_tests {
         );
         assert_eq!(presentation.after_fullscreen(), None);
     }
+}
+
+#[tauri::command]
+pub fn browser_control_available() -> bool {
+    cfg!(target_os = "macos")
 }

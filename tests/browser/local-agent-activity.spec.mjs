@@ -1072,6 +1072,14 @@ test.describe("A membership note during a Solo chat turn", () => {
     await expect(bubble).toBeVisible();
     await expect(working).toHaveCount(1);
     await expect(end.getByRole("button")).toHaveCount(0);
+    // The turn's next step still updates that one bubble.
+    await page.evaluate(
+      (id) => window.localAgentFixture.step(id, "Edit", "plan.md"),
+      request.id,
+    );
+    await expect(bubble).toHaveAccessibleName(/plan\.md/);
+    await expect(working).toHaveCount(1);
+    await expect(end.getByRole("button")).toHaveCount(0);
     // A real follow-up still brings the turn's cue to the end of the chat.
     app.relay.publish(
       "primary",

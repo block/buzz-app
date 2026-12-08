@@ -17,6 +17,7 @@ import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion } from "./MentionCompletion";
+import { useChannelLabels } from "../channels/useChannelLabels";
 import { ComposerCompletions } from "../../features/conversation/ComposerCompletions";
 import type {
   ComposerCompletion,
@@ -5776,6 +5777,57 @@ it("loads a second large channel's whole roster after the first one's", async ()
     h.dispose();
   }
 });
+
+it.each(["channel labels", "scoped views"] as const)(
+  "does not churn roster reads when the cache is full of %s",
+  async (source) => {
+    const roster = unsignedProfiles(10, "Jo");
+    const others = unsignedProfiles(PROFILE_CACHE_BASE - 1, "Other ");
+    const byKey = new Map([...roster, ...others].map((e) => [e.pubkey, e]));
+    const keys = roster.map((e) => e.pubkey);
+    let rosterReads = 0;
+    const h = rosterFixture(keys, [], (authors) => {
+      // Make a broken retry loop stop so the assertion can report it.
+      if (authors.some((id) => keys.includes(id)) && ++rosterReads > 2)
+        return [];
+      return authors.flatMap((id) => byKey.get(id) ?? []);
+    });
+    h.directory.accept(
+      source === "scoped views" ? [...others, ...roster.slice(-1)] : others,
+    );
+    const rows = others.map(({ pubkey }) => ({
+      id: pubkey,
+      name: "",
+      channelType: "dm" as const,
+      participants: [pubkey],
+    }));
+    function Labels() {
+      useChannelLabels(rows, h.directory.queries);
+      return null;
+    }
+    const labels = source === "channel labels" ? render(<Labels />) : undefined;
+    const stop =
+      source === "scoped views"
+        ? h.directory.queries.subscribe(
+            () => {},
+            others.map((e) => e.pubkey),
+          )
+        : undefined;
+    try {
+      await act(async () => {
+        h.mount();
+      });
+      const named = keys.filter((id) => h.directory.queries.snapshot().has(id));
+      expect(named).toHaveLength(source === "channel labels" ? keys.length : 1);
+      expect(rosterReads).toBe(1);
+      expect(h.reads).toHaveLength(1);
+    } finally {
+      labels?.unmount();
+      stop?.();
+      h.dispose();
+    }
+  },
+);
 
 it("asks again for a member's name after the cache evicted it, but not for a known-unnamed one", async () => {
   const member = keypair();

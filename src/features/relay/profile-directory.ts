@@ -67,9 +67,9 @@ export interface ProfileQueries {
    * most this many. A released view's hold keeps more profiles cached but
    * does not count here, so reads sized by it do not evict the held names. */
   limit?(): number;
-  /** Moves when the budget drops loaded profiles or a shrink cancels
-   * background reads asked for before the release. A view that requested names
-   * once and skips repeats must request again after it moves. */
+  /** Moves when the budget drops published kind-0 profiles or a shrink
+   * cancels background reads. A response that never fit does not signal a
+   * loss: rereading it immediately would not create room. */
   evictions?(): number;
   /** The community's current verified-profile authority, or undefined while
    * it advertises none. Subscribers are notified when it changes. */
@@ -172,6 +172,9 @@ export function createProfileDirectory(
   // The batch each read attempt's signal belongs to, so the session's accept
   // of that read's answer can be told apart from live traffic.
   const attempts = new WeakMap<AbortSignal, Batch>();
+  // Count cache losses consumers could have seen, not every internal eviction.
+  let evictions = 0;
+  let lastCacheEvictions = 0;
   // Background reads a shrink cancelled; counted with evictions.
   let cancelled = 0;
   // Reservations released so far.
@@ -333,6 +336,12 @@ export function createProfileDirectory(
         .filter((item) => item.event.kind === 0 && item.delivery !== "failed")
         .map((item) => item.event) ?? []),
     ]);
+    let lostProfiles = 0;
+    if (events.evictions !== lastCacheEvictions) {
+      for (const id of loaded) if (!next.has(id)) lostProfiles++;
+      evictions += lostProfiles;
+      lastCacheEvictions = events.evictions;
+    }
     loaded = new Set(next.keys());
     const verifiedProfiles = verified?.snapshot() ?? new Map();
     if (verifiedProfiles.size) preference ??= namePreference();
@@ -428,6 +437,7 @@ export function createProfileDirectory(
         unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
     } else if (
       !headChanged &&
+      !lostProfiles &&
       !replaySettled &&
       !headsChanged &&
       !checkedChanged &&
@@ -814,7 +824,7 @@ export function createProfileDirectory(
     generation: () => generation,
     reserve,
     limit: () => opened,
-    evictions: () => events.evictions + cancelled,
+    evictions: () => evictions + cancelled,
     verifiedAuthority: () => verified?.authority(),
     verifiedChecked: () => publishedVerifiedChecked,
     verifiedEvidence() {

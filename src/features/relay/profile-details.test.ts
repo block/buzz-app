@@ -662,6 +662,28 @@ it("keeps subscribed names and pictures through unrelated profile reads until th
   }
 });
 
+it("does not report a cache loss when a read cannot retain its own response", async () => {
+  const people = unsignedProfiles(PROFILE_CACHE_BASE);
+  const [unheld] = unsignedProfiles(1, "Unheld") as [RelayEvent];
+  const read = vi.fn(async () => [unheld]);
+  const directory = createProfileDirectory({ read });
+  const stop = directory.queries.subscribe(
+    () => {},
+    people.map((event) => event.pubkey),
+  );
+  try {
+    directory.accept(people);
+    const before = directory.queries.evictions?.();
+    await directory.ensure([unheld.pubkey], "background");
+    expect(read).toHaveBeenCalledOnce();
+    expect(directory.queries.snapshot().has(unheld.pubkey)).toBe(false);
+    expect(directory.queries.evictions?.()).toBe(before);
+  } finally {
+    stop();
+    directory.dispose();
+  }
+});
+
 it("keeps protected DM partners through eviction and lists them last", () => {
   const directory = createProfileDirectory({ read: vi.fn(async () => []) });
   try {

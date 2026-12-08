@@ -1,5 +1,8 @@
 import { Context } from "@deepseek-ai/cordis";
 import { expect, it, vi } from "vitest";
+import { apply as applyChannels } from "../../bundled/channels";
+import { apply as applyEmoji } from "../../bundled/emoji";
+import { apply as applyMentions } from "../../bundled/mentions";
 import { completionResult, matchCompletion } from "./completion";
 import type {
   CompletionContext,
@@ -13,6 +16,13 @@ import type { PluginInfo } from "../../plugins/types";
 import { bundledContribution } from "../../plugins/provenance";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+// The channels plugin's panels are not part of what this file checks.
+vi.mock("../../bundled/channels/canvas-panel", () => ({
+  registerCanvas: () => {},
+}));
+vi.mock("../../bundled/channels/pins-panel", () => ({
+  registerPins: () => {},
+}));
 const observation = { revision: 1, text: "@hi", start: 3, end: 3 };
 const context = {} as CompletionContext;
 const provider = (
@@ -333,4 +343,45 @@ it("keeps chip edits only from a provider a bundled plugin registered, for that 
     await runtime.dispose();
     await root.fiber.dispose();
   }
+});
+
+it("every bundled completion provider declares the style it is drawn in", () => {
+  // Any host call besides registerCompletion is accepted and ignored.
+  const inert = (): unknown =>
+    new Proxy(() => {}, { get: inert, apply: inert });
+  const styles: Record<string, ComposerCompletion["style"]> = {};
+  const registerCompletion = (
+    id: string,
+    completion: Pick<ComposerCompletion, "id" | "style">,
+  ) => {
+    styles[`${id}/${completion.id}`] = completion.style;
+  };
+  for (const [id, apply] of [
+    ["buzz.emoji", applyEmoji],
+    ["buzz.mentions", applyMentions],
+    ["buzz.channels", applyChannels],
+  ] as const) {
+    const conversation = new Proxy(
+      { registerCompletion: registerCompletion.bind(null, id) },
+      {
+        get: (target, name) =>
+          name in target ? target[name as keyof typeof target] : inert(),
+      },
+    );
+    const ctx = new Proxy(
+      { conversation },
+      {
+        get: (target, name) =>
+          name in target ? target[name as "conversation"] : inert(),
+      },
+    );
+    apply(ctx as unknown as Parameters<typeof apply>[0]);
+  }
+  expect(styles).toEqual({
+    "buzz.emoji/typeahead": "emoji",
+    "buzz.mentions/typeahead": "mention",
+    "buzz.mentions/folders": "mention",
+    "buzz.mentions/skills": "mention",
+    "buzz.channels/channel-typeahead": "channel",
+  });
 });

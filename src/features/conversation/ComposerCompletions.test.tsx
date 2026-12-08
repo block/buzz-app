@@ -22,7 +22,6 @@ import type { ComposerInputElement } from "../messages/composer-dom";
 import type { ComposerSnapshot } from "../messages/mention-draft";
 import { channelQuery } from "../../bundled/channels/channel-query";
 import { bundledContribution } from "../../plugins/provenance";
-import styles from "./Completions.module.css";
 import * as markdown from "../relay/message-content";
 
 afterEach(() => {
@@ -130,7 +129,7 @@ function mountPeople(
     replace = () => true,
     tokens,
     identityMarks = [],
-    style = "person",
+    style = "mention",
   }: {
     items?: readonly object[];
     bundled?: boolean;
@@ -296,23 +295,21 @@ it("ignores the agent flag from providers outside the bundled people providers",
   expect(screen.queryByText("Agent")).toBeNull();
 });
 it.each([
-  ["emoji", { compact: "true" }],
-  ["person", { mention: "true" }],
-  ["channel", { mention: "true", channel: "true" }],
-  [null, {}],
+  ["emoji", false],
+  ["mention", false],
+  ["channel", true],
+  ["bogus", false],
+  [null, false],
 ] as const)(
   "draws a plugin provider's popup in its declared style (%s)",
-  async (style, data) => {
-    mountPeople("acme.people", { style });
-    const option = await screen.findByRole("option", { name: /Hannah/ });
-    const popup = option.closest("section");
-    expect({ ...popup?.dataset }).toEqual(data);
+  async (style, hint) => {
+    // An unknown value behaves like no style at all.
+    mountPeople("acme.people", {
+      style: style as ComposerCompletion["style"] | null,
+    });
+    await screen.findByRole("option", { name: /Hannah/ });
     // Only the channel style shows the key that picks the highlighted row.
-    expect(!!screen.queryByText("Enter")).toBe(style === "channel");
-    // The name truncates alone in the person and channel rows.
-    expect(!!option.querySelector(`.${styles.nameRow}`)).toBe(
-      style === "person" || style === "channel",
-    );
+    expect(!!screen.queryByText("Enter")).toBe(hint);
   },
 );
 

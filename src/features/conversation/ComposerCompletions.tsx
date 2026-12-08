@@ -356,7 +356,7 @@ function OwnedCompletion({
   const style = completionStyle(provider.style);
   const compact = style === "emoji";
   const channel = style === "channel";
-  const named = style === "person" || channel;
+  const named = style === "mention" || channel;
   // Typing one of the provider's end keys accepts its verified exact match
   // (spaceId): Space after a name, closing punctuation after a mention, the
   // closing colon after an emoji shortcode.
@@ -791,7 +791,7 @@ function OwnedCompletion({
                         // Only the name ellipsizes; the agent mark stays visible.
                         <span className={styles.nameRow}>
                           <span className={styles.name}>{item.label}</span>
-                          {style === "person" &&
+                          {style === "mention" &&
                             source.provider === provider &&
                             isBundledContribution(provider) &&
                             item.edit.mention && (

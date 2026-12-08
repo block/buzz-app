@@ -91,8 +91,8 @@ export function matchCompletion(
 /** A provider's declared popup style, or undefined for the plain list. */
 export function completionStyle(
   value: unknown,
-): "emoji" | "person" | "channel" | undefined {
-  return value === "emoji" || value === "person" || value === "channel"
+): NonNullable<ComposerCompletion["style"]> | undefined {
+  return value === "emoji" || value === "mention" || value === "channel"
     ? value
     : undefined;
 }

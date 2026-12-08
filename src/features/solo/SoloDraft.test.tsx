@@ -3834,7 +3834,7 @@ function soloDraftWithInventory(
       key: "buzz.mentions/typeahead",
       pluginId: "buzz.mentions",
       endKeys: MENTION_END_KEYS,
-      style: "person",
+      style: "mention",
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),

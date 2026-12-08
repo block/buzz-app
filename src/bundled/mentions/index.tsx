@@ -13,7 +13,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     title: "Mention",
     order: -10,
     endKeys: MENTION_END_KEYS,
-    style: "person",
+    style: "mention",
     match: ({ text, start }) => mentionQuery(text, start),
     component: MentionCompletion,
   });
@@ -21,7 +21,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "folders",
     title: "Folders",
     endKeys: MENTION_END_KEYS,
-    style: "person",
+    style: "mention",
     match: ({ text, start }) => folderQuery(text, start),
     component: FolderCompletion,
   });
@@ -29,7 +29,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "skills",
     title: "Skills",
     endKeys: MENTION_END_KEYS,
-    style: "person",
+    style: "mention",
     match: ({ text, start }) => skillQuery(text, start),
     component: SkillCompletion,
   });

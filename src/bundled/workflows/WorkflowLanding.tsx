@@ -1818,6 +1818,8 @@ export function WorkflowLanding({
         <span className="workflow-sort-control">
           {stall && (
             <WorkflowDiscoveryIndicator
+              // A fresh alert is announced; a role changed in place often is not.
+              key={stall.wait ? "reconnecting" : "error"}
               stall={stall}
               focusAfter={ownerTriggerRef}
               onRetry={retry}

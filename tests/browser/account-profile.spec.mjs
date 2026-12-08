@@ -186,7 +186,9 @@ test.describe("time zone change prompt", () => {
     context,
     app,
   }, testInfo) => {
-    const question = { name: "Your time zone changed to America/New York" };
+    const question = {
+      name: "This computer’s time zone is America/New York",
+    };
     await page.goto(app.origin);
     const prompt = page.getByRole("dialog", question);
     await expect(prompt).toBeVisible();
@@ -202,11 +204,11 @@ test.describe("time zone change prompt", () => {
       .locator("[data-profile-menu]")
       .getByRole("menuitem", { name: /, edit profile$/ })
       .click();
-    await expect(
-      settingsDialog(page).getByRole("checkbox", {
-        name: "Ask to update my time zone when this computer’s changes",
-      }),
-    ).toBeChecked();
+    const setting = settingsDialog(page).getByRole("switch", {
+      name: "Ask to update my time zone when this computer’s differs",
+    });
+    await expect(setting).toBeChecked();
+    await setting.scrollIntoViewIfNeeded();
     await expect(prompt).toHaveCount(0);
     await page.screenshot({
       path: testInfo.outputPath("time-zone-change-setting.png"),

@@ -17,7 +17,7 @@ vi.mock("./share-time-zone", async (original) => ({
 
 const communities = {} as Communities;
 const question = (zone: string) => ({
-  name: `Your time zone changed to ${zone}`,
+  name: `This computer’s time zone is ${zone}`,
 });
 const prompts = () => screen.queryAllByRole("dialog");
 
@@ -113,7 +113,7 @@ it("asks once the device zone differs from the saved zone", async () => {
   await moveDevice("Europe/Paris");
   expect(
     await screen.findByRole("dialog", question("Europe/Paris")),
-  ).toHaveTextContent("Update the time zone on your profile?");
+  ).toHaveTextContent("Your profile shows America/New York. Update it?");
 });
 
 it("rechecks the device zone when the window becomes visible", async () => {
@@ -264,14 +264,9 @@ it("asks in one window when several are open, and an answer settles all", async 
   expect(prompts()).toHaveLength(0);
 });
 
-it("stays out of sight behind Settings without giving the question away", async () => {
+it("stays out of sight behind Settings and leaves the question to another window", async () => {
   const store = profileStore("Pacific/Honolulu");
   const view = render(
-    <ToastProvider>
-      <Prompt store={store} hidden />
-    </ToastProvider>,
-  );
-  render(
     <ToastProvider>
       <Prompt store={store} hidden />
     </ToastProvider>,
@@ -279,7 +274,7 @@ it("stays out of sight behind Settings without giving the question away", async 
   await act(async () => {});
   expect(prompts()).toHaveLength(0);
 
-  view.rerender(
+  render(
     <ToastProvider>
       <Prompt store={store} />
     </ToastProvider>,
@@ -287,6 +282,15 @@ it("stays out of sight behind Settings without giving the question away", async 
   expect(
     await screen.findByRole("dialog", question("America/New York")),
   ).toBeVisible();
+
+  // Closing Settings does not ask a second time.
+  view.rerender(
+    <ToastProvider>
+      <Prompt store={store} />
+    </ToastProvider>,
+  );
+  await act(async () => {});
+  expect(prompts()).toHaveLength(1);
 });
 
 it("asks nothing once the question is turned off, in every window", async () => {

@@ -133,11 +133,12 @@ if that desktop app is up and running.
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.
 - **Time zone**: **Settings → Profile** shows your local time on your profile
-  in a time zone you choose. When this computer moves to another time zone,
-  Buzz asks once whether to update it: **Update** saves the new zone to the
-  community you have open, and **Not now** keeps yours until the computer
-  moves again. Uncheck **Ask to update my time zone when this computer’s
-  changes** there to stop being asked on this computer.
+  in a time zone you choose. When this computer is in another time zone,
+  Buzz asks once whether to update it: **Update** saves the computer’s zone to
+  the community you have open, and **Not now** keeps yours until the computer
+  moves again. Choosing a zone in Settings also settles it. Turn off **Ask to
+  update my time zone when this computer’s differs** there to stop being asked
+  on this computer.
 
 ## Getting started
 

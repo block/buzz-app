@@ -49,7 +49,7 @@ export function TimeZoneChangePrompt({
   scope: string;
   /** The profile's `tz`. */
   saved: string | undefined;
-  /** Keeps the question, and this window's claim on it, out of sight. */
+  /** Keeps the question out of sight and leaves it to another window. */
   hidden: boolean;
   inspect: Parameters<typeof updateTimeZone>[0]["inspect"];
   publish: Parameters<typeof updateTimeZone>[0]["publish"];
@@ -80,7 +80,7 @@ export function TimeZoneChangePrompt({
   }, [scope, answered, device]);
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    if (!asking) return;
+    if (!asking || hidden) return;
     const controller = new AbortController();
     if (navigator.locks)
       navigator.locks
@@ -98,20 +98,20 @@ export function TimeZoneChangePrompt({
       controller.abort();
       setHeld(false);
     };
-  }, [asking]);
+  }, [asking, hidden]);
   const [updating, setUpdating] = useState(false);
   const [failed, setFailed] = useState<string>();
   const notify = useToastNotification();
-  if (!asking || !held || !device || hidden) return null;
+  if (!asking || !held || !zone || !device || hidden) return null;
   return (
     <ToastNotice
       key={device}
       tone={failed === device ? "error" : "info"}
-      title={`Your time zone changed to ${zoneLabel(device)}`}
+      title={`This computer’s time zone is ${zoneLabel(device)}`}
       description={
         failed === device
           ? "Your profile couldn’t be updated. Try again, or choose the time zone in Settings."
-          : "Update the time zone on your profile?"
+          : `Your profile shows ${zoneLabel(zone)}. Update it?`
       }
     >
       <Button

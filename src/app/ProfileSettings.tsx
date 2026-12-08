@@ -38,13 +38,14 @@ import {
 import type { Membership } from "../features/communities/service";
 import { communityName } from "../features/communities/names";
 import { profileTimeZone } from "../features/profiles/local-time";
-import { Checkbox } from "../shared/design-system/ui/Checkbox";
+import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import { TimeZoneField } from "../features/profiles/TimeZoneField";
 import {
   setTimeZonePromptPreference,
   useTimeZonePromptPreference,
 } from "../features/profiles/time-zone-prompt-preference";
 import {
+  answerTimeZone,
   deviceTimeZone,
   withDeviceTimeZone,
 } from "../features/profiles/share-time-zone";
@@ -395,6 +396,7 @@ export function ProfileSettings({
                       communities,
                       community?.id,
                     );
+                    const { scope } = communities.relay.snapshot();
                     const inspect = (id: string) =>
                       session
                         ? communityApi.inspectProfile(id, session)
@@ -449,6 +451,11 @@ export function ProfileSettings({
                             throw new Error(
                               "Your profile change is not current. Your edits are retained; save again to retry.",
                             );
+                          // A zone chosen here answers the change prompt
+                          // for the zone this device is in.
+                          const device = deviceTimeZone();
+                          if (tzChanged && tz && scope && device)
+                            answerTimeZone(scope, device);
                           setLoaded(confirmed);
                         }
                         if (isCurrentProfileSave(communities, saveGeneration))
@@ -503,15 +510,6 @@ export function ProfileSettings({
                       }}
                     />
                   )}
-                  {community && (
-                    // A device choice, applied at once and not part of Save.
-                    <Checkbox
-                      label="Ask to update my time zone when this computer’s changes"
-                      checked={askTimeZone}
-                      disabled={tz === undefined}
-                      onCheckedChange={setTimeZonePromptPreference}
-                    />
-                  )}
                   {error && (
                     <p role="alert" className="error">
                       {error}
@@ -558,6 +556,16 @@ export function ProfileSettings({
                   )}
                 </form>
               </SettingsGroup>
+              {community && (
+                <SettingsGroup>
+                  <SwitchPreferenceRow
+                    label="Ask to update my time zone when this computer’s differs"
+                    description="Applies to every community on this computer."
+                    checked={askTimeZone}
+                    onCheckedChange={setTimeZonePromptPreference}
+                  />
+                </SettingsGroup>
+              )}
             </div>
           </LoadingRegion>
         )}

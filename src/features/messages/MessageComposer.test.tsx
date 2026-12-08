@@ -170,6 +170,22 @@ vi.mock(
   () => import("./solo-model-picks-storage-testing"),
 );
 
+// Removing an added agent waits on the relay; tests hold and release it.
+const undo = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  settle: (): void => undefined,
+}));
+vi.mock("./agent-add-undo", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-add-undo")>()),
+  undoAgentAdds: vi.fn(
+    (...args: unknown[]) =>
+      new Promise<[]>((resolve) => {
+        undo.calls.push(args);
+        undo.settle = () => resolve([]);
+      }),
+  ),
+}));
+
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -9633,6 +9649,42 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     expect(send).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
     expect(send.mock.calls[0]?.[threadRootId ? 3 : 2]).toEqual([first.pubkey]);
+    // The toast behind the composer offers Remove. Only once the relay
+    // confirms do its words say so, without the button, and 3 seconds on it
+    // leaves.
+    const updates = screen.getByRole("region", { name: "Send updates" });
+    const title = await within(updates).findByText(/^Added Honey to /);
+    const note = title.closest<HTMLElement>("[data-sonner-toast]");
+    if (!note) throw new Error("The composer toast is missing");
+    undo.calls.length = 0;
+    // Every toast update rides a timer, so they all run on the same clock.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
+    try {
+      fireEvent.click(within(note).getByRole("button", { name: "Remove" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
+        ["channel", [first.pubkey]],
+      ]);
+      expect(note).toHaveTextContent(/^Added Honey to /);
+      await act(async () => undo.settle());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(note).toHaveTextContent(/^Removed Honey from /);
+      expect(within(note).queryByRole("button", { name: "Remove" })).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2999));
+      expect(note).not.toHaveAttribute("data-removed", "true");
+      // Sonner applies a dismissal over two animation frames.
+      await act(() => vi.advanceTimersByTimeAsync(1 + 2 * 16));
+      expect(note).toHaveAttribute("data-removed", "true");
+    } finally {
+      vi.useRealTimers();
+    }
     // Native evidence now shares the ordinary remember-agent classification.
     // The follow-up stays in memory under the draft's own name; the started
     // thread seeds the agent under its current known name: with no profile,
@@ -12463,7 +12515,11 @@ it("gives an agent tagged in a DM a switch, never a person, and adds the agent o
   ).toHaveLength(2);
   await h.user.click(addSwitch("Honey"));
   expect(dmStrip()).toHaveTextContent(
-    "Honey will be added to this DM when you send. It will see the DM's full history.",
+    "Honey will be added to this DM when you send.",
+  );
+  // Said once for the strip.
+  expect(dmStrip()).toHaveTextContent(
+    "Any agent you add will see the DM's full history.",
   );
   expect(
     within(h.input()).queryAllByRole("img", {
@@ -12589,8 +12645,9 @@ it.each([
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     act(() => h.commands().insertMention(first));
     expect(dmStrip()).toHaveTextContent(
-      "Honey isn't in this DM and won't be notified. You can't add members here.",
+      "Honey isn't in this DM and won't be notified.",
     );
+    expect(dmStrip()).toHaveTextContent("You can't add agents to this DM.");
     expect(within(dmStrip()).queryByRole("switch")).toBeNull();
     fireEvent.submit(screen.getByRole("form"));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
@@ -12803,7 +12860,10 @@ for (const channelType of ["stream", "forum"] as const)
       });
       // Without permission there is nothing to switch on, only the notice.
       expect(outsideNotice()).toHaveTextContent(
-        "Honey isn't in this channel and won't be notified. You can't add members here.",
+        "Honey isn't in this channel and won't be notified.",
+      );
+      expect(outsideNotice()).toHaveTextContent(
+        "You can't add people to this channel.",
       );
       expect(screen.queryByRole("switch")).toBeNull();
       fireEvent.submit(screen.getByRole("form"));
@@ -12931,7 +12991,10 @@ it("reaches each outside person's switch by keyboard: Space toggles it, Enter ne
   expect(toggle).toHaveFocus();
   // Switched on, the chip reads as a mention and the strip warns about history.
   expect(outsideNotice()).toHaveTextContent(
-    "Honey will be added to this channel when you send. This channel is private, so they'll see its full history.",
+    "Honey will be added to this channel when you send.",
+  );
+  expect(outsideNotice()).toHaveTextContent(
+    "This channel is private, so anyone you add will see its full history.",
   );
   expect(
     within(h.input()).getByRole("img", { name: "Person Honey" }),

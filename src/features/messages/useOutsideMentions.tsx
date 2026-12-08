@@ -15,7 +15,7 @@ import {
   FixedDirectMessage,
   knownAgent,
 } from "./mention-admission";
-import { undoAgentAdd } from "./agent-add-undo";
+import { undoAgentAdds } from "./agent-add-undo";
 import { canAddMembers } from "../channel-members/members";
 import { channelText } from "../channels/channel-icon";
 import type { ChannelSummary } from "../relay/contracts";
@@ -23,7 +23,7 @@ import type { RelaySession } from "../relay/session";
 import { useListedChannel } from "../relay/listed-channel";
 import { AgentsContext } from "../agents/react";
 import { Switch } from "../../shared/design-system/ui/Switch";
-import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import type { ComposerToastNotify } from "../../shared/design-system/ui/Toast";
 import {
   BellSlashIcon,
   LockIcon,
@@ -37,6 +37,10 @@ const none_: readonly string[] = [];
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const sentence = (text: string) => text.replace(/\.?$/, ".");
+const names = (people: readonly MentionRecipient[]) =>
+  new Intl.ListFormat(undefined, { type: "conjunction" }).format(
+    people.map((person) => person.name),
+  );
 
 /** Conversations where the sender decides, in the draft, whether to add
  * someone. In a DM only agents can be added, in place. */
@@ -59,7 +63,7 @@ function ownAgents(session: ComposerSession) {
   );
 }
 
-/** The session parts Undo needs, when this composer has them. */
+/** The session parts the Remove action needs, when this composer has them. */
 function undoSession(session: ComposerSession) {
   const relay = session as ComposerSession &
     Partial<Pick<RelaySession, "memberAdministration" | "agentActivity">>;
@@ -69,7 +73,7 @@ function undoSession(session: ComposerSession) {
 }
 
 /** An own agent joins without a switch only when the sender picked it in this
- * draft, and only where its toast can offer Undo. A prefilled follow-up, a
+ * draft, and only where its toast can offer Remove. A prefilled follow-up, a
  * seeded or restored draft and a plugin's mention don't pick it. */
 function joinsOnSend(
   person: MentionRecipient,
@@ -83,7 +87,7 @@ function joinsOnSend(
 export type OutsideDecision = {
   /** Keys sent as references. */
   references: readonly string[];
-  /** Offers Undo for the agents this send added, once its message is out. */
+  /** Offers Remove for the agents this send added, once its message is out. */
   announce(messageId: string, threadRootId: string): void;
   /** The message never went out: names the agents it added, without Undo. */
   release(): void;
@@ -91,7 +95,7 @@ export type OutsideDecision = {
 
 /**
  * Outside-channel mentions, decided in the draft (mentions spec §7). The
- * viewer's own agents here join when the message sends, with an Undo toast.
+ * viewer's own agents here join on send and get a toast with a Remove action.
  * Everyone else outside the channel is a reference unless the sender switched
  * them on in the strip above the composer; Enter never changes a switch.
  */
@@ -102,6 +106,7 @@ export function useOutsideMentions({
   recipients,
   sending,
   focusComposer,
+  confirm,
 }: {
   session: ComposerSession;
   channelId: string;
@@ -110,10 +115,12 @@ export function useOutsideMentions({
   /** A send is preparing: the switches it read are fixed until it ends. */
   sending: boolean;
   focusComposer(): void;
+  /** Where add and remove confirmations show: the composer's toast. */
+  confirm: ComposerToastNotify;
 }) {
   const agents = useContext(AgentsContext);
   const fixed = useContext(FixedDirectMessage);
-  const notify = useToastNotification();
+  const notify = confirm;
   const members = useListedChannel(session.channels, channelId, (channel) =>
     decides(channel) ? channel?.members : undefined,
   );
@@ -152,10 +159,9 @@ export function useOutsideMentions({
   const pointer = useRef(false);
   const id = useId();
 
-  // Undo needs the owner window's member roles and agent activity, which a
-  // detached composer (such as a huddle's) doesn't have; there own agents
-  // take a switch too.
-  // A DM add can't be undone, so there every agent takes a switch.
+  // Remove needs the owner window's member roles and agent activity. Detached
+  // composers, such as a huddle's, show a switch for the viewer's own agents.
+  // A DM add can't be removed, so there every agent takes a switch.
   const relay = undoSession(session);
   const undoable = !!relay && !dm;
   const own = members && canAdd ? ownAgents(session) : undefined;
@@ -204,46 +210,51 @@ export function useOutsideMentions({
     if (event.key === "Enter") event.preventDefault();
   }
 
+  /** One toast for everyone this send added; its Remove takes them all out. */
   function announce(
     added: readonly MentionRecipient[],
     channel: ChannelSummary | undefined,
     sent: { messageId: string; threadRootId: string },
   ) {
+    if (!added.length) return;
     const where = channelText({ ...channel, name: channelName });
-    for (const agent of added)
-      notify(
-        `Added ${agent.name} to ${where}`,
-        "success",
-        relay
-          ? {
-              label: "Undo",
-              timeout: UNDO_MS,
-              onClick: () => {
-                undoAgentAdd(
-                  relay,
-                  agents ?? undefined,
-                  channelId,
-                  agent.pubkey,
-                  sent,
-                ).then(
-                  () => notify(`Removed ${agent.name} from ${where}`, "info"),
-                  (error: unknown) =>
-                    notify(
-                      `Couldn't remove ${agent.name}. ${message(error)}`,
-                      "error",
+    notify(
+      `Added ${names(added)} to ${where}`,
+      "success",
+      relay
+        ? {
+            label: "Remove",
+            done: `Removed ${names(added)} from ${where}`,
+            timeout: UNDO_MS,
+            onClick: async () => {
+              const kept = await undoAgentAdds(
+                relay,
+                agents ?? undefined,
+                channelId,
+                added.map((agent) => agent.pubkey),
+                sent,
+              );
+              const [first] = kept;
+              if (first)
+                throw new Error(
+                  `Couldn't remove ${names(
+                    added.filter((agent) =>
+                      kept.some((item) => item.pubkey === agent.pubkey),
                     ),
+                  )}. ${sentence(first.error)}`,
                 );
-              },
-            }
-          : undefined,
-      );
+            },
+            failed: message,
+          }
+        : undefined,
+    );
   }
 
   /**
    * At send, for the outside keys the draft addresses: adds the viewer's own
    * agents picked in this draft and the people switched on, each confirmed by
-   * the relay. Resolves with the keys that stay references, and the Undo toast
-   * to show once the message is out. Throws, keeping the draft, when an
+   * the relay. Returns the keys that stay references and a callback to show
+   * the Remove action after sending. Throws, keeping the draft, when an
    * addition fails or the draft or its switches change meanwhile.
    */
   async function prepare(
@@ -307,7 +318,7 @@ export function useOutsideMentions({
       .map((person) => person.pubkey);
     if (!join.length) return { references, announce() {}, release() {} };
     changed();
-    // Undo may only take back what this send granted: an agent someone else
+    // Remove applies only to agents this send added: an agent someone else
     // added meanwhile is already a member and gets no toast.
     const roster = agentsJoining.length
       ? (await session.channelWrites.refreshMembership(channelId)).members
@@ -337,10 +348,7 @@ export function useOutsideMentions({
     const release = () => {
       if (announced || !added.length) return;
       announced = true;
-      notify(
-        `Added ${added.map((person) => person.name).join(", ")} to ${where}`,
-        "success",
-      );
+      notify(`Added ${names(added)} to ${where}`, "success");
     };
     try {
       if (failed.length) {
@@ -417,7 +425,7 @@ export function useOutsideMentions({
           >
             <span className={styles.icon} aria-hidden="true">
               {on ? (
-                dm || isPrivate ? (
+                dm ? (
                   <LockIcon size={16} />
                 ) : (
                   <UsersPlusIcon size={16} />
@@ -431,27 +439,11 @@ export function useOutsideMentions({
                 <>
                   <strong>{person.name}</strong> will be added to this {place}{" "}
                   when you send.
-                  {dm ? (
-                    <span className={styles.warning}>
-                      {" "}
-                      It will see the DM's full history.
-                    </span>
-                  ) : isPrivate ? (
-                    <span className={styles.warning}>
-                      {" "}
-                      This channel is private, so they'll see its full history.
-                    </span>
-                  ) : null}
-                </>
-              ) : canAdd ? (
-                <>
-                  <strong>{person.name}</strong> isn't in this {place} and won't
-                  be notified.
                 </>
               ) : (
                 <>
                   <strong>{person.name}</strong> isn't in this {place} and won't
-                  be notified. You can't add members here.
+                  be notified.
                 </>
               )}
             </span>
@@ -462,7 +454,7 @@ export function useOutsideMentions({
                   pointer.current = true;
                 }}
               >
-                <label htmlFor={control}>Add when I send</label>
+                <label htmlFor={control}>Add</label>
                 <Switch
                   id={control}
                   aria-label={`Add ${person.name} when I send`}
@@ -476,6 +468,21 @@ export function useOutsideMentions({
           </div>
         );
       })}
+      {/* Said once for the strip, not on every row. */}
+      {!canAdd ? (
+        <p className={styles.note}>
+          {dm
+            ? "You can't add agents to this DM."
+            : "You can't add people to this channel."}
+        </p>
+      ) : (dm || isPrivate) &&
+        outside.some((person) => chosen.includes(person.pubkey)) ? (
+        <p className={`${styles.note} ${styles.warning}`}>
+          {dm
+            ? "Any agent you add will see the DM's full history."
+            : "This channel is private, so anyone you add will see its full history."}
+        </p>
+      ) : null}
     </fieldset>
   ) : null;
 

@@ -2255,6 +2255,7 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
     | "signInRefusal"
     | "denied"
     | "malformed" = "none";
+  let deniedRequests = 0;
   const h = await setup(serving([filler(0)]));
   const answer = h.fetcher.getMockImplementation();
   assert.exists(answer);
@@ -2284,7 +2285,8 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
           }),
           { status: 401, headers: { "Content-Type": "application/json" } },
         );
-      if (mode === "denied")
+      if (mode === "denied") {
+        deniedRequests += 1;
         return new Response(
           JSON.stringify({
             error: "restricted: not a channel member",
@@ -2292,6 +2294,7 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
           }),
           { status: 403, headers: { "Content-Type": "application/json" } },
         );
+      }
       if (mode === "malformed")
         return new Response(JSON.stringify("not-an-array"), {
           status: 200,
@@ -2394,9 +2397,13 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
     expect(view.snapshot().error).toBe(
       "auth-required: authentication required",
     );
+    expect(h.session.channels.list().channels.map(({ id }) => id)).toContain(
+      channel,
+    );
     const afterSignInRefusal = h.fetcher.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.fetcher.mock.calls).toHaveLength(afterSignInRefusal);
+    expect(deniedRequests).toBe(0);
 
     // Relay-shaped 403 denial revokes/purges the channel immediately with no retry loop.
     mode = "denied";
@@ -2404,11 +2411,16 @@ it("classifies transient auth/pause failures apart from terminal denials and mal
     await vi.waitFor(() => expect(view.snapshot().status).toBe("idle"), {
       interval: 0,
     });
+    expect(deniedRequests).toBe(1);
+    expect(
+      h.session.channels.list().channels.map(({ id }) => id),
+    ).not.toContain(channel);
     expect(view.snapshot().recovering).toBeUndefined();
     expect(view.snapshot().error).toBe("This channel is no longer available.");
     const afterDenied = h.fetcher.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.fetcher.mock.calls).toHaveLength(afterDenied);
+    expect(deniedRequests).toBe(1);
   } finally {
     vi.useRealTimers();
     vi.restoreAllMocks();

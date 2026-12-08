@@ -268,6 +268,40 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   },
   {
     manifest: {
+      id: "fixture.row-button",
+      name: "Row button fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["panels"],
+      apply(ctx) {
+        const params = new URL(location.href).searchParams;
+        if (!params.has("channel-row-button")) return;
+        // The menu item and the row button have their own eligibility:
+        // channels in row-button-off keep the item but lose the button.
+        const off = params.getAll("row-button-off");
+        ctx.panels.register({
+          id: "row-button-panel",
+          title: "New Lead",
+          matches: () => false,
+          channelPlacement: "side",
+          channelMenu: {
+            label: "New Lead",
+            eligible: () => !params.has("row-button-ineligible"),
+            rowButton: {
+              text: "Lead",
+              eligible: (channel) => !off.includes(channel.id),
+            },
+          },
+          component: ({ target }) => (
+            <p data-fixture-row-button-panel={target}>New Lead for {target}</p>
+          ),
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notices",
       name: "Notice fixture",
       apiVersion: 1,

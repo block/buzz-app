@@ -169,6 +169,7 @@ import {
   panelSide,
   type PanelOpening,
   type Panels,
+  type RegisteredPanel,
 } from "../../features/panels/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
@@ -3184,6 +3185,77 @@ function ChannelWorkspace({
       !fullscreenMedia,
     contentReadyChannel === currentId,
   );
+  // The channel menu's panels, from its items or the selected row's buttons.
+  const openMenuPanel = (
+    panel: RegisteredPanel,
+    trigger: HTMLElement | null,
+  ) => {
+    const connection = relay.snapshot();
+    const channel = queries.channels
+      .list()
+      .channels.find((item) => item.id === currentId);
+    if (
+      connection.status !== "ready" ||
+      connection.cached ||
+      connection.session !== queries ||
+      !drawerContext ||
+      drawerContext.channelId !== channel?.id ||
+      !channel ||
+      channel.cached ||
+      (channel.readOnly && channel.viewerRole !== "guest") ||
+      !viewerMember(channel, queries.viewer) ||
+      !panels.snapshot().includes(panel) ||
+      !panel.channelMenu?.eligible(channel, queries)
+    )
+      return;
+    drawer.close();
+    panelTrigger.current = trigger;
+    open(
+      {
+        panel,
+        channelId: channel.id,
+        target: channel.id,
+        channelContext: drawerContext,
+      },
+      true,
+    );
+  };
+  const latestOpenMenuPanel = useRef(openMenuPanel);
+  latestOpenMenuPanel.current = openMenuPanel;
+  const rowButtons = handoff?.rowButtons;
+  // The selected channel's row shows its eligible panels' row buttons.
+  useLayoutEffect(() => {
+    if (!rowButtons || !currentId || cached) return;
+    const buttonPanels = available.filter(
+      (panel) => panel.channelMenu?.rowButton,
+    );
+    if (!buttonPanels.length) return;
+    return rowButtons.publish({
+      channelId: currentId,
+      buttons: (channel) =>
+        channel.id !== currentId ||
+        channel.cached ||
+        (channel.readOnly && channel.viewerRole !== "guest") ||
+        !viewerMember(channel, queries.viewer)
+          ? []
+          : buttonPanels.flatMap((panel) => {
+              const menu = panel.channelMenu;
+              return menu?.rowButton &&
+                menu.eligible(channel, queries) &&
+                (menu.rowButton.eligible?.(channel, queries) ?? true)
+                ? [
+                    {
+                      key: panel.key,
+                      text: menu.rowButton.text,
+                      label: menu.label,
+                      activate: (trigger: HTMLElement | null) =>
+                        latestOpenMenuPanel.current(panel, trigger),
+                    },
+                  ]
+                : [];
+            }),
+    });
+  }, [rowButtons, currentId, cached, available, queries]);
   // The conversation: full width for Solo, or the first main-pane tab.
   // The header title opens the same menu on right-click as the `…` button.
   const channelHeaderMenu = (
@@ -3227,37 +3299,7 @@ function ChannelWorkspace({
             )
           : []
       }
-      openMenuPanel={(panel) => {
-        const connection = relay.snapshot();
-        const channel = queries.channels
-          .list()
-          .channels.find((item) => item.id === currentId);
-        if (
-          connection.status !== "ready" ||
-          connection.cached ||
-          connection.session !== queries ||
-          !drawerContext ||
-          drawerContext.channelId !== channel?.id ||
-          !channel ||
-          channel.cached ||
-          (channel.readOnly && channel.viewerRole !== "guest") ||
-          !viewerMember(channel, queries.viewer) ||
-          !panels.snapshot().includes(panel) ||
-          !panel.channelMenu?.eligible(channel, queries)
-        )
-          return;
-        drawer.close();
-        panelTrigger.current = settingsTrigger.current;
-        open(
-          {
-            panel,
-            channelId: channel.id,
-            target: channel.id,
-            channelContext: drawerContext,
-          },
-          true,
-        );
-      }}
+      openMenuPanel={(panel) => openMenuPanel(panel, settingsTrigger.current)}
     >
       {children}
     </ChannelHeaderMenu>

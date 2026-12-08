@@ -966,6 +966,169 @@ appTest.describe("Solo header accessories", () => {
     });
   };
 
+  appTest.describe("Selected row buttons", () => {
+    appTest.use({
+      channelNames: {
+        alpha: "design-review",
+        beta: "Beta",
+        gamma: "general",
+      },
+    });
+
+    appTest(
+      "show a channel menu panel's button on the selected row, after its controls",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&channel-row-button`,
+        );
+        await openPage(page, "Messages");
+        const general = page.getByRole("button", {
+          name: "general",
+          exact: true,
+        });
+        const row = general.locator(
+          "xpath=ancestor::*[@data-channel-sidebar-row][1]",
+        );
+        const rowButton = row.getByRole("button", { name: "New Lead" });
+        // The row's buttons fade together in their slot.
+        const shown = row.locator("[data-row-button-slot]");
+        // An unselected row has none.
+        await general.hover();
+        await expect(rowButton).toHaveCount(0);
+        await general.click();
+        await page.mouse.move(0, 0);
+        await expect(shown).toHaveCSS("opacity", "0");
+        await general.hover();
+        await expect(shown).toHaveCSS("opacity", "1");
+        await expect(rowButton).toHaveText("Lead");
+        // It follows the name, inside the row.
+        const name = await general.evaluate((button) => {
+          const range = document.createRange();
+          range.selectNodeContents(
+            button.querySelector("[data-row-button-space]").parentElement
+              .firstElementChild,
+          );
+          return range.getBoundingClientRect().right;
+        });
+        const box = await rowButton.boundingBox();
+        const rowBox = await row.boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(name);
+        expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+        // Tab reaches it from the row, and keyboard focus shows it.
+        await page.mouse.move(0, 0);
+        await general.focus();
+        await page.keyboard.press("Tab");
+        await expect(rowButton).toBeFocused();
+        await expect(shown).toHaveCSS("opacity", "1");
+        await page.keyboard.press("Enter");
+        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+
+        // A Team row with controls shows the button right after them, clear
+        // of the revealed actions.
+        const team = page.locator('[data-team-row-channel-group="alpha"]');
+        const review = team.getByRole("button", {
+          name: "design-review",
+          exact: true,
+        });
+        await review.click({ position: { x: 40, y: 8 } });
+        await review.hover({ position: { x: 40, y: 8 } });
+        const control = team.getByRole("button", {
+          name: "Open Lead: alpha Lead",
+        });
+        const teamButton = team.getByRole("button", { name: "New Lead" });
+        await expect(control).toBeVisible();
+        await expect(teamButton).toBeVisible();
+        const controlBox = await control.boundingBox();
+        const teamButtonBox = await teamButton.boundingBox();
+        const controlEnd = controlBox.x + controlBox.width;
+        expect(teamButtonBox.x).toBeGreaterThanOrEqual(controlEnd);
+        expect(teamButtonBox.x).toBeLessThan(controlEnd + 12);
+        const actions = team.getByRole("button", {
+          name: "Actions for design-review",
+        });
+        expect(teamButtonBox.x + teamButtonBox.width).toBeLessThanOrEqual(
+          (await actions.boundingBox()).x,
+        );
+        await teamButton.click();
+        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+      },
+    );
+
+    appTest(
+      "leave the button off a row its plugin rules out, keeping the menu item",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&channel-row-button&row-button-off=gamma`,
+        );
+        await openPage(page, "Messages");
+        const general = page.getByRole("button", {
+          name: "general",
+          exact: true,
+        });
+        await general.click();
+        await general.hover();
+        const row = general.locator(
+          "xpath=ancestor::*[@data-channel-sidebar-row][1]",
+        );
+        await expect(row.getByRole("button", { name: "New Lead" })).toHaveCount(
+          0,
+        );
+        await page
+          .getByRole("button", { name: "Channel actions", exact: true })
+          .click();
+        await page
+          .getByRole("menu", { name: "Channel actions", exact: true })
+          .getByRole("menuitem", { name: "New Lead", exact: true })
+          .click();
+        await expect(page.getByText("New Lead for gamma")).toBeVisible();
+      },
+    );
+
+    appTest(
+      "keep a selected Team row's button while its own actions hold the pointer",
+      async ({ page, app }) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&channel-row-button`,
+        );
+        await openPage(page, "Messages");
+        const team = page.locator('[data-team-row-channel-group="alpha"]');
+        const review = team.getByRole("button", {
+          name: "design-review",
+          exact: true,
+        });
+        const rowButton = team.getByRole("button", { name: "New Lead" });
+        const newTask = team.getByRole("button", {
+          name: "New task in design-review",
+        });
+        await review.click({ position: { x: 40, y: 8 } });
+        await newTask.hover();
+        await expect(team.locator("[data-row-button-slot]")).toHaveCSS(
+          "opacity",
+          "1",
+        );
+        expect(
+          (await rowButton.boundingBox()).x +
+            (await rowButton.boundingBox()).width,
+        ).toBeLessThanOrEqual((await newTask.boundingBox()).x);
+        await rowButton.click();
+        await expect(page.getByText("New Lead for alpha")).toBeVisible();
+
+        // An ineligible channel has no button.
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&channel-row-button&row-button-ineligible`,
+        );
+        await openPage(page, "Messages");
+        await review.click({ position: { x: 40, y: 8 } });
+        await review.hover({ position: { x: 40, y: 8 } });
+        await expect(newTask).toHaveCSS("opacity", "1");
+        await expect(rowButton).toHaveCount(0);
+      },
+    );
+  });
+
   appTest.describe("Team channel actions", () => {
     const title = "alpha-channel-planning-and-weekly-status-updates";
     appTest.use({

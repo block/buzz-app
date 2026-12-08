@@ -264,3 +264,88 @@
 .tileBadge [data-tile-unread-dot] {
   box-shadow: 0 0 0 1px var(--surface-panel);
 }
+
+/* The selected row's panel buttons follow its name, after any Team-row
+   controls. The name's space and the buttons share this geometry, so the name
+   truncates before them. */
+.rowButtonSpace {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+  visibility: hidden;
+}
+.rowButtonFace,
+.rowButtonSlot [data-row-button] {
+  padding-inline: var(--space-1) var(--space-2);
+}
+.rowButtonFace {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-row-gap);
+}
+.rowButtonIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+}
+/* The plus sits about 2px from its text: the icon box's trailing edge takes
+   back the row gap and the glyph's own inset. */
+.rowButtonIcon {
+  margin-inline-end: calc(
+    var(--space-half) -
+    var(--space-row-gap) -
+    var(--space-1)
+  );
+}
+.row > .rowButtonSlot {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  gap: var(--space-1);
+  translate: 0 -50%;
+}
+/* A translucent pill in the selected fill's ink, like the row controls on it. */
+.rowButtonSlot [data-row-button] {
+  --button-ink: var(--text-sidebar-selected);
+  --text-standard: var(--text-sidebar-selected);
+  --interaction-fill: color-mix(in srgb, var(--button-ink) 16%, transparent);
+  --interaction-hover: color-mix(in srgb, var(--button-ink) 24%, transparent);
+  --interaction-pressed: color-mix(in srgb, var(--button-ink) 32%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  /* Shown while the row is pointed at or holds keyboard focus. At rest the
+     name keeps its room and the buttons stay in the Tab order, like the row's
+     Actions. Separate rules: see the Shared rules above. */
+  .row .rowButtonSpace {
+    display: none;
+  }
+  .row > .rowButtonSlot {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .row:is(:hover, [data-action-menu-open]) .rowButtonSpace {
+    display: inline-flex;
+  }
+  .row:is(:hover, [data-action-menu-open]) > .rowButtonSlot {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  :where(html[data-keyboard-navigation])
+    .row:has(:focus-visible)
+    .rowButtonSpace {
+    display: inline-flex;
+  }
+  :where(html[data-keyboard-navigation])
+    .row:has(:focus-visible)
+    > .rowButtonSlot {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* The revealed actions cover the row's trailing edge: keep the buttons clear. */
+  .row[data-row-action] .rowButtonSpace {
+    margin-inline-end: calc(var(--row-action-reserve) + var(--space-1));
+  }
+}

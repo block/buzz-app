@@ -92,6 +92,15 @@ export type Panel = Readonly<{
   channelMenu?: Readonly<{
     label: string;
     eligible(channel: ChannelSummary, session: RelaySession): boolean;
+    /** Optional button on the selected channel's sidebar row, shown while
+     * the row is pointed at or holds focus. The host draws a plus before
+     * `text`; `label` stays its accessible name. It opens like the item and
+     * shows only where both `eligible` and its own `eligible` (default true)
+     * hold. */
+    rowButton?: Readonly<{
+      text: string;
+      eligible?(channel: ChannelSummary, session: RelaySession): boolean;
+    }>;
   }>;
   /** Optional context menu action for links to this panel. */
   linkMenu?: Readonly<{
@@ -269,6 +278,20 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
+    const rowButton = panel.channelMenu?.rowButton;
+    if (
+      rowButton !== undefined &&
+      (!rowButton ||
+        typeof rowButton.text !== "string" ||
+        !rowButton.text.trim() ||
+        [...rowButton.text].length > 40 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(rowButton.text) ||
+        (rowButton.eligible !== undefined &&
+          typeof rowButton.eligible !== "function"))
+    )
+      throw new Error(
+        "A channel menu row button needs short, plain text and an optional eligibility predicate",
+      );
     const { linkMenu, ...definition } = panel;
     let menuAction: Panel["linkMenu"];
     if (linkMenu !== undefined) {
@@ -306,7 +329,15 @@ export class PanelsService extends Service implements Panels {
       ...(menuAction && { linkMenu: menuAction }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
-        channelMenu: Object.freeze({ ...panel.channelMenu }),
+        channelMenu: Object.freeze({
+          ...panel.channelMenu,
+          ...(rowButton && {
+            rowButton: Object.freeze({
+              text: rowButton.text,
+              ...(rowButton.eligible && { eligible: rowButton.eligible }),
+            }),
+          }),
+        }),
       }),
     });
   }

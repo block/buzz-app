@@ -298,3 +298,47 @@
     margin-inline-end: calc(var(--sidebar-row-action-size) + var(--space-1));
   }
 }
+
+@media (hover: hover) and (pointer: fine) {
+  /* A selected Team row's revealed actions cover its trailing edge: keep its
+     panel buttons clear, as its controls are. */
+  .teamRow:has(
+    > :first-child:hover,
+    > :first-child[data-action-menu-open],
+    > .teamRowSlot > :not(.teamRowBody):hover,
+    :focus-visible
+  ) [data-row-button-space] {
+    margin-inline-end: calc(var(--sidebar-row-action-size) + var(--space-1));
+  }
+
+  /* Shown panel buttons follow the controls, and take over keeping clear. */
+  :where(html[data-keyboard-navigation])
+    .teamRow:has(> :first-child :focus-visible)
+    .controlSpace:has(+ [data-row-button-space]) {
+    margin-inline-end: 0;
+  }
+
+  .teamRow:has(
+      > :first-child:hover,
+      > :first-child[data-action-menu-open],
+      > .teamRowSlot > :not(.teamRowBody):hover
+    )
+    .controlSpace:has(+ [data-row-button-space]) {
+    margin-inline-end: 0;
+  }
+
+  /* They stay while its portaled controls hold the pointer, as the row's
+     other actions do. */
+  .teamRow:has(> .teamRowSlot > :not(.teamRowBody):hover)
+    > :first-child
+    [data-row-button-space] {
+    display: inline-flex;
+  }
+
+  .teamRow:has(> .teamRowSlot > :not(.teamRowBody):hover)
+    > :first-child
+    > [data-row-button-slot] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

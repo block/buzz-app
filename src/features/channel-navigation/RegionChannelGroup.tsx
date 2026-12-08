@@ -28,6 +28,7 @@ import type {
   SoloChannelGroupProps,
   SoloRowControl,
 } from "./solo-navigation-contract";
+import { placeAfterName } from "./place-after-name";
 import { RegionDestinationContext } from "./SoloDestination";
 import { SoloDisclosure } from "./SoloDisclosure";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
@@ -211,42 +212,6 @@ function focusTeamRow(channelId: string, section: string) {
   }
 }
 
-/** Keeps the control slot over the space the name reserves for it. */
-function placeControls(slot: HTMLElement) {
-  const row = slot.parentElement;
-  const space = row?.querySelector<HTMLElement>(
-    "[data-team-row-control-space]",
-  );
-  const name = space?.parentElement;
-  if (!row || !space || !name) return () => {};
-  const measure = () => {
-    // Hovered controls hold still: revealed row actions would otherwise move
-    // them out from under the pointer. They catch up when the pointer leaves.
-    if (slot.matches(":hover")) return;
-    const box = row.getBoundingClientRect();
-    const rect = space.getBoundingClientRect();
-    // Layout pixels: a transformed sidebar scales both boxes alike.
-    const scale = row.offsetWidth ? box.width / row.offsetWidth : 1;
-    slot.style.left = `${(rect.left - box.left) / scale}px`;
-    slot.style.top = `${(rect.top + rect.height / 2 - box.top) / scale}px`;
-  };
-  measure();
-  slot.addEventListener("pointerleave", measure);
-  if (typeof ResizeObserver === "undefined")
-    return () => slot.removeEventListener("pointerleave", measure);
-  // The space moves only as the label, the name, the row or the controls resize.
-  // The label matters alone when revealed actions shrink an already truncated
-  // name: the hover reserve is a margin, outside the space's observed box.
-  const observer = new ResizeObserver(measure);
-  const label = name.firstElementChild;
-  for (const target of [row, name, space, ...(label ? [label] : [])])
-    observer.observe(target);
-  return () => {
-    slot.removeEventListener("pointerleave", measure);
-    observer.disconnect();
-  };
-}
-
 /** Frames a Team channel row with the region group that asked for its place. */
 export function TeamRowChannelGroup({
   session,
@@ -265,7 +230,7 @@ export function TeamRowChannelGroup({
   const controlSlot = useCallback(
     (node: HTMLDivElement) => {
       const hide = store?.showControls(channelId, node);
-      const unplace = placeControls(node);
+      const unplace = placeAfterName(node, "data-team-row-control-space");
       return () => {
         unplace();
         hide?.();

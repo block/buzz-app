@@ -9,7 +9,14 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import {
+  ChannelNavigationProvider,
+  useChannelNavigation,
+  type ChannelRowButton,
+} from "../../features/channel-navigation/ChannelNavigationState";
+import type { ChannelSummary } from "../../features/relay/contracts";
+import type { RelayData } from "../../features/relay/service";
 import {
   SPRING_LOAD_DELAY_MS,
   SPRING_LOAD_GRACE_MS,
@@ -182,4 +189,75 @@ it("opens its conversation when a file drag rests on it, unless already open", (
   } finally {
     vi.useRealTimers();
   }
+});
+
+const channel = { id: "general", name: "general", channelType: "stream" };
+const connection = {
+  session: { sidebarPreferences: { setMute: async () => [] } },
+  status: "ready",
+  scope: "row-test",
+};
+const relay = {
+  snapshot: () => connection,
+  subscribe: () => () => {},
+} as unknown as RelayData;
+function RowButtonHarness({
+  eligible,
+  selected,
+  activate,
+}: {
+  eligible: boolean;
+  selected: boolean;
+  activate: (trigger: HTMLElement | null) => void;
+}) {
+  return (
+    <ChannelNavigationProvider relay={relay}>
+      <LendRowButtons
+        channelId="general"
+        buttons={() =>
+          eligible
+            ? [{ key: "panel", text: "Lead", label: "New Lead", activate }]
+            : []
+        }
+      />
+      <ChannelSidebarRow
+        channel={channel as ChannelSummary}
+        icon={<svg />}
+        selected={selected ? "general" : undefined}
+        onSelect={() => {}}
+        onPrepare={() => {}}
+      />
+    </ChannelNavigationProvider>
+  );
+}
+function LendRowButtons({
+  channelId,
+  buttons,
+}: {
+  channelId: string;
+  buttons: () => readonly ChannelRowButton[];
+}) {
+  const rowButtons = useChannelNavigation()?.rowButtons;
+  useLayoutEffect(
+    () => rowButtons?.publish({ channelId, buttons }),
+    [rowButtons, channelId, buttons],
+  );
+  return null;
+}
+
+it("lends the selected row its eligible channel menu buttons, which open their panel", async () => {
+  const activate = vi.fn();
+  const view = render(
+    <RowButtonHarness eligible selected={false} activate={activate} />,
+  );
+  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  view.rerender(
+    <RowButtonHarness eligible={false} selected activate={activate} />,
+  );
+  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  view.rerender(<RowButtonHarness eligible selected activate={activate} />);
+  const button = screen.getByRole("button", { name: "New Lead" });
+  expect(button).toHaveTextContent("Lead");
+  await userEvent.setup().click(button);
+  expect(activate).toHaveBeenCalledWith(button);
 });

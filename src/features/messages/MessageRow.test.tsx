@@ -716,7 +716,7 @@ it("lets a plugin action placed open claim a thread title's tap, and shows it at
     pluginId: "test.plugin",
     revision: "one",
     placement: "open" as const,
-    openFallback: "toolbar" as const,
+    openFallback: "toolbar" as "toolbar" | "menuItem",
     matches: () => matches,
     component: ({ close }: { close(): void }) => (
       <button type="button" onClick={close}>
@@ -731,7 +731,7 @@ it("lets a plugin action placed open claim a thread title's tap, and shows it at
     threadTitle: true as const,
   };
   const draw = (
-    actions: ReturnType<typeof opener>[],
+    actions: (ReturnType<typeof opener> & { order?: number })[],
     shown: ChannelMessage = title,
     layout: "timeline" | "thread" = "timeline",
   ) => (
@@ -777,6 +777,28 @@ it("lets a plugin action placed open claim a thread title's tap, and shows it at
       screen.getByRole("button", { name: "View thread: 23 replies" }),
     );
     expect(openThread).toHaveBeenLastCalledWith(id, id);
+    // A second open action loses the claim by order, so it shows at its
+    // menu fallback while the first keeps the tap.
+    const second = {
+      ...opener("unarchive", true),
+      title: "Unarchive task",
+      order: 1,
+      openFallback: "menuItem" as const,
+    };
+    rerender(draw([second, opener("open-task", true)]));
+    expect(
+      screen.getByRole("button", { name: /^Go to task: Thread by Alex/ }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Unarchive task" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Go to task" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
     // A title in full in its thread, and a reply, claim no tap, so the
     // action shows at its fallback.
     rerender(draw([opener("open-task", true)], title, "thread"));

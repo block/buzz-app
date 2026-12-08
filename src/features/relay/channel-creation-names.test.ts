@@ -338,6 +338,7 @@ it.each([
   { labels: "ab" },
   { labels: 5 },
   { system: null },
+  { migration: null },
 ])(
   "rejects an invalid named request alone, not with a valid one it would share a key with: %o",
   async (invalid) => {

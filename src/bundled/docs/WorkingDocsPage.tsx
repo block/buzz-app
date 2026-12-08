@@ -215,7 +215,7 @@ export function WorkingDocsCommunity({
   const { titles: trashTitles, loading: trashTitlesLoading } = useTrashTitles(
     workspace,
     collection.docs,
-    trash || (!!query && !shared),
+    trash,
   );
   const title = (doc: DocCard) =>
     docDisplayTitle(doc, trashTitles.get(doc.revision));
@@ -302,7 +302,6 @@ export function WorkingDocsCommunity({
         revisions: bodyMatches.revisions,
       });
   }, [bodyMatches.revisions, collectionScope, query, searchPending, selected]);
-  const globalSearch = !!shownQuery && collectionScope === "all";
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const reveal = useCallback((address: DocAddress) => {
@@ -387,9 +386,7 @@ export function WorkingDocsCommunity({
       }
     }
   }, [request, initial, destination, reveal, visit]);
-  const visible = collection.docs.filter(
-    (doc) => globalSearch || doc.deleted === trash,
-  );
+  const visible = collection.docs.filter((doc) => doc.deleted === trash);
   return (
     <DocsPage
       community={workspace.session.scope.replace(/:[0-9a-f]{64}$/, "")}

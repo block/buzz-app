@@ -309,6 +309,17 @@ test("opens a Trash-only list, searches by retained title, and returns via the b
   await expect(activeLink).toHaveCount(0);
   await breadcrumb.getByRole("button", { name: "Docs", exact: true }).click();
   await expect(activeLink).toBeVisible();
+  const indexSearch = page.getByRole("searchbox", {
+    name: "Search docs",
+    exact: true,
+  });
+  await indexSearch.fill("Connected docs");
+  await page.getByRole("heading", { name: "Docs", exact: true }).click();
+  await expect(indexSearch).not.toBeFocused();
+  await activeLink.click();
+  await expect(page.getByRole("article", { name: title })).toBeVisible();
+  await page.goBack();
+  await expect(indexSearch).toHaveValue("Connected docs");
   await activeLink.click();
   await pageAction(
     page,
@@ -322,16 +333,13 @@ test("opens a Trash-only list, searches by retained title, and returns via the b
   await backCrumb(page).click();
   const docs = page.getByRole("list", { name: "Docs" });
   await expect(activeLink).toHaveCount(0);
-  const indexSearch = page.getByRole("searchbox", {
-    name: "Search docs",
-    exact: true,
-  });
   await indexSearch.fill("Connected docs");
   await expect(
-    page
-      .getByRole("list", { name: "Trash", exact: true })
-      .getByRole("link", { name: `${title} (in Trash)` }),
+    page.getByText("No matching docs.", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "Trash", exact: true }),
+  ).toHaveCount(0);
   await indexSearch.fill("");
   await trashFolder.press("Enter");
   await expect(
@@ -344,7 +352,7 @@ test("opens a Trash-only list, searches by retained title, and returns via the b
   await expect(trashedLink).toBeVisible();
   await expect(trash.getByRole("link")).toHaveCount(1);
   await page.goBack();
-  await expect(docs).toBeVisible();
+  await expect(indexSearch).toHaveValue("Connected docs");
   await page.goForward();
   await expect(trashedLink).toBeVisible();
   await search.fill("Storage research");

@@ -530,7 +530,7 @@ when you restart the app.
 The main collection shows a page preview for each doc you own. Each preview
 shows the title, the last editor’s avatar, and the relative save time. Hover
 over the avatar for the editor’s name. Search from the main index for Doc titles and contents across your Docs and
-Shared. Results also include matching folder names and retained titles in Trash.
+Shared. Results also include matching folder names. Search inside **Trash** to find retained titles.
 Search inside a folder to limit results to that folder. Open
 **Shared** to see direct shares first and community shares below.
 Loaded collections follow saved revisions and access changes. Revoked docs are

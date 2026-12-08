@@ -174,7 +174,7 @@ export function DocsPage({
     },
   ];
   const groups: typeof sharedGroups = globalSearch
-    ? [ownDocs, ...sharedGroups, trashDocs]
+    ? [ownDocs, ...sharedGroups]
     : showShared
       ? sharedGroups
       : [trash ? trashDocs : ownDocs];

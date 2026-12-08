@@ -962,8 +962,10 @@ export function Settings({
   const pluginFiltersActive =
     pluginFilter !== "all" || pluginQuery.trim() !== "";
   const reducedMotion = useReducedMotion();
+  const animatePluginLayout =
+    !reducedMotion && selected === "plugins" && pluginFiltersActive;
   const listMotion = {
-    layout: reducedMotion ? (false as const) : ("position" as const),
+    layout: animatePluginLayout ? ("position" as const) : (false as const),
     initial: reducedMotion ? (false as const) : { opacity: 0, y: 8 },
     animate: { opacity: 1, y: 0 },
     ...(reducedMotion ? {} : { exit: { opacity: 0 } }),

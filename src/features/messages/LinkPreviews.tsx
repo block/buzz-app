@@ -20,7 +20,7 @@ import type {
   LinkPreviewStatus,
 } from "../conversation/contracts";
 import { useTargetOpener } from "../conversation/opener";
-import { useDragScroll } from "../../shared/design-system/useDragScroll";
+import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
@@ -241,7 +241,6 @@ export function LinkPreviews({
     });
     return () => observer.disconnect();
   });
-  const drag = useDragScroll();
   const focusLost = useRef(false);
   // A card that leaves while focused hands focus back here.
   const [guardFocus] = useState(() => (node: HTMLElement | null) => () => {
@@ -273,16 +272,15 @@ export function LinkPreviews({
   const blanks = new Set(blank.split("\n"));
   const drawn = cards.some(({ key }) => !blanks.has(key));
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
-    <div
+    <ScrollRow
       ref={container}
-      className={`${styles.previews} buzz-snap-row buzz-thin-scrollbar`}
+      className={styles.previews}
       role="group"
       aria-label="Link previews"
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
       data-drawn={drawn ? "" : undefined}
-      {...drag}
+      data-sent={messageId === undefined ? undefined : ""}
     >
       {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);
@@ -335,6 +333,6 @@ export function LinkPreviews({
           </div>
         );
       })}
-    </div>
+    </ScrollRow>
   );
 }

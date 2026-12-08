@@ -20,7 +20,7 @@ type Press = {
 const px = (value: string) => Number.parseFloat(value) || 0;
 
 /** Every scroll position where a tile's start meets the row's, as
- * `buzz-snap-row` snaps them, plus both ends of the row. */
+ * `ScrollRow` snaps them, plus both ends of the row. */
 function snapPositions(row: HTMLElement) {
   const style = getComputedStyle(row);
   const padStart = px(style.scrollPaddingInlineStart);
@@ -77,7 +77,7 @@ function settle(row: HTMLElement, speed: number) {
   glides.set(row, requestAnimationFrame(step));
 }
 
-/** Handlers for a `buzz-snap-row` so a mouse can drag it sideways, as touch
+/** Handlers for a `ScrollRow` so a mouse can drag it sideways, as touch
  * and trackpads scroll it natively. A press that barely moves stays a click;
  * one that drags never opens or selects the tile under it. */
 export function useDragScroll() {

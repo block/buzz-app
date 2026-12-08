@@ -14,6 +14,12 @@
   margin: 0;
   padding: 0;
 }
+/* A sent message's cards sit apart from the bubble above and the message
+   below. */
+.previews[data-sent]:not(:empty) {
+  margin-block: calc(var(--space-2) - var(--space-1))
+    calc(var(--space-4) - var(--space-1));
+}
 .previews:focus {
   outline: none;
 }
@@ -25,14 +31,9 @@ html[data-keyboard-navigation] .previews:focus-visible {
 .previews:not([data-drawn]):focus-visible {
   min-height: var(--space-2);
 }
-.previews > *,
+/* A card's wrapper is the row's item; the card fills it. */
 .card > * {
   max-width: 100%;
-}
-/* Beside another drawn card, each stops short so the next one peeks past the
-   edge and the row reads as holding more. */
-.previews:has(> :not([hidden]) ~ :not([hidden])) > * {
-  max-width: calc(100% - var(--space-8));
 }
 .setup {
   display: flex;

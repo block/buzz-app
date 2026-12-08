@@ -744,6 +744,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "scroll-row",
+    name: "ScrollRow",
+    purpose:
+      "One row of items that scrolls sideways instead of wrapping, such as a message's link previews.",
+    behavior:
+      "Snaps an item's start to its edge; a mouse drags and flings it. Beside another item, each stops short so the next one peeks in, and no scrollbar shows.",
+    variants: ["default"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Messages",
+    source: "shared/design-system/ui/ScrollRow.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
     slug: "preview-card",
     name: "PreviewCard",
     purpose:

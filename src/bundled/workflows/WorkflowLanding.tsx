@@ -183,6 +183,8 @@ function useLandingDefinitions(
     /** Armed only for a relay admission pause, for its retry-after. */
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pauses = 0;
+    /** The relay kept pausing: only the user retries, never a reconnect. */
+    let capped = false;
     let offline = false;
     let purgeGeneration = 0;
     let state = { snapshots, stall, purgeGeneration };
@@ -208,6 +210,7 @@ function useLandingDefinitions(
       clearTimeout(timer);
       timer = undefined;
       stall = undefined;
+      capped = false;
     };
     const release = (read: Read | undefined) => {
       read?.stop();
@@ -286,6 +289,7 @@ function useLandingDefinitions(
       const paused = snapshot.cause === "paused";
       // A relay that keeps pausing gets three quiet waits, then a manual retry.
       const wait = paused ? ++pauses <= 3 : !!snapshot.cause;
+      capped = paused && !wait;
       stall = {
         wait,
         reason:
@@ -424,8 +428,8 @@ function useLandingDefinitions(
       },
       reconnect() {
         offline = false;
-        // An admission pause keeps its own retry-after.
-        if (stall && !timer) store.retry();
+        // An admission pause keeps its own retry-after, and its cap.
+        if (stall && !timer && !capped) store.retry();
       },
       refresh(ids = channelIds, afterPending = false) {
         invalidated = false;

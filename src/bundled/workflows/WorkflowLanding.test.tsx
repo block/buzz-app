@@ -689,6 +689,9 @@ it("keeps a pause quiet while disconnected, then stops waiting after repeated pa
       "Relay requests are still paused.",
     );
     expect(vi.getTimerCount()).toBe(0);
+    // A reconnect is not the manual retry the cap asks for.
+    await act(async () => fixture.owner.reconnect());
+    expect(fixture.reads).toHaveLength(4);
     await act(async () =>
       fireEvent.click(
         screen.getByRole("button", { name: "Retry workflow discovery" }),

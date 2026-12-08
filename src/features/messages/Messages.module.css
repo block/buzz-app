@@ -1109,16 +1109,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   ) {
   flex-wrap: nowrap;
 }
-.messageBody
-  [data-reply-connector]
-  > [class~="buzz-button-label"]
-  > [data-avatar-stack] {
-  /* Give the count priority and keep the most recent avatars in view. */
-  flex-shrink: 1;
-  min-inline-size: 0;
-  justify-content: flex-end;
-  overflow: clip;
-}
 .messageBody [data-thread-summary] {
   max-width: 100%;
   align-self: flex-start;

@@ -110,9 +110,17 @@
 }
 .breadcrumb > li {
   display: flex;
-  min-width: 0;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+/* Only the current page truncates; ancestors and separators keep their size. */
+.breadcrumb > li:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.breadcrumb svg {
+  flex: none;
 }
 .breadcrumb h2 {
   color: var(--text-standard);

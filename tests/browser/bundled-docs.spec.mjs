@@ -285,7 +285,7 @@ test("continues editing through creation and a background save", async ({
   await expect(done).not.toBeChecked();
 });
 
-test("opens a Trash-only list, searches by retained title, and returns via the folder pill", async ({
+test("opens a Trash-only list, searches by retained title, and returns via the breadcrumb", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/bundled-docs.html");

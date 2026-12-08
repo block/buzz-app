@@ -246,12 +246,14 @@ export function DocsPage({
                 }
                 value={query}
                 onValueChange={(value) => search(value)}
-                onBlur={(event) => {
+                onBlur={({ relatedTarget }) => {
                   if (
-                    event.relatedTarget !== docsCrumbRef.current &&
-                    !foldersRef.current?.contains(event.relatedTarget)
+                    relatedTarget &&
+                    (relatedTarget === docsCrumbRef.current ||
+                      foldersRef.current?.contains(relatedTarget))
                   )
-                    search(query, true);
+                    return;
+                  search(query, true);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") search(query, true);

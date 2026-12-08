@@ -95,8 +95,8 @@ function parsedLinks(source: string): WrittenLink[] {
 }
 
 /** Where the address of a `[label](url)` link without a title is written in
- * `source`, from its `(`, and whether it is in angle brackets, which keeps its
- * label and asks for no preview. */
+ * `source`, without the space around it, and whether it is in angle brackets,
+ * which keeps its label and asks for no preview. */
 export function labeledAddress(
   node: Readonly<{
     title?: string | null | undefined;
@@ -109,8 +109,13 @@ export function labeledAddress(
   if (node.title != null || source[end - 1] !== ")") return undefined;
   const from = (node.children?.at(-1)?.position?.end.offset ?? start + 1) + 1;
   if (source.slice(from - 1, from + 1) !== "](") return undefined;
-  const text = source.slice(from + 1, end - 1).trim();
-  return { start: from, text, angle: text.startsWith("<") };
+  const raw = source.slice(from + 1, end - 1);
+  const text = raw.trim();
+  return {
+    start: from + 1 + raw.indexOf(text),
+    text,
+    angle: text.startsWith("<"),
+  };
 }
 
 /** `source` with exactly one occurrence of a link rewritten to `<url>`, or to
@@ -152,7 +157,7 @@ export function angleLinkEdit(
       ? {
           start: match.start,
           end: match.end,
-          text: `${source.slice(match.start, address.start)}(<${address.text}>)`,
+          text: `${source.slice(match.start, address.start)}<${address.text}>${source.slice(address.start + address.text.length, match.end)}`,
         }
       : undefined;
   }

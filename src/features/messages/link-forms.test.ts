@@ -48,6 +48,13 @@ it("keeps a labeled link's label", () => {
   expect(
     angleLink(`[](${url})`, { url, written: "labeled", occurrence: 0 }),
   ).toBe(`[](<${url}>)`);
+  expect(
+    angleLink(`[docs](\n  ${url} )`, {
+      url,
+      written: "labeled",
+      occurrence: 0,
+    }),
+  ).toBe(`[docs](\n  <${url}> )`);
 });
 
 it("writes a scheme-less address with its scheme", () => {

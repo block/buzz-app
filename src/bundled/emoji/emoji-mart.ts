@@ -25,8 +25,9 @@ import {
 import { rootFontSize, spaciousGrid } from "./picker-layout";
 
 const martSearch = SearchIndex.search;
-/** Like colon suggestions: exact names, then name prefixes, then other
- * matches, each ordered by the reader's picks. The sort is stable, so equal
+/** Like colon suggestions: the typed name itself, then names equal or
+ * starting with it apart from case and separators, then other matches, each
+ * ordered by the reader's picks. The sort is stable, so equal
  * matches keep Mart's order: its score, then ID. */
 function rankByUsage<T extends { id: string }>(
   value: string,
@@ -34,10 +35,13 @@ function rankByUsage<T extends { id: string }>(
   name: (emoji: T) => string,
   uses: (id: string) => number,
 ) {
-  const query = normalize(value.replaceAll(":", ""));
+  const literal = value.replaceAll(":", "").trim().toLowerCase();
+  const query = normalize(literal);
   const tier = (emoji: T) => {
-    const shown = normalize(name(emoji));
-    return shown === query ? 0 : shown.startsWith(query) ? 1 : 2;
+    const shown = name(emoji).toLowerCase();
+    if (shown === literal) return 0;
+    const loose = normalize(shown);
+    return loose === query ? 1 : loose.startsWith(query) ? 2 : 3;
   };
   return results
     .map((emoji) => ({ emoji, tier: tier(emoji), uses: uses(emoji.id) }))

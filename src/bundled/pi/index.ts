@@ -109,6 +109,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
 
   agents.register<Config>({
     supportsGuardedWake: true,
+    wakeReceipts: true,
+    standaloneWakeReceipts: true,
     id: TYPE_ID,
     hooks: { events: ["beforeTool", "afterTool"] },
     retire: (pubkey) => runtime.retire(pubkey),

@@ -41,6 +41,16 @@ const HOOKS: AcpHooks = {
   env: { HOOK: "hook", SHARED: "hook" },
 };
 
+const deferred = <T = void>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+};
+
 const tools: ToolServer = async (_conversation, message) => ({
   jsonrpc: "2.0",
   id: message.id,
@@ -62,14 +72,16 @@ function fakeHarness(
     exitCode?: number;
     /** Turns stay open until finished. */
     hold?: boolean;
+    /** Steer requests wait in `steerReplies` until the test answers. */
+    holdSteer?: boolean;
     /** Session ids name their process, and a cancel ends its session's turn. */
     cancels?: boolean;
     /** Kill asks it to stop, and it never exits. */
     holdExit?: boolean;
     /** Rejects this many prompts first, as a harness signed out does. */
     rejectPrompts?: number;
-    /** Every prompt is answered with this error. */
-    promptError?: { code: number; message: string };
+    /** Rejected prompts use this error, or every prompt when no count is given. */
+    promptError?: { code: number; message: string; data?: unknown };
     /** Why a turn that ran ends. */
     stopReason?: string;
     /** The option state sessions open, resume and load with. */
@@ -118,6 +130,7 @@ function fakeHarness(
     options.holdReopen === true ||
     options.configOptions !== undefined;
   const closes: (() => void)[] = [];
+  const steerReplies: (() => void)[] = [];
   let servers = 0;
   let rejectPrompts = options.rejectPrompts ?? 0;
   const serve = async (): Promise<HostMcpServer> => {
@@ -238,8 +251,18 @@ function fakeHarness(
             reply(id, "loadResult" in options ? options.loadResult : {});
           } else if (method === "session/prompt" && rejectPrompts > 0) {
             rejectPrompts--;
-            send({ id, error: { code: -32000, message: "Sign in first" } });
-          } else if (method === "session/prompt" && options.promptError)
+            send({
+              id,
+              error: options.promptError ?? {
+                code: -32000,
+                message: "Sign in first",
+              },
+            });
+          } else if (
+            method === "session/prompt" &&
+            options.rejectPrompts === undefined &&
+            options.promptError
+          )
             send({ id, error: options.promptError });
           else if (method === "session/prompt") {
             const sessionId = String(params.sessionId);
@@ -271,7 +294,8 @@ function fakeHarness(
             const turn = running.get(String(params.sessionId));
             if (turn && `run-${turns.indexOf(turn) + 1}` === params.runId) {
               turn.steered.push(String(params.text));
-              reply(id, {});
+              if (options.holdSteer) steerReplies.push(() => reply(id, {}));
+              else reply(id, {});
             } else
               send({ id, error: { code: -32602, message: "No active run" } });
           }
@@ -288,7 +312,17 @@ function fakeHarness(
   };
   const sent = (method: string) =>
     received.filter((message) => message.method === method);
-  return { spawn, serve, started, received, turns, sent, reopens, closes };
+  return {
+    spawn,
+    serve,
+    started,
+    received,
+    turns,
+    sent,
+    reopens,
+    closes,
+    steerReplies,
+  };
 }
 
 const start = (
@@ -605,6 +639,97 @@ describe("a session with a steering hook", () => {
     harness.turns[0]?.finish();
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
   });
+
+  it.each(["saved receipt", "saved timeout", "ordinary receipt"] as const)(
+    "settles a stopped steer without blocking or changing the next turn (%s)",
+    async (mode) => {
+      vi.useFakeTimers();
+      const harness = fakeHarness({ hold: true, holdSteer: true });
+      const acp = await start(
+        harness,
+        {},
+        {
+          ...HOOKS,
+          steering: {
+            runId: (update) =>
+              update.sessionUpdate !== "run"
+                ? null
+                : typeof update.runId === "string"
+                  ? update.runId
+                  : undefined,
+            steer: async (process, sessionId, runId, text, receiptDeadline) => {
+              await process.request(
+                "steer",
+                { sessionId, runId, text },
+                receiptDeadline,
+              );
+            },
+          },
+        },
+      );
+      try {
+        const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+        const first = session.send("first");
+        await vi.advanceTimersByTimeAsync(0);
+        const delivered = vi.fn();
+        const receivedAfterStop = vi.fn();
+        const acknowledged = vi.fn();
+        const settled = vi.fn();
+        const second = session
+          .send("second", {
+            ...(mode !== "ordinary receipt" && {
+              dispatching: async () => true,
+              receivedAfterStop,
+            }),
+            delivered,
+            acknowledged,
+          })
+          .then(settled);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(harness.turns[0]?.steered).toEqual(["second"]);
+
+        session.interrupt();
+        const third = session.send("third");
+        harness.turns[0]?.finish(undefined, "cancelled");
+        await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+        if (mode !== "ordinary receipt") {
+          expect(settled).not.toHaveBeenCalled();
+          expect(harness.turns.map((turn) => turn.text)).toEqual(["first"]);
+        } else {
+          expect(harness.turns.map((turn) => turn.text)).toEqual([
+            "first",
+            "third",
+          ]);
+        }
+
+        if (mode !== "saved timeout") harness.steerReplies[0]?.();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(delivered).not.toHaveBeenCalled();
+        if (mode === "saved receipt") {
+          expect(receivedAfterStop).toHaveBeenCalledOnce();
+        } else if (mode === "saved timeout") {
+          expect(receivedAfterStop).not.toHaveBeenCalled();
+          expect(settled).toHaveBeenCalledWith(
+            expect.objectContaining({
+              ok: false,
+              error: expect.stringContaining("may not have taken the steer"),
+            }),
+          );
+          expect(settled.mock.calls[0]?.[0].undelivered).toBeUndefined();
+        }
+        expect(acknowledged).not.toHaveBeenCalled();
+        expect(harness.turns.map((turn) => turn.text)).toEqual([
+          "first",
+          "third",
+        ]);
+        harness.turns[1]?.finish();
+        await expect(third).resolves.toMatchObject({ ok: true });
+        await Promise.all([first, second]);
+      } finally {
+        await acp.stop();
+      }
+    },
+  );
 });
 
 describe("a session without hooks", () => {
@@ -877,6 +1002,68 @@ describe("a session without hooks", () => {
       code: -32000,
     });
   });
+
+  it("reports a saved wake as undelivered when Stop wins during its claim", async () => {
+    const harness = fakeHarness();
+    const acp = await start(harness);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    const refused = vi.fn();
+    await session.send("saved wake", {
+      async dispatching() {
+        session.interrupt();
+        return true;
+      },
+      refused,
+    });
+    expect(harness.sent("session/prompt")).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Stop", "Interest pause"] as const)(
+    "reports a saved wake refused when %s ends the held-prompt retry",
+    async (cancellation) => {
+      vi.useFakeTimers();
+      const harness = fakeHarness({
+        rejectPrompts: 1,
+        promptError: {
+          code: -32602,
+          message: "Invalid params",
+          data: "session already has an active Live run",
+        },
+      });
+      const acp = await start(
+        harness,
+        {},
+        {
+          ...HOOKS,
+          heldByOther: (error) => GOOSE.heldByOther?.(error) === true,
+        },
+      );
+      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const refused = vi.fn();
+      const delivered = vi.fn();
+      let current = true;
+      const sent = session.send("saved wake", {
+        current: () => current,
+        dispatching: async () => true,
+        refused,
+        delivered,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.sent("session/prompt")).toHaveLength(1);
+      if (cancellation === "Stop") session.interrupt();
+      else current = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await sent).toMatchObject({ undelivered: true });
+      expect(harness.sent("session/prompt")).toHaveLength(1);
+      expect(delivered).not.toHaveBeenCalled();
+      expect(refused).toHaveBeenCalledOnce();
+      await expect(session.send("new explicit retry")).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(harness.sent("session/prompt")).toHaveLength(2);
+    },
+  );
 
   it("drops an earlier prompt's error code when a later one is refused", async () => {
     const harness = fakeHarness({ rejectPrompts: 1, stopReason: "refusal" });
@@ -2336,15 +2523,6 @@ describe("holding a conversation", () => {
     });
     return { sessions, saved, harness };
   }
-  const deferred = <T = void>() => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    return { promise, resolve, reject };
-  };
 
   it("starts its work only once the old session's close is acknowledged, and messages wait for it", async () => {
     const harness = fakeHarness({ capabilities: CLOSES, holdClose: true });
@@ -2733,15 +2911,6 @@ describe("saved sessions under holds", () => {
   const CLOSES = {
     mcpCapabilities: { http: true },
     sessionCapabilities: { close: {} },
-  };
-  const deferred = <T = void>() => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    return { promise, resolve, reject };
   };
   const sessionsWith = (
     saved = new Map<string, SavedConversation>(),

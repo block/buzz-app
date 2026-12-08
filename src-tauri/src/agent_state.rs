@@ -10,7 +10,7 @@
 //! A file's name is its key, encoded. A key whose encoded name is too long for
 //! the file system gets a fixed-length name instead, `~` and the SHA-256 of the
 //! key, and its file holds `{"key": …, "value": …}` so `load` can recover it.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,21 @@ impl AgentState {
 
     /// Every key and its value. Unreadable or foreign files are skipped.
     pub(crate) fn load(&self) -> Result<HashMap<String, String>, String> {
+        self.scan("", &HashSet::new())
+    }
+
+    fn scan(
+        &self,
+        prefix: &str,
+        omit: &HashSet<String>,
+    ) -> Result<HashMap<String, String>, String> {
+        let wanted = |key: &str| {
+            key.starts_with(prefix)
+                && !omit.contains(key)
+                && !key
+                    .rsplit_once('.')
+                    .is_some_and(|(base, _)| omit.contains(base))
+        };
         let dir = self.dir()?;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -67,8 +82,10 @@ impl AgentState {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let key = decode(name);
-            if key.is_none() && !name.starts_with(HASHED) {
-                continue;
+            match &key {
+                Some(key) if !wanted(key) => continue,
+                None if !name.starts_with(HASHED) => continue,
+                _ => {}
             }
             let Ok(text) = fs::read_to_string(entry.path()) else {
                 continue;
@@ -77,7 +94,11 @@ impl AgentState {
                 Some(key) => (key, text),
                 None => match serde_json::from_str::<Hashed>(&text) {
                     // Skip a file whose key does not give its name.
-                    Ok(saved) if !saved.key.is_empty() && hashed_name(&saved.key) == name => {
+                    Ok(saved)
+                        if !saved.key.is_empty()
+                            && wanted(&saved.key)
+                            && hashed_name(&saved.key) == name =>
+                    {
                         (saved.key.into_owned(), saved.value.into_owned())
                     }
                     _ => continue,
@@ -120,6 +141,30 @@ impl AgentState {
     /// Returns what the file already held when it was there.
     pub(crate) fn add(&self, key: &str, value: &str) -> Result<Option<String>, String> {
         self.write(key, Some(value), true)
+    }
+
+    fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<Option<String>, String> {
+        let dir = self.dir()?;
+        fs::create_dir_all(dir).map_err(|_| "Could not create agent storage")?;
+        let gate = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(".compare-and-swap.lock"))
+            .map_err(|_| "Could not open agent storage lock")?;
+        fs2::FileExt::lock_exclusive(&gate).map_err(|_| "Could not lock agent storage")?;
+        let held = self.read(key)?;
+        if held.as_deref() != expected {
+            return Ok(held);
+        }
+        self.set(key, Some(value))?;
+        Ok(Some(value.to_owned()))
     }
 
     fn write(
@@ -303,6 +348,8 @@ pub(crate) fn decode(name: &str) -> Option<String> {
 pub(crate) async fn app_agent_state_load(
     state: tauri::State<'_, AgentState>,
     key: Option<String>,
+    prefix: Option<String>,
+    omit: Option<HashSet<String>>,
 ) -> Result<HashMap<String, String>, String> {
     match key {
         Some(key) => Ok(state
@@ -310,19 +357,32 @@ pub(crate) async fn app_agent_state_load(
             .map(|value| (key, value))
             .into_iter()
             .collect()),
-        None => state.load(),
+        None => match prefix {
+            Some(prefix) => state.scan(&prefix, &omit.unwrap_or_default()),
+            None => state.load(),
+        },
     }
 }
 
-/// Saves or removes `value` under `key`. With `absent`, it saves only if no
-/// file holds the key, and returns what the file held when one did.
+#[derive(Deserialize)]
+pub(crate) struct ExpectedValue {
+    value: Option<String>,
+}
+
+/// Saves or removes `value` under `key`. Callers updating a shared checkpoint
+/// pass `expected` and receive the value kept under the storage lock.
 #[tauri::command]
 pub(crate) async fn app_agent_state_set(
     state: tauri::State<'_, AgentState>,
     key: String,
     value: Option<String>,
     absent: Option<bool>,
+    expected: Option<ExpectedValue>,
 ) -> Result<Option<String>, String> {
+    if let Some(expected) = expected {
+        let value = value.ok_or("A compared write requires a new value")?;
+        return state.compare_and_swap(&key, expected.value.as_deref(), &value);
+    }
     match (value, absent.unwrap_or(false)) {
         (Some(value), true) => state.add(&key, &value),
         (value, _) => state.set(&key, value.as_deref()).map(|_| None),
@@ -332,6 +392,38 @@ pub(crate) async fn app_agent_state_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_compared_write_cannot_replace_newer_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = AgentState::new(Ok(dir.path().to_path_buf()));
+        let second = AgentState::new(Ok(dir.path().to_path_buf()));
+        assert_eq!(
+            first
+                .compare_and_swap("checkpoint", None, "first")
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            second
+                .compare_and_swap("checkpoint", Some("first"), "second")
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            first
+                .compare_and_swap("checkpoint", Some("first"), "stale")
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            second.read("checkpoint").unwrap().as_deref(),
+            Some("second")
+        );
+    }
 
     #[test]
     fn agents_root_preserves_startup_storage_errors() {
@@ -406,6 +498,31 @@ mod tests {
         assert_eq!(decode(".hidden"), None);
         assert_eq!(decode("bad%Z"), None);
         assert_eq!(decode("has space"), None);
+    }
+
+    #[test]
+    fn scans_only_the_prefix_and_skips_settled_keys_and_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(dir.path().to_path_buf()));
+        let long = format!("wake:{}", "scope".repeat(60));
+        for key in [
+            "other:prepared",
+            "wake:settled",
+            "wake:settled.done",
+            long.as_str(),
+        ] {
+            state.set(key, Some("data")).unwrap();
+        }
+        state.set("wake:prepared", Some("next")).unwrap();
+        let omit = HashSet::from(["wake:settled".to_owned()]);
+        assert_eq!(
+            state.scan("wake:", &omit).unwrap(),
+            HashMap::from([
+                (long, "data".to_owned()),
+                ("wake:prepared".to_owned(), "next".to_owned())
+            ]),
+        );
+        assert_eq!(state.load().unwrap().len(), 5);
     }
 
     #[test]

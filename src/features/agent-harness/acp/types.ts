@@ -150,8 +150,16 @@ export type ActivityReceipt = Readonly<{
   refresh?: (fresh?: boolean) => Promise<string>;
   /** The harness confirmed that it took the prompt or steer. */
   delivered?: () => void;
+  /** Records a saved steer receipt after its activity has stopped. */
+  receivedAfterStop?: () => void;
   /** Final guarded handoff, before the prompt or steer transport call. */
   accepted?: () => void;
+  /** A saved wake's handoff mark (`Delivery.dispatching`), awaited with the
+   * final input immediately before its prompt or steer; false sends nothing.
+   * Such an input is never sent again after a steer that may have reached
+   * the harness. */
+  dispatching?: (input: string) => Promise<boolean>;
+  refused?: () => void;
   /** Steps show on the latest acknowledged message of each scope. */
   activityScope?: string;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
@@ -298,11 +306,13 @@ export type AcpHooks = Readonly<{
     /** The running turn's id from an update: undefined when none runs,
      * null when the update says nothing about it. */
     runId(update: Record<string, unknown>): string | undefined | null;
+    refused?(error: unknown): boolean;
     steer(
       process: AcpProcess,
       sessionId: string,
       runId: string,
       text: string,
+      receiptDeadline?: { replyMs: number },
     ): Promise<void>;
   }>;
   /** Puts a session on `want` before a turn, keeping `session.chosen` to

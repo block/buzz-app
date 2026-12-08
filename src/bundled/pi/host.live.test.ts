@@ -37,13 +37,68 @@ import { defineExtension, defineTool, GenerationTask, Harness, hook } from "@ear
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 const originalOpen = Harness.open;
 let openedHarness;
+let failPlaces = false;
+let beforePlaces;
+let failConversationCreation = false;
+let failSetupRead;
+let refusedSubmissions = 0;
+const setupRetrySubmissions = [];
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
+  const snapshot = openedHarness.snapshot.bind(openedHarness);
+  openedHarness.snapshot = async (doc, ...args) => {
+    if (failSetupRead === "places-read" && doc.definition.kind === "buzz.places") {
+      failSetupRead = undefined;
+      throw new Error("Places read failed");
+    }
+    return snapshot(doc, ...args);
+  };
+  const createConversation = openedHarness.createConversation.bind(openedHarness);
+  openedHarness.createConversation = async (...args) => {
+    if (failConversationCreation) {
+      failConversationCreation = false;
+      throw new Error("Conversation storage failed");
+    }
+    const created = await createConversation(...args);
+    return new Proxy(created, {
+      get(target, key) {
+        if (key === "submit") return async (input, ...rest) => {
+          if (input.type === "input" && input.requestId?.startsWith("SETUP_RETRY"))
+            setupRetrySubmissions.push(input.requestId);
+          return target.submit(input, ...rest);
+        };
+        const value = target[key];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+  const commit = openedHarness.commit.bind(openedHarness);
+  openedHarness.commit = (write, ...rest) => failPlaces || beforePlaces ? commit((tx) =>
+    write(new Proxy(tx, { get(target, key) {
+      if (key === "doc") return (doc) => {
+        if (beforePlaces && doc.definition.kind === "buzz.places") {
+          const proceed = beforePlaces;
+          beforePlaces = undefined;
+          proceed();
+        }
+        if (failPlaces && doc.definition.kind === "buzz.places") {
+          failPlaces = false;
+          throw new Error("Places storage failed");
+        }
+        return target.doc(doc);
+      };
+      const value = target[key];
+      return typeof value === "function" ? value.bind(target) : value;
+    }})), ...rest) : commit(write, ...rest);
   const conversation = openedHarness.conversation.bind(openedHarness);
   openedHarness.conversation = async (...args) => {
+    if (failSetupRead === "conversation-read") {
+      failSetupRead = undefined;
+      throw new Error("Conversation read failed");
+    }
     const found = await conversation(...args);
     return found && new Proxy(found, { get: (target, key) => key === "submit"
-      ? async (...rest) => { const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
+      ? async (...rest) => { if (rest[0]?.requestId === "PLACES_FAILURE") refusedSubmissions++; if (rest[0]?.type === "input" && rest[0]?.requestId?.startsWith("SETUP_RETRY")) setupRetrySubmissions.push(rest[0].requestId); const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
       : typeof target[key] === "function" ? target[key].bind(target) : target[key] });
   };
   // While \`statusGate\` is set, reads of a request's status wait for it;
@@ -59,6 +114,10 @@ Harness.open = async (...args) => {
   // it follows, and that value still shows a run working.
   const observeConversation = openedHarness.observeConversation.bind(openedHarness);
   openedHarness.observeConversation = async (id, observer, ...rest) => {
+    if (failSetupRead === "observe") {
+      failSetupRead = undefined;
+      throw new Error("Conversation watch failed");
+    }
     const observation = await observeConversation(id, observer, ...rest);
     if (!staleSnapshot) return observation;
     observer.advance({ kind: "value", value: observation.value, ops: [], retired: false });
@@ -119,7 +178,7 @@ function start(prompt = async () => undefined, extensions = [nesting]) {
     } else if (message.id !== undefined) {
       const call = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) call.reject(new Error(message.error));
+      if (message.error) call.reject(Object.assign(new Error(message.error), { code: message.errorCode }));
       else call.resolve(message.result);
     }
   });
@@ -394,6 +453,31 @@ for (let index = 0; index < 110; index++) await answer("M" + index, "more");
 // only its markers, not the history before them.
 const probe = await openNodeSqliteStorage(data + "/probe.sqlite");
 const storage = Object.getPrototypeOf(probe);
+const submissionByRequest = storage.submissionByRequest;
+let markerRead;
+storage.submissionByRequest = async function (conversation, request, ...rest) {
+  if (
+    (failSetupRead === "submission-lookup" && request === "SETUP_RETRY_submission-lookup") ||
+    (failSetupRead === "submission-lookup-existing" && request === "SOURCE_A")
+  ) {
+    failSetupRead = undefined;
+    throw new Error("Submission lookup failed");
+  }
+  if (request === "SETUP_RETRY_first-turn" && failSetupRead === "first-turn")
+    markerRead = { conversation, remaining: 1 };
+  if (request === "SETUP_RETRY_session" && failSetupRead === "session")
+    markerRead = { conversation, remaining: 2 };
+  return submissionByRequest.call(this, conversation, request, ...rest);
+};
+const findLatestHeadMarker = storage.findLatestHeadMarker;
+storage.findLatestHeadMarker = async function (conversation, ...rest) {
+  if (markerRead?.conversation === conversation && --markerRead.remaining === 0) {
+    markerRead = undefined;
+    failSetupRead = undefined;
+    throw new Error("Session metadata read failed");
+  }
+  return findLatestHeadMarker.call(this, conversation, ...rest);
+};
 await probe.close();
 const scan = storage.scanEntries;
 let read = 0;
@@ -464,6 +548,54 @@ out.place = await pi.rpc("place", { agent, key: "chan/root" });
 // A turn Pi could not start leaves what the conversation was shown.
 out.unstarted = await pi.rpc("deliver", { ...turn("F", "eighth"), at: 200, model: "nope" }).catch((error) => error.message);
 out.unstartedPlace = await pi.rpc("place", { agent, key: "chan/root" });
+const beforeCancelledOnce = faux.state.callCount;
+faux.setResponses([fauxAssistantMessage("Unexpected reminder")]);
+const cancelledOnce = await pi.rpc("once", {
+  ...turn("CANCELLED_ONCE", "do not submit"),
+  refresh: true,
+});
+if (cancelledOnce) await pi.rpc("wait", { agent, submission: cancelledOnce.submission });
+out.cancelledOnce = { result: cancelledOnce, calls: faux.state.callCount - beforeCancelledOnce };
+const beforeRefusal = faux.state.callCount;
+out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submit"), model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
+out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
+out.gatewayRefusal = await pi.rpc("once", { ...turn("NO_GATEWAY_MODEL", "do not submit"), gatewayTurn: {}, model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
+out.gatewayRefusal.calls = faux.state.callCount - beforeRefusal;
+failConversationCreation = true;
+const setupRetry = turn("SETUP_RETRY", "retry the same request");
+out.conversationRefusal = await pi.rpc("once", setupRetry).catch((error) => ({ code: error.code, message: error.message }));
+out.conversationRefusal.calls = faux.state.callCount - beforeRefusal;
+out.conversationRefusal.submissions = [...setupRetrySubmissions];
+faux.setResponses([fauxAssistantMessage("Retried")]);
+const setupRetryResult = await pi.rpc("once", setupRetry);
+await pi.rpc("wait", { agent, submission: setupRetryResult.submission });
+out.conversationRetry = {
+  calls: faux.state.callCount - beforeRefusal,
+  submissions: [...setupRetrySubmissions],
+};
+failPlaces = true;
+out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
+out.addressedRefusal.submissions = refusedSubmissions;
+out.communitySetupRetries = [];
+for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe", "submission-lookup", "first-turn", "session"]) {
+  const request = "SETUP_RETRY_" + failure;
+  const input = { ...turn(request, "retry community setup"), key: "@community/" + failure, standalone: true };
+  if (failure === "conversation-read") {
+    faux.setResponses([fauxAssistantMessage("First community turn")]);
+    const seeded = await pi.rpc("deliver", { ...input, request: "SEED_CONVERSATION" });
+    await pi.rpc("wait", { agent, submission: seeded.submission });
+  }
+  failConversationCreation = failure === "conversation";
+  failPlaces = failure === "places";
+  failSetupRead = failure;
+  const calls = faux.state.callCount;
+  const refusal = await pi.rpc("deliver", input).catch((error) => ({ code: error.code, message: error.message }));
+  const refused = { ...refusal, calls: faux.state.callCount - calls, submissions: setupRetrySubmissions.filter((id) => id === request) };
+  faux.setResponses([fauxAssistantMessage("Community retry")]);
+  const accepted = await pi.rpc("deliver", input);
+  await pi.rpc("wait", { agent, submission: accepted.submission });
+  out.communitySetupRetries.push({ refused, calls: faux.state.callCount - calls, submissions: setupRetrySubmissions.filter((id) => id === request) });
+}
 // Each turn shows the core memory as it read it, so an edit reaches a running
 // conversation at its next turn; a turn that could not read it keeps what the
 // conversation was shown. A conversation that could not read it is shown
@@ -633,9 +765,11 @@ await pi.rpc("open", { agent, tools });
 faux.setResponses([fauxAssistantMessage("Source A")]);
 const sourceA = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: "@community", at: 100, context: { channel: "source-a" } });
 await pi.rpc("wait", { agent, submission: sourceA.submission });
+failSetupRead = "submission-lookup-existing";
+out.existingLookupFailure = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: "@community", at: 100, context: { channel: "source-a" } }).catch(error => ({ code: error.code, message: error.message }));
 const sourceGate = held();
 faux.setResponses([async (_context, options) => { await abortable(sourceGate.gate, options?.signal); return fauxAssistantMessage("Source B"); }]);
-out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => error.message);
+out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => ({ code: error.code, message: error.message }));
 await pi.stop();
 sourceGate.release();
 pi = start();
@@ -657,6 +791,22 @@ out.dropped = await pi.rpc("deliver", { ...turn("DROPPED", "dropped"), agent: dr
 keepGate.release();
 await pi.rpc("wait", { agent: dropAgent, submission: keep.submission });
 out.keptTools = pi.tools.splice(0).map((tool) => tool.context);
+await pi.stop();
+const lateAgent = "f".repeat(64);
+let cancelledDuringPlaces = false;
+pi = start(async () => cancelledDuringPlaces ? undefined : { text: "Retry", steer: "Retry" });
+await pi.rpc("open", { agent: lateAgent, tools });
+const firstCommunity = (request, refresh = false) =>
+  ({ ...turn(request, "Reminder"), agent: lateAgent, key: "@community", standalone: true, refresh });
+faux.setResponses([fauxAssistantMessage("Warm up")]);
+const warm = await pi.rpc("deliver", firstCommunity("WARM"));
+await pi.rpc("wait", { agent: lateAgent, submission: warm.submission });
+beforePlaces = () => { cancelledDuringPlaces = true; };
+const beforeLateCancel = faux.state.callCount;
+faux.setResponses([fauxAssistantMessage("Unexpected reminder")]);
+const lateCommunity = await pi.rpc("deliver", firstCommunity("LATE_CANCEL", true));
+if (lateCommunity) await pi.rpc("wait", { agent: lateAgent, submission: lateCommunity.submission });
+out.lateCommunityCancel = { result: lateCommunity, calls: faux.state.callCount - beforeLateCancel };
 await pi.stop();
 console.log(JSON.stringify(out));
 `;
@@ -879,7 +1029,48 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       { cwd: folder, timeout: 60_000 },
     );
     const out = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}");
-    expect(out.sourceFailure).toContain("Host stopped after acceptance");
+    expect(out.addressedRefusal).toEqual({
+      code: "preflight",
+      message: "Places storage failed",
+      submissions: 0,
+    });
+    expect(out.gatewayRefusal).toEqual({
+      code: "preflight",
+      message: "Pi has no model nope from faux",
+      calls: 0,
+    });
+    expect(out.conversationRefusal).toEqual({
+      code: "preflight",
+      message: "Conversation storage failed",
+      calls: 0,
+      submissions: [],
+    });
+    expect(out.conversationRetry).toEqual({
+      calls: 1,
+      submissions: ["SETUP_RETRY"],
+    });
+    expect(out.communitySetupRetries).toEqual(
+      [
+        ["conversation", "Conversation storage failed"],
+        ["places", "Places storage failed"],
+        ["places-read", "Places read failed"],
+        ["conversation-read", "Conversation read failed"],
+        ["observe", "Conversation watch failed"],
+        ["submission-lookup", "Submission lookup failed"],
+        ["first-turn", "Session metadata read failed"],
+        ["session", "Session metadata read failed"],
+      ].map(([failure, message]) => ({
+        refused: { code: "preflight", message, calls: 0, submissions: [] },
+        calls: 1,
+        submissions: [`SETUP_RETRY_${failure}`],
+      })),
+    );
+    expect(out.existingLookupFailure).toEqual({
+      message: "Submission lookup failed",
+    });
+    expect(out.sourceFailure).toEqual({
+      message: "Host stopped after acceptance",
+    });
     expect(out.sourceRecovery).toMatchObject({
       key: "@community",
       context: { channel: "source-b", root: "private-root" },
@@ -1086,6 +1277,13 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.place).toEqual({ seen: 100 });
     expect(out.unstarted).toMatch(/Pi has no model nope/);
     expect(out.unstartedPlace).toEqual({ seen: 100 });
+    expect(out.cancelledOnce).toEqual({ result: false, calls: 0 });
+    expect(out.lateCommunityCancel).toEqual({ result: false, calls: 0 });
+    expect(out.standaloneRefusal).toEqual({
+      code: "preflight",
+      message: "Pi has no model nope from faux",
+      calls: 0,
+    });
     const none = "<core-memory>\nNo core memory found.\n</core-memory>";
     const memory = (text: string) => `<core-memory>\n${text}\n</core-memory>`;
     expect(out.core).toEqual([

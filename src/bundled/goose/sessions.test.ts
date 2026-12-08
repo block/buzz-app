@@ -454,6 +454,95 @@ describe("AgentSessions", () => {
     );
   });
 
+  it("checks whether a saved wake is current after its dispatch write", async () => {
+    const { fake, sessions } = setup();
+    let current = true;
+    await sessions.deliver("a", "wake", 1, {
+      current: () => current,
+      dispatching: async () => {
+        current = false;
+        return true;
+      },
+    });
+    expect(fake.geese.flatMap((goose) => goose.turns)).toEqual([]);
+  });
+
+  it("reports a saved steer as unsent when the active turn ends during its claim", async () => {
+    const { fake, sessions } = setup({}, true);
+    const first = sessions.deliver("a", "one", 1);
+    await flush(30);
+    const [goose] = fake.geese;
+    if (!goose) throw new Error("Expected a goose");
+    const refused = vi.fn();
+    const wake = sessions.deliver("a", "wake", 2, {
+      dispatching: async () => {
+        goose.turns[0]?.finish();
+        await flush(30);
+        return true;
+      },
+      refused,
+    });
+    await expect(wake).resolves.toMatchObject({ undelivered: true });
+    expect(refused).toHaveBeenCalledOnce();
+    expect(goose.turns[0]?.steered).toEqual([]);
+    await first;
+  });
+
+  it("reports a saved steer as refused when Goose explicitly rejects its run ID", async () => {
+    const { fake, sessions } = setup({}, true);
+    const first = sessions.deliver("a", "one", 1);
+    await flush(30);
+    const [goose] = fake.geese;
+    const turn = goose?.turns[0];
+    if (!goose || !turn) throw new Error("Expected an active Goose turn");
+    goose.update(turn.sessionId, {
+      sessionUpdate: "session_info_update",
+      _meta: { goose: { activeRunId: "stale" } },
+    });
+    await flush(30);
+    const refused = vi.fn();
+    const delivered = vi.fn();
+    await expect(
+      sessions.deliver("a", "wake", 2, {
+        dispatching: async () => true,
+        refused,
+        delivered,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: "No active run",
+      undelivered: true,
+    });
+    expect(refused).toHaveBeenCalledOnce();
+    expect(delivered).not.toHaveBeenCalled();
+    expect(turn.steered).toEqual([]);
+    turn.finish();
+    await first;
+  });
+
+  it("never sends a saved wake again after a steer goose may have taken", async () => {
+    const { fake, sessions } = setup({}, true);
+    const first = sessions.deliver("a", "one", 1);
+    await flush(30);
+    const [goose] = fake.geese;
+    if (!goose) throw new Error("Expected a goose");
+    goose.steerError = "connection reset";
+    const dispatching = vi.fn(async () => true);
+    const delivered = vi.fn();
+    const refused = vi.fn();
+    await expect(
+      sessions.deliver("a", "wake", 2, { dispatching, delivered, refused }),
+    ).resolves.toMatchObject({ ok: false });
+    goose.turns[0]?.finish();
+    await first;
+    await flush(30);
+    expect(goose.turns.map((turn) => turn.text)).toEqual(["one"]);
+    expect(goose.turns[0]?.steered).toEqual(["wake"]);
+    expect(dispatching).toHaveBeenCalledOnce();
+    expect(delivered).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+  });
+
   it("applies a provider change made during a turn at the next turn", async () => {
     const { fake, sessions, choose } = setup({}, true);
     const first = sessions.deliver("a", "one", 1);

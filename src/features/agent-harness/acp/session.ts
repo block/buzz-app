@@ -22,6 +22,7 @@ import {
 const WRITTEN_LIMIT = 20_000;
 /** How long a prompt the harness refused as `heldByOther` is sent again. */
 export const HELD_RETRY_MS = 20_000;
+const HELD_PROMPT_CANCELLED = Symbol("held prompt cancelled");
 
 type Waiter = (settled: Settled) => void;
 
@@ -118,7 +119,7 @@ export class AcpSession {
   private prompting = false;
   /** Confirms the in-flight prompt once the harness starts or answers it. */
   private confirmPrompt: (() => void) | undefined;
-  private readonly steering = new Set<Waiter>();
+  private readonly steering = new Map<Waiter, "waiting" | "saved handoff">();
   private steered = Promise.resolve();
   /** Turns to run, each with the model and level it was asked for, if any. */
   private readonly queue: ({
@@ -131,6 +132,8 @@ export class AcpSession {
     waiter?: Waiter;
     delivered?: () => void;
     accepted?: () => void;
+    dispatching?: ActivityReceipt["dispatching"];
+    refused?: ActivityReceipt["refused"];
   } & Turn)[] = [];
   /** The model the running turn runs on; empty is its provider's default. */
   private model = "";
@@ -293,6 +296,8 @@ export class AcpSession {
         text,
         ...(activity.delivered ? { delivered: activity.delivered } : {}),
         ...(activity.accepted ? { accepted: activity.accepted } : {}),
+        ...(activity.dispatching ? { dispatching: activity.dispatching } : {}),
+        ...(activity.refused ? { refused: activity.refused } : {}),
         ...(activity.current ? { current: activity.current } : {}),
         ...(activity.refresh ? { refresh: activity.refresh } : {}),
         waiter,
@@ -479,7 +484,7 @@ export class AcpSession {
     kept?: string,
     turn: Turn = {},
   ) {
-    this.steering.add(waiter);
+    this.steering.set(waiter, "waiting");
     const prior = this.steered;
     let release!: () => void;
     this.steered = new Promise<void>((resolve) => {
@@ -508,18 +513,52 @@ export class AcpSession {
       }
       const { steering } = this.acp.hooks;
       if (runId && steering) {
+        if (activity.dispatching) {
+          const claimed = await activity.dispatching(said);
+          if (
+            !claimed ||
+            !live() ||
+            this.closed ||
+            this.runId !== runId ||
+            activity.current?.() === false
+          ) {
+            if (claimed) activity.refused?.();
+            this.discard(waiter);
+            return;
+          }
+        }
         try {
           activity.accepted?.();
           // A steer reply acknowledges queueing, not model consumption. Until
           // the next native prompt, either request may own a fresh action.
           this.actionReceipt = undefined;
-          await steering.steer(this.acp, this.id, runId, said);
+          if (activity.dispatching) this.steering.set(waiter, "saved handoff");
+          await steering.steer(
+            this.acp,
+            this.id,
+            runId,
+            said,
+            activity.dispatching ? { replyMs: REQUEST_TIMEOUT_MS } : undefined,
+          );
           if (live()) {
             activity.delivered?.();
             this.acknowledge(activity, waiter);
-          }
+          } else activity.receivedAfterStop?.();
           return;
-        } catch {
+        } catch (error) {
+          // A saved wake's steer may have gone in: never send it again.
+          if (activity.dispatching) {
+            const refused = steering.refused?.(error);
+            if (refused) activity.refused?.();
+            this.discard(waiter, {
+              ok: false,
+              ...(refused ? { undelivered: true } : {}),
+              error: refused
+                ? errorMessage(error)
+                : `${this.acp.hooks.label} may not have taken the steer: ${errorMessage(error)}`,
+            });
+            return;
+          }
           // The turn ended, or another took its place: run it as the next.
         }
       }
@@ -535,6 +574,10 @@ export class AcpSession {
           ...(activity.delivered ? { delivered: activity.delivered } : {}),
           ...(activity.accepted ? { accepted: activity.accepted } : {}),
           ...(activity.current ? { current: activity.current } : {}),
+          ...(activity.dispatching
+            ? { dispatching: activity.dispatching }
+            : {}),
+          ...(activity.refused ? { refused: activity.refused } : {}),
           ...(activity.refresh ? { refresh: activity.refresh } : {}),
           waiter,
           ...(model ? { model } : {}),
@@ -556,30 +599,24 @@ export class AcpSession {
    * unsent, or failed with `error` when it was refused before its prompt.
    * Either way it is undelivered, so what it carried comes back for the next
    * turn. */
-  private discard(waiter: Waiter, error?: string, code?: number) {
+  private discard(
+    waiter: Waiter,
+    result: Settled = { ok: true, undelivered: true },
+  ) {
     this.withdraw(waiter);
     this.waiters = this.waiters.filter((pending) => pending !== waiter);
     this.pending = this.waiters.length;
     if (this.owner === waiter) this.owner = this.waiters.at(-1);
     for (const [scope, receipt] of this.active)
       if (receipt.current && !receipt.current()) this.active.delete(scope);
-    waiter(
-      error
-        ? {
-            ok: false,
-            error,
-            ...(code === undefined ? {} : { code }),
-            undelivered: true,
-          }
-        : { ok: true, undelivered: true },
-    );
+    waiter(result);
   }
 
   private get handingOff() {
     return [...this.steering].some(
-      (waiter) =>
+      ([waiter, stage]) =>
         this.waiters.includes(waiter) &&
-        !this.stopped?.waiters.includes(waiter),
+        (stage === "saved handoff" || !this.stopped?.waiters.includes(waiter)),
     );
   }
 
@@ -611,6 +648,8 @@ export class AcpSession {
           accepted,
           build,
           source = {},
+          dispatching,
+          refused,
           route,
         } = this.queue.shift() ?? { text: "" };
         // Built from what the harness has, so a failed turn's messages go again.
@@ -664,30 +703,67 @@ export class AcpSession {
             if (waiter) this.discard(waiter);
             continue;
           }
-          const refused = this.parity?.refuse?.(
+          const parityRefusal = this.parity?.refuse?.(
             this.state,
             { ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
             source,
           );
           // Only its own request fails: queued ones still run.
-          if (refused) {
-            if (waiter) this.discard(waiter, refused);
-            else this.lastFailure = { error: refused };
+          if (parityRefusal) {
+            if (waiter)
+              this.discard(waiter, {
+                ok: false,
+                error: parityRefusal,
+                undelivered: true,
+              });
+            else this.lastFailure = { error: parityRefusal };
             continue;
           }
+          if (dispatching) {
+            const claimed = await dispatching(prompt);
+            if (this.stopped) {
+              if (claimed) refused?.();
+              this.cancelEnded();
+              continue;
+            }
+            if (this.closed) {
+              if (claimed) refused?.();
+              break;
+            }
+            if (!claimed || current?.() === false) {
+              if (claimed) refused?.();
+              if (waiter) this.discard(waiter);
+              continue;
+            }
+          }
           accepted?.();
-          this.confirmPrompt = () => {
+          const confirm = () => {
             this.confirmPrompt = undefined;
             delivered?.();
           };
+          this.confirmPrompt = confirm;
           prompted = true;
           if (waiter) this.sent(waiter);
           const lead = this.preamble;
-          const { stopReason } = (await this.prompt(
+          const result = await this.prompt(
             lead ? `${lead}\n\n${prompt}` : prompt,
-          )) as { stopReason?: string };
+            current,
+          );
+          if (result === HELD_PROMPT_CANCELLED) {
+            if (this.confirmPrompt === confirm) {
+              refused?.();
+              if (waiter)
+                this.discard(waiter, {
+                  ok: true,
+                  undelivered: true,
+                  ...(this.stopped ? { stopped: true } : {}),
+                });
+            }
+            this.cancelEnded();
+            continue;
+          }
+          const { stopReason } = result as { stopReason?: string };
           this.confirmPrompt?.();
-          // A rejected prompt never reached the model: the next one leads.
           this.preamble = "";
           if (stopReason === "cancelled") this.cancelEnded();
           if (stopReason === "refusal")
@@ -708,9 +784,21 @@ export class AcpSession {
         } catch (error) {
           // Refused before the harness saw it: only that request fails.
           if (!prompted && waiter) {
-            this.discard(waiter, errorMessage(error), codeOf(error));
+            const code = codeOf(error);
+            this.discard(waiter, {
+              ok: false,
+              error: errorMessage(error),
+              ...(code === undefined ? {} : { code }),
+              undelivered: true,
+            });
             continue;
           }
+          if (
+            prompted &&
+            this.confirmPrompt &&
+            this.acp.hooks.heldByOther?.(error)
+          )
+            refused?.();
           const code = codeOf(error);
           signedOut = code === AUTH_REQUIRED;
           this.lastFailure = {
@@ -736,10 +824,14 @@ export class AcpSession {
 
   /** Sends a turn's prompt. One the harness refused as `heldByOther` goes again
    * until it is taken, the work stops, or `HELD_RETRY_MS` has passed. */
-  private async prompt(text: string): Promise<unknown> {
+  private async prompt(
+    text: string,
+    current?: () => boolean,
+  ): Promise<unknown> {
     const signal = this.work?.signal;
     const deadline = Date.now() + HELD_RETRY_MS;
     for (let wait = 100; ; wait = Math.min(wait * 2, 1_000)) {
+      if (current?.() === false) return HELD_PROMPT_CANCELLED;
       try {
         return await this.acp.request("session/prompt", {
           sessionId: this.id,
@@ -752,6 +844,7 @@ export class AcpSession {
         )
           throw error;
       }
+      if (signal?.aborted || this.closed) return HELD_PROMPT_CANCELLED;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, wait);
         signal?.addEventListener(
@@ -765,8 +858,7 @@ export class AcpSession {
       });
       // Stopped or closed while it waited: the harness never took it.
       if (signal?.aborted || this.closed) {
-        this.confirmPrompt = undefined;
-        return { stopReason: "cancelled" };
+        return HELD_PROMPT_CANCELLED;
       }
     }
   }

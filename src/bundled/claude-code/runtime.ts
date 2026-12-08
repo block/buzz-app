@@ -1434,6 +1434,9 @@ export class ClaudeRuntime {
       action,
       acknowledged,
       accepted,
+      dispatching,
+      dropWake,
+      received,
       superseded,
       interruptible,
       named,
@@ -1768,7 +1771,17 @@ export class ClaudeRuntime {
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
-          delivered: () => acceptProject?.(),
+          delivered: () => {
+            acceptProject?.();
+            received?.();
+          },
+          ...(dispatching
+            ? {
+                dispatching: (input: string) =>
+                  dispatching({ payload: input, session: key }),
+                refused: () => dropWake?.("refused"),
+              }
+            : {}),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             // A background continuation can use the tools after the prompt
@@ -1990,7 +2003,7 @@ export class ClaudeRuntime {
               entry.memory = await this.core(agent.key);
               const text = await prompt();
               if (text === undefined || !delivery.current())
-                return { ok: true };
+                return { ok: true, undelivered: true as const };
               signal.throwIfAborted();
               entry.handle = agent;
               entry.team = team ?? "";
@@ -2047,6 +2060,7 @@ export class ClaudeRuntime {
             prompt,
             signal,
             this.attribution(agent.key, delivery.gateway, "standalone", warned),
+            delivery.current,
           );
     this.notify();
     return done.finally(() => this.notify());

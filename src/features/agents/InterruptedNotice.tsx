@@ -1,43 +1,85 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import {
+  ToastNotice,
+  useToastNotification,
+} from "../../shared/design-system/ui/Toast";
 import { messagePreview } from "../notifications/content";
 import type { RelayEvent } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import styles from "./InterruptedNotice.module.css";
 import { useAgentsSnapshot } from "./react";
-import type { Agent, Agents } from "./service";
+import type { Agent, Agents, AgentsService, InterruptedWake } from "./service";
+
+type NoticeAgents = Agents & Pick<AgentsService, "retryInterruptedWake">;
+type OpenConversation = (agent: Agent, channel: string, root?: string) => void;
 
 /** Asks the owner whether agents that were working when the app last closed
  * or reloaded carry on; nothing resumes until they choose. */
-export function InterruptedNotice({ agents }: { agents: Agents }) {
+export function InterruptedNotice({
+  agents,
+  openConversation,
+}: {
+  agents: NoticeAgents;
+  openConversation: OpenConversation;
+}) {
   const interrupted = useAgentsSnapshot(agents)?.interrupted ?? [];
   if (!interrupted.length) return null;
+  const canResume = interrupted.some(
+    (agent) =>
+      agents.interruptedTurns(agent).length > 0 ||
+      agents.interruptedWakes(agent.key).some((wake) => !wake.uncertain),
+  );
+  const onlyUncertain = interrupted.every((agent) => {
+    const wakes = agents.interruptedWakes(agent.key);
+    return (
+      wakes.length > 0 &&
+      wakes.every((wake) => wake.uncertain) &&
+      !agents.interruptedTurns(agent).length &&
+      !agents.unfinishedWakes(agent.key).length
+    );
+  });
   const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(
     interrupted.map((agent) => agent.name),
   );
   return (
     <ToastNotice
       title={
-        interrupted.length === 1
-          ? "Resume interrupted agent?"
-          : "Resume interrupted agents?"
+        onlyUncertain
+          ? "Delivery uncertain"
+          : !canResume
+            ? "Unfinished reminders"
+            : interrupted.length === 1
+              ? "Resume interrupted agent?"
+              : "Resume interrupted agents?"
       }
-      description={`${names} ${interrupted.length === 1 ? "was" : "were"} working when Buzz closed or reloaded.`}
-      details={<InterruptedDetails agents={agents} interrupted={interrupted} />}
+      description={
+        onlyUncertain
+          ? "Buzz couldn’t verify whether these reminders reached the agent."
+          : `${names} ${interrupted.length === 1 ? "was" : "were"} working when Buzz closed or reloaded.`
+      }
+      details={
+        <InterruptedDetails
+          agents={agents}
+          interrupted={interrupted}
+          openConversation={openConversation}
+        />
+      }
       tone="info"
     >
-      <Button
-        type="button"
-        size="sm"
-        variant="prominent"
-        onClick={agents.resumeInterrupted}
-      >
-        Resume
-      </Button>
+      {canResume && (
+        <Button
+          type="button"
+          size="sm"
+          variant="prominent"
+          onClick={agents.resumeInterrupted}
+        >
+          Resume
+        </Button>
+      )}
       <Button type="button" size="sm" onClick={agents.dismissInterrupted}>
-        Don’t resume
+        {canResume ? "Don’t resume" : "Dismiss"}
       </Button>
     </ToastNotice>
   );
@@ -48,11 +90,21 @@ export function InterruptedNotice({ agents }: { agents: Agents }) {
 function InterruptedDetails({
   agents,
   interrupted,
+  openConversation,
 }: {
-  agents: Agents;
+  agents: NoticeAgents;
   interrupted: readonly Agent[];
+  openConversation: OpenConversation;
 }) {
   const [open, setOpen] = useState(false);
+  const notify = useToastNotification();
+  const retry = async (agent: Agent, id: string) => {
+    try {
+      await agents.retryInterruptedWake(agent.key, id);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
   // Each agent's read once settled: its events, or "failed", read again on the
   // next open. Keyed by agent, so snapshot rebuilds neither cancel nor repeat it.
   const [read, setRead] = useState<
@@ -91,8 +143,15 @@ function InterruptedDetails({
   const groups = interrupted.map((agent) => ({
     agent,
     turns: agents.interruptedTurns(agent),
+    wakes: agents.interruptedWakes(agent.key),
+    unfinished: agents.unfinishedWakes(agent.key),
   }));
   const count = groups.reduce((sum, { turns }) => sum + turns.length, 0);
+  const wakes = groups.reduce((sum, { wakes }) => sum + wakes.length, 0);
+  const unfinished = groups.reduce(
+    (sum, { unfinished }) => sum + unfinished.length,
+    0,
+  );
   return (
     <Accordion
       variant="activity"
@@ -101,7 +160,13 @@ function InterruptedDetails({
       items={[
         {
           value: "details",
-          title: `${count} ${count === 1 ? "mention" : "mentions"}`,
+          title: [
+            count && `${count} ${count === 1 ? "mention" : "mentions"}`,
+            wakes && `${wakes} ${wakes === 1 ? "wake" : "wakes"}`,
+            unfinished && `${unfinished} delivered, turn unfinished`,
+          ]
+            .filter(Boolean)
+            .join(", "),
           content: (
             <section
               aria-label="Interrupted conversations"
@@ -109,7 +174,7 @@ function InterruptedDetails({
               tabIndex={0}
               className={`grid max-h-48 gap-3 overflow-y-auto ${styles.conversations}`}
             >
-              {groups.map(({ agent, turns }) => (
+              {groups.map(({ agent, turns, wakes, unfinished }) => (
                 <div key={agent.key} className="grid gap-2">
                   {interrupted.length > 1 && (
                     <h4 className="m-0 text-label-sm text-subtle">
@@ -117,7 +182,11 @@ function InterruptedDetails({
                     </h4>
                   )}
                   <ul className="m-0 grid list-none gap-2 p-0">
-                    {conversations(turns, read[agent.key]).map((row) => (
+                    {[
+                      ...conversations(turns, read[agent.key]),
+                      ...wakes.map((wake) => wakeRow(wake)),
+                      ...unfinished.map((wake) => wakeRow(wake, true)),
+                    ].map((row) => (
                       <li key={row.key} className="min-w-0">
                         <div className="truncate text-label-sm">
                           {row.channel}
@@ -125,6 +194,33 @@ function InterruptedDetails({
                         <div className="truncate text-body-sm text-subtle">
                           {row.place}
                         </div>
+                        {row.wake?.uncertain && row.wake.channel && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              const wake = row.wake;
+                              if (wake?.channel)
+                                openConversation(
+                                  agent,
+                                  wake.channel,
+                                  wake.root,
+                                );
+                            }}
+                          >
+                            Check conversation
+                          </Button>
+                        )}
+                        {row.wake && !row.wake.uncertain && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            title="Send the wake again"
+                            onClick={() => void retry(agent, row.key)}
+                          >
+                            Retry wake
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -137,6 +233,19 @@ function InterruptedDetails({
     />
   );
 }
+
+const wakeRow = (wake: InterruptedWake, delivered = false) => ({
+  key: wake.id,
+  wake,
+  channel: wake.plugin
+    ? `Wake from ${wake.plugin}`
+    : `Timer ${wake.timer?.replace(/^watch\//, "") ?? ""}`,
+  place: delivered
+    ? "Delivered, turn unfinished"
+    : wake.uncertain
+      ? "Delivery uncertain"
+      : "The reminder did not reach the agent",
+});
 
 /** One row per conversation once its mentions are read; until then, or when
  * a mention was not found, one per mention. */
@@ -179,6 +288,7 @@ function conversations(
   return [...rows.values()].map(({ key, channel, detail, count }) => ({
     key,
     channel,
+    wake: undefined,
     place: count > 1 ? `${detail} · ${count} mentions` : detail,
   }));
 }

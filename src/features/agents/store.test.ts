@@ -7,9 +7,11 @@ import {
 } from "./attention";
 import { fileStore } from "./state";
 import {
+  cancelTimerReservations,
   STORAGE_KEY,
   TEAMS_KEY,
   readRecords,
+  readSavedRecord,
   recordKey,
   readTeams,
   setAttention,
@@ -19,6 +21,11 @@ import {
   writeTeams,
   type AgentRecord,
 } from "./store";
+import {
+  timerRetryCurrent,
+  timerRetryInterestPauseId,
+  type WakeRecord,
+} from "./wake-ledger";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 
 const pubkey = "a".repeat(64);
@@ -27,6 +34,118 @@ const record: AgentRecord = {
   attention: {},
   config: { word: "hi" },
 };
+
+it.each(["sequential", "concurrent"] as const)(
+  "preserves independent retry fences across %s settings writes",
+  async (mode) => {
+    const disk = sharedFiles();
+    const interest = { type: "interest", instructions: "Check in." } as const;
+    const first = "interest/first";
+    const second = "interest/second";
+    const original = setAttention(
+      setAttention(record, first, interest, 1),
+      second,
+      interest,
+      1,
+    );
+    await writeRecord(disk.open(), original);
+    const holder = disk.open();
+    const stale = disk.open();
+    const left = cancelTimerReservations(
+      setAttention(original, first, { ...interest, paused: true }, 2),
+    );
+    const right = setAttention(
+      original,
+      second,
+      { ...interest, paused: true },
+      3,
+    );
+    const saving = writeRecord(holder, left, original);
+    if (mode === "sequential") await saving;
+    await Promise.all([saving, writeRecord(stale, right, original)]);
+
+    const saved = await readSavedRecord(disk.open(), pubkey);
+    expect(saved?.timerRetryCancellationId).toBe(left.timerRetryCancellationId);
+    expect(saved?.interestPauseIds).toEqual({
+      [first]: left.interestPauseIds?.[first],
+      [second]: right.interestPauseIds?.[second],
+    });
+  },
+);
+
+it.each(["Attention", "Interest"] as const)(
+  "preserves %s retry fences through an older settings write",
+  async (setting) => {
+    const disk = sharedFiles();
+    const storage = disk.open();
+    const slug = "interest/default";
+    const interest = { type: "interest", instructions: "Be brief." } as const;
+    const { interestPauseIds: _, ...first } = setAttention(
+      record,
+      slug,
+      interest,
+      7,
+    );
+    const current =
+      setting === "Attention"
+        ? cancelTimerReservations(first)
+        : setAttention(first, slug, { ...interest, paused: true }, 8);
+    const resumed = setAttention(current, slug, interest, 9);
+    const timer = {
+      type: "timer",
+      interest_id: "default",
+      prompt: "check in",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 7,
+      max_occurrences: 1,
+      expires_at: null,
+    } as const;
+    const retry = (
+      saved: AgentRecord,
+    ): Extract<WakeRecord, { timer: unknown }> => ({
+      v: 1,
+      agent: pubkey,
+      occurrence: "retry:check",
+      anchor: { id: pubkey, at: 7 },
+      route: {},
+      retryOf: "original",
+      at: 7,
+      timer: {
+        slug: "watch/tick",
+        generation: "schedule",
+        n: 1,
+        armedAt: 7,
+        nextDue: 67,
+        revision: "revision",
+        content: { timer },
+      },
+      timerRetryCancellationId: saved.timerRetryCancellationId ?? null,
+      timerRetryInterestPauseId: timerRetryInterestPauseId(saved, timer),
+    });
+    await writeRecord(storage, resumed);
+    const key = recordKey(pubkey);
+    const stored = await storage.read(key);
+    if (!stored) throw new Error("Expected saved settings");
+    const {
+      timerRetryCancellationId: _cancellation,
+      interestPauseIds: __,
+      ...older
+    } = JSON.parse(stored);
+    await disk
+      .open()
+      .set(key, JSON.stringify({ ...older, config: { word: "changed" } }));
+    const reopened = disk.open();
+    const reloaded = readRecords(reopened)[pubkey];
+    if (!reloaded) throw new Error("Expected reopened settings");
+    expect(reloaded.config).toEqual({ word: "changed" });
+    expect(await readSavedRecord(reopened, pubkey)).toEqual(reloaded);
+    expect({
+      current: timerRetryCurrent(retry(resumed), reloaded),
+      cancelled: timerRetryCurrent(retry(first), reloaded),
+    }).toEqual({ current: true, cancelled: false });
+  },
+);
 
 it("round-trips records and drops attention objects a reader would ignore", async () => {
   const storage = memoryStorage();
@@ -200,7 +319,11 @@ it("skips objects over the count limit in slug order, and refuses to add more", 
   ).toThrow(`at most ${OBJECT_LIMIT}`);
 });
 
-it("keeps a timer's budget across edits; only a rearm moves its deadline", () => {
+it("keeps the timer budget and deadline when disabling a timer voids its generation", () => {
+  const rearmed = (state: object) => ({
+    ...state,
+    generation: expect.not.stringMatching(/^g1$/),
+  });
   const timer = {
     type: "timer",
     interest_id: "x",
@@ -216,35 +339,43 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
     armedAt: 100,
     nextDue: 3700,
     used: 0,
+    generation: expect.any(String),
   });
   const ran = {
     ...armed,
-    timers: { "watch/t": { armedAt: 100, nextDue: 7300, used: 1 } },
+    timers: {
+      "watch/t": { armedAt: 100, nextDue: 7300, used: 1, generation: "g1" },
+    },
   };
   const later = 100 + 10 * 3600;
-  // A new prompt or interval, pausing and resuming: none of them spends an
-  // occurrence or moves the deadline. A new interval applies from the next run.
-  for (const edit of [
-    { prompt: "tock" },
-    { interval_secs: 60 },
-    { enabled: false },
-    { enabled: true },
-  ])
+  for (const edit of [{ prompt: "tock" }, { interval_secs: 60 }])
     expect(
       setAttention(ran, "watch/t", { ...timer, ...edit }, later).timers,
     ).toEqual(ran.timers);
+  const disabled = setAttention(
+    ran,
+    "watch/t",
+    { ...timer, enabled: false },
+    later,
+  );
+  expect(disabled.timers?.["watch/t"]).toEqual(
+    rearmed({ armedAt: 100, nextDue: 7300, used: 1 }),
+  );
+  expect(setAttention(disabled, "watch/t", timer, later).timers).toEqual(
+    disabled.timers,
+  );
   // A rearm is a new deadline that keeps what was used, as in Janet, even
   // when it is armed in the past.
   expect(
     setAttention(ran, "watch/t", { ...timer, armed_at: later }, later).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: later, nextDue: later + 3600, used: 1 });
+  ).toEqual(rearmed({ armedAt: later, nextDue: later + 3600, used: 1 }));
   expect(
     setAttention(ran, "watch/t", { ...timer, armed_at: 200 }, later).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: 200, nextDue: 3800, used: 1 });
+  ).toEqual(rearmed({ armedAt: 200, nextDue: 3800, used: 1 }));
   // An explicit rearm sets the deadline even at the same armed_at, so a new
   // interval applies from it; a restart also gives back the whole budget.
   expect(
@@ -255,7 +386,7 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
       later,
       "rearm",
     ).timers?.["watch/t"],
-  ).toEqual({ armedAt: 100, nextDue: 160, used: 1 });
+  ).toEqual(rearmed({ armedAt: 100, nextDue: 160, used: 1 }));
   expect(
     setAttention(
       ran,
@@ -264,13 +395,13 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
       later,
       "restart",
     ).timers?.["watch/t"],
-  ).toEqual({ armedAt: later, nextDue: later + 3600, used: 0 });
+  ).toEqual(rearmed({ armedAt: later, nextDue: later + 3600, used: 0 }));
   // Without saved state, what was already due counts as used.
   expect(
     setAttention(record, "watch/t", timer, 100 + 2 * 3600 + 5).timers?.[
       "watch/t"
     ],
-  ).toEqual({ armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 });
+  ).toEqual(rearmed({ armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 }));
 });
 
 it("validates, replaces and deletes one object at a time", () => {

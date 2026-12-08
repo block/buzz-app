@@ -196,6 +196,16 @@ import { migrateAgentStorage } from "./migrate-storage";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
 import { agentStorage, executionStorage, type AgentStore } from "./state";
+import {
+  fenceTimer,
+  revisionOf,
+  stateOf,
+  timerRetryCurrent,
+  timerWakeContent,
+  wakeId,
+  WakeLedger,
+  type WakeBinding,
+} from "./wake-ledger";
 import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
@@ -308,7 +318,9 @@ import {
 import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
+  cancelTimerReservations,
   readRecords,
+  readSavedRecord,
   recordKey,
   recordText,
   readTeams,
@@ -710,6 +722,7 @@ export type SessionUsage = Readonly<{
   lastAt: number;
   observations: readonly UsageObservation[];
 }>;
+const OCCURRENCE = /^[A-Za-z0-9._:-]{1,200}$/;
 /** A conversation to wake an agent in, and what to tell it there. `root` is
  * the thread's root event id; leave it out for a Solo chat. `topLevel` wakes
  * it at the top level of a channel that is not a Solo chat, as a watch on the
@@ -719,6 +732,18 @@ export type AgentWake = Readonly<{
   root?: string;
   topLevel?: true;
   text: string;
+  /** Names one stable occurrence the plugin wakes for (1 to 200 of
+   * `A-Z a-z 0-9 . _ : -`). A guarded wake with one is saved before anything
+   * is sent and reaches the agent once per occurrence, however often it is
+   * sent again, including across a restart, whatever its harness. It resolves
+   * `delivered` once the harness's receipt is saved; `pending` when nothing
+   * could be saved or it is still on its way, so send it again later. A drop
+   * as `conflict` is permanent: the occurrence was sent with other text or to
+   * another conversation, so stop retrying it and tell the owner. A drop as
+   * `interrupted` is also terminal: a crash left it unknown whether the model
+   * got the input, and only the owner can choose to retry it, as a new
+   * occurrence. */
+  occurrence?: string;
 }>;
 /** The conversation a self-handoff came from: no channel for a watch's or
  * timer's standalone turn. `external` for an external app acting as the
@@ -982,12 +1007,37 @@ export type ConversationWake = Readonly<
     text: string;
     id: string;
     at: number;
+    /** The host saved the wake as an occurrence before handing it over:
+     * `id` is the occurrence's, and a harness that can key its input by it
+     * may. */
+    keyed?: true;
+    occurrence?: string;
+    /** The host recovered this wake before any transport claim. */
+    recoveredPrepared?: true;
+    /** The owner retried an interrupted wake: this is its new occurrence, and
+     * this the id of the one it retries, whose saved route it keeps. */
+    retryOf?: string;
+    /** The host verified the parent wake was never handed over. */
+    retryAfterNonDelivery?: boolean;
   } & (
     | { type: "plugin"; plugin: string }
     | { type: "plugin"; from: HandoffSource }
     | { type: "attention" }
   )
 >;
+/** A saved wake whose handoff or turn needs the owner's attention. */
+export type InterruptedWake = Readonly<{
+  /** The saved occurrence's ID. */
+  id: string;
+  occurrence: string;
+  /** Buzz cannot establish whether the original input reached the harness. */
+  uncertain?: true;
+  /** The plugin that sent it, or the timer it is an occurrence of. */
+  plugin?: string;
+  timer?: string;
+  channel?: string;
+  root?: string;
+}>;
 export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
    * when its turn was working as the app closed or reloaded, which stopped it
@@ -1034,6 +1084,7 @@ export type Trigger =
       type: "timer";
       slug: string;
       timer: TimerWatch;
+      frozen?: true;
       /** Absent when the timer names an Interest that does not exist. */
       interest?: Interest;
       /** This is its last allowed occurrence. */
@@ -1057,7 +1108,13 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
   prompt(): Promise<string | undefined>;
 }>;
 /** How a standalone turn ended. */
-export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
+export type TurnResult = Readonly<{
+  ok: boolean;
+  error?: string;
+  stopped?: true;
+  /** The harness knows the prompt never reached its session. */
+  undelivered?: true;
+}>;
 /** Where a turn lives: its channel, at the top level or in the thread of
  * the message `root`. */
 export type TurnPlace = Readonly<
@@ -1147,9 +1204,35 @@ export type Delivery<Config = unknown> = Readonly<{
    * current/signal check, with no asynchronous work before submission. This
    * is separate from UI acknowledgement and does not imply model consumption. */
   accepted?(): void;
+  /** A saved wake (`ConversationWake.keyed`) was not delivered.
+   * `unsupported`: the recipient was sent nothing; `pending`: it was admitted
+   * but is not yet running; `refused`: the harness confirmed non-delivery;
+   * `unavailable`: the outcome is unknown;
+   * `conflict`: its key can never settle (it belongs to another thread or
+   * other input), so it is never sent again; `interrupted`: it is unknown
+   * whether the model got it, so it cannot be retried. */
+  dropWake?(
+    reason:
+      | "unsupported"
+      | "refused"
+      | "pending"
+      | "unavailable"
+      | "conflict"
+      | "interrupted",
+  ): void;
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
   superseded?(): void;
+  /** For a saved wake, given to a type with `wakeReceipts`: awaited
+   * immediately before the final transport of its input, with what is sent
+   * and the session it goes to. Send nothing when it resolves false: a
+   * cancel or another dispatch won. Safe to call again for the same input. */
+  dispatching?(binding: WakeBinding): Promise<boolean>;
+  /** For a saved wake: the harness's receipt, after its transport, that the
+   * input went in, with any ids it names. Never call it before transport. */
+  received?(receipt?: Readonly<Record<string, string>>): void;
+  /** Looks for the original operation. Must never submit new input. */
+  recoveringWake?: WakeBinding;
   /** Offers the owner Stop on this request's activity: `stop` stops the turn
    * the request is in, and resolves once the harness has asked it to. The
    * turn still settles what it handed to `workingUntil`. */
@@ -1293,6 +1376,15 @@ export type AgentType<Config = unknown> = {
   readonly supportsGuardedWake?: true;
   /** Adds the current Attention review when building a conversation turn. */
   conversationAddsAttention?: true;
+  /** Calls `Delivery.dispatching` before every transport of a saved wake's
+   * input and `Delivery.received` on its post-transport receipt. Without
+   * it, the host marks a saved wake dispatching before `run`, and only the
+   * turn ending well proves it went in. */
+  readonly wakeReceipts?: true;
+  /** Reports post-transport receipts for saved standalone timers too. */
+  readonly standaloneWakeReceipts?: true;
+  /** Can reconcile an addressed wake left dispatching across a restart. */
+  readonly reconcilesKeyedWake?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -2151,11 +2243,18 @@ export type Agents = {
   /** Checks the caller's guard at admission and before
    * prompt/steer submission. Delivered means transport handoff, not completion;
    * cancellation cannot retract accepted input. Host authority still applies.
+   * Keyed wakes normally wait for a fresh guard when a different host takes
+   * over. Set recover only when the occurrence can be authorized durably by
+   * the plugin's current revision and its access to the conversation.
    * Invalid arguments throw synchronously; guard errors drop the wake. */
   wake(
     agent: AgentKey,
     wake: AgentWake,
-    options: Readonly<{ signal?: AbortSignal; current: () => boolean }>,
+    options: Readonly<{
+      signal?: AbortSignal;
+      current: () => boolean;
+      recover?: true;
+    }>,
   ): Promise<
     Readonly<
       | { status: "delivered" }
@@ -2166,7 +2265,11 @@ export type Agents = {
             | "stale"
             | "guard-error"
             | "unavailable"
-            | "refused";
+            | "refused"
+            | "unsupported"
+            | "pending"
+            | "conflict"
+            | "interrupted";
         }
     >
   >;
@@ -2197,13 +2300,22 @@ export type Agents = {
    * reports a new step, as its harness names them. */
   subscribeSteps(agent: AgentKey, listener: () => void): () => void;
   /** Gives each `interrupted` agent again the turns it was working on, each
-   * once its community connects. */
+   * once its community connects, and retries its interrupted wakes. */
   resumeInterrupted(): void;
-  /** Forgets the turns `interrupted` agents were working on. */
+  /** Forgets the turns `interrupted` agents were working on and their
+   * interrupted wakes. */
   dismissInterrupted(): void;
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];
+  /** Saved wakes with a failed or uncertain handoff. Resume retries known
+   * failures. Don't resume dismisses both kinds. */
+  interruptedWakes(key: AgentKey): readonly InterruptedWake[];
+  /** The saved wakes an `interrupted` agent was delivered whose turns a
+   * crash left unfinished. They are never sent again by themselves; Resume
+   * and Don't resume clear them, and `retryInterruptedWake` may retry one
+   * as a new linked occurrence. */
+  unfinishedWakes(key: AgentKey): readonly InterruptedWake[];
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -3001,6 +3113,8 @@ export class AgentsService extends Service implements Agents {
   private readonly changes = new Map<AgentKey, Promise<void>>();
   /** How many changes other than timer progress each membership has queued. */
   private readonly changing = new Map<AgentKey, number>();
+  /** Waiting for each agent's changes to settle (`RunnerHost.changed`). */
+  private readonly settling = new Map<AgentKey, (() => void)[]>();
   /** Each membership's timer progress that is not saved yet. */
   private readonly progressing = new Map<AgentKey, readonly TimerProgress[]>();
   private teamList: readonly Team[];
@@ -3023,6 +3137,7 @@ export class AgentsService extends Service implements Agents {
   /** Each new synced team's home, fixed at its first Save, by draft id. */
   private readonly teamDrafts = new Map<string, string>();
   private state: AgentsSnapshot;
+  private savedWakeRows = "[]";
   /** By origin, so each agent listens in its own community, selected or not. */
   private bound = new Map<string, Bound>();
   /** Agents whose community a reload made ready, with that session, until
@@ -3030,6 +3145,8 @@ export class AgentsService extends Service implements Agents {
   private reloaded = new Map<AgentKey, RelaySession>();
   /** The local memberships gateway routing was last told about. */
   private gatewayKeys = new Set<AgentKey>();
+  /** Saved wakes, recorded before each is handed to a harness. */
+  private readonly wakes: WakeLedger;
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
@@ -3265,6 +3382,7 @@ export class AgentsService extends Service implements Agents {
       },
     );
     this.configStore = new AgentConfigStore(storage);
+    this.wakes = new WakeLedger(storage);
     this.teamsChanged();
     // A synced copy that changes reaches running agents as a local save does.
     this.configStore.subscribe(() => {
@@ -3459,6 +3577,7 @@ export class AgentsService extends Service implements Agents {
           savedProgress = checkpoints;
         },
       },
+      wakes: this.wakes,
       interrupted: {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
@@ -3466,7 +3585,26 @@ export class AgentsService extends Service implements Agents {
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
+      closing: () => this.ctx.pluginStatus.disposing?.() === true,
       pluginsSettled: () => this.ctx.pluginStatus.settled?.() ?? true,
+      savedPluginAccess: (agent, plugin, revision, channel) => {
+        const status = this.ctx.pluginStatus;
+        if (status.settled?.() === false) return undefined;
+        if (!channel || !status.isActive(plugin)) return false;
+        if (!status.isActive(plugin, revision)) return "revision-changed";
+        const binding = this.bindingOf(agent);
+        if (
+          !binding ||
+          binding.connection.since === undefined ||
+          this.communities.snapshot().viewer !== binding.viewer
+        )
+          return undefined;
+        const address = { tags: [["h", channel]] };
+        const member = this.member(agent, address);
+        const reads = this.reads({ ...agent, pubkey: binding.viewer }, address);
+        if (member === false || reads === false) return false;
+        return member === true && reads === true ? true : undefined;
+      },
       record: (key) => {
         const member = this.liveMember(key);
         if (!member) throw new Error("No such agent on this device");
@@ -3491,7 +3629,17 @@ export class AgentsService extends Service implements Agents {
       },
       changing: (key) => this.changing.has(key),
       revision: (key, slug) => this.attentionRevision(key, slug),
+      changed: (key) =>
+        this.changing.has(key)
+          ? new Promise<void>((resolve) =>
+              this.settling.set(key, [
+                ...(this.settling.get(key) ?? []),
+                resolve,
+              ]),
+            )
+          : Promise.resolve(),
       timers: (key) => this.timersOf(key),
+      refreshTimerRecord: (key, slug) => this.refreshTimerRecord(key, slug),
       progress: (key, ran) => this.progress(key, ran),
       start: async (agent) => {
         await this.checkExecution(agent.key, agent.type);
@@ -4145,6 +4293,7 @@ export class AgentsService extends Service implements Agents {
       };
     });
     ctx.effect(() => {
+      let attentionShown = this.attentionShown();
       const stops = [
         this.contributions.subscribe(() => {
           this.hookContributions.validate(this.contributions.snapshot());
@@ -4153,6 +4302,27 @@ export class AgentsService extends Service implements Agents {
         }),
         // Every agent's Attention turns on or off with its controls.
         this.attentionControls.subscribe(() => {
+          const shown = this.attentionShown();
+          if (
+            attentionShown &&
+            !shown &&
+            !this.ctx.pluginStatus.disposing?.()
+          ) {
+            for (const key of Object.keys(this.records) as AgentKey[]) {
+              if (!runnersOf(this).runs(key)) continue;
+              void this.change(key, (base) =>
+                base && runnersOf(this).runs(key)
+                  ? cancelTimerReservations(base)
+                  : undefined,
+              ).catch((error) =>
+                console.warn(
+                  "Attention's timer cancellations were not saved",
+                  error,
+                ),
+              );
+            }
+          }
+          attentionShown = shown;
           this.update();
           this.notify();
         }),
@@ -5471,8 +5641,11 @@ export class AgentsService extends Service implements Agents {
   ) {
     const owner = this.ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin wakes an agent");
-    const trigger = this.pluginWake(wake, { plugin: owner.id });
-    if (options === undefined) return runnersOf(this).wakeIn(key, trigger);
+    const trigger = this.pluginWake(wake, { plugin: owner.id }, key);
+    if (options === undefined) {
+      if (trigger.keyed) throw new Error("A keyed wake needs a guard");
+      return runnersOf(this).wakeIn(key, trigger);
+    }
     if (typeof options?.current !== "function")
       throw new Error("A guarded wake needs a current predicate");
     // Validate before returning a Promise, as with the wake arguments.
@@ -5487,7 +5660,7 @@ export class AgentsService extends Service implements Agents {
     const ctx = this.ctx;
     const owner = ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin wakes an agent");
-    const { signal, current: isCurrent } = options;
+    const { signal, current: isCurrent, recover } = options;
     const agent = this.ready(key);
     const binding = agent && this.bindingOf(agent);
     if (!agent || !binding) return { status: "dropped", reason: "unavailable" };
@@ -5519,9 +5692,14 @@ export class AgentsService extends Service implements Agents {
       return await runnersOf(this).wakeGuarded(
         key,
         trigger,
-        { ...(signal ? { signal } : {}), current: isCurrent },
+        {
+          ...(signal ? { signal } : {}),
+          current: isCurrent,
+          ...(recover === true ? { recover } : {}),
+        },
         available,
         AbortSignal.any([lifetime.signal, binding.controller.signal]),
+        owner.revision,
       );
     } finally {
       pending = false;
@@ -5536,8 +5714,9 @@ export class AgentsService extends Service implements Agents {
     runnersOf(this).wakeIn(key, this.pluginWake(wake, source));
   }
   private pluginWake(
-    { channel, root, topLevel, text }: AgentWake,
+    { channel, root, topLevel, text, occurrence }: AgentWake,
     source: Readonly<{ plugin: string } | { from: HandoffSource }>,
+    agent?: AgentKey,
   ): Extract<Trigger, { type: "plugin" }> {
     if (!channel || !text.trim())
       throw new Error("A wake needs a channel and text");
@@ -5547,6 +5726,15 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A wake's root must be the thread's 64-hex event id");
     if (topLevel !== undefined && (topLevel !== true || root !== undefined))
       throw new Error("A wake is in a thread or at the top level, not both");
+    if (occurrence !== undefined) {
+      if (typeof occurrence !== "string" || !OCCURRENCE.test(occurrence))
+        throw new Error(
+          "A wake's occurrence is 1 to 200 of A-Z a-z 0-9 . _ : -",
+        );
+      if (!("plugin" in source) || agent === undefined)
+        throw new Error("Only a plugin's wake names an occurrence");
+    }
+    const keyed = occurrence !== undefined && "plugin" in source;
     return {
       type: "plugin",
       ...source,
@@ -5554,9 +5742,24 @@ export class AgentsService extends Service implements Agents {
       ...(root ? { root: root.toLowerCase() } : {}),
       ...(topLevel ? { topLevel } : {}),
       text,
-      id: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
+      id: keyed
+        ? wakeId(agent as AgentKey, occurrence, source.plugin)
+        : bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       at: Date.now(),
+      ...(keyed ? { keyed: true as const, occurrence } : {}),
     };
+  }
+  /** Saved wakes of `key`'s agent a crash interrupted, for the owner to
+   * retry or forget. */
+  interruptedWakes = (key: AgentKey): readonly InterruptedWake[] =>
+    runnersOf(this).runs(key) ? runnersOf(this).interruptedWakes(key) : [];
+  unfinishedWakes = (key: AgentKey): readonly InterruptedWake[] =>
+    runnersOf(this).runs(key) ? runnersOf(this).unfinishedWakes(key) : [];
+  /** The owner's explicit retry of an interrupted wake: one new occurrence,
+   * sent to the same conversation and linked to the original. */
+  async retryInterruptedWake(key: AgentKey, id: string) {
+    await runnersOf(this).retryWake(key, id);
+    this.update();
   }
   snapshot = () => this.state;
   subscribeSteps = (agent: AgentKey, listener: () => void) => {
@@ -8373,6 +8576,7 @@ export class AgentsService extends Service implements Agents {
         );
         return "failed";
       }
+      await this.wakes.remove(member.key);
       await native.remove(member);
       this.setArchiveUnchecked(member.key, false);
       this.unlist(binding.origin, pubkey);
@@ -8440,6 +8644,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error("Only an agent whose Delete started can be forgotten");
     await native.holdRemoval(member);
     try {
+      await this.wakes.remove(member.key);
       await native.remove(member);
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);
@@ -9466,7 +9671,7 @@ export class AgentsService extends Service implements Agents {
    * the order they are sent, each after the one before it is saved or has
    * failed, so each one applies to the newest saved record, never to a copy
    * another change replaces. `apply` gets that record (or undefined) and
-   * returns the next one, or null to remove it; it may throw to change
+   * returns the next one, null to remove it, or undefined to keep it; it may throw to change
    * nothing. The owner and the agent see a change once it is saved, and the
    * promise settles then. When the save fails, the promise rejects and they
    * keep the saved record, so a form keeps its unsaved changes. `saved`
@@ -9480,7 +9685,11 @@ export class AgentsService extends Service implements Agents {
     key: AgentKey,
     apply: (
       record: AgentRecord | undefined,
-    ) => AgentRecord | null | Promise<AgentRecord | null>,
+    ) =>
+      | AgentRecord
+      | null
+      | undefined
+      | Promise<AgentRecord | null | undefined>,
     saved?: (record: AgentRecord | null) => void,
     writer?: "agent" | "owner",
     checked?: boolean,
@@ -9516,6 +9725,7 @@ export class AgentsService extends Service implements Agents {
           base = early.fresh;
         }
         let next = await apply(base);
+        if (next === undefined) return base ?? null;
         // Only a change to its objects goes to the relay; run state stays
         // here, so it saves even when the relay can't be reached.
         if (
@@ -9530,6 +9740,7 @@ export class AgentsService extends Service implements Agents {
             if (fresh.fresh !== base) {
               base = fresh.fresh;
               next = await apply(base);
+              if (next === undefined) return base;
             }
           }
           const { relay, set } = fresh;
@@ -9588,7 +9799,7 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        await this.commit(key, base, next);
+        next = await this.commit(key, base, next);
         saved?.(next);
         this.update();
         return next;
@@ -9597,6 +9808,8 @@ export class AgentsService extends Service implements Agents {
         if (left) this.changing.set(key, left);
         else {
           this.changing.delete(key);
+          for (const resolve of this.settling.get(key) ?? []) resolve();
+          this.settling.delete(key);
           // Its timers waited for this change, saved or failed.
           runnersOf(this).wake(key);
         }
@@ -9619,7 +9832,9 @@ export class AgentsService extends Service implements Agents {
         if (!base || !next) return;
         await this.commit(key, base, next).catch((error) => {
           console.warn(`Agent ${key} timer state was not saved`, error);
-          this.records = { ...this.records, [key]: next };
+          const current = this.records[key];
+          const progress = current && withProgress(current, ran);
+          if (progress) this.records = { ...this.records, [key]: progress };
         });
         this.update();
       } finally {
@@ -9653,17 +9868,54 @@ export class AgentsService extends Service implements Agents {
     base: AgentRecord | undefined,
     given: AgentRecord | null,
   ) {
-    if (given === base) return;
-    const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
-    if (next) await writeRecord(this.storage, next);
-    else {
-      if (this.storage.get(recordKey(key)) !== null)
-        await removeRecord(this.storage, key);
+    if (given === base) return given;
+    let next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
+    if (next) {
+      next = await writeRecord(this.storage, next, base, (recovered) => {
+        this.records = { ...this.records, [key]: recovered };
+      });
+      await this.settleTimerWakes(key, next).catch((error) =>
+        console.warn("A saved timer's waiting wake was not settled", error),
+      );
+    } else {
+      await removeRecord(this.storage, key);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
+      await this.wakes.remove(key);
     }
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;
+    return next;
+  }
+  /** Once a change is saved, settles the timer occurrences still waiting to
+   * be handed over: one whose timer it disables, removes, pauses or rearms
+   * is cancelled, and one it only edits moves to the edit. A dispatch that
+   * already won keeps its occurrence, and is not repeated. One left
+   * unsettled is still fenced by its timer when it would run or recover. */
+  private async settleTimerWakes(key: AgentKey, next: AgentRecord) {
+    for (const entry of this.wakes.list(key)) {
+      const record = entry.record;
+      if (!record || !("timer" in record) || stateOf(entry) !== "prepared")
+        continue;
+      if (record.retryOf) {
+        if (!timerRetryCurrent(record, next))
+          await runnersOf(this).cancelTimerWake(key, entry.id, "voided");
+        continue;
+      }
+      const fence = fenceTimer(record.timer, {
+        ...next,
+        attentionEnabled: this.attentionShown(),
+      });
+      if (!fence.current) {
+        if (fence.reason !== "off")
+          await runnersOf(this).cancelTimerWake(key, entry.id, fence.reason);
+      } else if (revisionOf(fence.object.value) !== record.timer.revision)
+        await this.wakes.revise(
+          key,
+          entry.id,
+          timerWakeContent(fence.object.value, next.attention),
+        );
+    }
   }
   /** The agent's timers' run state as its timers go by: saved, with the
    * progress still being saved. */
@@ -9675,6 +9927,47 @@ export class AgentsService extends Service implements Agents {
       pending.reduce((next, ran) => withProgress(next, ran) ?? next, record)
         .timers ?? EMPTY
     );
+  }
+  /** A previous holder may have compacted wakes after saving their counts.
+   * Read that record before using this copy's cached timer schedule. */
+  private async refreshTimerRecord(key: AgentKey, slug?: string) {
+    if (!this.storage.compactCompletedWakes) return;
+    if (slug && this.progressing.has(key)) {
+      const saved = await readSavedRecord(this.storage, key);
+      const current = this.records[key];
+      // A reservation needs its own saved count and settings. Other counts
+      // can keep saving without holding up this Interest.
+      const reservationRecord = (record: AgentRecord) => {
+        const timer = record.timers?.[slug];
+        return recordText({
+          ...record,
+          timers: timer ? { [slug]: timer } : {},
+        });
+      };
+      if (
+        current &&
+        saved &&
+        !this.changing.has(key) &&
+        reservationRecord(current) === reservationRecord(saved)
+      )
+        return;
+    }
+    await this.queued(key, async () => {
+      const saved = await readSavedRecord(this.storage, key);
+      if (!saved) return;
+      const base = this.records[key];
+      if (
+        ![base, saved].some((record) =>
+          Object.values(record?.attention ?? {}).some(
+            ({ value }) => value.type === "timer",
+          ),
+        ) ||
+        (base && recordText(base) === recordText(saved))
+      )
+        return;
+      this.records = { ...this.records, [key]: saved };
+      this.update();
+    });
   }
   /** The agent's memberships, or every agent's, that were not deleted. */
   private liveRows(pubkey?: string) {
@@ -10375,6 +10668,8 @@ export class AgentsService extends Service implements Agents {
         signal,
         stopped,
       );
+      await stillDeleted();
+      await this.wakes.remove(member.key);
       this.unlist(originOf(relay) ?? "", pubkey);
       await this.native?.forget(member);
       await forgetConversationInstructions(this.storage, member.key);
@@ -10702,6 +10997,13 @@ export class AgentsService extends Service implements Agents {
     const interrupted = running.filter(
       (agent) => left.has(agent.key) && runnersOf(this).runs(agent.key),
     );
+    const savedWakeRows = JSON.stringify(
+      interrupted.map(({ key }) => [
+        key,
+        runnersOf(this).interruptedWakes(key),
+        runnersOf(this).unfinishedWakes(key),
+      ]),
+    );
     const same = (next: readonly Agent[], prior: readonly Agent[]) =>
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
@@ -10710,8 +11012,10 @@ export class AgentsService extends Service implements Agents {
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
       !same(interrupted, this.state.interrupted) ||
+      savedWakeRows !== this.savedWakeRows ||
       syncsTeams !== !!this.state.syncsTeams
     ) {
+      this.savedWakeRows = savedWakeRows;
       this.state = Object.freeze({
         ...this.state,
         agents: freezeArray(agents),

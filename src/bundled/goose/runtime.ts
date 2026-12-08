@@ -932,6 +932,9 @@ export class GooseRuntime {
       action,
       acknowledged,
       accepted,
+      dispatching,
+      dropWake,
+      received,
       superseded,
       interruptible,
       named,
@@ -1168,7 +1171,18 @@ export class GooseRuntime {
             : (threadReference(event)?.rootId ?? event.id),
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
-          delivered: () => acceptProject?.(),
+          delivered: () => {
+            acceptProject?.();
+            received?.();
+          },
+          ...(dispatching && received ? { receivedAfterStop: received } : {}),
+          ...(dispatching
+            ? {
+                dispatching: (input: string) =>
+                  dispatching({ payload: input, session: key }),
+                refused: () => dropWake?.("refused"),
+              }
+            : {}),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             entry.contexts.set(key, context);
@@ -1393,7 +1407,7 @@ export class GooseRuntime {
             async (signal) => {
               const text = await prompt();
               if (text === undefined || !delivery.current())
-                return { ok: true };
+                return { ok: true, undelivered: true as const };
               signal.throwIfAborted();
               entry.handle = agent;
               entry.team = team ?? "";

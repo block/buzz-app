@@ -475,6 +475,8 @@ function setup(
     resumeInterrupted: vi.fn(),
     dismissInterrupted: vi.fn(),
     interruptedTurns: () => [],
+    interruptedWakes: () => [],
+    unfinishedWakes: () => [],
     readInterrupted: async () => [],
     wake: vi.fn(),
     memberships: vi.fn(

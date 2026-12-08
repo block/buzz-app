@@ -5,10 +5,25 @@ import {
   loadAgentStorage,
   MOVED_KEY,
 } from "./state";
-import { storeMemo } from "./store";
+import {
+  cancelTimerReservations,
+  readSavedRecord,
+  setAttention,
+  storeMemo,
+  writeRecord,
+  type AgentRecord,
+} from "./store";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
+import {
+  stateOf,
+  timerRetryCurrent,
+  timerRetryInterestPauseId,
+  WAKE_PREFIX,
+  WakeLedger,
+  wakeId,
+} from "./wake-ledger";
 
 const files = (items: Record<string, string> = {}) => {
   const saved = new Map(Object.entries(items));
@@ -28,6 +43,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
   local.setItem("buzz.agents.teams.v1", "new teams");
   local.setItem("buzz.claude-code.sessions.v1", "sessions");
   local.setItem("buzz.codex.sessions.v4:scope:ab", "codex");
+  local.setItem("buzz.codex.keyed-wake.v1:aa:buzz-wake:bb", "keyed wake");
   local.setItem("buzz.codex.provider-defaults.v1", "codex defaults");
   local.setItem("buzz.claude-code.provider-defaults.v1", "claude defaults");
   local.setItem("buzz.agents.archive-unchecked.v1", "unchecked");
@@ -50,6 +66,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
     "buzz.agent.v1:aa": "kept",
     "buzz.claude-code.sessions.v1": "sessions",
     "buzz.codex.sessions.v4:scope:ab": "codex",
+    "buzz.codex.keyed-wake.v1:aa:buzz-wake:bb": "keyed wake",
     "buzz.codex.provider-defaults.v1": "codex defaults",
     "buzz.claude-code.provider-defaults.v1": "claude defaults",
     "buzz.agents.archive-unchecked.v1": "unchecked",
@@ -122,6 +139,120 @@ it("keeps the moved state when a later start without agent storage saves", async
   expect(native.saved.get("buzz.claude-code.sessions.v1")).toBe("all sessions");
   expect(local.length).toBe(0);
 });
+
+it.each(["Attention", "Interest"] as const)(
+  "keeps a retry cancelled by %s when native storage returns",
+  async (setting) => {
+    const agent = "a".repeat(64);
+    const local = memoryStorage();
+    const disk = files();
+    const native = {
+      ...disk,
+      compareAndSwap: async (
+        key: string,
+        expected: string | null,
+        value: string,
+      ) => {
+        const held = disk.saved.get(key) ?? null;
+        if (held !== expected) return held;
+        disk.saved.set(key, value);
+        return value;
+      },
+    };
+    const storage = await loadAgentStorage(local, native);
+    const interest = { type: "interest", instructions: "Check in." } as const;
+    const primary = "interest/default";
+    const other = "interest/other";
+    const base: AgentRecord = { pubkey: agent, attention: {}, config: {} };
+    const pauseAndResume = (record: AgentRecord, slug: string, at: number) =>
+      setAttention(
+        setAttention(record, slug, { ...interest, paused: true }, at),
+        slug,
+        interest,
+        at + 1,
+      );
+    const saved = cancelTimerReservations(
+      pauseAndResume(pauseAndResume(base, other, 1), primary, 2),
+    );
+    await writeRecord(storage, saved);
+    const timer = {
+      type: "timer",
+      interest_id: "default",
+      prompt: "Check in.",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 3,
+      max_occurrences: 1,
+      expires_at: null,
+    } as const;
+    const retry = {
+      v: 1,
+      agent,
+      occurrence: "retry:check",
+      anchor: { id: agent, at: 3 },
+      route: {},
+      retryOf: "original",
+      at: 3,
+      timer: {
+        slug: "watch/tick",
+        generation: "schedule",
+        n: 1,
+        armedAt: 3,
+        nextDue: 63,
+        revision: "revision",
+        content: { timer },
+      },
+      timerRetryCancellationId: saved.timerRetryCancellationId ?? null,
+      timerRetryInterestPauseId: timerRetryInterestPauseId(saved, timer),
+    } as const;
+    expect(timerRetryCurrent(retry, saved)).toBe(true);
+    await new WakeLedger(storage).prepare(retry);
+
+    native.load.mockRejectedValueOnce(new Error("denied"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fallback = await loadAgentStorage(local, native);
+    error.mockRestore();
+    const { interestPauseIds: _, ...fallbackRecord } = setAttention(
+      base,
+      primary,
+      interest,
+      3,
+    );
+    const cancelled =
+      setting === "Attention"
+        ? cancelTimerReservations(fallbackRecord)
+        : pauseAndResume(fallbackRecord, primary, 4);
+    await writeRecord(fallback, cancelled, fallbackRecord);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const restored = await loadAgentStorage(local, native);
+    warn.mockRestore();
+    const record = await readSavedRecord(restored, agent);
+    const [entry] = await new WakeLedger(restored).load(agent);
+    if (!record || !entry?.record || !("timer" in entry.record))
+      throw new Error("Expected native settings and prepared timer retry");
+    expect(timerRetryCurrent(entry.record, record)).toBe(false);
+    expect(record.interestPauseIds?.[other]).toBe(
+      saved.interestPauseIds?.[other],
+    );
+    expect(
+      record.timerRetryCancellationId === saved.timerRetryCancellationId,
+    ).toBe(setting === "Interest");
+    expect(
+      record.interestPauseIds?.[primary] === saved.interestPauseIds?.[primary],
+    ).toBe(setting === "Attention");
+    const otherCopyRetry = {
+      ...retry,
+      timerRetryCancellationId:
+        cancelled.timerRetryCancellationId ?? retry.timerRetryCancellationId,
+      timerRetryInterestPauseId:
+        cancelled.interestPauseIds?.[primary] ??
+        retry.timerRetryInterestPauseId,
+    };
+    expect(timerRetryCurrent(otherCopyRetry, record)).toBe(false);
+    expect(local.length).toBe(0);
+  },
+);
 
 it("keeps synced team rosters a start without agent storage saved", async () => {
   const local = memoryStorage();
@@ -357,3 +488,114 @@ it("reads a store without a revision on every call", () => {
   memo("all", compute);
   expect(compute).toHaveBeenCalledTimes(2);
 });
+
+it("interrupts a saved wake a start without agent storage left unfinished, and keeps one it finished", async () => {
+  const agent = "a".repeat(64);
+  const local = memoryStorage();
+  const record = (occurrence: string) =>
+    JSON.stringify({
+      v: 1,
+      agent,
+      plugin: "example",
+      occurrence,
+      anchor: { id: "f".repeat(64), at: 1 },
+      route: { channel: "c" },
+      text: "wake",
+      at: 1,
+    });
+  const key = (occurrence: string) =>
+    `${WAKE_PREFIX}${agent}:${wakeId(agent, occurrence, "example")}`;
+  local.setItem(key("prepared"), record("prepared"));
+  local.setItem(key("marked"), record("marked"));
+  local.setItem(
+    `${key("marked")}.claim`,
+    JSON.stringify({ state: "dispatching" }),
+  );
+  local.setItem(key("done"), record("done"));
+  local.setItem(
+    `${key("done")}.outcome`,
+    JSON.stringify({ state: "accepted" }),
+  );
+  local.setItem(`${key("done")}.done`, "{}");
+  const storage = await loadAgentStorage(local, files({ [MOVED_KEY]: "1" }));
+  const states = Object.fromEntries(
+    (await new WakeLedger(storage).load(agent)).map((entry) => [
+      entry.record?.occurrence,
+      stateOf(entry),
+    ]),
+  );
+  expect(states).toEqual({
+    prepared: "interrupted",
+    marked: "interrupted",
+    done: "completed",
+  });
+});
+
+it.each([".outcome", ".done"])(
+  "preserves a compacted fallback wake after native migration fails on %s",
+  async (failedPart) => {
+    const agent = "a".repeat(64);
+    const local = memoryStorage();
+    const native = files({ [MOVED_KEY]: "1" });
+    const occurrence = "fallback";
+    const id = wakeId(agent, occurrence, "example");
+    const key = `${WAKE_PREFIX}${agent}:${id}`;
+    local.setItem(
+      key,
+      JSON.stringify({
+        v: 1,
+        agent,
+        plugin: "example",
+        occurrence,
+        anchor: { id: "f".repeat(64), at: 1 },
+        route: { channel: "c" },
+        text: "wake",
+        at: 1,
+      }),
+    );
+    const save = native.set.getMockImplementation();
+    if (!save) throw new Error("Missing native storage fixture");
+    if (failedPart === ".done") {
+      const fallback = new WakeLedger(await loadAgentStorage(local, undefined));
+      await fallback.load(agent);
+      await fallback.accept(agent, id);
+      await fallback.complete(agent, id);
+    }
+    native.set.mockImplementation(async (key, value) => {
+      if (key.endsWith(failedPart)) throw new Error("disk full");
+      await save(key, value);
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallback = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await fallback.load(agent)).map(stateOf)).toEqual([
+        failedPart === ".done" ? "completed" : "prepared",
+      ]);
+      if (failedPart === ".outcome") {
+        await fallback.accept(agent, id);
+        await fallback.complete(agent, id);
+      }
+      if (failedPart === ".done") {
+        expect((await native.load())[`${key}.outcome`]).toContain('"accepted"');
+        expect((await native.load())[`${key}.done`]).toBeUndefined();
+      }
+      await fallback.prune(agent);
+      expect(fallback.entry(agent, id)?.tombstone?.terminal).toBe("completed");
+      native.set.mockImplementation(save);
+      native.set.mockRejectedValueOnce(new Error("disk full"));
+      const stillFallback = new WakeLedger(
+        await loadAgentStorage(local, native),
+      );
+      expect((await stillFallback.load(agent)).map(stateOf)).toEqual([
+        "completed",
+      ]);
+      const restored = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await restored.load(agent))[0]?.tombstone?.terminal).toBe(
+        "completed",
+      );
+      expect(local.getItem(key)).toBeNull();
+    } finally {
+      logged.mockRestore();
+    }
+  },
+);

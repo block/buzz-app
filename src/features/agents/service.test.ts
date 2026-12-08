@@ -1,3 +1,16 @@
+import {
+  chat,
+  deferred,
+  DEPLOY,
+  deploy,
+  echo,
+  runnerGate,
+  settle,
+  setup,
+  showAttention,
+  type Config,
+} from "./service-fixture";
+import { codexWakeKey, keyedStoreKey } from "../agent-harness/codex-wake-key";
 import { createHuddleVoices } from "../huddle/voice";
 import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
@@ -37,11 +50,7 @@ import type { AgentToolAuthority, AgentToolProof } from "./tool-operation";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { callTool } from "../../buzz-mcp/tools";
-import {
-  createLocalAgentActivity,
-  type LocalWork,
-  type WorkOutcome,
-} from "./local-activity";
+import type { LocalWork, WorkOutcome } from "./local-activity";
 import { createHash } from "node:crypto";
 import {
   mkdtemp,
@@ -97,7 +106,6 @@ import {
   AgentsService,
   type AgentType,
   type AgentVoiceSeat,
-  type ConfigBinding,
   type Delivery,
   type StandaloneTurn,
   type Trigger,
@@ -106,14 +114,11 @@ import {
   HOSTED_INSTRUCTIONS_CHANGED,
   teamPrompt,
 } from "./service";
-import {
-  DecisionsService,
-  type DecisionFailure,
-  type DecisionRequest,
-  type DecisionResult,
+import type {
+  DecisionFailure,
+  DecisionRequest,
+  DecisionResult,
 } from "../decisions/service";
-import { TypeSafeKey } from "../../bundled/typesafe/key";
-import { typesafeProvider } from "../../bundled/typesafe";
 import {
   CATCH_UP_PREFIX,
   MENTIONS,
@@ -129,6 +134,7 @@ import {
   readInterrupted,
   writeInterrupted,
 } from "./interrupted";
+import { WAKE_PREFIX, wakeId } from "./wake-ledger";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
@@ -142,7 +148,6 @@ import { readTeams, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
-  type DeviceSettings,
   type SettingValue,
 } from "../../shared/device-settings";
 import {
@@ -183,16 +188,6 @@ import {
   SOURCE_MS,
 } from "./recommended";
 import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
-
-/** The tag that the echo type's default watch matches. */
-const DEPLOY = ["t", "deploy"];
-/** A message the echo type's default watch matches. */
-const deploy = (id: string, patch: Partial<RelayEvent> = {}) =>
-  event(id, {
-    content: "deploy",
-    ...patch,
-    tags: [["h", channel], DEPLOY, ...(patch.tags ?? [])],
-  });
 
 // Cleanup's channel step has its own coverage (relay-removal); here only its
 // place in the order matters.
@@ -262,283 +257,6 @@ const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
 const UNFINISHED = unfinishedDelete();
 
-type Config = { reply: string };
-/** Turns on a plugin that shows Attention, as the Attention plugin does. */
-const showAttention = (ctx: Context, revision: string) =>
-  ctx
-    .extend({ pluginOwner: Object.freeze({ id: "buzz.watching", revision }) })
-    .plugin({
-      inject: ["agents"],
-      apply: (scope: Context) => scope.agents.controlAttention(),
-    });
-async function setup({
-  storage = memoryStorage() as AgentStore,
-  identities = [] as AgentIdentity[],
-  listed = [] as RelayEvent[],
-  history = [] as RelayEvent[],
-  pendingChannels = [] as string[],
-  timeoutMs = 60_000,
-  runOnce = undefined as AgentType<Config>["runOnce"],
-  voice = undefined as AgentType<Config>["voice"],
-  jev = undefined as FakeJev | undefined,
-  binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
-  sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
-    | undefined,
-  resumes = false,
-  invocationRouting = false,
-  supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
-  /** Settings the type syncs across devices. */
-  syncedSettings = undefined as AgentType<Config>["syncedSettings"],
-  protection = undefined as true | undefined,
-  protectionUnavailable = undefined as string | undefined,
-  retire = undefined as AgentType<Config>["retire"],
-  readFile = undefined as AgentType<Config>["readFile"],
-  /** How `run` answers, from the first delivery on. */
-  answer = undefined as AgentType<Config>["run"],
-  pluginActive = (): boolean => true,
-  subscribePlugin = (_listener: () => void) => () => {},
-  /** Whether the Attention plugin is on once startup is over. */
-  attention = true,
-  /** Whether another plugin is still starting after setup, so startup is not
-   * over. */
-  starting = false,
-  /** The Buzz settings agents' runs can change. */
-  deviceSettings = undefined as DeviceSettings | undefined,
-  /** The echo type's plugin revision: "bundled" for a bundled harness. */
-  revision = "one",
-  /** The example type's id, "echo" unless a test needs a real harness's. */
-  typeId = "echo",
-  conversationFolders = undefined as true | undefined,
-  conversationSections = undefined as true | undefined,
-  execution = undefined as true | undefined,
-  /** The base prompt sections the example plugin's manifest declares. */
-  promptSections = [] as readonly string[],
-  sessions = undefined as AgentType<Config>["sessions"],
-  /** Extends the community's session and the native fake before anything
-   * binds them. */
-  extend = undefined as
-    | ((fakes: {
-        session: ReturnType<typeof fakeRelay>["session"];
-        native: ReturnType<typeof fakeNative>;
-      }) => void)
-    | undefined,
-} = {}) {
-  const ctx = new Context();
-  let settled = false;
-  // As the plugin runtime does, startup's end notifies status listeners.
-  const statusListeners = new Set<() => void>();
-  const settle = () => {
-    settled = true;
-    for (const listener of statusListeners) listener();
-  };
-  /** The plugins that are active, by id. */
-  const owners = new Map<string, NonNullable<Context["pluginOwner"]>>();
-  /** The plugins that are on and not active: starting, or failed to start. */
-  const inactive = new Set<string>();
-  ctx.provide("pluginStatus", {
-    isActive: pluginActive,
-    promptSections: (id) => owners.get(id)?.agentPromptSections,
-    on: (id) => owners.has(id) || inactive.has(id),
-    subscribe: (listener: () => void) => {
-      statusListeners.add(listener);
-      const stop = subscribePlugin(listener);
-      return () => {
-        statusListeners.delete(listener);
-        stop();
-      };
-    },
-    settled: () => settled,
-  });
-  const fake = fakeRelay();
-  const second = fakeRelay("https://other.example.test");
-  const client = fakeCommunities(fake, second);
-  const native = fakeNative(identities);
-  extend?.({ session: fake.session, native });
-  fake.listed.push(...listed);
-  fake.history.push(...history);
-  for (const id of pendingChannels) fake.pending.add(id);
-  const authorize = vi.fn(
-    async (_: string, __: AbortSignal) =>
-      ["auth", viewer, "", "f".repeat(128)] as const,
-  );
-  const activity = createLocalAgentActivity();
-  // The TypeSafe plugin on the real decisions service, over a fake key store.
-  const decisions = jev ? new DecisionsService(ctx, undefined) : undefined;
-  const typesafe = jev ? new TypeSafeKey(jev) : undefined;
-  if (typesafe) {
-    typesafe.load();
-    await ctx
-      .extend({ pluginOwner: { id: "buzz.typesafe", revision: "one" } })
-      .plugin((scope) =>
-        scope.decisions.registerProvider(typesafeProvider(typesafe)),
-      )
-      .await();
-  }
-  const service = new AgentsService(
-    ctx,
-    client.communities,
-    native,
-    storage,
-    authorize,
-    activity,
-    decisions,
-    binding,
-    deviceSettings,
-  );
-  const example = Object.freeze({
-    id: "example",
-    revision,
-    agentPromptSections: promptSections,
-  });
-  owners.set(example.id, example);
-  const plugin = ctx.extend({ pluginOwner: example });
-  const run =
-    vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
-  const type: AgentType<Config> = {
-    ...(invocationRouting ? { invocationRouting: true } : {}),
-    ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
-    id: typeId,
-    title: "Echo",
-    timeoutMs,
-    adopt: (carry, saved) => ({ reply: carry.instructions ?? saved.reply }),
-    carry: ({ reply }) => ({ instructions: reply, workspace: "~/echo" }),
-    describeMigration: () => [
-      { id: "model", label: "Model", isOverride: true },
-      { id: "thinking", label: "Thinking", isOverride: true },
-      {
-        id: "sessions",
-        label: "Sessions",
-        isOverride: true,
-        unchangedKey: "channel",
-      },
-      {
-        id: "equivalent",
-        label: "Equivalent setting",
-        isOverride: true,
-        unchangedKey: "same",
-      },
-      { id: "default", label: "Default setting", isOverride: false },
-    ],
-    defaults: () => ({
-      config: { reply: "ok" },
-      attention: {
-        "interest/default": { type: "interest", instructions: "Be brief." },
-        "watch/channel": {
-          type: "event",
-          interest_id: "default",
-          enabled: true,
-          since: 1,
-          channels: [channel],
-          kinds: [9],
-          tags: { t: ["deploy"] },
-        },
-      },
-    }),
-    models: async () => ({
-      current: "fast",
-      models: [
-        {
-          id: "fast",
-          label: "Fast",
-          efforts: [
-            { id: "low", label: "Low" },
-            { id: "high", label: "High" },
-          ],
-        },
-        { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
-      ],
-    }),
-    run,
-    ...(voice ? { voice } : {}),
-    ...(protection ? { protection } : {}),
-    ...(protectionUnavailable ? { protectionUnavailable } : {}),
-    ...(retire ? { retire } : {}),
-    ...(readFile ? { readFile } : {}),
-    ...(runOnce ? { runOnce } : {}),
-    ...(sessionControls
-      ? {
-          sessionControls: {
-            scope: () => "thread" as const,
-            subscribe: () => () => {},
-            ...sessionControls,
-          },
-        }
-      : {}),
-    ...(resumes ? { resumes } : {}),
-    ...(syncedSettings ? { syncedSettings } : {}),
-    ...(conversationFolders ? { conversationFolders } : {}),
-    ...(conversationSections ? { conversationSections } : {}),
-    ...(execution ? { execution } : {}),
-    ...(sessions ? { sessions } : {}),
-  };
-  plugin.agents.register(type);
-  // The Attention plugin starts after the type, then startup is over.
-  const watching = attention ? showAttention(ctx, "one") : undefined;
-  await watching;
-  if (!starting) settle();
-  await vi.waitFor(() => expect(service.snapshot().status).toBe("ready"), {
-    // Keep fake-clock advancement unchanged in the timer behavior cases.
-    interval: vi.isFakeTimers() ? 50 : 1,
-  });
-  return {
-    activity,
-    service,
-    owners,
-    inactive,
-    typesafe,
-    /** Ends startup, as when the last plugin finishes starting. */
-    settleStartup: settle,
-    type,
-    native,
-    storage,
-    run,
-    emit: fake.emit,
-    confirm: fake.confirm,
-    listing: fake.listing,
-    connect: fake.connect,
-    readsCommunity: fake.readsCommunity,
-    signIn: fake.signIn,
-    fail: fake.fail,
-    relay: fake.relay,
-    reconnecting: fake.reconnecting,
-    reload: fake.reload,
-    recover: fake.recover,
-    unrouted: fake.unrouted,
-    learned: fake.learned,
-    opened: fake.opened,
-    pending: fake.pending,
-    memories: fake.memories,
-    archives: fake.archives,
-    session: fake.session,
-    history: fake.history,
-    attended: fake.attended,
-    authorize,
-    plugin,
-    watching,
-    presence: fake.presence,
-    second,
-    select: client.select,
-    leave: client.leave,
-    communities: client.communities,
-    ctx,
-  };
-}
-
-/** Explicit operation gates for runner lifecycle regressions. */
-function runnerGate<T = void>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((accept, refuse) => {
-    resolve = accept;
-    reject = refuse;
-  });
-  return { promise, resolve, reject };
-}
-
-/** Lets every pending promise chain finish: a macrotask runs only after the
- * microtask queue is empty, so this does not depend on how fast runners are. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The texts of a watch's recent events, oldest first. */
 const texts = (service: AgentsService, slug = "watch/pr") =>
   service.find(bot)?.attentionHistory?.[slug]?.events?.map(({ text }) => text);
@@ -5042,13 +4760,6 @@ it("gives the first bundled plugin's harness list to gateway routes, and keeps t
 });
 
 /** A promise and its resolver, for a test to settle when it chooses. */
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 it("waits for a gateway harness list only through bundled start-up, and gives a late call's answer its own time", async () => {
   const select = vi.spyOn(gatewayRoutes, "selectHarnesses");
@@ -7866,6 +7577,27 @@ describe("an agent in several communities", () => {
     expect(service.find(bot)?.attention).toEqual({});
   });
 
+  it("cleans saved wakes when leaving a membership without local settings", async () => {
+    const f = await joined({ supportsGuardedWake: true });
+    const occurrence = "unconfigured-membership";
+    expect(f.storage.get(`buzz.agent.v1:${away}`)).toBeNull();
+    await expect(
+      f.plugin.agents.wake(
+        away,
+        { channel, text: "Check in", occurrence },
+        { current: () => true },
+      ),
+    ).resolves.toEqual({ status: "delivered" });
+    const id = wakeId(away, occurrence, "example");
+    const transport = keyedStoreKey(away, codexWakeKey(id));
+    await f.storage.set(transport, "transport payload");
+
+    await f.service.leave(away);
+    expect(await f.storage.scan(`${WAKE_PREFIX}${away}:`)).toEqual({});
+    expect(f.storage.get(transport)).toBeNull();
+    await f.ctx.fiber.dispose();
+  });
+
   it("deletes from every community, the one shown last, and forgets one it could not reach", async () => {
     const { service, leave, select } = await joined();
     select("https://relay.example.test");
@@ -8711,6 +8443,7 @@ it("changes an agent's type between turns, carrying what the new type adopts", a
     "Another copy of Buzz is running this agent",
   );
   expect(native.setType).not.toHaveBeenCalled();
+  await settle();
   native.claim.mockRejectedValueOnce(new Error("claim unavailable"));
   await expect(service.retype(bot, "other/relay")).rejects.toThrow(
     "claim unavailable",
@@ -9222,7 +8955,7 @@ it("keeps a settings change still being saved when a timer saves its progress", 
   const disk = new Map<string, string>();
   let hold: Promise<void> | undefined;
   const storage = fileStore(new Map(), async (key, value) => {
-    await hold;
+    if (!key.startsWith(WAKE_PREFIX)) await hold;
     if (value === null) disk.delete(key);
     else disk.set(key, value);
   });
@@ -9251,8 +8984,8 @@ it("keeps a settings change still being saved when a timer saves its progress", 
 it("starts a timer due while a change was saving as soon as it is saved", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   let hold: Promise<void> | undefined;
-  const storage = fileStore(new Map(), async () => {
-    await hold;
+  const storage = fileStore(new Map(), async (key) => {
+    if (!key.startsWith(WAKE_PREFIX)) await hold;
   });
   const { service, run } = await setup({ storage });
   await service.create({ type: "example/echo", name: "Echo" });
@@ -9288,7 +9021,8 @@ it("starts a due timer in a free Interest while another timer's progress saves",
   vi.useFakeTimers({ now: 1_000_000 });
   let hold: Promise<void> | undefined;
   const storage = fileStore(new Map(), async (key) => {
-    if (!key.startsWith("buzz.agent.execution.v1:")) await hold;
+    if (!/^(buzz\.agent\.execution\.v1|buzz\.agents\.wake\.v1):/.test(key))
+      await hold;
   });
   const { service, run } = await setup({ storage });
   await service.create({ type: "example/echo", name: "Echo" });
@@ -9326,7 +9060,7 @@ it("keeps a timer rearm still being saved when another timer saves its progress"
   const disk = new Map<string, string>();
   let hold: Promise<void> | undefined;
   const storage = fileStore(new Map(), async (key, value) => {
-    await hold;
+    if (!key.startsWith(WAKE_PREFIX)) await hold;
     if (value === null) disk.delete(key);
     else disk.set(key, value);
   });
@@ -9367,6 +9101,7 @@ it("keeps a timer rearm still being saved when another timer saves its progress"
   expect(run).toHaveBeenCalledTimes(2);
   const saved = JSON.parse(disk.get(`buzz.agent.v1:${bot}`) ?? "{}");
   expect(saved.timers["watch/a"]).toEqual({
+    generation: expect.any(String),
     armedAt: 1_070,
     nextDue: 1_130,
     used: 1,
@@ -9378,8 +9113,8 @@ it("keeps a timer rearm still being saved when another timer saves its progress"
 it("runs no occurrence of a timer while its rearm is being saved, so the rearm keeps its budget", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   let hold: Promise<void> | undefined;
-  const storage = fileStore(new Map(), async () => {
-    await hold;
+  const storage = fileStore(new Map(), async (key) => {
+    if (!key.startsWith(WAKE_PREFIX)) await hold;
   });
   const { service, run } = await setup({ storage });
   await service.create({ type: "example/echo", name: "Echo" });
@@ -9409,6 +9144,7 @@ it("runs no occurrence of a timer while its rearm is being saved, so the rearm k
   release();
   await saving;
   expect(service.find(bot)?.timers["watch/a"]).toEqual({
+    generation: expect.any(String),
     armedAt: 1_115,
     nextDue: 1_175,
     used: 1,
@@ -9427,7 +9163,7 @@ it("keeps the occurrence a timer used while its progress saves, when the owner r
   const disk = new Map<string, string>();
   let hold: Promise<void> | undefined;
   const storage = fileStore(new Map(), async (key, value) => {
-    await hold;
+    if (!key.startsWith(WAKE_PREFIX)) await hold;
     if (value === null) disk.delete(key);
     else disk.set(key, value);
   });
@@ -9465,6 +9201,7 @@ it("keeps the occurrence a timer used while its progress saves, when the owner r
   // The rearm applies after the progress: a new deadline, the used count kept.
   const saved = JSON.parse(disk.get(`buzz.agent.v1:${bot}`) ?? "{}");
   expect(saved.timers["watch/a"]).toEqual({
+    generation: expect.any(String),
     armedAt: 1_121,
     nextDue: 1_181,
     used: 2,
@@ -10919,6 +10656,34 @@ it("force-republishes the agent's own profile, waits for it, then archives, and 
   expect(native.publishProfile).toHaveBeenLastCalledWith(member(bot), true);
 });
 
+it("deletes an agent's saved wakes with it", async () => {
+  const wake = {
+    channel,
+    root: "e".repeat(64),
+    text: "Check current work",
+    occurrence: "check:pr-1",
+  };
+  const guard = { current: () => true, recover: true as const };
+  const f = await setup({ supportsGuardedWake: true });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+    status: "delivered",
+  });
+  expect(f.storage.keys().some((key) => key.startsWith(WAKE_PREFIX))).toBe(
+    true,
+  );
+  const id = wakeId(bot, wake.occurrence, "example");
+  const transport = keyedStoreKey(bot, codexWakeKey(id));
+  await f.storage.set(transport, "transport payload");
+  await f.service.remove(bot);
+  await settle();
+  expect(f.storage.keys().filter((key) => key.startsWith(WAKE_PREFIX))).toEqual(
+    [],
+  );
+  expect(f.storage.get(transport)).toBeNull();
+  await f.ctx.fiber.dispose();
+});
+
 it("deletes nothing outside the agent's community, and leaves it stopped for Delete to run again", async () => {
   const { service, native, archives, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -11864,24 +11629,6 @@ it("drops a held event when the confirmed roster no longer has the agent", async
   expect(run).not.toHaveBeenCalled();
 });
 
-const echo = {
-  pubkey: bot,
-  relay: "wss://relay.example.test",
-  owner: viewer,
-  type: "example/echo",
-  name: "Echo",
-  deleted: false,
-};
-const chat = {
-  "watch/chat": {
-    type: "event",
-    interest_id: "default",
-    enabled: true,
-    since: 1,
-    channels: [channel],
-    kinds: [9],
-  },
-} as const;
 const author = keypair();
 /** An `auth` tag that claims the owner without its signature: it keeps
  * someone else's mention on the mention path, where only the harness's check
@@ -12523,51 +12270,26 @@ describe("a turn closing or reloading the app stopped", () => {
     }
   });
 
-  it.each([false, true])(
-    "requires a durable native fallback only when a routing plugin matches (%s)",
-    async (matches) => {
-      const asked = mention();
-      const store = memoryStorage();
-      const app = await setup({
-        storage: {
-          ...store,
-          async set(key, value) {
-            if (key.startsWith(INTERRUPTED_PREFIX))
-              throw new Error("Disk full");
-            await store.set(key, value);
-          },
+  it("starts no turn whose interrupted mark can't be saved", async () => {
+    const asked = mention();
+    const store = memoryStorage();
+    const app = await setup({
+      storage: {
+        ...store,
+        async set(key, value) {
+          if (key.startsWith(INTERRUPTED_PREFIX)) throw new Error("Disk full");
+          await store.set(key, value);
         },
-        identities: [echo],
-        resumes: true,
-      });
-      if (matches)
-        await app.ctx
-          .extend({ pluginOwner: { id: "tasks", revision: "one" } })
-          .plugin((plugin) => {
-            plugin.agents.registerSessionRouter({
-              id: "tasks",
-              ready: async () => {},
-              matches: () => true,
-              route: async () => undefined,
-              prepare: async () => undefined,
-            });
-          })
-          .await();
-      const answered = vi.fn();
-      app.run.mockImplementationOnce(async ({ routeConversation }) => {
-        await routeConversation?.(placementFor(asked));
-        answered();
-      });
-
-      app.emit({ events: [asked], channelId: channel });
-      await vi.waitFor(() =>
-        expect(app.activity.reader.work()[0]?.state).toBe(
-          matches ? "error" : "done",
-        ),
-      );
-      expect(answered).toHaveBeenCalledTimes(matches ? 0 : 1);
-    },
-  );
+      },
+      identities: [echo],
+      resumes: true,
+    });
+    app.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() =>
+      expect(app.activity.reader.work()[0]?.state).toBe("error"),
+    );
+    expect(app.run).not.toHaveBeenCalled();
+  });
 
   it.each(["legacy", "native", "pending"] as const)(
     "keeps the %s placement decision through Resume and Retry",

@@ -459,6 +459,12 @@ export type TimerState = Readonly<{
   armedAt: number;
   nextDue: number;
   used: number;
+  /** Changes when the timer is created, rearmed, or disabled. Its occurrences
+   * are named by it. */
+  generation?: string;
+  /** Anchor of the last counted reservation, kept when its wake is compacted. */
+  reservationId?: string;
+  cancellationId?: string;
 }>;
 /** The timer's first occurrence after `after`: one interval later, or the
  * schedule's next local time. */
@@ -496,9 +502,12 @@ export function timerState(
   }
   return { armedAt: timer.armed_at, nextDue, used };
 }
+export function timerExpired(timer: TimerWatch, now: number) {
+  return timer.expires_at !== null && now >= timer.expires_at;
+}
 export function timerSpent(timer: TimerWatch, state: TimerState, now: number) {
   return (
-    (timer.expires_at !== null && now >= timer.expires_at) ||
+    timerExpired(timer, now) ||
     (timer.max_occurrences !== null && state.used >= timer.max_occurrences)
   );
 }

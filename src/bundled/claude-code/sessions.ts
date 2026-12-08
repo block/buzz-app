@@ -126,6 +126,11 @@ type DeliveryOptions = Readonly<{
    * session's saved binding, and resolves with the binding to keep beside
    * it. Asked when `admit` is; a steer keeps the running turn's. */
   attribute?: Attribute;
+  /** A saved wake's handoff mark (`Delivery.dispatching`), awaited with the
+   * input immediately before it is written; false sends nothing. */
+  dispatching?: (input: string) => Promise<boolean>;
+  refused?: () => void;
+  restartingWake?: true;
 }> &
   ActivityReceipt;
 
@@ -387,9 +392,14 @@ export class AgentSessions {
       superseded,
       submitted,
       activityScope,
+      dispatching,
+      refused,
+      restartingWake,
     }: DeliveryOptions,
     handed: () => void,
   ): Promise<Settled> {
+    // Claude's echo of the message, which proves it took it.
+    let echoed = false;
     for (;;) {
       if (this.disposed)
         return { ok: false, error: "Claude was stopped", undelivered: true };
@@ -464,38 +474,67 @@ export class AgentSessions {
         )
           continue;
       }
+      const { busy } = live.process;
+      const input = busy ? steer : note ? `${note}\n\n${text}` : text;
+      if (dispatching) {
+        if (!(await dispatching(input))) return { ok: true, undelivered: true };
+        if (current?.() === false || this.disposed) {
+          refused?.();
+          return this.disposed
+            ? { ok: false, error: "Claude was stopped", undelivered: true }
+            : { ok: true, undelivered: true };
+        }
+        if (
+          this.live.get(key) !== live ||
+          !live.process.running ||
+          live.process.busy !== busy ||
+          this.stale(key, live, true)
+        ) {
+          refused?.();
+          return { ok: true, undelivered: true };
+        }
+      }
       const activity = {
         ...pick,
         ...(activityScope ? { activityScope } : {}),
         ...(step ? { step } : {}),
         ...(action ? { action } : {}),
-        ...(onDelivered ? { delivered: onDelivered } : {}),
+        delivered: () => {
+          echoed = true;
+          onDelivered?.();
+        },
         ...(acknowledged ? { acknowledged } : {}),
         ...(accepted ? { accepted } : {}),
         ...(superseded ? { superseded } : {}),
         ...(submitted ? { submitted } : {}),
       };
-      const answering = this.answer(
-        key,
-        live,
-        live.process.busy ? steer : note ? `${note}\n\n${text}` : text,
-        activity,
-      );
+      const answering = this.answer(key, live, input, activity);
       // Later messages may steer this turn once its prompt has been submitted.
       handed();
       const delivered = await answering;
       // A saved session that no longer loads starts over rather than failing
       // every message in the conversation, shown the conversation so far.
-      if (!delivered.ok && saved && !live.process.started) {
-        if (
-          this.options.strictResume &&
-          !(saved.pending && delivered.error?.includes("No conversation found"))
-        )
+      const missing =
+        saved &&
+        delivered.error ===
+          `No conversation found with session ID: ${saved.id}`;
+      if (
+        !delivered.ok &&
+        saved &&
+        !live.process.started &&
+        !restartingWake &&
+        (!dispatching || (!echoed && missing))
+      ) {
+        if (this.options.strictResume && !(saved.pending && missing)) {
+          const undelivered = missing && !echoed;
+          if (undelivered) refused?.();
           return {
             ...delivered,
+            ...(undelivered ? { undelivered: true } : {}),
             error:
               "The remote Claude session cannot be restored. Start a new session to continue.",
           };
+        }
         let retry: string;
         try {
           await this.options.store.delete(key);
@@ -503,21 +542,27 @@ export class AgentSessions {
           retry = fresh ? await fresh() : text;
         } catch (error) {
           console.warn("Claude could not start over", error);
+          if (missing && !echoed) refused?.();
           return {
             ok: false,
             error: `Claude could not start over: ${error instanceof Error ? error.message : String(error)}`,
             undelivered: true,
           };
         }
-        return this.deliver(key, retry, seen, {
+        const restarted = await this.deliver(key, retry, seen, {
           pick,
           ...(current ? { current } : {}),
           ...(admit ? { admit } : {}),
           ...(attribute ? { attribute } : {}),
           ...(refresh ? { refresh: () => refresh(true) } : {}),
           ...(contextRoot ? { contextRoot } : {}),
+          // The durable claim already covers the one retry in a fresh process.
+          ...(dispatching ? { restartingWake: true } : {}),
           ...activity,
         });
+        if (restarted.undelivered && dispatching && missing && !echoed)
+          refused?.();
+        return restarted;
       }
       return delivered;
     }
@@ -622,6 +667,7 @@ export class AgentSessions {
     prompt: () => string | undefined | Promise<string | undefined>,
     signal?: AbortSignal,
     attribute?: Attribute,
+    current?: () => boolean,
   ): Promise<Settled> {
     if (this.disposed) return { ok: false, error: "Claude was stopped" };
     if (signal?.aborted) return { ok: false, error: message(signal.reason) };
@@ -632,6 +678,7 @@ export class AgentSessions {
     // stopped; one that spawns after the turn was given up is stopped at once.
     let spawned: ClaudeProcess | undefined;
     let over = false;
+    let preparingInput = false;
     try {
       const live = await abortable(
         this.start(
@@ -651,6 +698,7 @@ export class AgentSessions {
       live.process.conversation = key;
       live.process.onActivity = this.options.onChange;
       this.once.set(key, live);
+      preparingInput = true;
       const text = await abortable(Promise.resolve(prompt()), signal);
       if (text === undefined || this.disposed) return { ok: true };
       if (attribute)
@@ -661,12 +709,20 @@ export class AgentSessions {
             signal,
           )
         : "";
+      signal?.throwIfAborted();
+      if (current?.() === false) return { ok: true, undelivered: true };
+      preparingInput = false;
       return await abortable(
         live.process.send(note ? `${note}\n\n${text}` : text),
         signal,
       );
     } catch (error) {
-      if (signal?.aborted) return { ok: false, error: message(signal.reason) };
+      if (signal?.aborted)
+        return {
+          ok: false,
+          error: message(signal.reason),
+          ...(preparingInput && { undelivered: true }),
+        };
       console.warn("Claude could not start a one-off session", error);
       return { ok: false, error: "Claude could not start" };
     } finally {

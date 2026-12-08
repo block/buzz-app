@@ -17,6 +17,7 @@ import {
 } from "./attention";
 import { AGENT_KEY, type AgentKey } from "./membership";
 import { loadedRoute, savedRoute } from "./synced-route";
+import { bytesToHex } from "nostr-tools/utils";
 
 /** Agent state as every program that runs this machine's agents shares it.
  * Reads are synchronous, from this program's copy. Each write changes the
@@ -24,21 +25,59 @@ import { loadedRoute, savedRoute } from "./synced-route";
  * It rejects when the write was not saved, and the copy then holds the saved
  * value again. A caller that must know a value is saved awaits the write. */
 export type AgentStore = Readonly<{
+  /** Separate processes can publish entries without updating this copy. */
+  shared?: true;
+  /** Compact completed wakes on quota-limited stores or timer files on disk. */
+  compactCompletedWakes?: true | "timers";
   keys(): readonly string[];
   get(key: string): string | null;
-  /** Reads saved state after this program's pending writes to the key. */
-  read(key: string): Promise<string | null>;
-  /** Reads saved entries under a prefix without changing this program's copy. */
-  scan(prefix: string): Promise<Record<string, string>>;
-  /** Saves `value` under `key`; null removes the key. */
-  set(key: string, value: string | null): Promise<void>;
+  /** Reads saved state, waiting for this program's pending writes by default. */
+  read(
+    key: string,
+    options?: Readonly<{ waitForPending: false }>,
+  ): Promise<string | null>;
+  /** Reads saved entries under a prefix. An incremental scan may omit whole
+   * records with pending writes by mapping each pending key to its record key. */
+  scan(
+    prefix: string,
+    omit?: readonly string[],
+    options?: Readonly<{
+      omitPending: (key: string) => string;
+      onPendingSettled?: () => void;
+    }>,
+  ): Promise<Record<string, string>>;
+  /** Saves or removes a key. Independent writes wait only for that key. */
+  set(
+    key: string,
+    value: string | null,
+    options?: Readonly<{ waitForOtherKeys: false }>,
+  ): Promise<void>;
   /** Saves `value` only if no program saved a value under `key`. Resolves
    * with the value then kept: `value`, or what another program saved first. */
   add(key: string, value: string): Promise<string>;
+  /** Replaces a checkpoint only if its saved value matches, and returns the value kept. */
+  compareAndSwap?(
+    key: string,
+    expected: string | null,
+    value: string,
+  ): Promise<string | null>;
   /** Counts changes to this program's copy. A store without it can change
    * unseen, as localStorage does from another window. */
   revision?(): number;
 }>;
+
+export function savedKeys(prefix: string, omit?: readonly string[]) {
+  if (!omit?.length) return (key: string) => key.startsWith(prefix);
+  const excluded = new Set(omit);
+  return (key: string) => {
+    const part = key.lastIndexOf(".");
+    return (
+      key.startsWith(prefix) &&
+      !excluded.has(key) &&
+      (part === -1 || !excluded.has(key.slice(0, part)))
+    );
+  };
+}
 
 /** A reader that keeps `compute`'s result for each key while `store` is
  * unchanged. A store without a revision is read on every call. `compute`
@@ -61,22 +100,41 @@ export function storeMemo<T>(store: AgentStore) {
 export function localStore(
   storage: Storage = globalThis.localStorage,
 ): AgentStore {
+  const locks = globalThis.navigator?.locks;
   return Object.freeze({
+    compactCompletedWakes: true as const,
+    ...(locks
+      ? {
+          compareAndSwap: (
+            key: string,
+            expected: string | null,
+            value: string,
+          ) =>
+            locks.request(key, () => {
+              const held = storage.getItem(key);
+              if (held !== expected) return held;
+              storage.setItem(key, value);
+              return value;
+            }),
+        }
+      : {}),
     keys: () =>
       Array.from({ length: storage.length }, (_, index) =>
         storage.key(index),
       ).filter((key): key is string => key !== null),
     get: (key: string) => storage.getItem(key),
     read: async (key: string) => storage.getItem(key),
-    scan: async (prefix: string) =>
-      Object.fromEntries(
+    scan: async (prefix: string, omit?: readonly string[]) => {
+      const includes = savedKeys(prefix, omit);
+      return Object.fromEntries(
         Array.from({ length: storage.length }, (_, index) => storage.key(index))
-          .filter((key): key is string => Boolean(key?.startsWith(prefix)))
+          .filter((key): key is string => key !== null && includes(key))
           .flatMap((key) => {
             const value = storage.getItem(key);
             return value === null ? [] : [[key, value]];
           }),
-      ),
+      );
+    },
     set: async (key: string, value: string | null) => {
       if (value === null) storage.removeItem(key);
       else storage.setItem(key, value);
@@ -180,6 +238,8 @@ export type AgentRecord = Readonly<{
   /** Run state of its timers, by slug. Not config, so it never leaves the device;
    * kept here so removing a timer or the agent removes its state with it. */
   timers?: Readonly<Record<string, TimerState>>;
+  timerRetryCancellationId?: string;
+  interestPauseIds?: Readonly<Record<string, string>>;
   /** Terminal source runs, matched to the exact registration. */
   sourceRuns?: Readonly<Record<string, string>>;
   attentionHistory?: Readonly<Record<string, AttentionHistory>>;
@@ -195,6 +255,127 @@ export const STORAGE_KEY = "buzz.agents.v1";
  * agents and share this storage never write over each other's records. */
 export const RECORD_PREFIX = "buzz.agent.v1:";
 export const recordKey = (key: AgentKey) => `${RECORD_PREFIX}${key}`;
+export const TIMER_RETRY_FENCES_PREFIX = "buzz.agent.timer-retry-fences.v1:";
+const timerRetryFencesKey = (key: AgentKey) =>
+  `${TIMER_RETRY_FENCES_PREFIX}${key}`;
+type TimerRetryFences = Pick<
+  AgentRecord,
+  "timerRetryCancellationId" | "interestPauseIds"
+>;
+
+function timerRetryFences(
+  value: TimerRetryFences | undefined,
+  attention: AgentRecord["attention"],
+): TimerRetryFences {
+  return {
+    ...(typeof value?.timerRetryCancellationId === "string" && {
+      timerRetryCancellationId: value.timerRetryCancellationId,
+    }),
+    ...(value?.interestPauseIds && {
+      interestPauseIds: Object.fromEntries(
+        Object.entries(value.interestPauseIds).filter(
+          ([slug, id]) =>
+            attention[slug]?.value.type === "interest" &&
+            typeof id === "string",
+        ),
+      ),
+    }),
+  };
+}
+
+function readRetryFences(text: string | null): TimerRetryFences | undefined {
+  const saved = parsed(text);
+  if (saved && typeof saved === "object" && !Array.isArray(saved))
+    return saved as TimerRetryFences;
+}
+
+function mergeRetryFences(
+  latest: TimerRetryFences,
+  prior: TimerRetryFences,
+  next: TimerRetryFences,
+): TimerRetryFences {
+  const timerRetryCancellationId =
+    next.timerRetryCancellationId === prior.timerRetryCancellationId
+      ? latest.timerRetryCancellationId
+      : next.timerRetryCancellationId;
+  const interestPauseIds = { ...latest.interestPauseIds };
+  const before = prior.interestPauseIds ?? {};
+  const after = next.interestPauseIds ?? {};
+  for (const slug of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (before[slug] === after[slug]) continue;
+    if (after[slug] === undefined) delete interestPauseIds[slug];
+    else interestPauseIds[slug] = after[slug];
+  }
+  return {
+    ...(typeof timerRetryCancellationId === "string" && {
+      timerRetryCancellationId,
+    }),
+    ...((next.interestPauseIds || Object.keys(interestPauseIds).length) && {
+      interestPauseIds,
+    }),
+  };
+}
+
+export async function mergeRestoredRetryFences(
+  storage: AgentStore,
+  key: string,
+  value: string,
+) {
+  if (!key.startsWith(TIMER_RETRY_FENCES_PREFIX)) return false;
+  const fallback = readRetryFences(value);
+  if (!fallback) return false;
+  const restoredId = (native: unknown, local: unknown) =>
+    typeof local !== "string" || local === native
+      ? native
+      : typeof native === "string"
+        ? newGeneration()
+        : local;
+  let held = await storage.read(key);
+  while (true) {
+    const native = readRetryFences(held) ?? {};
+    // Different IDs describe independent cancellations. Keep both copies'
+    // prepared retries fenced out by giving that scope a fresh ID.
+    const global = restoredId(
+      native.timerRetryCancellationId,
+      fallback.timerRetryCancellationId,
+    );
+    const interests = { ...native.interestPauseIds };
+    for (const [slug, local] of Object.entries(
+      fallback.interestPauseIds ?? {},
+    )) {
+      const id = restoredId(interests[slug], local);
+      if (typeof id === "string") interests[slug] = id;
+    }
+    const merged = JSON.stringify({
+      ...(typeof global === "string" && { timerRetryCancellationId: global }),
+      ...((native.interestPauseIds || Object.keys(interests).length) && {
+        interestPauseIds: interests,
+      }),
+    });
+    if (merged === held) return true;
+    if (!storage.compareAndSwap) {
+      await storage.set(key, merged);
+      return true;
+    }
+    held = await storage.compareAndSwap(key, held, merged);
+    if (held === merged) return true;
+  }
+}
+
+function withRetryFences(record: AgentRecord, text: string | null) {
+  const saved = readRetryFences(text);
+  if (!saved) return record;
+  const {
+    timerRetryCancellationId: _,
+    interestPauseIds: __,
+    ...settings
+  } = record;
+  return {
+    ...settings,
+    ...timerRetryFences(saved, record.attention),
+  };
+}
+
 const PUBKEY = /^[0-9a-f]{64}$/;
 /** Whether an older reader cannot apply this Interest: it is paused, or has a
  * title or summary its validator rejects. Its watches are saved in an envelope
@@ -223,9 +404,23 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
   const records: Record<string, AgentRecord> = {};
   for (const [key, record] of Object.entries(stored)) {
     const read = readRecord(key, record);
-    if (read) records[key] = read;
+    if (read)
+      records[key] = withRetryFences(
+        read,
+        storage.get(timerRetryFencesKey(read.pubkey)),
+      );
   }
   return records;
+}
+
+export async function readSavedRecord(storage: AgentStore, key: AgentKey) {
+  const saved = await storage.read(recordKey(key), { waitForPending: false });
+  const record = readRecord(key, parsed(saved) as AgentRecord | undefined);
+  if (!record) return undefined;
+  return withRetryFences(
+    record,
+    await storage.read(timerRetryFencesKey(key), { waitForPending: false }),
+  );
 }
 
 function parsed(text: string | null): unknown {
@@ -409,6 +604,7 @@ function readRecord(
         }
       : {}),
     timers,
+    ...timerRetryFences(record, attention),
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
@@ -446,8 +642,11 @@ export async function splitLegacyRecords(
 }
 
 /** Removes a membership's record. */
-export function removeRecord(storage: AgentStore, key: AgentKey) {
-  return storage.set(recordKey(key), null);
+export async function removeRecord(storage: AgentStore, key: AgentKey) {
+  if (storage.get(recordKey(key)) !== null)
+    await storage.set(recordKey(key), null);
+  if ((await storage.read(timerRetryFencesKey(key))) !== null)
+    await storage.set(timerRetryFencesKey(key), null);
 }
 
 /** A record as it is saved. */
@@ -544,11 +743,47 @@ function skippedValue(
   return watch;
 }
 
-/** Saves one record, when it changed. */
-export async function writeRecord(storage: AgentStore, record: AgentRecord) {
-  const text = recordText(record);
-  const key = recordKey(record.pubkey);
-  if (storage.get(key) !== text) await storage.set(key, text);
+/** Saves one record, when it changed. On failure, keep the known durable
+ * cancellation fences on the previous settings. */
+export async function writeRecord(
+  storage: AgentStore,
+  record: AgentRecord,
+  previous?: AgentRecord,
+  onFailure?: (recovered: AgentRecord) => void,
+) {
+  // Older writers replace the settings record but leave this key alone.
+  // Save cancellation first so a partial write cannot reenable a retry.
+  const fenceKey = timerRetryFencesKey(record.pubkey);
+  const fences = timerRetryFences(record, record.attention);
+  const prior = timerRetryFences(previous, previous?.attention ?? {});
+  const next = JSON.stringify(fences);
+  const changed = next !== JSON.stringify(prior);
+  let saved = storage.get(fenceKey);
+  try {
+    if (changed || storage.shared) saved = await storage.read(fenceKey);
+    while (changed || (next !== "{}" && saved === null)) {
+      const merged = JSON.stringify(
+        mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
+      );
+      if (merged === saved) break;
+      if (!storage.compareAndSwap) {
+        await storage.set(fenceKey, merged);
+        saved = merged;
+        break;
+      }
+      saved = await storage.compareAndSwap(fenceKey, saved, merged);
+      if (saved === merged) break;
+    }
+    const effective = withRetryFences(record, saved);
+    const text = recordText(effective);
+    const key = recordKey(record.pubkey);
+    if (storage.get(key) !== text || (await storage.read(key)) !== text)
+      await storage.set(key, text);
+    return effective;
+  } catch (error) {
+    if (previous && onFailure) onFailure(withRetryFences(previous, saved));
+    throw error;
+  }
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it
@@ -576,7 +811,17 @@ export function setAttention(
   const { [slug]: _, ...rest } = record.attention;
   const { [slug]: __, ...skipped } = record.skipped ?? {};
   const { [slug]: state, ...timers } = record.timers ?? {};
-  if (value === null) return { ...record, attention: rest, skipped, timers };
+  if (value === null) {
+    const { [slug]: pauseId, ...interestPauseIds } =
+      record.interestPauseIds ?? {};
+    return {
+      ...record,
+      attention: rest,
+      skipped,
+      timers,
+      ...(pauseId !== undefined && { interestPauseIds }),
+    };
+  }
   const problem = validateObject(slug, value);
   if (problem) throw new Error(problem);
   const kind = group(value);
@@ -586,22 +831,49 @@ export function setAttention(
       .length >= OBJECT_LIMIT
   )
     throw new Error(`An agent can have at most ${OBJECT_LIMIT} ${kind}`);
-  const kept =
-    value.type === "timer"
-      ? {
-          ...timers,
-          [slug]:
-            state && prior?.type === "timer"
-              ? rearmed(value, state, now, schedule, prior)
-              : timerState(value, undefined, now),
-        }
-      : timers;
-  return {
+  const next = {
     ...record,
     attention: { ...rest, [slug]: { slug, value, modifiedAt: now } },
     skipped,
-    timers: kept,
+    timers:
+      value.type === "timer"
+        ? { ...timers, [slug]: scheduled(value, state, prior, now, schedule) }
+        : timers,
   };
+  if (value.type !== "interest") return next;
+  const paused = value.paused && !(prior?.type === "interest" && prior.paused);
+  if (prior?.type === "interest" && !paused) return next;
+  const fenced = {
+    ...next,
+    interestPauseIds: { ...next.interestPauseIds, [slug]: newGeneration() },
+  };
+  return paused ? cancelTimerReservations(fenced, slug, now) : fenced;
+}
+
+/** Invalidates prepared occurrences across an Interest pause or Attention
+ * shutdown without resetting the timers' deadlines or counts. */
+export function cancelTimerReservations(
+  record: AgentRecord,
+  interest?: string,
+  now = Math.floor(Date.now() / 1000),
+): AgentRecord {
+  const cancellationId = newGeneration();
+  const prior = record.timers ?? {};
+  let timers = prior;
+  for (const [slug, { value }] of Object.entries(record.attention)) {
+    if (
+      value.type !== "timer" ||
+      (interest && `interest/${value.interest_id}` !== interest)
+    )
+      continue;
+    timers = {
+      ...timers,
+      [slug]: { ...timerState(value, timers[slug], now), cancellationId },
+    };
+  }
+  if (!interest)
+    return { ...record, timers, timerRetryCancellationId: cancellationId };
+  return timers === prior ? record : { ...record, timers };
 }
 
 /** What one timer pass saw and decided, by slug: `seen` is the run state it
@@ -616,7 +888,10 @@ const sameState = (a: TimerState | undefined, b: TimerState | undefined) =>
     !!b &&
     a.armedAt === b.armedAt &&
     a.nextDue === b.nextDue &&
-    a.used === b.used);
+    a.used === b.used &&
+    a.generation === b.generation &&
+    a.reservationId === b.reservationId &&
+    a.cancellationId === b.cancellationId);
 
 /** `record` with a timer pass's progress, or undefined when that changes
  * nothing. A timer whose state is still what the pass saw takes the pass's
@@ -631,6 +906,7 @@ export function withProgress(
   for (const [slug, { seen, next }] of Object.entries(progress)) {
     if (record.attention[slug]?.value.type !== "timer") continue;
     const state = timers[slug];
+    if (sameState(state, next)) continue;
     const kept =
       !state || sameState(state, seen)
         ? next
@@ -753,6 +1029,27 @@ export function writeUnfinished(
  * calendar schedule changed, which moves the next run to the new schedule's
  * first time after `now`, or after a future `armed_at`, and keeps the
  * occurrences already used. */
+/** The timer's run state after a write: disabling a timer voids queued
+ * occurrences. A new schedule also starts a new generation. */
+function scheduled(
+  timer: TimerWatch,
+  state: TimerState | undefined,
+  prior: AttentionValue | undefined,
+  now: number,
+  schedule?: "rearm" | "restart",
+): TimerState {
+  const next =
+    state && prior?.type === "timer"
+      ? rearmed(timer, state, now, schedule, prior)
+      : timerState(timer, undefined, now);
+  const disabled = prior?.type === "timer" && prior.enabled && !timer.enabled;
+  return next === state && state.generation && !disabled
+    ? state
+    : { ...next, generation: newGeneration() };
+}
+export const newGeneration = () =>
+  bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+
 function rearmed(
   timer: TimerWatch,
   state: TimerState,

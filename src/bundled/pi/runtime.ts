@@ -109,6 +109,7 @@ import { effortLabel } from "../claude-code/runtime";
 import {
   Pi,
   type PiEvent,
+  PiPreflightRefusal,
   PiStopped,
   type ToolCall,
   type ToolResult,
@@ -772,6 +773,9 @@ export class PiRuntime {
       step,
       acknowledged,
       accepted,
+      dispatching,
+      dropWake,
+      received,
       superseded,
       interruptible,
       gateway,
@@ -925,13 +929,15 @@ export class PiRuntime {
       // withdrawn, or is answered by an earlier submission leaves them for
       // the next. An Attention wake's or an accepted turn's text is built
       // again then, so it reads what is current.
-      const refresh = !!(attention || accepted);
+      const refresh = !!(attention || accepted || dispatching);
       let turned: { text: string; sections: string } | undefined;
       // What each attempt sets Pi up with before it asks for the prompt,
       // and the instructions the turn last ran with.
       let configured: { sections: string; instructions: string } | undefined;
       let instructed: string | undefined;
       let notes: readonly string[] | undefined;
+      let claimed = false;
+      let offeredPrompt = false;
       let acceptProject: (() => void) | undefined;
       const turn = async (
         sections: SectionChoices | undefined,
@@ -1009,9 +1015,13 @@ export class PiRuntime {
           // What this attempt runs with: its own, else what it was set up with.
           if (!steers) instructed = instructions;
           if (!steers) entry.located.set(key, sections);
-          accepted?.();
           notes ??= agent.notes?.(channel, replyRoot) ?? [];
           const text = this.review(entry, base, notes, channel, replyRoot, key);
+          if (dispatching) {
+            claimed = await dispatching({ payload: text, session: key });
+            if (!claimed || interrupted || current?.() === false) return;
+          }
+          offeredPrompt = true;
           return {
             text,
             steer: steerPrompt(text),
@@ -1043,6 +1053,13 @@ export class PiRuntime {
       if (interrupted || (wake && current && !current())) return;
       submitting = true;
       const text = this.review(entry, turned.text, [], channel, replyRoot, key);
+      // Pi answered that it did not take the turn. Notes taken for one whose
+      // outcome is unknown, as when it threw, stay taken: a lost note rather
+      // than one given twice.
+      const refused = () => {
+        if (claimed || (accepted && offeredPrompt)) dropWake?.("refused");
+        if (notes) agent.restoreNotes?.(channel, notes, replyRoot);
+      };
       submitted = await this.deliver(
         entry,
         agent.key,
@@ -1067,13 +1084,17 @@ export class PiRuntime {
           ...picked,
         },
         () => !interrupted && (!wake || !current || current()),
-      );
-      // Pi answered that it did not take the turn. Notes taken for one whose
-      // outcome is unknown, as when it threw, stay taken: a lost note rather
-      // than one given twice.
-      if (submitted === false && notes)
-        agent.restoreNotes?.(channel, notes, replyRoot);
+      ).catch((error: unknown) => {
+        if (error instanceof PiPreflightRefusal) refused();
+        throw error;
+      });
+      if (submitted === false) refused();
       if (!submitted) return;
+      if (offeredPrompt) accepted?.();
+      received?.({
+        submission: String(submitted.submission),
+        conversation: String(submitted.conversation),
+      });
       acceptProject?.();
       if (submitted.session !== undefined)
         void this.prompts(agent.key).save(
@@ -1096,8 +1117,8 @@ export class PiRuntime {
       .then(async (): Promise<TurnResult & { stopped?: true }> => {
         // Interrupted before Pi had it, it says nothing.
         if (!submitted)
-          return key === COMMUNITY_SESSION && interrupted
-            ? { ok: false, stopped: true }
+          return interrupted && (wake || key === COMMUNITY_SESSION)
+            ? { ok: key !== COMMUNITY_SESSION, stopped: true }
             : { ok: true };
         const waited = await this.settle(
           entry,
@@ -1118,6 +1139,9 @@ export class PiRuntime {
         (error: unknown): TurnResult => ({
           ok: false,
           error: errorText(error),
+          ...(interrupted && !submitted && (wake || key === COMMUNITY_SESSION)
+            ? { stopped: true }
+            : {}),
         }),
       )
       .then((result) => {
@@ -1272,45 +1296,84 @@ export class PiRuntime {
       signal.throwIfAborted();
       entry.handle = agent;
       entry.team = team ?? "";
-      const text = await prompt();
-      if (text === undefined) return { ok: true };
+      const refresh = !!delivery.dispatching;
+      const input = (text: string | undefined) =>
+        community
+          ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
+              .filter(Boolean)
+              .join("\n\n")
+          : text;
+      const text = refresh ? undefined : await prompt();
+      if (!refresh && text === undefined) return { ok: true };
       const turn = await this.turnOf(
         entry,
         agent.key,
         delivery.model,
         delivery.effort,
       );
-      signal.throwIfAborted();
-      if (delivery.current && !delivery.current()) return { ok: true };
+      if (signal.aborted || delivery.current?.() === false) {
+        delivery.dropWake?.("refused");
+        signal.throwIfAborted();
+        return { ok: true };
+      }
       request = `${key}/${crypto.randomUUID()}`;
       entry.standalone.add(request);
-      if (community)
+      if (community || refresh)
         entry.receipts.set(request, {
-          key: COMMUNITY_SESSION,
-          scope: COMMUNITY_SESSION,
-          published,
-          acknowledged: () => entry.project.resolve(undefined, NO_PROJECT),
-          settled: new Promise<void>((resolve) => {
-            release = resolve;
-          }),
+          key: community ? COMMUNITY_SESSION : key,
+          scope: community ? COMMUNITY_SESSION : key,
+          ...(community
+            ? {
+                published,
+                acknowledged: () =>
+                  entry.project.resolve(undefined, NO_PROJECT),
+                settled: new Promise<void>((resolve) => {
+                  release = resolve;
+                }),
+              }
+            : {}),
+          ...(refresh
+            ? {
+                prompt: async () => {
+                  if (signal.aborted || delivery.current?.() === false) return;
+                  const text = await prompt();
+                  if (
+                    text === undefined ||
+                    signal.aborted ||
+                    delivery.current?.() === false
+                  )
+                    return;
+                  return { text: input(text) ?? text, steer: text };
+                },
+              }
+            : {}),
         });
-      const { submission, conversation } = await this.pi.request<{
-        submission: number;
-        conversation: number;
-      }>(community ? "deliver" : "once", {
-        agent: agent.key,
-        text: community
-          ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
-              .filter(Boolean)
-              .join("\n\n")
-          : text,
-        request,
-        ...(this.seam ? { gatewayTurn: this.seam.turnContext(delivery) } : {}),
-        ...turn,
-        ...(community
-          ? { key: COMMUNITY_SESSION, at: Date.now() / 1000, context: {} }
-          : {}),
-      });
+      const submitted = await this.pi.request<Delivered | false>(
+        community ? "deliver" : "once",
+        {
+          agent: agent.key,
+          ...(refresh ? { refresh: true } : { text: input(text) }),
+          request,
+          ...(this.seam
+            ? { gatewayTurn: this.seam.turnContext(delivery) }
+            : {}),
+          ...turn,
+          ...(community
+            ? {
+                key: COMMUNITY_SESSION,
+                at: Date.now() / 1000,
+                context: {},
+                standalone: true,
+              }
+            : {}),
+        },
+      );
+      if (submitted === false) {
+        delivery.dropWake?.("refused");
+        return { ok: true };
+      }
+      const { submission, conversation } = submitted;
+      delivery.received?.();
       if (community) {
         entry.project.resolve(undefined, NO_PROJECT);
         this.remember(
@@ -1343,15 +1406,20 @@ export class PiRuntime {
         : { ok: true };
     } catch (error) {
       // Pi may hold its run, which nothing waits for now.
-      if (request) entry.abandoned = true;
-      return { ok: false, error: errorText(error) };
+      const refused = error instanceof PiPreflightRefusal;
+      if (request && !refused) entry.abandoned = true;
+      return {
+        ok: false,
+        error: errorText(error),
+        ...(refused ? { undelivered: true } : {}),
+      };
     } finally {
       if (stop) signal.removeEventListener("abort", stop);
       await stopping;
       release?.();
       if (request) {
         entry.standalone.delete(request);
-        if (community) this.forget(entry, request);
+        if (entry.receipts.has(request)) this.forget(entry, request);
       }
     }
   }
@@ -1527,6 +1595,8 @@ export class PiRuntime {
       } catch (again) {
         // The stopped host may have taken it, and nothing waits for it now.
         entry.abandoned = true;
+        if (again instanceof PiPreflightRefusal)
+          throw new Error(errorText(again), { cause: again });
         throw again;
       }
     }

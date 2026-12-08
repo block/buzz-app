@@ -172,6 +172,10 @@ export function DocDocument({
   const busy = blocking || refreshing;
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [restoreError, setRestoreError] = useState<{
+    message: string;
+    inHistory: boolean;
+  }>();
   const draftSizeRejected = useRef(false);
   const [composing, setComposing] = useState(false);
   const saveRequest = useRef<Promise<Doc> | null>(null);
@@ -227,6 +231,10 @@ export function DocDocument({
     "share" | "history" | "link" | "delete" | undefined
   >();
   const dialog = active ? (view ? view.dialog : localDialog) : undefined;
+  useEffect(() => {
+    if (dialog !== "history" && restoreError?.inHistory)
+      setRestoreError(undefined);
+  }, [dialog, restoreError]);
   useLayoutEffect(() => {
     if (dialog || !wantsEditing) {
       needsFocus.current = !wantsEditing;
@@ -566,10 +574,14 @@ export function DocDocument({
       );
       saveRequest.current = request;
       setSaving(true);
-      if (revision) setBlocking(true);
-      else setAwaitingReceipt(true);
-      draftSizeRejected.current = false;
-      setSaveError("");
+      if (revision) {
+        setBlocking(true);
+        setRestoreError(undefined);
+      } else {
+        setAwaitingReceipt(true);
+        draftSizeRejected.current = false;
+        setSaveError("");
+      }
       try {
         const next = await request;
         if (!mounted.current || latest.current.unavailable) return;
@@ -605,7 +617,9 @@ export function DocDocument({
         } else if (error instanceof DocConflict) setConflict(error.current);
         else if (!revision && !hasEdits(base, latest.current))
           refreshAfterSave.current = true;
-        setSaveError(message);
+        if (revision)
+          setRestoreError({ message, inHistory: dialog === "history" });
+        else setSaveError(message);
       } finally {
         saveRequest.current = null;
         if (mounted.current) {
@@ -618,7 +632,7 @@ export function DocDocument({
         }
       }
     },
-    [workspace, refresh, adopt, setDialog],
+    [workspace, refresh, adopt, setDialog, dialog],
   );
   useEffect(() => {
     if (
@@ -1040,6 +1054,10 @@ export function DocDocument({
         {doc?.deleted && !unavailable && (
           <p className="text-body-sm text-subtle">This doc is in Trash.</p>
         )}
+        {doc?.deleted &&
+          !unavailable &&
+          restoreError &&
+          !restoreError.inHistory && <p role="alert">{restoreError.message}</p>}
         {doc && !doc.deleted && !unavailable && (
           <div
             ref={body}
@@ -1089,7 +1107,7 @@ export function DocDocument({
             dirty={dirty || !!restoreFrom}
             pending={blocking}
             restoreDisabled={busy || saving}
-            error={saveError}
+            error={restoreError?.inHistory ? restoreError.message : ""}
             trigger={actionsTrigger}
             selection={view ?? historySelection ?? {}}
             onClose={() => setDialog(undefined)}

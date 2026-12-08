@@ -673,6 +673,15 @@ it("keeps the size error visible when restoring a revision is rejected", async (
     "This revision exceeds the community’s save limit.",
   );
   expect(f.title).toHaveValue("New plan");
+  fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(preview).not.toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+  vi.useFakeTimers();
+  f.change("Still editing");
+  await advance(1500);
+  await saved(f.save);
+  expect(f.save).toHaveBeenCalledTimes(2);
+  expect((await f.workspace.open(f.doc)).title).toBe("Still editing");
 });
 
 it("confirms pending edits, cancels without saving, and keeps the draft on restore failure", async () => {
@@ -788,6 +797,17 @@ it("keeps a deleted doc hidden and restores a selected revision after a failed w
   expect((await f.workspace.open(f.doc)).markdown).toBe("Original body");
   expect(f.save.mock.calls[0]?.[2]).toBe("restore");
   expect(f.save.mock.calls[0]?.[1].restoreFrom?.revision).toBe(f.doc.revision);
+});
+
+it("reports a rejected Trash restore without showing an autosave pause", async () => {
+  const f = await historyFixture(true);
+  f.save.mockRejectedValueOnce(new ArtifactFrameTooLarge());
+  fireEvent.click(screen.getByRole("button", { name: "Restore", exact: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This revision exceeds the community’s save limit.",
+  );
+  expect(screen.getByText("This doc is in Trash.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
 });
 
 it("shows the retained title to a reader and keeps the body in revision history", async () => {

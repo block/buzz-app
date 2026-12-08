@@ -181,6 +181,11 @@ export function createCommunityUnreads(
     stopRoster?: (() => void) | undefined;
   };
   const entries = new Map<string, Entry>();
+  let relays: ReadonlyMap<string, RelayData> = new Map();
+  const held = () => {
+    relays = new Map([...entries].map(([id, entry]) => [id, entry.relay]));
+    for (const fn of listeners) fn();
+  };
   // Selected communities are retained already; observing them costs no socket.
   const visited = new Set<string>();
   const listeners = new Set<() => void>();
@@ -266,6 +271,7 @@ export function createCommunityUnreads(
     entry.stop?.();
     entry.stopRoster?.();
     entries.delete(id);
+    held();
     set(id, undefined);
   };
   const update = () => {
@@ -328,6 +334,7 @@ export function createCommunityUnreads(
           bind(id, created, communities.snapshot().viewer),
         );
         entries.set(id, created);
+        held();
         entry = created;
       }
       bind(id, entry, viewer);
@@ -338,6 +345,10 @@ export function createCommunityUnreads(
   update();
   return {
     snapshot: () => states,
+    /** The community sessions held here, selected and background, by
+     * community id, for observers that must not open one themselves.
+     * Listeners hear when a session is added or dropped. */
+    relays: () => relays,
     /** The session behind a community's known, fully sampled unread, for
      * acting on it without selecting it; absent whenever `snapshot` has no
      * entry for it or a repair may still deliver older unread. */

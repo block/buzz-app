@@ -15,11 +15,6 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
 import { federatedFixture } from "./testing";
 import {
-  createRecovery,
-  RECOVERY_NOTICE_DELAY_MS,
-  type RecoverySource,
-} from "../relay/recovery";
-import {
   CommunityRecoveryNotice,
   CommunityRefusalNotice,
 } from "./CommunitySignIn";
@@ -316,38 +311,25 @@ it.each(["access", "sign-in"] as const)(
 
 // A saved sign-in that secure storage or the clock keeps from being checked
 // is retried on its own, but only the person can fix the cause.
-it("says when secure storage or the clock holds up a saved sign-in", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+it("says when secure storage or the clock holds up a saved sign-in", () => {
   const h = federatedFixture();
-  const source: RecoverySource = {
-    status: () => "failed",
-    subscribe: () => () => {},
-    retry() {},
-  };
-  const recovery = createRecovery([source]);
   render(
-    <ToastProvider>
-      <CommunityRecoveryNotice recovery={recovery} identity={h.service} />
-    </ToastProvider>,
+    <ul>
+      <CommunityRecoveryNotice name="Alpha" identity={h.service} />
+    </ul>,
   );
-  await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS + 100));
-  const recovering = () =>
-    screen.getByRole("dialog", { name: "Buzz is having trouble connecting" });
-  // The network comes back by itself: only the retry is mentioned.
+  const row = screen.getByRole("listitem");
+  // The network comes back by itself: only the community is named.
   act(() => {
     h.publish({ status: "unavailable", failure: "network-unavailable" });
   });
-  expect(recovering()).toHaveAccessibleDescription("Retrying automatically.");
+  expect(row).toHaveTextContent(/^Alpha$/);
   act(() => {
     h.publish({ status: "unavailable", failure: "storage-unavailable" });
   });
-  expect(recovering()).toHaveAccessibleDescription(
-    /credential permissions.*Retrying automatically\.$/,
-  );
+  expect(row).toHaveTextContent(/^Alpha.*credential permissions/);
   act(() => {
     h.publish({ status: "unavailable", failure: "clock-unavailable" });
   });
-  expect(recovering()).toHaveAccessibleDescription(/date and time settings/);
-  recovery.dispose();
-  vi.useRealTimers();
+  expect(row).toHaveTextContent(/date and time settings/);
 });

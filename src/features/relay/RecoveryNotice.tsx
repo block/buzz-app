@@ -1,6 +1,6 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { isSignInRefusal, type RelayRecovery } from "./recovery";
+import type { RelayData } from "./service";
 import type { RelaySession } from "./session";
 import { headReadPending } from "./live-recovery";
 
@@ -103,25 +103,75 @@ export function useHeadReadPending(
 
 export const RECOVERY_TITLE = "Buzz is having trouble connecting";
 
-/** The one relay recovery notice, on every page. Recovery retries on its own,
- * so it offers no button. `detail` says what on this device may need
- * attention meanwhile, such as secure storage. */
-export function RecoveryNotice({
-  recovery,
-  detail,
-}: {
-  recovery: RelayRecovery | undefined;
-  detail?: string | undefined;
-}) {
-  const { shown } = useRecovery(recovery);
-  if (!shown) return null;
-  return (
-    <ToastNotice
-      title={RECOVERY_TITLE}
-      description={
-        detail ? `${detail} Retrying automatically.` : "Retrying automatically."
+/** One community whose recovery notice is showing. */
+export type ShownRecovery = Readonly<{
+  /** The community id its session is held under. */
+  id: string;
+  origin: string | undefined;
+  recovery: RelayRecovery;
+}>;
+const NO_RECOVERIES: readonly ShownRecovery[] = Object.freeze([]);
+
+/** Every held community session whose recovery notice is showing, in the
+ * order `relays` lists them. Only a connected session counts: a cached one,
+ * or one that is connecting or failed, is reported by the connection's own
+ * state. Follows each session as it is replaced and each recovery as it
+ * changes; opens and reads nothing. */
+export function useShownRecoveries(
+  sessions: Readonly<{
+    relays(): ReadonlyMap<string, RelayData>;
+    subscribe(listener: () => void): () => void;
+  }>,
+) {
+  const store = useMemo(() => {
+    let shown = NO_RECOVERIES;
+    const read = () => {
+      const next: ShownRecovery[] = [];
+      for (const [id, relay] of sessions.relays()) {
+        const { status, cached, origin, session } = relay.snapshot();
+        const recovery =
+          status === "ready" && !cached ? session.recovery : undefined;
+        if (recovery?.snapshot().shown) next.push({ id, origin, recovery });
       }
-      tone="info"
-    />
-  );
+      if (
+        next.length !== shown.length ||
+        next.some((entry, index) => entry.recovery !== shown[index]?.recovery)
+      )
+        shown = next.length ? next : NO_RECOVERIES;
+      return shown;
+    };
+    return {
+      read,
+      subscribe(listener: () => void) {
+        const stops = new Map<object, () => void>();
+        const follow = () => {
+          const live = new Set<object>();
+          for (const relay of sessions.relays().values()) {
+            const { recovery } = relay.snapshot().session;
+            for (const source of recovery ? [relay, recovery] : [relay]) {
+              live.add(source);
+              if (!stops.has(source))
+                stops.set(source, source.subscribe(changed));
+            }
+          }
+          for (const [source, stop] of stops)
+            if (!live.has(source)) {
+              stop();
+              stops.delete(source);
+            }
+        };
+        const changed = () => {
+          follow();
+          listener();
+        };
+        const stop = sessions.subscribe(changed);
+        follow();
+        return () => {
+          stop();
+          for (const stopSource of stops.values()) stopSource();
+        };
+      },
+    };
+  }, [sessions]);
+  return useSyncExternalStore(store.subscribe, store.read, store.read);
 }

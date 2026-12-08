@@ -12,8 +12,6 @@ import { serverName, useSignInCommunities } from "./community-servers";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
-import { RecoveryNotice } from "../relay/RecoveryNotice";
-import type { RelayRecovery } from "../relay/recovery";
 
 /** Native's rejection when the browser step outlasts its wait (`oauth_callback::TIMED_OUT`). */
 export const SIGN_IN_TIMED_OUT = "Sign-in timed out. Try again.";
@@ -72,20 +70,28 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   );
   return savedSignInTrouble(state);
 }
-/** The community's relay recovery notice, saying what on this device keeps
- * its saved sign-in from being checked when that is why it retries. */
+/** The sign-in session for the community's own server, when it has one. */
+export function communityIdentity(
+  identity: FederatedIdentity | undefined,
+  origin: string | undefined,
+) {
+  return (origin && identity?.forCommunity?.(origin)) || identity;
+}
+/** One community in the connection warning: its name and, when that is why
+ * it retries, what on this device keeps its saved sign-in from being checked. */
 export function CommunityRecoveryNotice({
-  recovery,
+  name,
   identity,
 }: {
-  recovery: RelayRecovery | undefined;
+  name: string;
   identity: FederatedIdentity | undefined;
 }) {
+  const trouble = useSavedSignInTrouble(identity);
   return (
-    <RecoveryNotice
-      recovery={recovery}
-      detail={useSavedSignInTrouble(identity)}
-    />
+    <li>
+      {name}
+      {trouble && <p className="text-body-sm text-secondary">{trouble}</p>}
+    </li>
   );
 }
 /** While connecting waits on a saved sign-in this device can't check, why. */

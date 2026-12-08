@@ -74,7 +74,7 @@ test("relay reads recover automatically after the network returns", async ({
     "alpha",
     Array.from({ length: 500 }, () => missed),
   );
-  const notice = page.getByRole("dialog", {
+  const notice = page.getByRole("button", {
     name: "Buzz is having trouble connecting",
     exact: true,
   });
@@ -87,9 +87,8 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(30_000);
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText("Retrying automatically.");
-  // It is the one report: no button, no strip above the composer and no
-  // failed read repeated in the timeline or panels.
+  // It is the one report: no Retry on the page, no strip above the composer
+  // and no failed read repeated in the timeline or panels.
   await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await expect(
     page.getByRole("status", { name: "Live updates limited" }),
@@ -100,7 +99,6 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(
     page.getByRole("button", { name: "Beta", exact: true }),
   ).toBeVisible();
-  // Fully on screen, after its entrance.
   await expect(notice).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: testInfo.outputPath("offline.png") });
   // It leaves the composer and Send usable.

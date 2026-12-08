@@ -957,7 +957,7 @@ function ActionLabel({ text }: { text: string }) {
 
 /** Focuses the first control after `action` in the top bar that takes
  * focus, or else the nearest one before it. */
-function focusNextTopBarControl(action: HTMLElement | null) {
+export function focusNextTopBarControl(action: HTMLElement | null) {
   const bar = action?.parentElement;
   if (!action || !bar) return;
   const controls = [

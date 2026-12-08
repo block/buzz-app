@@ -298,8 +298,12 @@ it("keys every joined community's unread, opening its session and repair once", 
   } as unknown as Communities;
   const unreads = createCommunityUnreads(communities);
   cleanups.push(unreads.dispose);
+  const heldChanged = vi.fn();
+  cleanups.push(unreads.subscribe(heldChanged));
   // Badges wait for the selected community's first repair.
   expect(opened).not.toHaveBeenCalledWith(two, true);
+  // The sessions held are listed for observers, without opening another.
+  expect([...unreads.relays()]).toEqual([[one, sessions.get(one)?.relay]]);
   // Repair reads the roster's channels, so it waits for one it can read.
   expect(first.ensure).not.toHaveBeenCalled();
   first.loadUnreadable({ id: "a", members: [viewer], cached: true });
@@ -329,7 +333,10 @@ it("keys every joined community's unread, opening its session and repair once", 
   // A community whose session opens later is picked up when memberships change.
   open = new Set([one, two]);
   snapshot = { ...snapshot, selected: two };
+  heldChanged.mockClear();
   client.emit();
+  expect(heldChanged).toHaveBeenCalled();
+  expect([...unreads.relays().keys()]).toEqual([one, two]);
   second.join("b");
   second.set("b", { observedCount: 2 });
   expect(unreads.snapshot().get(two)).toEqual({ unread: true, attention: 0 });
@@ -347,6 +354,7 @@ it("keys every joined community's unread, opening its session and repair once", 
   snapshot = { ...snapshot, selected: one, memberships: [{ id: one }] };
   client.emit();
   expect([...unreads.snapshot().keys()]).toEqual([one]);
+  expect([...unreads.relays().keys()]).toEqual([one]);
   expect(unreads.session(two)).toBeUndefined();
   expect(first.ensure).toHaveBeenCalledTimes(1);
   expect(second.rows.size).toBe(0);

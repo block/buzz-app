@@ -27,6 +27,7 @@ import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
+import { ConnectionWarning } from "./shell/ConnectionWarning";
 import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
@@ -1039,6 +1040,11 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           searchServices={services}
           launchers={
             <>
+              <ConnectionWarning
+                sessions={services.communityUnreads}
+                communities={services.communities}
+                identity={services.federatedIdentity}
+              />
               <UpdateAction updates={services.updates} />
               <PluginUpdateAction />
               <PanelLaunchers

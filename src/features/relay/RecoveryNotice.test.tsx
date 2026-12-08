@@ -1,22 +1,18 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ReadError } from "./errors";
 import {
   createRecovery,
   RECOVERY_NOTICE_DELAY_MS,
   type RecoverySource,
   type RecoveryStatus,
+  type RelayRecovery,
 } from "./recovery";
-import { RecoveryNotice, useReauthorizedRetry } from "./RecoveryNotice";
+import { useReauthorizedRetry, useShownRecoveries } from "./RecoveryNotice";
+import type { RelayData, RelaySnapshot } from "./service";
+import type { RelaySession } from "./session";
 
 afterEach(() => {
   cleanup();
@@ -83,7 +79,39 @@ it("does not spend a sign-in that landed while healthy on a later failure", () =
   expect(t.retry).not.toHaveBeenCalled();
 });
 
-it("stays quiet for the notice delay, then shows one buttonless notice until recovery settles", async () => {
+/** A relay whose snapshot the test replaces, as a reconnect does. */
+function heldRelay(first: Partial<RelaySnapshot>) {
+  let snapshot = first;
+  const listeners = new Set<() => void>();
+  const relay: RelayData = {
+    snapshot: () => snapshot as RelaySnapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  const replace = (next: Partial<RelaySnapshot>) =>
+    act(() => {
+      snapshot = next;
+      for (const listener of [...listeners]) listener();
+    });
+  return { relay, replace, listeners };
+}
+const failing = () => {
+  const source: RecoverySource = {
+    status: () => "failed",
+    subscribe: () => () => {},
+    retry() {},
+  };
+  return createRecovery([source]);
+};
+const sessionWith = (recovery: RelayRecovery) => ({ recovery }) as RelaySession;
+
+it("lists a community once its recovery has lasted the notice delay, until it settles", async () => {
   vi.useFakeTimers();
   let status: RecoveryStatus = "settled";
   const listeners = new Set<() => void>();
@@ -101,27 +129,76 @@ it("stays quiet for the notice delay, then shows one buttonless notice until rec
       for (const listener of [...listeners]) listener();
     });
   const recovery = createRecovery([source]);
-  render(
-    <ToastProvider>
-      <RecoveryNotice recovery={recovery} />
-    </ToastProvider>,
+  const held = heldRelay({
+    status: "ready",
+    origin: "wss://a.example",
+    session: sessionWith(recovery),
+  });
+  const relays = new Map([["a", held.relay]]);
+  const { result } = renderHook(() =>
+    useShownRecoveries({ relays: () => relays, subscribe: () => () => {} }),
   );
   set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
   expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS - 1));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(result.current).toEqual([]);
   await act(() => vi.advanceTimersByTimeAsync(1));
-  // Sonner mounts the card on its next frame.
-  await act(() => vi.advanceTimersByTimeAsync(100));
-  const notice = screen.getByRole("dialog", {
-    name: "Buzz is having trouble connecting",
-  });
-  expect(notice).toHaveAccessibleDescription("Retrying automatically.");
-  // Recovery retries on its own; there is nothing to press or dismiss.
-  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(result.current).toEqual([
+    { id: "a", origin: "wss://a.example", recovery },
+  ]);
+  // A retry in flight keeps it listed; only settling clears it.
+  const listed = result.current;
+  set("busy");
+  expect(result.current).toBe(listed);
   set("settled");
-  await act(() => vi.advanceTimersByTimeAsync(1_000));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(result.current).toEqual([]);
   recovery.dispose();
+});
+
+it("leaves out a cached session, and follows each held session as it is replaced, added or dropped", async () => {
+  vi.useFakeTimers();
+  const [first, second, other] = [failing(), failing(), failing()];
+  await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
+  const a = heldRelay({
+    status: "ready",
+    cached: true,
+    session: sessionWith(first),
+  });
+  const b = heldRelay({ status: "ready", session: sessionWith(other) });
+  let relays = new Map([["a", a.relay]]);
+  const listeners = new Set<() => void>();
+  const hold = (next: typeof relays) =>
+    act(() => {
+      relays = next;
+      for (const listener of [...listeners]) listener();
+    });
+  const { result, unmount } = renderHook(() =>
+    useShownRecoveries({
+      relays: () => relays,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    }),
+  );
+  // A saved snapshot has not connected: its connection state reports it.
+  expect(result.current).toEqual([]);
+  a.replace({ status: "ready", session: sessionWith(first) });
+  expect(result.current.map((shown) => shown.recovery)).toEqual([first]);
+  // Nor has a session that is reconnecting, whatever its last recovery said.
+  a.replace({ status: "connecting", session: sessionWith(first) });
+  expect(result.current).toEqual([]);
+  // A reconnect replaces the session, and with it the recovery.
+  a.replace({ status: "ready", session: sessionWith(second) });
+  expect(result.current.map((shown) => shown.recovery)).toEqual([second]);
+  hold(new Map([...relays, ["b", b.relay]]));
+  expect(result.current.map((shown) => shown.id)).toEqual(["a", "b"]);
+  hold(new Map([["b", b.relay]]));
+  expect(result.current.map((shown) => shown.id)).toEqual(["b"]);
+  // A dropped session is no longer listened to, nor any after unmount.
+  expect(a.listeners.size).toBe(0);
+  unmount();
+  expect(b.listeners.size + listeners.size).toBe(0);
+  for (const recovery of [first, second, other]) recovery.dispose();
 });

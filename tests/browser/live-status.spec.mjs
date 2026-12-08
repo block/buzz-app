@@ -89,7 +89,7 @@ test.describe("held setup", () => {
 });
 
 const notice = (page) =>
-  page.getByRole("dialog", {
+  page.getByRole("button", {
     name: "Buzz is having trouble connecting",
     exact: true,
   });
@@ -172,22 +172,8 @@ for (const target of ["alpha", "profiles"]) {
         await expect(warning).toHaveCount(0);
       }
     }
-    if (target === "alpha") {
-      const header = page.locator(".shell-header");
-      await header.evaluate((node) => node.classList.add("shell-header-mac"));
-      await expect
-        .poll(() =>
-          page
-            .locator(".buzz-toast")
-            .evaluate((node) => node.getBoundingClientRect().top),
-        )
-        .toBe(12);
-      await header.evaluate((node) =>
-        node.classList.remove("shell-header-mac"),
-      );
-    }
-    // The notice keeps showing while the retried REQ waits for EOSE, and it
-    // floats above the composer without covering Send.
+    // The icon keeps showing in the top bar while the retried REQ waits for
+    // EOSE, at every width, and Send stays usable.
     for (const width of [390, 800, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page
@@ -208,13 +194,6 @@ for (const target of ["alpha", "profiles"]) {
           exact: true,
         })
         .locator("xpath=ancestor::form");
-      await expect
-        .poll(async () => {
-          const box = await notice(page).boundingBox();
-          const form = await composer.boundingBox();
-          return box && form ? box.y + box.height <= form.y : false;
-        })
-        .toBe(true);
       await composer
         .getByRole("button", {
           name: "Send message",
@@ -242,9 +221,10 @@ for (const target of ["alpha", "profiles"]) {
   });
 }
 
-// Browser layout: a long, unbroken relay reason stays out of the notice,
-// which floats above the composer at enlarged text size without covering Send.
-test("long recovery stays above the composer at enlarged text size", async ({
+// Browser layout and input: with no hover, tapping the icon opens its reason,
+// which fits a narrow viewport at enlarged text size, leaves the relay's own
+// long text out, and offers Retry now.
+test("the recovery icon opens its reason by tap at enlarged text size", async ({
   page,
   app,
 }, testInfo) => {
@@ -277,34 +257,27 @@ test("long recovery stays above the composer at enlarged text size", async ({
   // the app received the failure.
   await expect.poll(requests).toBeGreaterThan(before);
   await page.clock.fastForward(30_000);
-  await expect(warning).toBeVisible();
+  await expect(warning).toBeInViewport({ ratio: 1 });
   await input.fill("Unsent recovery draft");
-  const form = input.locator("xpath=ancestor::form");
-  await expect
-    .poll(async () => {
-      const box = await warning.boundingBox();
-      const composer = await form.boundingBox();
-      return (
-        !!box &&
-        !!composer &&
-        box.y >= 0 &&
-        box.y + box.height <= composer.y &&
-        composer.y + composer.height <= 600
-      );
-    })
-    .toBe(true);
-  await expect(warning).toHaveText(
-    /^Buzz is having trouble connectingRetrying automatically\.$/,
-  );
-  await expect(warning.getByRole("button")).toHaveCount(0);
-  await form
-    .getByRole("button", { name: "Send message", exact: true })
-    .click({ trial: true });
-  await page.screenshot({
-    path: testInfo.outputPath("recovery-long-enlarged.png"),
+  await warning.click();
+  const popover = page.getByRole("dialog", {
+    name: "Buzz is having trouble connecting",
+    exact: true,
   });
+  await expect(popover).toBeInViewport({ ratio: 1 });
+  await expect(popover).toHaveAccessibleDescription("Retrying automatically.");
+  await expect(popover.getByRole("listitem")).toHaveText(["Primary"]);
+  await expect(popover).not.toContainText("Unavailable");
+  await page.screenshot({
+    path: testInfo.outputPath("recovery-popover-enlarged.png"),
+  });
+  // Retry now is reachable by tap. The held read is already in flight, so it
+  // has nothing to send again here; the icon stays until that read settles.
+  await popover.getByRole("button", { name: "Retry now", exact: true }).click();
+  await expect(warning).toBeVisible();
   app.relay.releaseEose("alpha");
-  await expect(notice(page)).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
+  await expect(popover).toHaveCount(0);
   await expect(input).toHaveText("Unsent recovery draft");
 });
 
@@ -409,79 +382,5 @@ test.describe("public preview recovery", () => {
     } finally {
       releaseHead();
     }
-  });
-  // Real browser geometry: the wrapped notice floats above the invitation and
-  // leaves Join usable.
-  test("keeps wrapped recovery clear of Join", async ({ page, app }) => {
-    await page.setViewportSize({ width: 390, height: 700 });
-    await page.clock.install();
-    await page.goto(app.origin);
-    await expect(page.locator("[data-message-id]").first()).toBeVisible();
-    await page
-      .getByRole("button", { name: "Search Buzz", exact: true })
-      .click();
-    await page.getByRole("combobox", { name: "Search Buzz" }).fill("ope");
-    await page
-      .locator(
-        '[role="group"][aria-label="Channels"], [role="rowgroup"][aria-label="Channels"]',
-      )
-      .locator("[data-search-result]")
-      .filter({ hasText: /^open/ })
-      .click();
-    const invitation = page.getByRole("region", {
-      name: "Channel preview",
-      exact: true,
-    });
-    const history = page.getByRole("region", {
-      name: "Channel message history",
-      exact: true,
-    });
-    await expect(invitation).toBeVisible();
-    await expect
-      .poll(() => app.relay.hasRoute("primary", app.openChannelId))
-      .toBe(true);
-    await page.evaluate(() => {
-      document.documentElement.style.fontSize = "20px";
-    });
-    // Hold EOSE so automatic recovery cannot settle before the checks.
-    app.relay.holdEose(app.openChannelId);
-    const warning = notice(page);
-    const requests = () =>
-      app.relay.requests.filter(
-        (r) =>
-          r.community === "primary" && r.routes.includes(app.openChannelId),
-      ).length;
-    const before = requests();
-    try {
-      app.relay.failRoute(
-        "primary",
-        app.openChannelId,
-        "error: Live updates are temporarily unavailable. Try reconnecting to this channel.",
-      );
-      // Jump the quiet delay only once recovery has started: its retry REQ
-      // shows the app received the failure.
-      await expect.poll(requests).toBeGreaterThan(before);
-      await page.clock.fastForward(30_000);
-      await expect(warning).toBeVisible();
-      await expect
-        .poll(async () => {
-          const capsule = await invitation.boundingBox();
-          const recovery = await warning.boundingBox();
-          return (
-            !!capsule && !!recovery && recovery.y + recovery.height <= capsule.y
-          );
-        })
-        .toBe(true);
-      await invitation
-        .getByRole("button", { name: "Join", exact: true })
-        .click({ trial: true });
-    } finally {
-      app.relay.releaseEose(app.openChannelId);
-    }
-    await expect(warning).toHaveCount(0);
-    await expect(history).toBeVisible();
-    await expect(
-      invitation.getByRole("button", { name: "Join", exact: true }),
-    ).toBeVisible();
   });
 });

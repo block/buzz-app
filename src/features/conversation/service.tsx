@@ -10,6 +10,10 @@ import { EmbeddedNewChat } from "../solo/EmbeddedNewChat";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import {
+  isBundledOwner,
+  isHostOnlyContribution,
+} from "../../plugins/provenance";
+import {
   MessageComposer,
   type MessageComposerProps,
 } from "../messages/MessageComposer";
@@ -39,6 +43,7 @@ import type {
   LinkPreviewSettings,
   MessageRenderer,
   IdentityMark,
+  DetailsPolicy,
   MessageAction,
   ContributionReader,
   PageTabsProps,
@@ -121,10 +126,16 @@ export type Conversation = {
   registerCodeBlock(renderer: CodeBlockRenderer): void;
   actions: ContributionReader<MessageAction>;
   registerMessageAction(action: MessageAction): void;
+  /** `registerMessageAction` accepts `placement: "open"`. Absent on older
+   * hosts, which list such an action in the message menu instead. */
+  readonly messageOpenActions?: true;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
+  detailsPolicies: ContributionReader<DetailsPolicy>;
+  /** Opens details messages in full where they first show; see `DetailsPolicy`. */
+  registerDetailsPolicy(policy: DetailsPolicy): void;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
@@ -229,9 +240,12 @@ function validate(
 const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
 export class ConversationService extends Service implements Conversation {
+  readonly messageOpenActions = true as const;
   readonly attachments;
   private readonly attachmentEntries;
-  readonly messages;
+  // An accessor defined in the constructor: it reads its caller's context, and
+  // no field holds the full list.
+  declare readonly messages: ContributionReader<MessageRenderer>;
   private readonly messageEntries;
   readonly tools;
   readonly accessories;
@@ -255,6 +269,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly identityMarkEntries;
   readonly sendGates;
   private readonly sendGateEntries;
+  readonly detailsPolicies;
+  private readonly detailsPolicyEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
   readonly chatMenus;
@@ -271,11 +287,38 @@ export class ConversationService extends Service implements Conversation {
       subscribe: attachments.subscribe,
     };
     const messages = createContributions<MessageRenderer>(ctx);
-    this.messageEntries = messages;
-    this.messages = {
+    this.messageEntries = { register: messages.register };
+    const allMessages: ContributionReader<MessageRenderer> = {
       snapshot: messages.snapshot,
       subscribe: messages.subscribe,
     };
+    let shown: ReturnType<typeof messages.snapshot> | undefined;
+    let visible: ReturnType<typeof messages.snapshot> = [];
+    const pluginMessages: ContributionReader<MessageRenderer> = {
+      snapshot: () => {
+        const next = messages.snapshot();
+        if (next !== shown) {
+          shown = next;
+          visible = Object.freeze(
+            next.filter((entry) => !isHostOnlyContribution(entry)),
+          );
+        }
+        return visible;
+      },
+      subscribe: messages.subscribe,
+    };
+    // Bundled features, which draw Buzz's conversations, see every renderer.
+    // Any other caller, including the views `ui` itself draws for plugins and
+    // the unwrapped service, sees all but host-only ones. `ui.Tabs` and
+    // `ui.Workspace` are Channels' own and read as Channels does. A plugin that
+    // gets hold of a bundled feature's `ctx` or `ctx.conversation`, such as
+    // from a page's element props, reads it as that feature does.
+    Object.defineProperty(this, "messages", {
+      get(this: { ctx: Context }) {
+        const owner = this.ctx.pluginOwner;
+        return owner && isBundledOwner(owner) ? allMessages : pluginMessages;
+      },
+    });
     const accessories = createContributions<ComposerAccessory>(ctx);
     this.accessoryEntries = accessories;
     this.accessories = {
@@ -329,6 +372,12 @@ export class ConversationService extends Service implements Conversation {
     this.sendGates = {
       snapshot: sendGates.snapshot,
       subscribe: sendGates.subscribe,
+    };
+    const detailsPolicies = createContributions<DetailsPolicy>(ctx);
+    this.detailsPolicyEntries = detailsPolicies;
+    this.detailsPolicies = {
+      snapshot: detailsPolicies.snapshot,
+      subscribe: detailsPolicies.subscribe,
     };
     const tabs = createContributions<{
       id: string;
@@ -466,6 +515,17 @@ export class ConversationService extends Service implements Conversation {
       throw new Error("A send gate needs an id and hold function");
     this.sendGateEntries.register(this.ctx, value);
   }
+  registerDetailsPolicy(value: DetailsPolicy) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.opensByDefault !== "function"
+    )
+      throw new Error("A details policy needs an id, title and opensByDefault");
+    this.detailsPolicyEntries.register(this.ctx, value);
+  }
   publish(session: RelaySession, message: OutgoingMessage) {
     return publishOutgoing(session, message);
   }
@@ -492,6 +552,11 @@ export class ConversationService extends Service implements Conversation {
       typeof value.ownsAttachment !== "function"
     )
       throw new Error("A message renderer's ownsAttachment must be a function");
+    if (
+      value.ownsSurface !== undefined &&
+      typeof value.ownsSurface !== "boolean"
+    )
+      throw new Error("A message renderer's ownsSurface must be a boolean");
     this.messageEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {

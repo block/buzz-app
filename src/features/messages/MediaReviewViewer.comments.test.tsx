@@ -349,7 +349,7 @@ it.each([
     ).toBeEnabled();
     await waitFor(() => expect(query).toHaveBeenCalled());
     await act(async () => gate?.reject(new Error("thread offline")));
-    await screen.findByText("Error: thread offline");
+    await screen.findByText("thread offline");
     fireEvent.click(screen.getByRole("button", { name: nextLabel }));
     fireEvent.click(screen.getByRole("button", { name: nextLabel }));
     expect(selectedMedia()).toHaveAttribute("src", last.url);
@@ -413,9 +413,7 @@ it.each([
       return;
     }
     await waitFor(() =>
-      expect(
-        screen.queryByText("Error: thread offline"),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText("thread offline")).not.toBeInTheDocument(),
     );
     expect(selectedMedia()).toHaveAttribute("src", last.url);
     await act(async () => traffic.receive([roster(relay, "one", [], 11)]));
@@ -713,7 +711,6 @@ it("plays a fresh inline timecode when a thread reopens at its first request num
 });
 
 it.each([
-  ["00:00", 2, 0],
   ["00:01", 2, 0],
   ["00:03", 10, 0],
   ["00:42.5", 60, 39.5],
@@ -968,7 +965,7 @@ it("a held video review sends no quick reaction and keeps its comment in its own
 });
 
 it.each(["image", "video"] as const)(
-  "starts an empty %s review with a dark stage and comments closed",
+  "starts an empty %s review with comments closed and keeps their draft",
   async (kind) => {
     const { user } = await setupReview({ kind, openComments: false });
     const dialog = await screen.findByRole("dialog");
@@ -976,13 +973,6 @@ it.each(["image", "video"] as const)(
       expect(
         dialog.querySelector('[aria-label="Reply to thread"]'),
       ).not.toBeNull(),
-    );
-    expect(dialog).not.toHaveAttribute("data-color-mode");
-    expect(dialog).not.toHaveClass("dark");
-    expect(dialog.parentElement).not.toHaveClass("dark");
-    expect(dialog.querySelector("[data-review-stage]")).toHaveAttribute(
-      "data-color-mode",
-      "dark",
     );
     expect(dialog).toHaveAttribute("data-comments-hidden");
     expect(

@@ -20,6 +20,7 @@ import {
 import { LIVE_CANVAS_BYTES } from "../../features/channel-templates/canvas-limits";
 import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
 import { Select } from "../../shared/design-system/ui/Select";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { CanvasRevisionMenu } from "./CanvasRevisionMenu";
 import type { avatarMedia } from "../../shared/avatar-source";
 import { CanvasHistory } from "./CanvasHistory";
@@ -74,6 +75,7 @@ export function CanvasEditor({
     [],
   );
   const inline = usePanelHeading();
+  const notify = useToastNotification();
   const [mode, setMode] = useState<"view" | "edit">("view");
   const [history, setHistory] = useState<{
     request?: Promise<CanvasHistoryPage> | undefined;
@@ -360,7 +362,8 @@ export function CanvasEditor({
         variant="compact"
         appearance={tab === "edit" ? "subtle" : "outlined"}
         size="sm"
-        value={tab === "edit" ? "editing" : "viewing"}
+        value={historyOpen ? "" : tab === "edit" ? "editing" : "viewing"}
+        placeholder="Saved versions"
         disabled={busy && historyOpen}
         groups={[
           {
@@ -466,7 +469,18 @@ export function CanvasEditor({
                 disabled={!loaded || busy}
                 value={draft}
                 maxLength={LIVE_CANVAS_BYTES}
-                onChange={updateDraft}
+                onChange={(content) => {
+                  if (content.length > MAX_MARKDOWN_LENGTH) {
+                    if (formattedEditor.current?.selection())
+                      handoff.current = document.activeElement;
+                    setSource(true);
+                    notify(
+                      "Switched to Markdown source because this Canvas is too long for formatted editing.",
+                      "info",
+                    );
+                  }
+                  updateDraft(content);
+                }}
                 toolbarAction={saveAction}
               />
             )}

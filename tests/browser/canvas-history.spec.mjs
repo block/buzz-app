@@ -1,4 +1,8 @@
-import { openCanvasSource, openCanvasHistory } from "./canvas-controls.mjs";
+import {
+  chooseCanvasMode,
+  openCanvasSource,
+  openCanvasHistory,
+} from "./canvas-controls.mjs";
 import { verifyEvent } from "nostr-tools";
 import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
@@ -149,6 +153,12 @@ test("Canvas restores a revision directly from the diff", async ({
   await expect(confirmation).toHaveCount(0);
   await expect(editor).toHaveValue("My unsaved draft");
   expect(writes).toHaveLength(0);
+  await openCanvasHistory(dialog);
+  await expect(
+    dialog.getByRole("combobox", { name: "Canvas mode" }),
+  ).toHaveText("Saved versions");
+  await chooseCanvasMode(dialog, "Viewing");
+  await expect(view).toBeVisible();
   await openCanvasHistory(dialog);
   await dialog.getByRole("radio").last().click();
   const changes = dialog.getByRole("region", {

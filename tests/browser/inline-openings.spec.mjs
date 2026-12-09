@@ -1010,6 +1010,32 @@ test.describe("Inline Canvas", () => {
         .getByRole("textbox", { name: "Canvas body" })
         .locator("strong"),
     ).toHaveText("Local draft");
+    const longPaste = `${"text ".repeat(20_000)}end of pasted draft`;
+    await side(page)
+      .getByRole("textbox", { name: "Canvas body" })
+      .evaluate((field, text) => {
+        field.focus();
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+        field.dispatchEvent(
+          new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData,
+          }),
+        );
+      }, longPaste);
+    const source = side(page).getByRole("textbox", { name: "Canvas Markdown" });
+    await expect
+      .poll(async () => (await source.inputValue()).includes(longPaste))
+      .toBe(true);
+    await expect(source).toHaveValue(/Local draft/);
+    await expect(source).toBeFocused();
+    await expect(
+      page.getByText(
+        /Switched to Markdown source because this Canvas is too long/,
+      ),
+    ).toBeVisible();
     await chooseCanvasMode(side(page), "Viewing");
     // The Canvas sits in the side pane, so its thread link opens there.
     await side(page)

@@ -1098,10 +1098,10 @@ test.describe("A Solo chat turn's inline Stop", () => {
     const tab = tabKey(browserName);
     const { bubble, stop } = await startTurn(page, app, { queued: false });
     const controls = bubble.locator("..");
-    const shown = stop.locator("..");
+    const stopSlot = stop.locator("..");
     // At rest the bubble hugs its dots and Stop is hidden.
     await page.mouse.move(0, 0);
-    await expect(shown).toHaveCSS("opacity", "0");
+    await expect(stopSlot).toHaveCSS("opacity", "0");
     await animationsSettled(controls);
     const [resting, dots, stopBox] = await Promise.all([
       bubble.boundingBox(),
@@ -1113,7 +1113,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
     expect(stopBox.x).toBeGreaterThanOrEqual(dots.x + dots.width);
     // Hover grows the bubble to the right, under Stop.
     await bubble.hover({ position: { x: 8, y: 8 } });
-    await expect(shown).toHaveCSS("opacity", "1");
+    await expect(stopSlot).toHaveCSS("opacity", "1");
     await animationsSettled(controls);
     const grown = await bubble.boundingBox();
     expect(grown.x).toBe(resting.x);
@@ -1134,7 +1134,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
       .click();
     await page.mouse.move(0, 0);
     await expect(bubble).toBeFocused();
-    await expect(shown).toHaveCSS("opacity", "0");
+    await expect(stopSlot).toHaveCSS("opacity", "0");
     await animationsSettled(controls);
     expect((await bubble.boundingBox()).width).toBe(resting.width);
     // Keyboard focus on the bubble shows Stop, grown as on hover.
@@ -1142,7 +1142,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
     await expect(stop).toBeFocused();
     await page.keyboard.press(`Shift+${tab}`);
     await expect(bubble).toBeFocused();
-    await expect(shown).toHaveCSS("opacity", "1");
+    await expect(stopSlot).toHaveCSS("opacity", "1");
     await animationsSettled(controls);
     expect((await bubble.boundingBox()).width).toBe(grown.width);
   });

@@ -321,6 +321,20 @@ ${WRITES}`,
       search: { ...str, description: "Case-sensitive, in ids and names." },
     },
   ),
+  tool(
+    "wake_list",
+    "Pending wakes your watches and timers have running, queued or held on this device now (running, then queued oldest first, then held), each with its wake id and, while it waits, why. A timer is listed once an occurrence is due. paused says why none can start; unmatched counts events not yet matched to a watch. Check it before removing or replacing a watch. For past wakes, see watch_list's last_7_days.",
+    {
+      interest: { ...str, description: "Only this Interest's wakes." },
+      watch: { ...str, description: "Only this watch's or timer's wakes." },
+    },
+  ),
+  tool(
+    "wake_cancel",
+    "Cancel one queued or held event or timer wake from wake_list. An event wake is dropped, even while its classifier checks it; a due timer occurrence is skipped and counts as used, as if it ran. Running and source wakes can't be cancelled: disable a source's watch instead.",
+    { wake: { ...str, description: "Its wake id." }, interest: scope },
+    ["wake"],
+  ),
 ];
 
 type Args = Readonly<Record<string, unknown>>;
@@ -600,6 +614,15 @@ async function run(
         ...(spend ? noted(spend) : {}),
       };
     }
+    case "wake_list":
+      return attention.wakes({
+        ...(scoped ? { interest: scoped } : {}),
+        ...(text(args.watch) ? { watch: text(args.watch) as string } : {}),
+      });
+    case "wake_cancel":
+      return {
+        cancelled: attention.cancelWake(required(args, "wake"), scoped),
+      };
     default:
       throw new Error(`No tool ${name}`);
   }

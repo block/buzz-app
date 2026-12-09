@@ -459,3 +459,34 @@ it.each(["deny", "omit", "all"] as const)(
     });
   },
 );
+
+it("marks thread activity agent-only once every unread reply's agent owner is verified, until a person replies", async () => {
+  const agent = keypair(),
+    person = keypair();
+  let verified: string | undefined;
+  let notify = () => {};
+  const profiles = {
+    snapshot: () => new Map(),
+    subscribe(listener: () => void) {
+      notify = listener;
+      return () => {};
+    },
+    ensure: async () => {},
+    owner: (pubkey: string) => (pubkey === agent.pubkey ? verified : undefined),
+  } satisfies ProfileQueries;
+  const h = await setup(1, profiles);
+  const root = message(h.viewer, "c0", "Can you check the build?", 12);
+  const reply = (author: Key, content: string, time: number) =>
+    message(author, "c0", content, time, [["e", root.id, "", "reply"]]);
+  h.owner.accept([root, reply(agent, "The build is green", 13)]);
+  const item = () => h.unread.activity("c0").items?.[0];
+  // Until its owner is verified, an agent counts as a person.
+  expect(item()).toMatchObject({ unreadCount: 1 });
+  expect(item()).not.toHaveProperty("agentsOnly");
+  verified = h.viewer.pubkey;
+  notify();
+  expect(item()).toMatchObject({ unreadCount: 1, agentsOnly: true });
+  h.owner.accept([reply(person, "Thanks, merging", 14)]);
+  expect(item()).toMatchObject({ unreadCount: 2 });
+  expect(item()).not.toHaveProperty("agentsOnly");
+});

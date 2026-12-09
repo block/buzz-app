@@ -11,6 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+import { setWorkingPreviewPreference } from "../agents/working-preview-preference";
 import { readView, writeView } from "../../shared/view-state";
 import { attachmentDraft } from "../messages/attachment-draft";
 import { conversationTarget, soloDraftTarget } from "./routes";
@@ -598,6 +599,7 @@ it("opens an unread mention from the shared activity popover at its message, wit
   expect(f.open.mock.lastCall?.[0]).not.toHaveProperty("threadRootId");
 });
 it("opens a typing-only agent's profile activity in its Solo chat", async () => {
+  setWorkingPreviewPreference(true);
   const f = fixture();
   f.typing([{ channelId: id, pubkey: agent }]);
   const user = userEvent.setup();

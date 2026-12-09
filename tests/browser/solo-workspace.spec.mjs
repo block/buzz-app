@@ -9,6 +9,7 @@ import {
   openSettings,
   selectSettingsSection,
   sendOnlyTo,
+  showWorkingInPreviews,
 } from "./navigation.mjs";
 import { npubEncode } from "nostr-tools/nip19";
 const id = "33333333-3333-4333-8333-333333333333";
@@ -23,6 +24,8 @@ test.use({
   historyCounts: { [id]: 2, [other]: 1, gamma: 1 },
 });
 test.beforeEach(async ({ page }) => {
+  // These journeys open Solo chats' activity cards for working agents.
+  await showWorkingInPreviews(page);
   await page.addInitScript(() => {
     const key = "buzzodz.plugins.v1";
     const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {

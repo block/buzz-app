@@ -48,3 +48,16 @@ it("calls only this device's not-found refusal too old to retry", () => {
     }),
   ).toBe(false);
 });
+
+it("says when a reply's thread moved to another conversation", () => {
+  expect(
+    deliveryFeedback(
+      {
+        delivery: "failed",
+        createdAt: 100,
+        deliveryError: "invalid: reply parent not found",
+      },
+      100_000,
+    ),
+  ).toBe("Couldn’t send. This thread moved to another conversation.");
+});

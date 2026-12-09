@@ -9,9 +9,10 @@ import { defaultSidebarSort } from "../../features/relay/sidebar-sort";
 export type SidebarRowKind = "channel" | "dm" | "solo" | "forum";
 
 const anyRow: readonly SidebarRowKind[] = ["solo", "channel", "forum", "dm"];
+// Messages ("solo") takes named conversations and DMs takes DMs. The old
+// "channels" key stays valid in saved preferences but lists nothing.
 const homeRows: Partial<Record<string, readonly SidebarRowKind[]>> = {
-  solo: ["solo"],
-  channels: ["channel", "forum"],
+  solo: ["solo", "channel", "forum"],
   dms: ["dm"],
 };
 
@@ -28,13 +29,9 @@ export function sidebarRowKind(channel: ChannelSummary): SidebarRowKind {
     : "channel";
 }
 
+/** DMs list under DMs; every other conversation under Messages. */
 export function sidebarHome(channel: ChannelSummary) {
-  const kind = sidebarRowKind(channel);
-  return kind === "channel" || kind === "forum"
-    ? "channels"
-    : kind === "dm"
-      ? "dms"
-      : kind;
+  return channel.channelType === "dm" ? "dms" : "solo";
 }
 
 export function contributedSidebarSectionKey(key: string) {
@@ -232,9 +229,8 @@ export function compareRecent(a: ChannelSummary, b: ChannelSummary) {
 const titles: Record<string, string> = {
   pages: "Plugins",
   starred: "Favorites",
-  solo: "Solo",
-  channels: "Team",
-  dms: "Direct messages",
+  solo: "Messages",
+  dms: "DMs",
 };
 
 /** A home card's title, such as Plugins for the pages card. */
@@ -283,6 +279,8 @@ export function sidebarSections<T extends ChannelSummary>(
     if (key === SIDEBAR_PAGES_SECTION && !pages) return [];
     const group = groups.get(key.slice(6));
     const rows = rowsBySection.get(key) ?? [];
+    // Its conversations list in Messages now.
+    if (key === "channels") return [];
     // The Solo heading owns New and its keyboard shortcut, even when every
     // chat is filed in a workspace. Plugins stay reachable in Focus.
     if (

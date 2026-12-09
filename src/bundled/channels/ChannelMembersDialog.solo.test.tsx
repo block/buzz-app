@@ -27,9 +27,8 @@ import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { matchesEvent } from "../../features/relay/projection";
 import type { RelayEvent } from "../../features/relay/events";
 import { PublishRejected } from "../../features/relay/outbox";
-import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
   formatPublicKey,
@@ -50,19 +49,11 @@ function SoloShare({
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const list = useSyncExternalStore(
-    session.channels.subscribeList,
-    session.channels.list,
-  );
   return (
     <>
       <button ref={trigger} type="button" onClick={() => setOpen(true)}>
         Access
       </button>
-      <ChatSharedMark
-        session={session}
-        channel={list.channels.find((item) => item.id === channel.id)}
-      />
       {open && (
         <ChannelMembersDialog
           session={session}
@@ -110,15 +101,18 @@ function fixture(
   const viewer = keypair(),
     relay = keypair(),
     aria = keypair(),
-    dev = keypair();
+    dev = keypair(),
+    // A teammate in other channels, so they stay channels by the people rule.
+    mate = keypair();
   const profiles = [
     profile(aria, { name: "Aria" }),
     profile(dev, { name: "Dev" }),
+    profile(mate, { name: "Teammate" }),
   ];
   let clock = 1_700_000_000;
   const members = new Map([
     [source, [viewer.pubkey]],
-    [destination, [viewer.pubkey]],
+    [destination, [viewer.pubkey, mate.pubkey]],
   ]);
   const metadataEvents = new Map([
     [
@@ -422,15 +416,15 @@ function fixture(
       clock++;
     },
     addChannel(id: string, name: string) {
-      members.set(id, [viewer.pubkey]);
+      members.set(id, [viewer.pubkey, mate.pubkey]);
       metadataEvents.set(
         id,
         metadata(relay, id, name, ++clock, [["t", "stream"], ["private"]]),
       );
     },
-    async ready() {
+    async ready(kind: "solo" | "stream" = "solo") {
       owner.session.channels.ensureList();
-      await waitFor(() => expect(channel()?.channelType).toBe("solo"), {
+      await waitFor(() => expect(channel()?.channelType).toBe(kind), {
         interval: 1,
       });
     },
@@ -444,9 +438,11 @@ function fixture(
   };
 }
 
-it("shows Public without offering Public and changes its admission to Guest", async () => {
+it("offers Public for a public Solo chat and changes its admission to Guest", async () => {
   const t = fixture(true, { visibility: "public", joinRole: "member" });
-  await t.ready();
+  // Public and open to posting, so by the people rule it's a channel until
+  // View only closes posting to everyone else.
+  await t.ready("stream");
   t.mount();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Access" }));
@@ -460,10 +456,10 @@ it("shows Public without offering Public and changes its admission to Guest", as
     (await screen.findAllByRole("option")).map((option) =>
       option.getAttribute("aria-label"),
     ),
-  ).toEqual(["View only", "Private"]);
+  ).toEqual(["Public", "View only", "Private"]);
   await user.click(screen.getByRole("option", { name: "View only" }));
   expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
-    "Everyone in this community will be able to read this chat’s full history and Canvas, including its workspace folders and agent instructions. People already in the chat keep their access. You won’t be able to switch back to Public here.",
+    "Everyone in this community will be able to read this chat’s full history and Canvas, including its workspace folders and agent instructions. People already in the chat keep their access.",
   );
   expect(t.published).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Change access" }));
@@ -498,7 +494,7 @@ it("opens a Solo chat for view-only visitors and makes it private again without 
     (await screen.findAllByRole("option")).map((option) =>
       option.getAttribute("aria-label"),
     ),
-  ).toEqual(["View only", "Private"]);
+  ).toEqual(["Public", "View only", "Private"]);
   await user.click(await screen.findByRole("option", { name: "View only" }));
   const confirmation = screen.getByRole("alertdialog", {
     name: "Change general access?",
@@ -698,17 +694,22 @@ it("adds a person at once under the chat's share rule, by Add or Enter", async (
   );
   expect(t.published[0]?.tags).toContainEqual(["p", t.aria.pubkey]);
   expect(await within(dialog).findByText("Aria is in the chat.")).toBeVisible();
-  await user.clear(search(dialog));
+  // A person in it makes the chat a channel, so the same dialog now manages
+  // its members.
+  const members = await screen.findByRole("dialog", { name: "Manage members" });
+  const field = () =>
+    within(members).getByRole("searchbox", { name: /^Search people/ });
+  await user.clear(field());
   expect(
-    await within(dialog).findByRole("region", { name: "People" }),
+    await within(members).findByRole("region", { name: "People" }),
   ).toHaveTextContent("Aria");
-  await user.type(search(dialog), "Dev");
+  await user.type(field(), "Dev");
   await user.click(
-    await within(dialog).findByRole("button", { name: /^Add Dev/ }),
+    await within(members).findByRole("button", { name: /^Add Dev/ }),
   );
   await waitFor(() => expect(t.members.get(source)).toContain(t.dev.pubkey));
   // People are added; nothing waits for a footer Share.
-  expect(within(dialog).getByRole("button", { name: "Done" })).toBeEnabled();
+  expect(within(members).getByRole("button", { name: "Done" })).toBeEnabled();
 });
 
 it("Copy alone neither saves selections nor grants access", async () => {
@@ -850,7 +851,9 @@ it("shares to the current result after cancelling a different destination", asyn
   expect(t.published[1]?.tags).toContainEqual(["h", other]);
 });
 
-it.each(["member", "guest"] as const)(
+// A Public chat that lets members join is open to posting, so by the people
+// rule it's a channel; only a View only chat can already be open as a chat.
+it.each(["guest"] as const)(
   "an already open chat (%s) preserves access and confirms View only delivery",
   async (joinRole) => {
     const t = fixture(true, { visibility: "public", joinRole });
@@ -1276,7 +1279,6 @@ it("leaves agents to mentions and shares a view-only link without enrolling or w
   expect(t.published.map((event) => event.kind)).toEqual([9]);
   expect(t.members.get(source)).not.toContain(bot.pubkey);
   expect(t.published[0]?.tags.some(([name]) => name === "p")).toBe(false);
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
 });
 
 it("shows loading and failed current access with refresh, never an empty roster", async () => {
@@ -1343,7 +1345,7 @@ it("shows loading and failed current access with refresh, never an empty roster"
   }
 });
 
-it("groups agents and people by role while only verified additional humans mark the chat Shared", async () => {
+it("groups agents and people by role and becomes a channel once a verified person joins", async () => {
   const t = fixture();
   const bot = keypair(),
     unknown = keypair();
@@ -1368,23 +1370,14 @@ it("groups agents and people by role while only verified additional humans mark 
   await act(async () => {
     await t.session.channels.refreshRoster?.(source, { consistency: "strong" });
   });
-  await waitFor(() =>
-    expect(
-      within(
-        within(dialog).getByRole("tabpanel", { name: "People · 2" }),
-      ).getAllByRole("listitem"),
-    ).toHaveLength(2),
-  );
-  expect(within(dialog).queryByText("Helper Bot")).toBeNull();
-  await user.click(within(dialog).getByRole("button", { name: "Done" }));
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
   t.addProfile(unknown, "Guest Human");
   await t.session.profiles.ensure([unknown.pubkey], "foreground");
-  await waitFor(() =>
-    expect(document.querySelector("[data-solo-shared]")).not.toBeNull(),
-  );
+  await waitFor(() => expect(t.channel()?.channelType).toBe("stream"));
+  const closed = screen.queryByRole("dialog");
+  if (closed)
+    await user.click(within(closed).getByRole("button", { name: "Done" }));
   await user.click(screen.getByRole("button", { name: "Access" }));
-  dialog = screen.getByRole("dialog", { name: "Share access" });
+  dialog = await screen.findByRole("dialog", { name: "Manage members" });
   expect(
     await within(dialog).findByRole("tabpanel", { name: "People · 2" }),
   ).toHaveTextContent("Guest Human");
@@ -1393,48 +1386,25 @@ it("groups agents and people by role while only verified additional humans mark 
   await user.click(within(dialog).getByRole("button", { name: "Done" }));
 });
 
-it("shows Shared on cold render from verified members and cached human evidence without administration demand", async () => {
-  const t = fixture();
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
-  await t.ready();
-  await t.session.profiles.ensure([t.aria.pubkey], "foreground");
-  const channel = t.channel();
-  expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
-    "ready",
-  );
-  expect(channel?.cached).not.toBe(true);
-  // The sidebar's mark describes the row; it is a mark, not a control.
-  render(
-    <>
-      <button type="button" aria-describedby={soloSharedMarkId(source)}>
-        Row
-      </button>
-      <ChatSharedMark session={t.session} channel={channel} />
-    </>,
-  );
-  expect(
-    screen.getByRole("button", { name: "Row" }),
-  ).toHaveAccessibleDescription("Shared");
-  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
-  expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
-    "ready",
-  );
-});
-
 it("offers matching people and channels as labelled results without public keys", async () => {
   const t = fixture(true);
   const planningPerson = keypair();
   t.addProfile(planningPerson, "Planning Person");
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  // An agent keeps it a chat; a person's joining would make it a channel.
+  const bot = keypair();
+  t.addProfile(bot, "Helper Bot", true);
+  t.members.set(source, [t.viewer.pubkey, bot.pubkey]);
   await t.ready();
   const user = userEvent.setup();
   t.mount();
   await user.click(screen.getByRole("button", { name: "Access" }));
   const dialog = screen.getByRole("dialog", { name: "Share access" });
+  await user.click(
+    await within(dialog).findByRole("tab", { name: "Agents · 1" }),
+  );
   expect(
-    await within(dialog).findByRole("region", { name: "People" }),
-  ).toHaveTextContent("Aria");
+    within(dialog).getByRole("tabpanel", { name: "Agents · 1" }),
+  ).toHaveTextContent("Helper Bot");
   await user.type(search(dialog), "Planning");
   const people = await within(dialog).findByRole("region", {
     name: "Not in this chat",
@@ -1444,7 +1414,7 @@ it("offers matching people and channels as labelled results without public keys"
   expect(
     within(channels).getByRole("button", { name: "Share Planning" }),
   ).toHaveTextContent("Share");
-  expect(dialog).not.toHaveTextContent(formatPublicKey(t.aria.pubkey) ?? "");
+  expect(dialog).not.toHaveTextContent(formatPublicKey(bot.pubkey) ?? "");
   expect(dialog).not.toHaveTextContent(
     formatPublicKey(planningPerson.pubkey) ?? "",
   );
@@ -1508,23 +1478,31 @@ it("distinguishes namesakes in results and adds only the chosen identity", async
 
 it("lets the chat owner remove someone with access from the row menu", async () => {
   const t = fixture(true);
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  // An agent keeps it a chat; a person's joining would make it a channel.
+  const bot = keypair();
+  t.addProfile(bot, "Helper Bot", true);
+  t.members.set(source, [t.viewer.pubkey, bot.pubkey]);
   await t.ready();
   const user = userEvent.setup();
   t.mount();
   await user.click(screen.getByRole("button", { name: "Access" }));
   const dialog = screen.getByRole("dialog", { name: "Share access" });
-  const people = await within(dialog).findByRole("region", { name: "People" });
   await user.click(
-    await within(people).findByRole("button", { name: "Actions for Aria" }),
+    await within(dialog).findByRole("tab", { name: "Agents · 1" }),
+  );
+  const agents = within(dialog).getByRole("tabpanel", { name: "Agents · 1" });
+  await user.click(
+    await within(agents).findByRole("button", {
+      name: "Actions for Helper Bot",
+    }),
   );
   await user.click(
     await screen.findByRole("menuitem", { name: "Remove from chat" }),
   );
   const confirm = await within(dialog).findByRole("button", {
-    name: "Remove member",
+    name: "Remove agent",
   });
-  expect(dialog).toHaveAccessibleName("Remove member from chat");
+  expect(dialog).toHaveAccessibleName("Remove agent from chat");
   await waitFor(() => expect(confirm).toBeEnabled());
   await user.click(confirm);
   await waitFor(() =>

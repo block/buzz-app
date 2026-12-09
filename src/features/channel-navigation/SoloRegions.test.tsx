@@ -1736,10 +1736,10 @@ it.each([
     const user = userEvent.setup();
     if (!composing) {
       await user.click(
-        screen.getByRole("button", { name: "New chat or workspace" }),
+        screen.getByRole("button", { name: "New message or workspace" }),
       );
       expect(
-        await screen.findByRole("menuitem", { name: "New chat" }),
+        await screen.findByRole("menuitem", { name: "New message" }),
       ).toBeInTheDocument();
       await user.keyboard("{Escape}");
     }
@@ -4238,7 +4238,7 @@ it.each([false, true])(
   },
 );
 
-it("keeps the workspace-hosting Solo card active when moving built-ins after sync and keeps it above Team when an embedded workspace moves", async () => {
+it("keeps the workspace-hosting Solo card active when moving built-ins after sync and keeps it above DMs when an embedded workspace moves", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -4382,7 +4382,7 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     topOrder().indexOf("starred"),
   );
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
-  // Move Direct messages up (only a built-in move): Host must stay workspace-hosting.
+  // Move DMs up (only a built-in move): Host must stay workspace-hosting.
   const clickMenu = async (label: string, item: RegExp) => {
     const btn = screen.getByRole("button", { name: label });
     btn.focus();
@@ -4392,7 +4392,7 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   };
-  await clickMenu("More actions for Direct messages", /^Move up$/);
+  await clickMenu("More actions for DMs", /^Move up$/);
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
   // Move Favorites up across Indep (built-in move saving local card placement):
@@ -4408,7 +4408,7 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   );
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
-  // Move Direct messages up across Host so Host lands in the trailing bucket:
+  // Move DMs up across Host so Host lands in the trailing bucket:
   // Host still retains workspace composition even after trailing placement.
   act(() => {
     savedPrefs = {
@@ -4426,13 +4426,13 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
     prefSnap = { status: "ready", data: savedPrefs };
     for (const listener of prefListeners) listener();
   });
-  await clickMenu("More actions for Direct messages", /^Move up$/);
+  await clickMenu("More actions for DMs", /^Move up$/);
   expect(topOrder()).toContain(hostKey);
   expect(topOrder().indexOf("dms")).toBeLessThan(topOrder().indexOf(hostKey));
   expect(document.querySelector("[data-host-composing]")).not.toBeNull();
 
-  // Put Team after the two embedded workspaces, move Host above Team, then
-  // Move down on Second WS: Host must stay above Team.
+  // Put DMs after the two embedded workspaces, move Host above DMs, then
+  // Move down on Second WS: Host must stay above DMs.
   act(() => {
     savedPrefs = {
       ...savedPrefs,
@@ -4451,21 +4451,17 @@ it("keeps the workspace-hosting Solo card active when moving built-ins after syn
   });
   for (
     let guard = 0;
-    topOrder().indexOf(hostKey) > topOrder().indexOf("channels") && guard < 10;
+    topOrder().indexOf(hostKey) > topOrder().indexOf("dms") && guard < 10;
     guard++
   )
     await clickMenu("More actions for Host", /^Move up$/);
   expect(topOrder()).toContain(hostKey);
-  expect(topOrder()).toContain("channels");
-  expect(topOrder().indexOf(hostKey)).toBeLessThan(
-    topOrder().indexOf("channels"),
-  );
+  expect(topOrder()).toContain("dms");
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("dms"));
   await clickMenu("Actions for Second WS", /^Move down$/);
   expect(topOrder()).toContain(hostKey);
-  expect(topOrder()).toContain("channels");
-  expect(topOrder().indexOf(hostKey)).toBeLessThan(
-    topOrder().indexOf("channels"),
-  );
+  expect(topOrder()).toContain("dms");
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("dms"));
 
   // Built-in Solo remains a top-level target while Host composes workspaces:
   // Host can move above Solo and stays there.

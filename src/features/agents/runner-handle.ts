@@ -169,6 +169,12 @@ export type RunnerHandleHost = {
     agent: Agent,
     event: Pick<RelayEvent, "tags">,
   ): ChannelSummary | undefined;
+  /** Whether only the agent's owner and their agents can post in `channel`:
+   * the people rule, read now. */
+  ownerAndAgentsOnly?(
+    agent: Agent,
+    channel: ChannelSummary | undefined,
+  ): boolean;
   /** The agent wrote this memory through its handle. */
   remembered(key: AgentKey, slug: string, body: string | null): void;
   /** What each of the agent's watches spent over the last week. */
@@ -472,10 +478,11 @@ export function createRunnerHandle(
           if (ownReply) {
             const channel = host.channel(agent, published);
             if (
-              channel?.channelType === "solo" &&
+              channel &&
               !channel.cached &&
               !channel.pending &&
-              !channel.metadataPending
+              !channel.metadataPending &&
+              host.ownerAndAgentsOnly?.(agent, channel)
             )
               work.confirmSolo(channel.name ?? undefined);
             work.reply(published.id, !agentAudience(published));

@@ -12,7 +12,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
   MenuTrigger,
   type MenuHandle,
@@ -25,12 +24,16 @@ import {
   ClockIcon,
   DotsThreeIcon,
 } from "../../shared/design-system/icons/index";
-import { channelIcon } from "../../features/channels/channel-icon";
 import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { channelDurationLabel } from "./ChannelDurationField";
-import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
-import { ChannelSidebarTile } from "./ChannelSidebarTile";
+import {
+  ConversationRowIdentity,
+  ConversationTileIdentity,
+  useConversationIdentity,
+  ViewOnlyMark,
+  viewOnlyDescriptionId,
+} from "./ConversationIdentity";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
 import { usePresenceStatus } from "../../features/presence/react";
@@ -51,20 +54,15 @@ import {
   sidebarRow,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
-import { avatarMedia } from "../../shared/avatar-source";
-import { dmIdentity } from "../../features/identity-names/participant-order";
-import {
-  sidebarHome,
-  sidebarRowKind,
-  type SidebarRowKind,
-} from "./sidebar-sections";
+import { sidebarRowKind, type SidebarRowKind } from "./sidebar-sections";
 
 type ItemProps = {
   chatIcon?: ChatIcon["component"] | undefined;
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
-  profile?: Profile | undefined;
+  /** A DM's people's profiles, from its page; other rows load their own. */
+  profiles?: ReadonlyMap<string, Profile> | undefined;
   session: RelaySession;
   working: boolean;
   selected: string | undefined;
@@ -171,7 +169,7 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
-  profile,
+  profiles: dmProfiles,
   session,
   selected,
   held,
@@ -203,22 +201,20 @@ function ChannelSidebarItemCore({
   ordinary: boolean;
   muted: boolean;
 }) {
-  const dm =
-    channel.channelType === "dm"
-      ? dmIdentity(channel.participants ?? [])
-      : undefined;
-  const peer = dm && "face" in dm ? dm.face : undefined;
+  const { members, profiles, mark } = useConversationIdentity(
+    session,
+    channel,
+    dmProfiles,
+  );
+  const peer = members.length === 1 ? members[0] : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
   const menuLabel = `Actions for ${channel.name}`;
-  const channelActions = sidebarHome(channel) === "channels";
   const rowActionKind =
     menuEnabled &&
     actionsMenuHandle &&
     sectionKey &&
-    (channelActions || channel.channelType === "solo")
-      ? channelActions
-        ? ("channel" as const)
-        : ("solo" as const)
+    channel.channelType === "solo"
+      ? ("solo" as const)
       : undefined;
   // Each row keeps only a detached trigger bound to the sidebar's shared
   // MenuRoot, preserving native keyboard focus without per-row roots/popups.
@@ -234,8 +230,7 @@ function ChannelSidebarItemCore({
               variant="bare"
               size="compact"
               aria-label={menuLabel}
-              data-channel-row-action={channelActions ? "" : undefined}
-              data-solo-row-action={channelActions ? undefined : ""}
+              data-solo-row-action=""
               data-row-action-channel={channel.id}
               data-row-action-section={sectionKey}
               icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
@@ -243,28 +238,40 @@ function ChannelSidebarItemCore({
           )}
         />
       ),
-    [
-      rowActionKind,
-      actionsMenuHandle,
-      channelActions,
-      channel.id,
-      sectionKey,
-      menuLabel,
-    ],
+    [rowActionKind, actionsMenuHandle, channel.id, sectionKey, menuLabel],
   );
-  const Icon = channelIcon(channel);
   const tiled = useContext(SidebarCardDisplayContext) === "icons";
+  // Named conversations show what they are; DMs show who's in them.
+  const named = channel.channelType !== "dm";
+  const identityShowsMembers =
+    !!channel.picture || (!named && members.length > 0);
+  const identity = (
+    <ConversationRowIdentity
+      members={members}
+      profiles={profiles}
+      fallback={channel.name}
+      picture={channel.picture}
+      session={session}
+      presence={presence === "unknown" ? undefined : presence}
+      mark={named ? mark : undefined}
+    />
+  );
   const solo = channel.channelType === "solo";
+  // Only a solo conversation others can read gets a mark beside its name.
+  const viewOnly = named && mark === "solo-view-only";
   const plainRow = (
     <ChannelSidebarRow
       channel={channel}
       tile={
         tiled && (
-          <ChannelSidebarTile
-            channel={channel}
-            profile={profile}
+          <ConversationTileIdentity
+            members={members}
+            profiles={profiles}
+            fallback={channel.name}
+            picture={channel.picture}
             presence={presence === "unknown" ? undefined : presence}
             session={session}
+            mark={named ? mark : undefined}
           />
         )
       }
@@ -283,19 +290,12 @@ function ChannelSidebarItemCore({
       rowActionKind={rowActionKind}
       actionMenuOpen={actionsMenuOpen}
       sharedDescription={
-        channel.channelType === "solo"
-          ? soloSharedMarkId(channel.id)
-          : undefined
-      }
-      sharedAction={
-        channel.channelType === "solo" && (
-          <ChatSharedMark session={session} channel={channel} />
-        )
+        viewOnly ? viewOnlyDescriptionId(channel.id) : undefined
       }
       working={agents.length > 0}
       ordinary={ordinary}
       muted={muted}
-      dmVisualSpacing={channel.channelType === "dm"}
+      dmVisualSpacing={identityShowsMembers}
       icon={
         channel.channelType === "dm" ? (
           <DmTypingBadge
@@ -303,41 +303,18 @@ function ChannelSidebarItemCore({
             channelId={channel.id}
             agents={agents}
           >
-            {peer ? (
-              <span className={styles.dmAvatar} data-dm-identity="">
-                <Avatar
-                  src={avatarMedia(profile?.picture, session.media)}
-                  alt=""
-                  fallback={channel.name}
-                  size="fill"
-                  shape={profile?.isAgent ? "squircle" : "circle"}
-                  statusBadge={presence === "unknown" ? undefined : presence}
-                />
-              </span>
-            ) : dm && "count" in dm ? (
-              <span
-                className={styles.dmCount}
-                data-dm-identity=""
-                data-dm-participant-count=""
-                title={`${dm.count} other participants`}
-                aria-hidden="true"
-              >
-                {dm.count}
-              </span>
-            ) : (
-              <Icon size={16} />
-            )}
+            {identity}
           </DmTypingBadge>
         ) : ChatIconComponent ? (
-          <ContributionBoundary fallback={<Icon size={16} />}>
+          <ContributionBoundary fallback={identity}>
             <ChatIconComponent
               session={session}
               channelId={channel.id}
-              fallback={<Icon size={16} />}
+              fallback={identity}
             />
           </ContributionBoundary>
         ) : (
-          <Icon size={16} />
+          identity
         )
       }
       nameAccessory={
@@ -385,6 +362,7 @@ function ChannelSidebarItemCore({
               waiting={waiting}
             />
           </span>
+          {viewOnly && <ViewOnlyMark channelId={channel.id} tile={tiled} />}
           {channel.ttlSeconds !== undefined && agents.length === 0 && (
             <TemporaryMarker ttlSeconds={channel.ttlSeconds} />
           )}
@@ -447,8 +425,8 @@ function ChannelSidebarItemCore({
       selected={selected}
       held={held}
       presenceDescription={
-        dm && "count" in dm
-          ? `${dm.count} other participants`
+        members.length > 1
+          ? `${members.length} other participants`
           : presence === "unknown"
             ? undefined
             : `Presence: ${presence}`

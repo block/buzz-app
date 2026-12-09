@@ -1589,7 +1589,7 @@ it.each([
   },
 );
 
-it("creates a Solo chat in its single durable outbox command, with validated lifetime and name", () => {
+it("creates a chat in its single durable outbox command, with validated lifetime and name, and no Solo tag", () => {
   const h = setup();
   const id = "11111111-1111-4111-8111-111111111111";
   expect(h.service.available).toBe(true);
@@ -1606,16 +1606,13 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
   });
   h.service.create(id, "Work");
   expect(h.outbox.send).toHaveBeenLastCalledWith(
-    command([["t", SOLO_LABEL]]),
+    command([]),
     undefined,
     undefined,
   );
   h.service.create(id, "Work", 600);
   expect(h.outbox.send).toHaveBeenLastCalledWith(
-    command([
-      ["ttl", "600"],
-      ["t", SOLO_LABEL],
-    ]),
+    command([["ttl", "600"]]),
     undefined,
     undefined,
   );
@@ -1623,7 +1620,6 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
   expect(h.outbox.send).toHaveBeenLastCalledWith(
     command([
       ["ttl", "600"],
-      ["t", SOLO_LABEL],
       ["t", "buzz.session.named"],
     ]),
     undefined,
@@ -1688,7 +1684,6 @@ describe("starting a Solo chat", () => {
           ["name", "Work"],
           ["visibility", "private"],
           ["channel_type", "stream"],
-          ["t", SOLO_LABEL],
           ["p", agent],
         ],
       },
@@ -1709,6 +1704,43 @@ describe("starting a Solo chat", () => {
     await flush();
     expect(test.service.starting(id)).toBeUndefined();
     expect(test.channels.abandon).not.toHaveBeenCalled();
+  });
+
+  it("opens a View only conversation to readers, then lets only members post", async () => {
+    const test = setup();
+    test.resolve.mockImplementation(async () => {
+      test.setList(listed([viewer, agent]));
+    });
+    const { ready } = test.service.start(
+      id,
+      "Work",
+      [agent],
+      undefined,
+      false,
+      undefined,
+      {
+        solo: false,
+        visibility: "view-only",
+      },
+    );
+    expect(vi.mocked(test.outbox.send).mock.calls[0]?.[0].tags).toContainEqual([
+      "visibility",
+      "open",
+    ]);
+    expect(test.channels.start).toHaveBeenCalledWith(
+      expect.objectContaining({ visibility: "public", joinRole: "guest" }),
+    );
+    await ready;
+    await flush();
+    expect(test.outbox.send).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(test.outbox.send).mock.calls[1]?.[0]).toEqual({
+      kind: 9002,
+      content: "",
+      tags: [
+        ["h", id],
+        ["join_role", "guest"],
+      ],
+    });
   });
 
   it("takes events once the create is OK, without waiting for the chat to confirm", async () => {

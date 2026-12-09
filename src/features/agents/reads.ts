@@ -172,7 +172,8 @@ export function ownerReads(
     relayAuthor: () => session.relayAuthor,
     searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
-      soloChat(() => relay, owner, channelId, signal),
+      // The reading agent is never a person in its own conversations.
+      soloChat(() => relay, owner, channelId, signal, [pubkey]),
     canvas: (channelId: string, owner: string) =>
       ownerCanvas(
         session.canvas,

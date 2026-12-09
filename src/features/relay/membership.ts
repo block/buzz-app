@@ -2,9 +2,12 @@ import type {
   ChannelMessage,
   ChannelSummary,
   MembershipChange,
+  SystemChange,
 } from "./contracts.ts";
 import { hasEventProof, type EventData } from "./events.ts";
 import { objectBody } from "./body.ts";
+import { placedChannel } from "./placement.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
@@ -16,6 +19,8 @@ const rowHomes = new WeakMap<EventData, string>();
  * An admitted event is immutable, so its home is read from its tags once. */
 export function channelRowChannel(event: EventData): string | undefined {
   if (!channelRowKind(event.kind)) return undefined;
+  const moved = placedChannel(event);
+  if (moved) return moved;
   const known = rowHomes.get(event);
   if (known !== undefined) return known || undefined;
   let home: string[] | undefined;
@@ -31,15 +36,45 @@ export function channelRowChannel(event: EventData): string | undefined {
 }
 const pubkey = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const channelId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
 /** Only the session's verified relay identity may describe membership activity. */
 export function membershipChange(
   event: EventData,
   relayAuthor: string,
-): MembershipChange | undefined {
+): SystemChange | undefined {
   if (event.kind !== 40099 || event.pubkey !== relayAuthor) return;
   const body = objectBody(event.content);
   if (!body || !pubkey(body.actor)) return;
+  if (body.type === "dm_named")
+    return typeof body.name === "string" && body.name
+      ? Object.freeze({ type: body.type, actor: body.actor, name: body.name })
+      : undefined;
+  if (body.type === "history_moved") {
+    const { from, to, cut, count, added } = body;
+    return channelId(from) &&
+      channelId(to) &&
+      from !== to &&
+      typeof cut === "string" &&
+      /^[0-9a-f]{64}$/.test(cut) &&
+      typeof count === "number" &&
+      Number.isSafeInteger(count) &&
+      count >= 0 &&
+      Array.isArray(added) &&
+      added.every(pubkey)
+      ? Object.freeze({
+          type: body.type,
+          actor: body.actor,
+          from,
+          to,
+          cut,
+          count,
+          added: freezeArray([...added]),
+        })
+      : undefined;
+  }
   if (body.type === "member_left") {
     if (body.target !== undefined && body.target !== body.actor) return;
     return Object.freeze({
@@ -59,19 +94,30 @@ export function membershipChange(
     });
 }
 
+/** The row's member change, when it is one: a join, leave or removal, as
+ * opposed to a conversation being named or its history moved. */
+export const memberChange = (
+  row: Pick<ChannelMessage, "membership">,
+): MembershipChange | undefined =>
+  row.membership && "target" in row.membership ? row.membership : undefined;
+
 /** Shared profile demand includes system actors/subjects without inventing mentions. */
 export function rowProfileIds(row: ChannelMessage): readonly string[] {
-  return row.membership
-    ? [row.membership.actor, row.membership.target]
-    : [
-        row.authorId,
-        ...(row.workflowOwnerId ? [row.workflowOwnerId] : []),
-        // Loading the claimed agent's profile is what lets its owner verify.
-        ...(row.relayedFrom ? [row.relayedFrom.agent] : []),
-        ...row.mentions,
-        ...(row.mentionReferences ?? []),
-        ...row.participants,
-      ];
+  const change = row.membership;
+  if (change) {
+    if (change.type === "history_moved") return [change.actor, ...change.added];
+    if ("target" in change) return [change.actor, change.target];
+    return [change.actor];
+  }
+  return [
+    row.authorId,
+    ...(row.workflowOwnerId ? [row.workflowOwnerId] : []),
+    // Loading the claimed agent's profile is what lets its owner verify.
+    ...(row.relayedFrom ? [row.relayedFrom.agent] : []),
+    ...row.mentions,
+    ...(row.mentionReferences ?? []),
+    ...row.participants,
+  ];
 }
 
 const profileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();

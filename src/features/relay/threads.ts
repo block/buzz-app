@@ -7,6 +7,7 @@ export { threadReference } from "./thread-reference";
 import type { ChannelMessage } from "./contracts";
 import type { EventData, RelayEvent } from "./events";
 import { newer } from "./events";
+import { inChannel } from "./placement";
 import type { LocalEvents } from "./outbox";
 import type { Priority, RelayReader } from "./reader";
 import { isSignInRefusal, type RecoveryStatus } from "./recovery";
@@ -25,8 +26,6 @@ const MAX_EVENTS = 25_000;
 const MAX_BYTES = 32 * 1024 * 1024;
 /** The relay's `thread_window` row allowlist excludes legacy diffs (kind 40008). */
 const THREAD_WINDOW_KINDS = [9, 40002];
-const inChannel = (event: EventData, channelId: string) =>
-  event.tags.some(([name, value]) => name === "h" && value === channelId);
 
 export type ThreadSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";

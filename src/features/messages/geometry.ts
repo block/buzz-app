@@ -1,6 +1,7 @@
 import type { VirtualizerHandle } from "virtua";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import type { ChannelQueries } from "../relay/contracts";
+import { rowProfileIds } from "../relay/membership";
 
 /** Number of recently visited channels whose Virtua row heights stay cached. */
 export const GEOMETRY_CACHE_LIMIT = 16;
@@ -106,16 +107,11 @@ export const geometrySignature = (
     }
     mixString(digest, eventHash);
     if (event.membership) {
-      const actor = event.membership.actor;
-      const target = event.membership.target;
-      const actorProfile = profiles.get(actor);
-      const targetProfile = profiles.get(target);
-      if (resolveName) {
-        mixString(digest, resolveName(actor, actorProfile?.name ?? actor));
-        mixString(digest, resolveName(target, targetProfile?.name ?? target));
-      }
-      mixProfile(digest, actorProfile);
-      mixProfile(digest, targetProfile);
+      const ids = rowProfileIds(event);
+      if (resolveName)
+        for (const id of ids)
+          mixString(digest, resolveName(id, profiles.get(id)?.name ?? id));
+      for (const id of ids) mixProfile(digest, profiles.get(id));
     } else {
       const authorProfile = profiles.get(event.authorId);
       if (resolveName) {

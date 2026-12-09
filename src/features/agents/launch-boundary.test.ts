@@ -62,6 +62,7 @@ const agentKey = keypair();
 const artifactKey = keypair();
 const origin = "https://relay.example.test";
 const channel = "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d";
+const teammate = "d".repeat(64);
 const configChannel = "9b353519-f4fe-4757-aef4-bec6cc0ae54c";
 const base = {
   owner: owner.pubkey,
@@ -221,7 +222,8 @@ async function setup<Config>(
   await prepare?.(storage);
   const counted = countedTransport([
     metadata(relayKey, channel, "general", undefined, [["t", "stream"]]),
-    roster(relayKey, channel, [owner.pubkey, agentKey.pubkey]),
+    // A teammate makes it a channel by the people rule, not the owner's chat.
+    roster(relayKey, channel, [owner.pubkey, agentKey.pubkey, teammate]),
     profile(owner, { name: "Owner" }),
     profile(agentKey, { name: typeId, is_agent: true }),
     ...heads.map(([, head]) => head),
@@ -448,15 +450,20 @@ it("starts Claude sessions from the synced copies, with no relay request but rec
     seeded,
     synced(),
   );
+  // Leaves out the helpers that read the session's title for its name.
+  const sessions = () =>
+    claude.processes.filter(
+      (process) => !["workspace", "size", "read-page"].includes(process.id),
+    );
   const prompted = (index: number) =>
     vi.waitFor(() =>
-      expect(JSON.stringify(claude.processes[index]?.received)).toContain(
+      expect(JSON.stringify(sessions()[index]?.received)).toContain(
         "SYNCED INSTRUCTIONS",
       ),
     );
   f.mention();
   await prompted(0);
-  const [first] = claude.processes;
+  const [first] = sessions();
   expect(first?.model).toBe("synced-model");
   expect(first?.options.cwd).toBe("/this/device");
   expect(JSON.stringify(first?.received)).not.toContain("LOCAL INSTRUCTIONS");
@@ -467,8 +474,8 @@ it("starts Claude sessions from the synced copies, with no relay request but rec
   f.transport.offline = true;
   f.mention();
   await prompted(1);
-  expect(claude.processes[1]?.model).toBe("synced-model");
-  expect(JSON.stringify(claude.processes[1]?.received)).not.toContain(
+  expect(sessions()[1]?.model).toBe("synced-model");
+  expect(JSON.stringify(sessions()[1]?.received)).not.toContain(
     "LOCAL INSTRUCTIONS",
   );
   expect(f.deliveries[1]?.revisions).toEqual(revisions);
@@ -535,7 +542,13 @@ function fakeCodex() {
     options = value;
     return process;
   };
-  return { spawn, sent };
+  // What the conversation itself sent, without the thread that titles it.
+  const own = () =>
+    sent.filter((wire) => {
+      const params = wire.params as Record<string, unknown> | undefined;
+      return !params?.ephemeral && !params?.outputSchema;
+    });
+  return { spawn, sent, own };
 }
 
 it("starts a Codex thread and a turn from the synced copies; offline, only its conversation reads fail", async () => {
@@ -560,7 +573,7 @@ it("starts a Codex thread and a turn from the synced copies; offline, only its c
     synced(),
   );
   const starts = (method: string) =>
-    codex.sent.filter((wire) => wire.method === method);
+    codex.own().filter((wire) => wire.method === method);
   const outcome = (id: string) =>
     f.activity.reader.work().find((work) => work.messageId === id);
   f.plugin.agents.registerSessionRouter({
@@ -754,7 +767,7 @@ it.each([
       return {
         f,
         prompted: () =>
-          codex.sent.filter((wire) => wire.method === "turn/start").length,
+          codex.own().filter((wire) => wire.method === "turn/start").length,
       };
     },
   },
@@ -850,7 +863,7 @@ it("keeps an addressed Attention wake when a session association declines", asyn
   await vi.advanceTimersByTimeAsync(60_000);
   await vi.waitFor(() =>
     expect(
-      codex.sent.filter((wire) => wire.method === "turn/start"),
+      codex.own().filter((wire) => wire.method === "turn/start"),
     ).toHaveLength(1),
   );
   expect(prepare).toHaveBeenCalledOnce();
@@ -915,7 +928,7 @@ it.each(["thread", "channel"] as const)(
     expect(current).toBeTruthy();
     expect(current).not.toBe(prior);
     expect(
-      codex.sent.filter((wire) => wire.method === "thread/start"),
+      codex.own().filter((wire) => wire.method === "thread/start"),
     ).toHaveLength(2);
   },
 );

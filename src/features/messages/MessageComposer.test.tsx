@@ -181,6 +181,7 @@ const firstArchived = Object.freeze({
   archived: [first.pubkey],
 });
 const second = { pubkey: "b".repeat(64), name: "Honey" };
+const teammate = { pubkey: "c".repeat(64) };
 /** The mounted channel listed as a Solo chat. */
 const soloList = {
   status: "ready" as const,
@@ -2169,7 +2170,16 @@ async function mountUploadComposer(
                   roster(
                     relay,
                     "channel",
-                    [viewer.pubkey, ...(options.members ?? [])],
+                    [
+                      viewer.pubkey,
+                      ...(options.members ?? []),
+                      // A second person makes it a channel; a Solo chat is
+                      // only the viewer and their agents.
+                      ...(options.sourcePrivacy === "solo" ||
+                      options.members?.length
+                        ? []
+                        : [teammate.pubkey]),
+                    ],
                     1700000000,
                   ),
                 ]
@@ -2210,7 +2220,8 @@ async function mountUploadComposer(
   const other = { members: [] as string[], time: 1700000000 };
   /** Changes membership of an unrelated channel; losing it revokes access. */
   const otherMembership = (joined: boolean) => {
-    other.members = joined ? [viewer.pubkey] : [];
+    // With a teammate, so it stays a channel rather than a chat.
+    other.members = joined ? [viewer.pubkey, teammate.pubkey] : [];
     other.time++;
     return act(() =>
       owner.session.read([
@@ -8656,6 +8667,36 @@ it("restores live profile avatars with one removal control per exact recipient",
   ).not.toBeInTheDocument();
 });
 
+it("names one tagged agent and says where it will answer", () => {
+  const choose = vi.fn();
+  const h = mount({
+    replyChoice: { level: "top", checked: true, choose },
+    replyContext: undefined,
+  });
+  h.setProfiles(new Map([[second.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  // A person alone is named too, but nobody answers in a thread.
+  const region = screen.getByRole("region", { name: "Explicit mentions" });
+  expect(within(region).getByRole("button")).toHaveTextContent("Honey");
+  expect(screen.queryByText(/will reply/)).toBeNull();
+  act(() => {
+    h.commands().insertMention(second);
+  });
+  expect(screen.getByText("Honey will reply in a thread")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Reply here instead" }));
+  expect(choose).toHaveBeenCalledWith(false);
+  // Replying to a message already says where agents answer.
+  h.retarget({ replyContext: <span>Replying to Honey</span> });
+  expect(screen.queryByText("Honey will reply in a thread")).toBeNull();
+  h.retarget({
+    replyContext: undefined,
+    replyChoice: { level: "subthread", checked: true, choose },
+  });
+  expect(screen.queryByText(/will reply/)).toBeNull();
+});
+
 // Explicit notification intent must remain visible even where Markdown previews are suppressed.
 it.each([
   ["inline code", "`", " `"],
@@ -10845,7 +10886,8 @@ it.each([false, true])(
     const native = localAgentsFixture([
       { ...localAgent, pubkey: second.pubkey, owner: viewer.pubkey },
     ]);
-    let members = [viewer.pubkey, first.pubkey];
+    // A teammate stays, so the channel is still a channel, not a chat.
+    let members = [viewer.pubkey, first.pubkey, teammate.pubkey];
     let time = 1700000000;
     const sign = vi.fn(async (template: EventTemplate) =>
       signed(viewer, template),
@@ -10889,7 +10931,7 @@ it.each([false, true])(
       if (mixed)
         fireEvent.click(screen.getByRole("button", { name: "Second Honey" }));
       const draft = h.input().value;
-      members = [viewer.pubkey];
+      members = [viewer.pubkey, teammate.pubkey];
       time++;
       await act(refresh);
       // An untyped channel is an ordinary channel: a removed recipient is now

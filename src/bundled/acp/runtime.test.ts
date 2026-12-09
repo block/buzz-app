@@ -154,6 +154,8 @@ function setup(
                 id: channel,
                 name: "general",
                 channelType: solo ? "solo" : dm ? "dm" : "stream",
+                // By the people rule a chat has only its owner in it.
+                ...(solo ? { creator: alice } : {}),
                 members: [],
               },
             ],

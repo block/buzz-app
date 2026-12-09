@@ -108,7 +108,8 @@ async function expectHint(target: HTMLElement, hint: string) {
 
 it("keeps a joined private Guest channel in recents without calling it public or unjoined", async () => {
   const relay = keypair(),
-    viewer = keypair();
+    viewer = keypair(),
+    peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const discovery = [
     metadata(relay, "guest", "Private updates", 1700000000, [["private"]]),
@@ -118,6 +119,7 @@ it("keeps a joined private Guest channel in recents without calling it public or
       tags: [
         ["d", "guest"],
         ["p", viewer.pubkey, "", "guest"],
+        ["p", peer.pubkey, "", "member"],
       ],
     }),
   ];
@@ -229,11 +231,7 @@ it("leads an empty search with other unmuted unread channels and DMs, selecting 
   const discovery = ["alpha", "dm", "muted", "other", "quiet", "read"].flatMap(
     (id) => [
       metadata(relay, id, id, undefined, id === "dm" ? [["t", "dm"]] : []),
-      roster(
-        relay,
-        id,
-        id === "dm" ? [viewer.pubkey, friend.pubkey] : [viewer.pubkey],
-      ),
+      roster(relay, id, [viewer.pubkey, friend.pubkey]),
     ],
   );
   const owner = createRelaySession(
@@ -946,6 +944,7 @@ it("counts a reply that mentions you, even muted, tiers Thread only for threads 
 it("ranks typed channel names and selects the best one for Enter", async () => {
   const relay = keypair();
   const viewer = keypair();
+  const peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   // Weak matches come first in list order and exceed the lead group's
   // five-row limit.
@@ -957,7 +956,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
   ];
   const discovery = names.flatMap((name, index) => [
     metadata(relay, name, name, 1700000000 + index),
-    roster(relay, name, [viewer.pubkey]),
+    roster(relay, name, [viewer.pubkey, peer.pubkey]),
   ]);
   const owner = createRelaySession({
     ...wire.transport,
@@ -1021,6 +1020,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
 it("matches channel names by substring, then word-start letter runs, then letters in order", async () => {
   const relay = keypair();
   const viewer = keypair();
+  const peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const names = [
     "big-grape",
@@ -1031,7 +1031,7 @@ it("matches channel names by substring, then word-start letter runs, then letter
   ];
   const discovery = names.flatMap((name, index) => [
     metadata(relay, name, name, 1700000000 + index),
-    roster(relay, name, [viewer.pubkey]),
+    roster(relay, name, [viewer.pubkey, peer.pubkey]),
   ]);
   const owner = createRelaySession({
     ...wire.transport,
@@ -1088,10 +1088,11 @@ it("matches channel names by substring, then word-start letter runs, then letter
 it("leads with the group holding the best match and ranks archived channels after live ties", async () => {
   const relay = keypair();
   const viewer = keypair();
+  const peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const discovery = [
     metadata(relay, "space", "team-workspace", 1700000000),
-    roster(relay, "space", [viewer.pubkey]),
+    roster(relay, "space", [viewer.pubkey, peer.pubkey]),
     signed(relay, {
       kind: 39000,
       created_at: 1700000001,
@@ -1103,9 +1104,9 @@ it("leads with the group holding the best match and ranks archived channels afte
         ["archived", "true"],
       ],
     }),
-    roster(relay, "old", [viewer.pubkey]),
+    roster(relay, "old", [viewer.pubkey, peer.pubkey]),
     metadata(relay, "log", "work-log", 1700000002),
-    roster(relay, "log", [viewer.pubkey]),
+    roster(relay, "log", [viewer.pubkey, peer.pubkey]),
   ];
   const owner = createRelaySession({
     ...wire.transport,
@@ -2381,7 +2382,8 @@ it.each([
   "finds joined archived $channelType channels by name in a $source session without putting them in Recent activity",
   async ({ channelType, source }) => {
     const relay = keypair(),
-      viewer = keypair();
+      viewer = keypair(),
+      peer = keypair();
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
     const discovery = [
       signed(relay, {
@@ -2396,7 +2398,12 @@ it.each([
           ["archived", "true"],
         ],
       }),
-      roster(relay, "archive", [viewer.pubkey]),
+      // A channel has someone besides the viewer; a solo chat does not.
+      roster(
+        relay,
+        "archive",
+        channelType === "solo" ? [viewer.pubkey] : [viewer.pubkey, peer.pubkey],
+      ),
       metadata(relay, "active", "Current project"),
       roster(relay, "active", [viewer.pubkey]),
     ];
@@ -2461,7 +2468,7 @@ it.each([
         within(screen.getByRole("option", { name: /Past project/ })).getByText(
           channelType === "solo"
             ? "Archived chat"
-            : "Archived channel · 1 member",
+            : "Archived channel · 2 members",
         ),
       ).toBeTruthy();
       expect(open).toHaveBeenCalledExactlyOnceWith("archive");
@@ -2603,7 +2610,7 @@ it("finds active public channels the viewer has not joined without adding them t
   ];
   const discovery = [
     metadata(relay, "joined", "crew-chat", 1700000000, open),
-    roster(relay, "joined", [viewer.pubkey]),
+    roster(relay, "joined", [viewer.pubkey, other.pubkey]),
     metadata(relay, "lobby", "crew-lobby", 1700000000, open),
     roster(relay, "lobby", [other.pubkey]),
     metadata(relay, "secret", "crew-secret", 1700000000, [
@@ -3709,7 +3716,7 @@ function usageSession(
   const discovery = [
     ...names.flatMap((name, index) => [
       metadata(relay, name, name, 1700000000 + index),
-      roster(relay, name, [viewer.pubkey]),
+      roster(relay, name, [viewer.pubkey, other.pubkey]),
     ]),
     ...publicNames.flatMap((name) => [
       metadata(relay, name, name, 1700000000, open),
@@ -4031,7 +4038,7 @@ it.each([
       />,
     );
     expect(
-      await screen.findByRole("group", { name: /^New chat with/ }),
+      await screen.findByRole("group", { name: /^New message to/ }),
     ).toBeInTheDocument();
     for (const picker of ["Channels", "People", "Dates"])
       expect(screen.queryByRole("group", { name: picker })).toBeNull();
@@ -7344,11 +7351,11 @@ it("picks an in: channel from the joined channels and an in:@ person like from:@
     baxen = keypair();
   const { owner } = operatorSession(viewer, relay, [
     metadata(relay, "bugs", "buzz-bugs"),
-    roster(relay, "bugs", [viewer.pubkey]),
+    roster(relay, "bugs", [viewer.pubkey, baxen.pubkey]),
     metadata(relay, "builds", "builds"),
-    roster(relay, "builds", [viewer.pubkey]),
+    roster(relay, "builds", [viewer.pubkey, baxen.pubkey]),
     metadata(relay, "crew", "crew"),
-    roster(relay, "crew", [viewer.pubkey]),
+    roster(relay, "crew", [viewer.pubkey, baxen.pubkey]),
     profile(baxen, { display_name: "Baxen" }),
   ]);
   const session = {
@@ -7369,7 +7376,7 @@ it("picks an in: channel from the joined channels and an in:@ person like from:@
   try {
     const view = render(<SearchResults {...props} query="deploy in:#bu" />);
     const channels = within(
-      await screen.findByRole("group", { name: "Channels" }),
+      await screen.findByRole("group", { name: "Conversations" }),
     );
     await waitFor(() =>
       expect(
@@ -7381,7 +7388,7 @@ it("picks an in: channel from the joined channels and an in:@ person like from:@
     view.rerender(<SearchResults {...props} query="in:#" />);
     expect(
       await within(
-        await screen.findByRole("group", { name: "Channels" }),
+        await screen.findByRole("group", { name: "Conversations" }),
       ).findAllByRole("option"),
     ).toHaveLength(3);
     view.rerender(<SearchResults {...props} query="deploy in:@bax" />);
@@ -7396,7 +7403,8 @@ it("picks an in: channel from the joined channels and an in:@ person like from:@
 
 it("keeps a picked channel's identity past an open live namesake", async () => {
   const relay = keypair(),
-    viewer = keypair();
+    viewer = keypair(),
+    teammate = keypair();
   const joined = "00000000-0000-4000-8000-000000000001";
   const { owner, reads } = operatorSession(
     viewer,
@@ -7406,7 +7414,7 @@ it("keeps a picked channel's identity past an open live namesake", async () => {
         ["t", "stream"],
         ["archived", "true"],
       ]),
-      roster(relay, joined, [viewer.pubkey]),
+      roster(relay, joined, [viewer.pubkey, teammate.pubkey]),
       metadata(relay, "open", "crew", 1700000000, openChannel),
     ],
     [message(viewer, joined, "deploy archived", 1700000001)],
@@ -7420,7 +7428,7 @@ it("keeps a picked channel's identity past an open live namesake", async () => {
   try {
     const view = render(<SearchResults {...props} query="deploy in:#cr" />);
     const channels = within(
-      await screen.findByRole("group", { name: "Channels" }),
+      await screen.findByRole("group", { name: "Conversations" }),
     );
     fireEvent.click(await channels.findByRole("option", { name: /crew/ }));
     expect(change).toHaveBeenLastCalledWith(`in:${joined} deploy `);
@@ -7515,7 +7523,7 @@ it.each([
 );
 
 it.each([
-  ["deploy in:#cr", "Channels", /crew/, "in:crew deploy "],
+  ["deploy in:#cr", "Conversations", /crew/, "in:crew deploy "],
   ["deploy from:@ali", "People", /Alice/, "from:<alice> deploy "],
   ["deploy after:", "Dates", /Today/, "after:2026-10-07 deploy "],
 ])(
@@ -7526,7 +7534,7 @@ it.each([
       alice = keypair();
     const { owner } = operatorSession(viewer, relay, [
       metadata(relay, "crew", "crew"),
-      roster(relay, "crew", [viewer.pubkey]),
+      roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
     ]);
     const change = vi.fn();
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -7642,10 +7650,11 @@ it("moves focus on Tab when a filter has no suggestion to complete", async () =>
 
 it("turns date and channel picks into chips that Backspace edits", async () => {
   const relay = keypair(),
-    viewer = keypair();
+    viewer = keypair(),
+    teammate = keypair();
   const { owner } = operatorSession(viewer, relay, [
     metadata(relay, "crew", "crew"),
-    roster(relay, "crew", [viewer.pubkey]),
+    roster(relay, "crew", [viewer.pubkey, teammate.pubkey]),
   ]);
   const changes: string[] = [];
   function Search() {
@@ -7668,7 +7677,7 @@ it("turns date and channel picks into chips that Backspace edits", async () => {
     render(<Search />);
     fireEvent.click(
       await within(
-        await screen.findByRole("group", { name: "Channels" }),
+        await screen.findByRole("group", { name: "Conversations" }),
       ).findByRole("option", { name: /crew/ }),
     );
     const input = screen.getByRole("combobox", { name: "Search Buzz" });
@@ -7699,7 +7708,7 @@ it("turns date and channel picks into chips that Backspace edits", async () => {
     expect(input).toHaveValue("deploy in:#crew");
     fireEvent.click(
       await within(
-        await screen.findByRole("group", { name: "Channels" }),
+        await screen.findByRole("group", { name: "Conversations" }),
       ).findByRole("option", { name: /crew/ }),
     );
     expect(changes.at(-1)).toBe("in:crew deploy ");
@@ -7717,9 +7726,9 @@ it("lets a picked person or channel replace a typed filter of its kind", async (
   const crew = "00000000-0000-4000-8000-00000000000b";
   const { owner, reads } = operatorSession(viewer, relay, [
     metadata(relay, first, "builds"),
-    roster(relay, first, [viewer.pubkey]),
+    roster(relay, first, [viewer.pubkey, bob.pubkey]),
     metadata(relay, crew, "crew"),
-    roster(relay, crew, [viewer.pubkey]),
+    roster(relay, crew, [viewer.pubkey, bob.pubkey]),
   ]);
   const session = {
     ...owner.session,
@@ -7749,7 +7758,7 @@ it("lets a picked person or channel replace a typed filter of its kind", async (
     );
     fireEvent.click(
       await within(
-        await screen.findByRole("group", { name: "Channels" }),
+        await screen.findByRole("group", { name: "Conversations" }),
       ).findByRole("option", { name: /crew/ }),
     );
     const channel = `in:${crew} deploy `;
@@ -8488,7 +8497,10 @@ it("leads a message hit's conversation name with its type in words", async () =>
           ? [viewer.pubkey, peer.pubkey]
           : id === "group"
             ? [viewer.pubkey, peer.pubkey, other.pubkey]
-            : [viewer.pubkey],
+            : id === "notes"
+              ? [viewer.pubkey]
+              : // A person besides you makes it a channel, not a chat.
+                [viewer.pubkey, peer.pubkey],
       ),
     ),
     profile(peer, { name: "Pinky" }),
@@ -8770,7 +8782,7 @@ it("finds a person by username and opens a draft to them", async () => {
       await screen.findByRole("group", { name: "People" }),
     ).findByRole("option");
     expect(row).toHaveTextContent("Alice Chen");
-    expect(row).toHaveTextContent("@achen · Start a direct message");
+    expect(row).toHaveTextContent("@achen · New message");
     expect(row).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
@@ -8966,7 +8978,7 @@ it("opens an existing DM from a person row, and a draft to someone without one",
         within(group)
           .getAllByRole("option")
           .map((row) => row.querySelector(".text-subtle")?.textContent),
-      ).toEqual(["@ally · Direct message", "Start a direct message"]),
+      ).toEqual(["@ally · Direct message", "New message"]),
     );
     fireEvent.click(within(group).getByRole("option", { name: /Alice Chen/ }));
     expect(openConversation).toHaveBeenCalledExactlyOnceWith("dm");
@@ -9082,7 +9094,7 @@ it("lists people and your DMs with them as one People list, closest and most rec
       expect(rows()).toEqual([
         expect.stringMatching(/Sam Newer.*Last message 2 hours ago$/),
         expect.stringMatching(/Sam Older.*Last message 3 days ago$/),
-        expect.stringMatching(/Sam Other.*Start a direct message$/),
+        expect.stringMatching(/Sam Other.*New message$/),
         expect.stringMatching(/Busam Kay, Robin Jordan/),
       ]),
     );
@@ -9095,7 +9107,7 @@ it("lists people and your DMs with them as one People list, closest and most rec
       expect(rows()).toEqual([
         expect.stringMatching(/Robin Jordan.*Last message 10 minutes ago$/),
         expect.stringMatching(/Busam Kay, Robin Jordan/),
-        expect.stringMatching(/Jordan Other.*Start a direct message$/),
+        expect.stringMatching(/Jordan Other.*New message$/),
       ]),
     );
     expect(
@@ -9221,7 +9233,7 @@ it("keeps a DM with an archived person findable, marked Archived, after live peo
     const expectLiveFirst = () =>
       waitFor(() => {
         expect(rows().map((row) => row.textContent)).toEqual([
-          expect.stringMatching(/Sam Live.*Start a direct message$/),
+          expect.stringMatching(/Sam Live.*New message$/),
           expect.stringMatching(/Sam Gone.*Archived$/),
         ]);
         // The group's reason describes its first row, the live pick.
@@ -9335,7 +9347,7 @@ it("keeps an archived DM's exact name from heading People or lifting it above a 
           .getAllByRole("option")
           .map((row) => row.textContent),
       ).toEqual([
-        expect.stringMatching(/Alice Smith.*Start a direct message$/),
+        expect.stringMatching(/Alice Smith.*New message$/),
         expect.stringMatching(/Alice.*Archived$/),
       ]),
     );
@@ -10162,7 +10174,7 @@ it("uses readable owners before key suffixes for agent namesakes", async () => {
     ).toBeVisible();
     expect(
       within(group).getByRole("option", {
-        name: /^NamesakeStart a direct message$/,
+        name: /^NamesakeNew message$/,
       }),
     ).toBeVisible();
   } finally {
@@ -10177,7 +10189,8 @@ it.each([true, false])(
       viewer = keypair(),
       mine = keypair(),
       fresh = keypair(),
-      theirs = keypair();
+      theirs = keypair(),
+      peer = keypair();
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
     const dm = (id: string, member: string) => [
       metadata(relay, id, "opaque", 1700000000, [
@@ -10204,7 +10217,7 @@ it.each([true, false])(
       ...chat("other-chat", "Unrelated", 1700000003, theirs.pubkey),
       // A channel that matches as well as the agent does.
       metadata(relay, "scout-ops", "scout-ops"),
-      roster(relay, "scout-ops", [viewer.pubkey]),
+      roster(relay, "scout-ops", [viewer.pubkey, peer.pubkey]),
       profile(mine, { name: "Scout", is_agent: true }),
       profile(theirs, { name: "Scooter", is_agent: true }),
       profile(fresh, { name: "Scotia", is_agent: true }),
@@ -10274,16 +10287,18 @@ it.each([true, false])(
         // An agent without a DM still offers one, as before.
         expect(
           agents.getByRole("option", { name: /Scotia/ }),
-        ).toHaveTextContent("Start a direct message");
+        ).toHaveTextContent("New message");
         return;
       }
       const agents = within(
         await screen.findByRole("group", { name: "Agents" }),
       );
       const choice = agents.getByRole("option", { name: /Scout/ });
-      expect(choice).toHaveTextContent("New chat");
+      expect(choice).toHaveTextContent("New message");
       // The chats with Scout follow, newest first; the DM comes later.
-      const chats = within(await screen.findByRole("group", { name: "Chats" }));
+      const chats = within(
+        await screen.findByRole("group", { name: "Solo chats" }),
+      );
       await waitFor(() =>
         expect(
           chats.getAllByRole("option").map((row) => row.textContent),
@@ -10309,13 +10324,13 @@ it.each([true, false])(
       );
       // An agent with no DM yet starts a chat too, not a DM.
       expect(agents.getByRole("option", { name: /Scotia/ })).toHaveTextContent(
-        "New chat",
+        "New message",
       );
       expect(agents.queryByRole("option", { name: /Scooter/ })).toBeNull();
       fireEvent.click(choice);
       expect(openAgentSession).toHaveBeenCalledExactlyOnceWith(mine.pubkey);
       expect(openConversation).not.toHaveBeenCalled();
-      // The DM gives way only to a New chat row that shows. "cout" finds
+      // The DM gives way only to a New message row that shows. "cout" finds
       // the DM by substring but not the agent, so the DM stays.
       mounted.rerender(
         <SearchResults
@@ -10477,8 +10492,8 @@ function renderBestieSearch({
   };
 }
 
-it("keeps the Bestie DM in Top results when the cut hides its New chat too", async () => {
-  // Five better-matching agents put Bestie's New chat sixth, past the five
+it("keeps the Bestie DM in Top results when the cut hides its New message too", async () => {
+  // Five better-matching agents put Bestie's New message sixth, past the five
   // rows Top results shows of its lead group. Its DM is not listed under
   // Direct messages, so Top results must still show it.
   localStorage.clear();
@@ -10493,7 +10508,7 @@ it("keeps the Bestie DM in Top results when the cut hides its New chat too", asy
       const rows = agents.getAllByRole("option").map((row) => row.textContent);
       expect(rows).toEqual([
         ...Array.from({ length: 5 }, () =>
-          expect.stringMatching(/Scout [A-E].*New chat/),
+          expect.stringMatching(/Scout [A-E].*New message/),
         ),
         expect.stringMatching(/Z Scout.*Direct message/),
       ]);
@@ -10511,7 +10526,7 @@ it("keeps the Bestie DM in Top results when the cut hides its New chat too", asy
   }
 });
 
-it("puts the Bestie DM back under its New chat when Agents is shown whole", async () => {
+it("puts the Bestie DM back under its New message when Agents is shown whole", async () => {
   localStorage.clear();
   const { dispose } = renderBestieSearch({
     query: "scout",
@@ -10531,7 +10546,7 @@ it("puts the Bestie DM back under its New chat when Agents is shown whole", asyn
           .slice(5, 7)
           .map((row) => row.textContent),
       ).toEqual([
-        expect.stringMatching(/Z Scout.*New chat/),
+        expect.stringMatching(/Z Scout.*New message/),
         expect.stringMatching(/Z Scout.*Direct message/),
       ]),
     );
@@ -10554,12 +10569,12 @@ it("puts the viewer's Bestie DM right under its new chat, ahead of its chats", a
       expect(
         agents.getAllByRole("option").map((row) => row.textContent),
       ).toEqual([
-        expect.stringMatching(/Scout.*New chat/),
+        expect.stringMatching(/Scout.*New message/),
         expect.stringMatching(/Scout.*Direct message/),
-        expect.stringMatching(/Scotia.*New chat/),
+        expect.stringMatching(/Scotia.*New message/),
       ]),
     );
-    await screen.findByRole("group", { name: "Chats" });
+    await screen.findByRole("group", { name: "Solo chats" });
     const options = screen.getAllByRole("option");
     const bestieDm = agents.getAllByRole("option")[1];
     assert(bestieDm);
@@ -10587,7 +10602,7 @@ it.each([
     label: "Scout",
   },
   {
-    // Here Scotia's New chat row shows as well.
+    // Here Scotia's New message row shows as well.
     name: "the @ query @sco",
     query: "@sco",
     bestieProfile: "Scout",
@@ -10624,7 +10639,7 @@ it.each([
       const agents = within(
         await screen.findByRole("group", { name: "Agents" }),
       );
-      const newChat = new RegExp(`${label}.*New chat`);
+      const newChat = new RegExp(`${label}.*New message`);
       const direct = new RegExp(`${label}.*Direct message`);
       await waitFor(() => {
         const rows = agents
@@ -10667,8 +10682,8 @@ it("promotes no Bestie DM that the sidebar hides", async () => {
     );
     expect(agents.getAllByRole("option").map((row) => row.textContent)).toEqual(
       [
-        expect.stringMatching(/Scout.*New chat/),
-        expect.stringMatching(/Scotia.*New chat/),
+        expect.stringMatching(/Scout.*New message/),
+        expect.stringMatching(/Scotia.*New message/),
       ],
     );
     expect(direct.queryByRole("option", { name: /Scout/ })).toBeNull();
@@ -10689,9 +10704,9 @@ it.each([
     // only part of it, as "Scoo" and the "scoo" chat do.
     picked: "channel:scout-ops",
     exactName: "Scoo",
-    groups: ["Agents", "Chats"],
+    groups: ["Agents", "Solo chats"],
     chats: ["Plan the week", "scoo"],
-    first: /Scout.*New chat/,
+    first: /Scout.*New message/,
   },
   {
     name: "puts exact names ahead of an agent's new chat",
@@ -10699,7 +10714,7 @@ it.each([
     exactName: "Sco",
     // Chats leads with its exact name; Channels and People have exact names
     // too, so they come before the partly matching agent.
-    groups: ["Chats", "Channels", "People", "Agents"],
+    groups: ["Solo chats", "Channels", "People", "Agents"],
     chats: ["sco", "Plan the week"],
     first: /^sco/,
   },
@@ -10709,7 +10724,8 @@ it.each([
   const relay = keypair(),
     viewer = keypair(),
     mine = keypair(),
-    human = keypair();
+    human = keypair(),
+    peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const lower = exactName.toLowerCase();
   const dm = (id: string, member: string) => [
@@ -10735,9 +10751,9 @@ it.each([
     // A chat found by its name, not its agent.
     ...chat("named-chat", lower, 1700000003, []),
     metadata(relay, "scout-ops", "scout-ops"),
-    roster(relay, "scout-ops", [viewer.pubkey]),
+    roster(relay, "scout-ops", [viewer.pubkey, peer.pubkey]),
     metadata(relay, "named-channel", lower),
-    roster(relay, "named-channel", [viewer.pubkey]),
+    roster(relay, "named-channel", [viewer.pubkey, peer.pubkey]),
     profile(mine, { name: "Scout", is_agent: true }),
     profile(human, { name: exactName }),
   ];
@@ -10787,7 +10803,9 @@ it.each([
     await direct.findByRole("option", { name: /Scout/ });
     await screen.findByRole("group", { name: "Channels" });
     await screen.findByRole("group", { name: "Agents" });
-    const chats = within(await screen.findByRole("group", { name: "Chats" }));
+    const chats = within(
+      await screen.findByRole("group", { name: "Solo chats" }),
+    );
     await waitFor(() =>
       expect(
         chats.getAllByRole("option").map((row) => row.textContent),
@@ -10808,19 +10826,20 @@ it.each([
   {
     name: "keeps an exactly named chat ahead of an exact agent's many chats",
     named: "chat" as const,
-    groups: ["Agents", "Chats"],
+    groups: ["Agents", "Solo chats"],
   },
   {
     name: "does not let an exact agent's chats claim an exact name",
     named: "channel" as const,
     // Channels has the exact name; the agent's chats only inherit it.
-    groups: ["Agents", "Channels", "Chats"],
+    groups: ["Agents", "Channels", "Solo chats"],
   },
 ])("$name", async ({ named, groups }) => {
   localStorage.clear();
   const relay = keypair(),
     viewer = keypair(),
-    mine = keypair();
+    mine = keypair(),
+    peer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const chat = (id: string, name: string, at: number, members: string[]) => [
     metadata(relay, id, name, at, [
@@ -10841,7 +10860,7 @@ it.each([
       ? chat("named-chat", "scout", 1700000001, [])
       : [
           metadata(relay, "named-channel", "scout"),
-          roster(relay, "named-channel", [viewer.pubkey]),
+          roster(relay, "named-channel", [viewer.pubkey, peer.pubkey]),
         ]),
     profile(mine, { name: "Scout", is_agent: true }),
   ];
@@ -10871,6 +10890,9 @@ it.each([
     },
   } as typeof owner.session;
   try {
+    // Search lists a chat as solo once its members' profiles show no other
+    // person; the sidebar has loaded the agent's by then.
+    await act(async () => owner.session.profiles.ensure([mine.pubkey]));
     render(
       <SearchResults
         session={session}
@@ -10887,7 +10909,9 @@ it.each([
     await screen.findByRole("group", { name: "Agents" });
     if (named === "channel")
       await screen.findByRole("group", { name: "Channels" });
-    const chats = within(await screen.findByRole("group", { name: "Chats" }));
+    const chats = within(
+      await screen.findByRole("group", { name: "Solo chats" }),
+    );
     // Past the first group, Top results shows three rows of a group.
     await waitFor(() => expect(chats.getAllByRole("option")).toHaveLength(3));
     if (named === "chat")
@@ -10982,7 +11006,7 @@ it.each([
       group === "Channels"
         ? [
             metadata(relay, name, name, 1700000000),
-            roster(relay, name, [viewer.pubkey]),
+            roster(relay, name, [viewer.pubkey, person.pubkey]),
           ]
         : [profile(person, { display_name: name })];
     const owner = createRelaySession({
@@ -11123,7 +11147,7 @@ it("holds an early Enter for a person still being found over a section holding t
       key: "buzz.channels/templates",
       id: "templates",
       pluginId: "buzz.channels",
-      title: "Channel templates",
+      title: "Conversation templates",
       group: "App",
       revision: "one",
       component: () => null,
@@ -11140,7 +11164,7 @@ it("holds an early Enter for a person still being found over a section holding t
   // "wes" finds Software updates the same way, but in the shipped palette
   // plugin rows still take its early Enter: plugin descriptions hold most
   // names' letters in order. Of the bundled plugins, controls and a member's
-  // sections, "champ" matched only Channel templates, so this Enter turns on
+  // sections, "champ" matched only Conversation templates, so this Enter turns on
   // section matching alone.
   function Palette() {
     const inlineSettings = useSearchSettings({
@@ -11546,13 +11570,13 @@ it("loads verified names for a settled search page in the background and shows t
     await waitFor(() => expect(reads).toHaveLength(1));
     // The page shows its profile names while the verified read is held.
     expect(within(people).getByRole("option")).toHaveTextContent(
-      "FakeStart a direct message",
+      "FakeNew message",
     );
     expect(within(people).getByRole("option")).not.toHaveTextContent("Name");
     await act(async () => reads[0]?.release());
     await waitFor(() =>
       expect(within(people).getByRole("option")).toHaveTextContent(
-        /fnameFake Name · Start a direct message$/,
+        /fnameFake Name · New message$/,
       ),
     );
     // The label is now a username without the text, but the full name starts
@@ -11665,8 +11689,8 @@ it("reuses shared verified names and reads only the rest of a search page", asyn
           .map((row) => row.textContent),
       ).toEqual([
         // The exact profile name ranks first; the failed read keeps it.
-        expect.stringMatching(/FakeStart a direct message$/),
-        expect.stringMatching(/fotherFake Other · Start a direct message$/),
+        expect.stringMatching(/FakeNew message$/),
+        expect.stringMatching(/fotherFake Other · New message$/),
       ]),
     );
   } finally {
@@ -11746,18 +11770,18 @@ it("keeps a row found by its profile name once a verified name replaces it, drop
     );
     await settle(SEARCH_DEBOUNCE_MS);
     await settle(0);
-    expect(row()).toHaveTextContent(/fnameStart a direct message$/);
+    expect(row()).toHaveTextContent(/fnameNew message$/);
     discovery = null;
     await settle(5 * 60_000);
     await settle(1_000);
-    expect(row()).toHaveTextContent(/FakeStart a direct message$/);
+    expect(row()).toHaveTextContent(/FakeNew message$/);
     // The same key, re-enabled, checks the page again instead of restoring
     // what the withdrawn authority checked.
     discovery = advertised;
     display = "knew";
     await settle(5 * 60_000);
     await settle(1_000);
-    expect(row()).toHaveTextContent(/knewStart a direct message$/);
+    expect(row()).toHaveTextContent(/knewNew message$/);
     expect(reads).toBe(2);
   } finally {
     cleanup();
@@ -11840,7 +11864,7 @@ it("labels a row by its verified name over a cached profile name without a namin
     const people = await screen.findByRole("group", { name: "People" });
     await waitFor(() =>
       expect(within(people).getByRole("option")).toHaveTextContent(
-        /fnameStart a direct message$/,
+        /fnameNew message$/,
       ),
     );
     expect(owner.session.profiles.snapshot().get(fake.pubkey)?.verified).toBe(
@@ -12373,10 +12397,11 @@ it("asks for a search word when the text only excludes", async () => {
 it("keeps chosen filters when ask: is added, and asks with them, across reopening", async () => {
   const relay = keypair(),
     viewer = keypair(),
-    agent = keypair();
+    agent = keypair(),
+    teammate = keypair();
   const { owner } = operatorSession(viewer, relay, [
     metadata(relay, "bugs", "buzz-bugs"),
-    roster(relay, "bugs", [viewer.pubkey]),
+    roster(relay, "bugs", [viewer.pubkey, teammate.pubkey]),
   ]);
   const source = owner.session.agentChoices;
   const picked = { pubkey: agent.pubkey, name: "Aria", managed: true };
@@ -12424,7 +12449,7 @@ it("keeps chosen filters when ask: is added, and asks with them, across reopenin
     render(<Host />);
     fireEvent.click(
       await within(
-        await screen.findByRole("group", { name: "Channels" }),
+        await screen.findByRole("group", { name: "Conversations" }),
       ).findByRole("option", { name: /buzz-bugs/ }),
     );
     const chip = screen.getByRole("button", {
@@ -12768,15 +12793,15 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
 
 it.each([
   {
-    when: "Chats is the only exact built-in group",
+    when: "Solo chats is the only exact built-in group",
     channel: "release notes",
-    order: ["Tasks", "Chats", "Channels"],
+    order: ["Tasks", "Solo chats", "Channels"],
     opens: "plugin",
   },
   {
     when: "a channel also has the exact name",
     channel: "release",
-    order: ["Chats", "Channels", "Tasks"],
+    order: ["Solo chats", "Channels", "Tasks"],
     opens: "chat",
   },
 ] as const)(
@@ -12793,7 +12818,7 @@ it.each([
       ]),
       roster(relay, "release-chat", [viewer.pubkey]),
       metadata(relay, "release-channel", channel, 1700000001),
-      roster(relay, "release-channel", [viewer.pubkey]),
+      roster(relay, "release-channel", [viewer.pubkey, keypair().pubkey]),
     ];
     const owner = createRelaySession({
       ...wire.transport,
@@ -12842,9 +12867,9 @@ it.each([
           openConversation={openConversation}
         />,
       );
-      await screen.findByRole("group", { name: "Chats" });
+      await screen.findByRole("group", { name: "Solo chats" });
       await screen.findByRole("group", { name: "Channels" });
-      expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
+      expect(groupNames().slice(0, 2)).toEqual(["Solo chats", "Channels"]);
       // Enter with the chat showing, before the plugin answers: it waits
       // only where the plugin could still take Enter.
       fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
@@ -12901,7 +12926,7 @@ it("lets Enter on a lone exact chat go once a plugin that never answers runs out
     ]),
     roster(relay, "release-chat", [viewer.pubkey]),
     metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
+    roster(relay, "release-channel", [viewer.pubkey, keypair().pubkey]),
   ];
   const owner = createRelaySession({
     ...wire.transport,
@@ -12953,7 +12978,7 @@ it("lets Enter on a lone exact chat go once a plugin that never answers runs out
       />,
     );
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    screen.getByRole("group", { name: "Chats" });
+    screen.getByRole("group", { name: "Solo chats" });
     screen.getByRole("group", { name: "Channels" });
     expect(asked).toHaveLength(1);
     const deadline = (asked[0] ?? 0) + SUPPLEMENT_WAIT;
@@ -12993,7 +13018,7 @@ it("opens a row of a chosen group at once while a plugin still answers a same-na
     ]),
     roster(relay, "release-chat", [viewer.pubkey]),
     metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
+    roster(relay, "release-channel", [viewer.pubkey, keypair().pubkey]),
   ];
   const owner = createRelaySession({
     ...wire.transport,
@@ -13055,7 +13080,7 @@ it("opens a row of a chosen group at once while a plugin still answers a same-na
     // plugin in Top results, but no plugin row can lead this group.
     rerender(results("release"));
     await screen.findByRole("option", { name: /^release notes/ });
-    expect(screen.queryByRole("group", { name: "Chats" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Solo chats" })).toBeNull();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });

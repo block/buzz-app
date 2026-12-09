@@ -117,7 +117,8 @@ function setup(
     },
     grant(id = "room", time = 10) {
       incoming([
-        roster(relay, id, [viewer.pubkey], time),
+        // With a teammate in it, it's a channel by the people rule.
+        roster(relay, id, [viewer.pubkey, peer.pubkey], time),
         metadata(relay, id, id, time),
       ]);
     },

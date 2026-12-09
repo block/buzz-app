@@ -4,7 +4,7 @@ import {
   workspaceMessageTarget,
 } from "../../features/channel-navigation/new-message-route";
 import { WorkspaceNewMenu } from "./WorkspaceNewMenu";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { SoloRegionCard, visibleSoloRegions } from "./SoloRegions";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
 import type { ContributionReader } from "../../features/conversation/contracts";
@@ -16,11 +16,9 @@ import { useChatConversions } from "../../features/solo/conversion";
 import { canEditLifetime } from "../../features/solo/Lifetime";
 import { TeamSidebarSections, TeamSidebarSection } from "./TeamSidebarSource";
 import type { WorkspaceSidebarComposition } from "./sidebar-environment";
-import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
 import {
   newMessage,
   openEmptyChannels,
-  resumeSoloDraftTarget,
   soloDraft,
   soloDraftTarget,
   type SoloDraft,
@@ -41,15 +39,14 @@ import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
-import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
+import {
+  prepareSoloMove,
+  soloNavigationFor,
+} from "../../features/channel-navigation/solo-navigation";
 import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
+import { soloDraftInput } from "../../features/solo/SoloDraft";
 import {
-  resetNewChatProject,
-  soloDraftInput,
-} from "../../features/solo/SoloDraft";
-import {
-  hasSoloDraft,
   useSoloDraftProjects,
   useStarredSoloDraft,
 } from "../../features/solo/draft-projects";
@@ -61,7 +58,6 @@ import {
   type SidebarFilterMode,
 } from "../../features/relay/sidebar-preferences";
 import type { RelayData } from "../../features/relay/service";
-import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { useChannelRoster } from "../../features/relay/react";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
@@ -160,10 +156,6 @@ import {
   ContributionBoundary,
   contributionKey,
 } from "../../features/conversation/ContributionBoundary";
-import {
-  CreateChannelDialog,
-  type CreateChannelInput,
-} from "./CreateChannelDialog";
 import { writeView } from "../../shared/view-state";
 import { useChannelReadAction } from "./useChannelReadAction";
 import {
@@ -172,7 +164,6 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
-import { dmIdentity } from "../../features/identity-names/participant-order";
 import {
   unreadsFirst,
   useSidebarUnreadsFirst,
@@ -210,6 +201,8 @@ type Inventory = {
   before: ReactNode;
   team(children: ReactNode): ReactNode;
   content: ReactNode;
+  /** The list's last row, after every section and workspace. */
+  listEnd: ReactNode;
   after: ReactNode;
   dialogs: ReactNode;
 };
@@ -295,7 +288,6 @@ function useReleaseOnLeave(channelId: string | undefined, release: () => void) {
 export function ChannelInventory({
   relay,
   navigator,
-  agents,
   target,
   queries,
   cached,
@@ -315,7 +307,6 @@ export function ChannelInventory({
 }: {
   relay: RelayData;
   navigator: Navigation;
-  agents?: Agents | undefined;
   target: OpenTarget;
   queries: RelaySession;
   cached: boolean;
@@ -566,7 +557,7 @@ export function ChannelInventory({
           ? `group:${sectionId}`
           : channel
             ? sidebarHome(channel)
-            : "channels";
+            : "solo";
     },
     [queries, regions.managed],
   );
@@ -865,8 +856,6 @@ export function ChannelInventory({
         setChatTool({ channel, kind, visit });
     });
   };
-  const [createChannelOpen, setCreateChannelOpen] = useState(false);
-  const createChannelTrigger = useRef<HTMLButtonElement>(null);
   const removedRowFocus = useRef<
     { channelId: string; target: HTMLElement } | undefined
   >(undefined);
@@ -902,27 +891,12 @@ export function ChannelInventory({
     return () => createOrigin.removeEventListener("abort", retire);
   }, [createOrigin]);
 
-  const [initialGroup, setInitialGroup] = useState("");
-  const [initialStarred, setInitialStarred] = useState(false);
   const [workspaceSettings, setWorkspaceSettings] = useState<{
     id: string;
     name: string;
     icon?: string | undefined;
     trigger: RefObject<HTMLButtonElement | null>;
   }>();
-  const newChat = (placement: Pick<SoloDraft, "project" | "starred"> = {}) => {
-    if (relay.snapshot().session !== queries) return;
-    const current = navigator.snapshot().entry.target;
-    const destination = resumeSoloDraftTarget(scope, current, placement);
-    if (destination === current) {
-      soloDraftInput()?.focus();
-      return;
-    }
-    const { project } = placement;
-    if (project && !hasSoloDraft(queries, scope, project))
-      resetNewChatProject(scope, project);
-    void navigator.open(destination);
-  };
   const sectionDrafts = (key: string) =>
     drafts.flatMap((destination) => {
       if (destination.kind !== "page") return [];
@@ -938,7 +912,7 @@ export function ChannelInventory({
         <SpringLoadedNavigationItem
           key={draft?.linked ?? draft?.project ?? "new-chat"}
           onSpring={() => void navigator.open(destination)}
-          label="New chat"
+          label="New message"
           aria-description="Unsent draft"
           selected={selected}
           aria-current={selected ? "page" : undefined}
@@ -1128,13 +1102,6 @@ export function ChannelInventory({
     },
     [viewer, relay, queries, activityAgent, sidebar.list, navigator, scope],
   );
-  const createChannel = async (input: CreateChannelInput) => {
-    const id = await queries.channelCreation.create(input);
-    if (mounted.current)
-      revealCreatedChannel(relay, queries, navigator, input, id, (key) =>
-        sidebar.toggle(key, true),
-      );
-  };
   const rowUnread = useSidebarRowUnread(
     queries.unread,
     JSON.stringify(
@@ -1290,6 +1257,14 @@ export function ChannelInventory({
       },
       surface,
     );
+  /** A Favorite or workspace row moved to Messages leaves that placement,
+   * as any move to an unfiled home does. */
+  const moveToMessages = (channelId: string, surface?: ChannelMenuSurface) => {
+    const data = preferences.data;
+    if (data?.starred.includes(channelId) || data?.assignments[channelId])
+      assignGroup(channelId, undefined, surface);
+    else moveChannel(channelId, () => Promise.resolve(), surface);
+  };
   const setChannelStar = (
     channelId: string,
     starred: boolean,
@@ -1591,6 +1566,8 @@ export function ChannelInventory({
               onValueChange={(destination) => {
                 if (destination === "starred")
                   void setChannelStar(channel.id, !starred, surface);
+                else if (destination === "solo")
+                  moveToMessages(channel.id, surface);
                 else {
                   const groupId = destination.startsWith("group:")
                     ? destination.slice("group:".length)
@@ -2123,7 +2100,11 @@ export function ChannelInventory({
       const placement = sections.find((section) =>
         section.rows.some((row) => row.id === channel.id),
       );
-      return rowActions(channel, placement?.key ?? "channels", surface);
+      return rowActions(
+        channel,
+        placement?.key ?? sidebarHome(channel),
+        surface,
+      );
     });
   });
   useLayoutEffect(() => () => menuActions?.publish(undefined), [menuActions]);
@@ -2268,29 +2249,18 @@ export function ChannelInventory({
   ) => (
     <WorkspaceNewMenu
       key={`${scope}:${placement.project ?? "starred"}`}
-      scope={scope}
-      id={placement.project ?? "starred"}
       name={name}
-      channelAvailable={queries.channelCreation.available}
-      dmAvailable={queries.directMessages.available}
+      available={queries.directMessages.available}
       menuAnchor={menuAnchor}
-      choose={(action, trigger) => {
+      start={() => {
         if (relay.snapshot().session !== queries) return;
-        if (action === "chat") newChat(placement);
-        else if (action === "channel") {
-          createChannelTrigger.current = trigger;
-          setInitialStarred(!!placement.starred);
-          setInitialGroup(placement.project ?? "");
-          setCreateChannelOpen(true);
-        } else {
-          const partition = splitPartition(scope);
-          if (partition)
-            void navigator.open(
-              placement.project
-                ? workspaceMessageTarget(partition, placement.project)
-                : starredMessageTarget(partition),
-            );
-        }
+        const partition = splitPartition(scope);
+        if (partition)
+          void navigator.open(
+            placement.project
+              ? workspaceMessageTarget(partition, placement.project)
+              : starredMessageTarget(partition),
+          );
       }}
     />
   );
@@ -2377,6 +2347,7 @@ export function ChannelInventory({
         onMove={(channelId, sectionKey) => {
           if (prepareSoloMove(queries, channelId)) return;
           if (sectionKey === "starred") setChannelStar(channelId, true);
+          else if (sectionKey === "solo") moveToMessages(channelId);
           else
             assignGroup(
               channelId,
@@ -2575,45 +2546,24 @@ export function ChannelInventory({
                             : undefined
                         }
                         headerActions={
-                          section.key.startsWith("group:") ? (
-                            workspaceNewAction(
-                              section.key.slice(6),
-                              section.title,
-                            )
-                          ) : section.key === "starred" ? (
-                            newMenu({ starred: true }, section.title)
-                          ) : section.key === "solo" ? (
-                            <IconButton
-                              size="compact"
-                              aria-label="New Solo chat"
-                              title="New chat"
-                              icon={<PlusIcon size={15} strokeWidth={2.5} />}
-                              onClick={() => newChat()}
-                            />
-                          ) : null
+                          section.key.startsWith("group:")
+                            ? workspaceNewAction(
+                                section.key.slice(6),
+                                section.title,
+                              )
+                            : section.key === "starred"
+                              ? newMenu({ starred: true }, section.title)
+                              : null
                         }
                         heightScope={scope}
-                        iconView={section.key !== "solo"}
+                        iconView
                         removalFocus={() =>
                           sidebar.list.current?.querySelector<HTMLButtonElement>(
-                            '[data-sidebar-section="channels"] button',
+                            '[data-sidebar-section="solo"] button',
                           )
                         }
-                        createChannel={
-                          section.key === "channels"
-                            ? {
-                                available: queries.channelCreation.available,
-                                open: (trigger) => {
-                                  createChannelTrigger.current = trigger;
-                                  setInitialStarred(false);
-                                  setInitialGroup("");
-                                  setCreateChannelOpen(true);
-                                },
-                              }
-                            : undefined
-                        }
                         createSection={
-                          section.key === "channels"
+                          section.key === "solo"
                             ? {
                                 available: preferences.sectionCreationWritable,
                                 open: (trigger) => {
@@ -2627,7 +2577,7 @@ export function ChannelInventory({
                             : undefined
                         }
                         newMessage={
-                          section.key === "dms"
+                          section.key === "solo"
                             ? () => {
                                 if (
                                   viewer &&
@@ -2790,15 +2740,11 @@ export function ChannelInventory({
                                       section.key);
                                 const rowActionsOpen =
                                   rowMenuMatches && !!rowMenu.triggerId;
-                                const identity =
-                                  channel.channelType === "dm"
-                                    ? dmIdentity(channel.participants ?? [])
-                                    : undefined;
                                 return (
                                   <ChannelSidebarItem
-                                    profile={
-                                      identity && "face" in identity
-                                        ? dmProfiles.get(identity.face)
+                                    profiles={
+                                      channel.channelType === "dm"
+                                        ? dmProfiles
                                         : undefined
                                     }
                                     key={channel.id}
@@ -2920,6 +2866,21 @@ export function ChannelInventory({
           <p className={styles.empty}>No channels yet.</p>
         )}
       </>
+    ),
+    // Its own card, like every section, so it never floats on the tint.
+    listEnd: (
+      <div className={styles.channelSection} data-sidebar-card="">
+        <NavigationItem
+          variant="row"
+          label="New workspace"
+          icon={<PlusIcon size={16} />}
+          disabled={!preferences.sectionCreationWritable}
+          onClick={(event) => {
+            createSectionTrigger.current = event.currentTarget;
+            setCreatingSection(true);
+          }}
+        />
+      </div>
     ),
     after: (
       <>
@@ -3231,7 +3192,12 @@ export function ChannelInventory({
             finalFocus={createSectionTrigger}
             close={() => setCreatingSection(false)}
             create={preferences.createSection}
-            onCreated={(id) => sidebar.toggle(`group:${id}`, true)}
+            onCreated={async (id) => {
+              // A source that composes workspaces selects its own new one.
+              if (await soloNavigationFor(queries)?.openCreatedWorkspace(id))
+                return;
+              sidebar.toggle(`group:${id}`, true);
+            }}
           />
         )}
         {creatingFor && !creatingFor.surface?.signal?.aborted && (
@@ -3266,18 +3232,6 @@ export function ChannelInventory({
             }}
           />
         )}
-        <CreateChannelDialog
-          open={createChannelOpen}
-          onOpenChange={setCreateChannelOpen}
-          onCreate={createChannel}
-          finalFocus={createChannelTrigger}
-          session={queries}
-          agents={agents}
-          destinations={preferences.data?.sections ?? []}
-          initialGroup={initialGroup}
-          initialStarred={initialStarred}
-          groupsReady={preferences.writable}
-        />
       </>
     ),
   });

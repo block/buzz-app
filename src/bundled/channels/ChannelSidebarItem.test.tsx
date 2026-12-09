@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Profiler, type ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { UnreadSnapshot } from "../../features/relay/unread";
@@ -19,12 +19,14 @@ import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import type { PresenceStatus } from "../../features/presence/presence";
 import { ChannelSidebarItem } from "./ChannelSidebarItem";
 import { UnreadBadge } from "./UnreadBadge";
+import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { createSidebarPreferencesStore } from "../../features/relay/sidebar-preferences-store";
 import type { SidebarPreferences } from "../../features/relay/sidebar-preferences";
 
 afterEach(cleanup);
 
 const noTyping = Object.freeze([]);
+const noAgentChoices = Object.freeze({ identities: [], selectable: [] });
 
 function owner(profiles = new Map<string, Profile>()) {
   const listeners = new Set<() => void>();
@@ -76,6 +78,11 @@ function owner(profiles = new Map<string, Profile>()) {
         typing: [],
         trimmed: 0,
       }),
+    },
+    // This device owns no agents.
+    agentChoices: {
+      snapshot: () => noAgentChoices,
+      subscribe: () => () => {},
     },
     media: (url: string) => `media:${url}`,
     profiles: {
@@ -164,7 +171,7 @@ it("keeps the DM identity avatar and shows only a separate thinking badge", () =
         channelType: "dm",
         participants: [agent],
       })}
-      profile={state.profiles.get(agent)}
+      profiles={state.profiles}
     />,
   );
   expect(
@@ -383,11 +390,18 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
   view.rerender(
     <ChannelSidebarItem
       {...props}
-      profile={{
-        name: "Alice",
-        picture: "https://example.com/alice.png",
-        isAgent: true,
-      }}
+      profiles={
+        new Map([
+          [
+            "alice",
+            {
+              name: "Alice",
+              picture: "https://example.com/alice.png",
+              isAgent: true,
+            },
+          ],
+        ])
+      }
     />,
   );
   expect(session.media).toHaveBeenLastCalledWith(
@@ -412,7 +426,9 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
   view.rerender(
     <ChannelSidebarItem
       {...props}
-      profile={{ name: "Alice", picture: "javascript:bad" }}
+      profiles={
+        new Map([["alice", { name: "Alice", picture: "javascript:bad" }]])
+      }
     />,
   );
   expect(row.querySelector("img")).toBeNull();
@@ -420,7 +436,7 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
     "data-avatar-shape",
     "circle",
   );
-  view.rerender(<ChannelSidebarItem {...props} profile={undefined} />);
+  view.rerender(<ChannelSidebarItem {...props} profiles={undefined} />);
   expect(row.querySelector(".buzz-avatar")).toHaveTextContent("A");
   for (const participants of [[], ["alice", "bob"]]) {
     view.rerender(
@@ -850,4 +866,323 @@ it("keeps cached mute from quieting unread but retains confirmed mute through re
   } finally {
     store.dispose();
   }
+});
+
+describe("conversation identity", () => {
+  const me = "e".repeat(64);
+  const agent = "a".repeat(64);
+  const tom = "b".repeat(64);
+  const molly = "c".repeat(64);
+  const muse = "f".repeat(64);
+  function viewer(profiles = new Map<string, Profile>()) {
+    const state = owner(profiles);
+    const ensure = vi.fn(async () => {});
+    const session = {
+      ...state.session,
+      viewer: me,
+      profiles: { ...state.session.profiles, ensure },
+    } as unknown as RelaySession;
+    return { session, ensure };
+  }
+
+  it.each([
+    {
+      case: "only you and agents, private",
+      members: [me, agent],
+      visibility: "private" as const,
+      mark: "solo-private",
+    },
+    {
+      case: "only you, anyone can read",
+      members: [me, agent],
+      visibility: "public" as const,
+      joinRole: "guest" as const,
+      mark: "solo-view-only",
+    },
+    {
+      case: "only you, anyone can join and post",
+      members: [me, agent],
+      visibility: "public" as const,
+      joinRole: "member" as const,
+      mark: "group-public",
+    },
+    {
+      case: "others, private",
+      members: [me, tom, agent],
+      visibility: "private" as const,
+      mark: "group-private",
+    },
+    {
+      case: "others, anyone can join",
+      members: [me, tom, molly],
+      visibility: "public" as const,
+      mark: "group-public",
+    },
+    {
+      case: "unconfirmed visibility reads as private",
+      members: [me, tom],
+      visibility: undefined,
+      mark: "group-private",
+    },
+  ])(
+    "marks a named conversation by who's in it and who can read it: $case",
+    ({ members, visibility, joinRole, mark }) => {
+      // Profiles are loaded: until they are, a private member reads as pending.
+      const { session } = viewer(
+        new Map<string, Profile>([
+          [agent, { name: "Scout", isAgent: true }],
+          [tom, { name: "Tom" }],
+          [molly, { name: "Molly" }],
+        ]),
+      );
+      render(
+        <ChannelSidebarItem
+          {...itemProps(session, false, {
+            id: "alpha",
+            name: "Q1 roadmap",
+            channelType: "stream",
+            members,
+            ...(visibility ? { visibility } : {}),
+            ...(joinRole ? { joinRole } : {}),
+          })}
+        />,
+      );
+      expect(
+        document.querySelector("[data-conversation-mark]"),
+      ).toHaveAttribute("data-conversation-mark", mark);
+      expect(document.querySelector("[data-dm-identity]")).toBeNull();
+    },
+  );
+
+  it("loads the one other member's profile when it's unknown", () => {
+    const { session, ensure } = viewer();
+    render(
+      <ChannelSidebarItem
+        {...itemProps(session, false, {
+          id: "alpha",
+          name: "Q1 roadmap",
+          channelType: "solo",
+          members: [me, agent],
+        })}
+      />,
+    );
+    expect(ensure).toHaveBeenCalledWith([agent]);
+  });
+
+  it.each([
+    {
+      case: "solo, anyone can read",
+      members: [me, agent],
+      visibility: "public" as const,
+      joinRole: "guest" as const,
+      eye: true,
+    },
+    {
+      case: "solo, anyone can join and post",
+      members: [me, agent],
+      visibility: "public" as const,
+      joinRole: "member" as const,
+      eye: false,
+    },
+    {
+      case: "solo, private",
+      members: [me, agent],
+      visibility: "private" as const,
+      eye: false,
+    },
+    {
+      case: "group, anyone can join",
+      members: [me, tom],
+      visibility: "public" as const,
+      eye: false,
+    },
+  ])(
+    "marks only a solo conversation others can read with the eye: $case",
+    ({ members, visibility, joinRole, eye }) => {
+      const { session } = viewer(
+        new Map([[agent, { name: "Scout", isAgent: true }]]),
+      );
+      render(
+        <ChannelSidebarItem
+          {...itemProps(session, false, {
+            id: "alpha",
+            name: "Notes",
+            channelType: "stream",
+            members,
+            visibility,
+            ...(joinRole ? { joinRole } : {}),
+          })}
+        />,
+      );
+      const row = screen.getByRole("button", { name: "Notes" });
+      if (eye) {
+        expect(
+          document.querySelector("[data-conversation-view-only]"),
+        ).not.toBeNull();
+        expect(row).toHaveAccessibleDescription(
+          "Others in this community can read this",
+        );
+      } else {
+        expect(
+          document.querySelector("[data-conversation-view-only]"),
+        ).toBeNull();
+        expect(row).not.toHaveAccessibleDescription(
+          "Others in this community can read this",
+        );
+      }
+    },
+  );
+
+  it("puts the eye on a solo tile's corner", () => {
+    const { session } = viewer(
+      new Map([[agent, { name: "Scout", isAgent: true }]]),
+    );
+    render(
+      <SidebarCardDisplayContext.Provider value="icons">
+        <ChannelSidebarItem
+          {...itemProps(session, false, {
+            id: "alpha",
+            name: "Notes",
+            channelType: "stream",
+            members: [me, agent],
+            visibility: "public",
+            joinRole: "guest",
+          })}
+        />
+      </SidebarCardDisplayContext.Provider>,
+    );
+    expect(
+      document
+        .querySelector("[data-conversation-view-only]")
+        ?.closest("[class*='tileBadge']"),
+    ).not.toBeNull();
+  });
+
+  it("shows a named conversation's own picture instead of its mark", () => {
+    const { session } = viewer();
+    render(
+      <ChannelSidebarItem
+        {...itemProps(session, false, {
+          id: "alpha",
+          name: "Site refresh",
+          channelType: "stream",
+          members: [me, tom, molly],
+          picture: "https://example.com/site.png",
+        })}
+      />,
+    );
+    expect(document.querySelector("[data-conversation-mark]")).toBeNull();
+    expect(
+      document.querySelector("[data-dm-identity] .buzz-avatar"),
+    ).not.toBeNull();
+  });
+
+  it("shows the chat bubble when no one else is in it", () => {
+    const { session } = viewer();
+    render(
+      <ChannelSidebarItem
+        {...itemProps(session, false, {
+          id: "alpha",
+          name: "Notes",
+          channelType: "stream",
+          members: [me],
+        })}
+      />,
+    );
+    expect(document.querySelector("[data-dm-identity]")).toBeNull();
+    expect(screen.getByRole("button", { name: /Notes/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      case: "a person and their agent shows the person",
+      others: [tom, agent],
+      face: "Tom",
+    },
+    { case: "only an agent shows the agent", others: [agent], face: "Scout" },
+    {
+      case: "two people with agents shows the people's count",
+      others: [tom, molly, agent],
+      count: "2",
+    },
+    {
+      case: "two agents and no people shows their count",
+      others: [agent, muse],
+      count: "2",
+    },
+  ])(
+    "draws the icon from the people first: $case",
+    ({ others, face, count }) => {
+      const profiles = new Map<string, Profile>([
+        [agent, { name: "Scout", isAgent: true }],
+        [muse, { name: "Muse", isAgent: true }],
+        [tom, { name: "Tom" }],
+        [molly, { name: "Molly" }],
+      ]);
+      // Only DMs show who's in them; named conversations show their mark.
+      for (const channel of [
+        {
+          id: "alpha",
+          name: "Chat",
+          channelType: "dm" as const,
+          participants: others,
+        },
+      ]) {
+        const { session } = viewer(profiles);
+        const view = render(
+          <ChannelSidebarItem
+            {...itemProps(session, false, channel)}
+            profiles={channel.channelType === "dm" ? profiles : undefined}
+          />,
+        );
+        const identity = document.querySelector("[data-dm-identity]");
+        if (count)
+          expect(identity).toHaveAttribute("data-dm-participant-count");
+        else
+          expect(identity?.querySelector(".buzz-avatar")).toHaveTextContent(
+            face?.[0] ?? "",
+          );
+        expect(identity).toHaveTextContent(count ?? face?.[0] ?? "");
+        view.unmount();
+      }
+    },
+  );
+
+  it("clusters up to three faces in a DM's tile", () => {
+    const { session } = viewer();
+    render(
+      <SidebarCardDisplayContext.Provider value="icons">
+        <ChannelSidebarItem
+          {...itemProps(session, false, {
+            id: "alpha",
+            name: "Site refresh",
+            channelType: "dm",
+            participants: [tom, molly, agent, "d".repeat(64)],
+          })}
+        />
+      </SidebarCardDisplayContext.Provider>,
+    );
+    expect(document.querySelectorAll(".buzz-avatar")).toHaveLength(3);
+  });
+
+  it("shows a named conversation's mark in its tile", () => {
+    const { session } = viewer();
+    render(
+      <SidebarCardDisplayContext.Provider value="icons">
+        <ChannelSidebarItem
+          {...itemProps(session, false, {
+            id: "alpha",
+            name: "Site refresh",
+            channelType: "stream",
+            visibility: "public",
+            members: [me, tom, molly],
+          })}
+        />
+      </SidebarCardDisplayContext.Provider>,
+    );
+    expect(document.querySelector("[data-conversation-mark]")).toHaveAttribute(
+      "data-conversation-mark",
+      "group-public",
+    );
+  });
 });

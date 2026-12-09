@@ -16,7 +16,7 @@ import { sidebarDropRowKinds } from "./sidebar-sections";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
-import { ChatSharedMark } from "./ChatSharedMark";
+import { useViewOnly, ViewOnlyMark } from "./ConversationIdentity";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
 import { SoloChatName } from "./SoloChatName";
 import { canEditLifetime } from "../../features/solo/Lifetime";
@@ -721,8 +721,8 @@ export function SoloWorkspaces({
                         (!compose || !project.id) && (
                           <IconButton
                             size="compact"
-                            aria-label={`New chat in ${project.name}`}
-                            title="New chat"
+                            aria-label={`New message in ${project.name}`}
+                            title="New message"
                             icon={<PlusIcon size={15} strokeWidth={2.5} />}
                             onClick={() => onNew(project.id || undefined)}
                           />
@@ -762,7 +762,7 @@ export function SoloWorkspaces({
             <ChatActionsMenu
               key={draft.id}
               id={`new-chat-draft:${draft.id}`}
-              title="New chat"
+              title="New message"
               className={styles.organizedRow}
               content={null}
               enabled={false}
@@ -857,9 +857,9 @@ export function SoloWorkspaces({
           (onNew ? (
             <NavigationItem
               variant="row"
-              label="New chat"
-              aria-label={`New chat in ${project.name}`}
-              title={`New chat in ${project.name}`}
+              label="New message"
+              aria-label={`New message in ${project.name}`}
+              title={`New message in ${project.name}`}
               icon={
                 <span className={styles.conversationIcon}>
                   <PlusIcon size={16} strokeWidth={2.5} />
@@ -1240,11 +1240,12 @@ const SoloChatEntry = memo(function SoloChatEntry({
     rename,
     channel,
   );
+  const viewOnly = useViewOnly(session, channel);
   const Default = (
     <ChatActionsMenu
       id={id}
       title={title}
-      indicator={<ChatSharedMark session={session} channel={channel} />}
+      indicator={viewOnly && <ViewOnlyMark channelId={id} />}
       className={styles.organizedRow}
       content={
         channel && (

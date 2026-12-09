@@ -140,11 +140,16 @@ async function setup(
     /** The DM is the relay's moderation DM with the viewer. */
     moderation?: boolean;
     visitor?: boolean;
+    /** Only the viewer is in the channel. By the people rule that is a
+     * channel only while it's Public and open to posting. */
+    alone?: boolean;
   } = {},
 ) {
   const viewer = keypair(),
     relay = options.relay ?? keypair(),
-    person = keypair();
+    person = keypair(),
+    // Someone else in the channel; with only the viewer and agents it's a chat.
+    mate = keypair();
   const agentKey = keypair();
   const agent = {
     pubkey: agentKey.pubkey,
@@ -159,6 +164,9 @@ async function setup(
   const target = localAgent ? agent.pubkey : person.pubkey;
   const members = [
     ...(options.visitor ? [] : [viewer.pubkey]),
+    ...(type === "stream" && !options.alone && !options.memberProfiles
+      ? [mate.pubkey]
+      : []),
     ...Array.from({ length: options.extraMembers ?? 0 }, (_, i) =>
       (i + 10000).toString(16).padStart(64, "0"),
     ),
@@ -235,7 +243,7 @@ async function setup(
       tags: [
         ["d", id],
         ["t", type.includes("solo") ? "stream" : type],
-        [options.visibility ?? "private"],
+        [options.visibility ?? (options.alone ? "public" : "private")],
         ...(options.joinRole ? [["join_role", options.joinRole]] : []),
         ["name", "Design"],
         ...(type.includes("solo")
@@ -259,6 +267,7 @@ async function setup(
     }),
     ...(options.memberProfiles ?? []),
     profile(viewer, { name: "Carl" }),
+    profile(mate, { name: "Teammate" }),
     personProfile,
   ];
   const currentRoster = () =>
@@ -659,7 +668,9 @@ it("keeps the same focused search input when a cached roster is confirmed", asyn
 });
 
 it("offers your agents when you are the only member and adds one without a directory search", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   const yours = await screen.findByRole("region", {
     name: "Your agents",
   });
@@ -680,7 +691,9 @@ it("offers your agents when you are the only member and adds one without a direc
 it.each([false, true])(
   "shows idle suggestions only while the viewer is alone (second member is an agent: %s)",
   async (localAgent) => {
-    const t = await setup("stream", false, localAgent);
+    const t = await setup("stream", false, localAgent, undefined, undefined, {
+      alone: true,
+    });
     await act(async () =>
       t.control.set({
         agents: [
@@ -766,6 +779,7 @@ it("explains imported agents with the current community's badge and nested popov
     sync: emptySync(),
   };
   const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
     communities: {
       snapshot: () => snapshot,
       subscribe: () => () => {},
@@ -999,7 +1013,9 @@ async function relationshipInvitations() {
 }
 
 it("orders empty-channel invitations by shared relationships and usage before the four-row limit", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   await t.user.click(screen.getByRole("button", { name: "Done" }));
   const agents = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"].map(
     (name) => ({ ...t.agent, pubkey: keypair().pubkey, name }),
@@ -1359,7 +1375,9 @@ it("names a pasted key once a later search returns its new verified head", async
 });
 
 it("starts every invitation group at four and expands only the selected group", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   const client = Array.from({ length: 5 }, (_, index) => ({
     ...t.agent,
     pubkey: keypair().pubkey,
@@ -1435,7 +1453,9 @@ it("starts every invitation group at four and expands only the selected group", 
 });
 
 it("keeps library-only agents out of the default list and the client group", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   const old = profile(keypair(), { name: "Fixture old agent", is_agent: true });
   t.readAgentLibrary.mockResolvedValue({
     definitions: [],
@@ -1473,7 +1493,9 @@ it("keeps library-only agents out of the default list and the client group", asy
 });
 
 it("does not promote saved agents after a client inventory failure and recovers", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   t.readAgentLibrary.mockResolvedValue({
     definitions: [],
     identities: [t.agent],
@@ -2193,7 +2215,9 @@ it("does not offer profile controls without an available Profiles contribution",
 });
 
 it("refreshes membership even when verified role metadata is unavailable", async () => {
-  const t = await setup();
+  const t = await setup("stream", false, false, undefined, undefined, {
+    alone: true,
+  });
   expect(
     screen.getByRole("button", {
       name: "Retry member data",
@@ -2599,7 +2623,9 @@ async function pagedInvitations(
   step: <T>(action: () => Promise<T>) => Promise<T>,
   localCount: number,
 ) {
-  const t = await step(() => setup());
+  const t = await step(() =>
+    setup("stream", false, false, undefined, undefined, { alone: true }),
+  );
   const remote = Array.from({ length: 30 }, (_, index) =>
     profile(keypair(), { name: `Helper remote ${index}` }),
   );
@@ -2862,7 +2888,9 @@ it("adds a team's members not in the channel with one button", async () => {
     subscribe: () => () => {},
     snapshot: () => snapshot,
   } as unknown as Agents;
-  const t = await setup("stream", false, false, undefined, agents);
+  const t = await setup("stream", false, false, undefined, agents, {
+    alone: true,
+  });
   await screen.findByRole("region", { name: "Your agents" });
   expect(screen.queryByRole("list", { name: "Teams" })).toBeNull();
   await t.user.type(screen.getByRole("searchbox"), "Cr");
@@ -3375,25 +3403,26 @@ it("routes a Solo owner's person and agent additions through their own paths", a
   const input = screen.getByRole("searchbox", {
     name: "Search people, agents and channels",
   });
-  await t.user.type(input, "Morgan");
-  await t.user.click(
-    await screen.findByRole("button", { name: /^Add Morgan/ }),
-  );
-  await screen.findByText(/Morgan is in the chat\./);
-  await t.user.clear(input);
+  // The agent first: a person added makes the chat a channel.
   await t.user.type(input, "Fixture agent");
   await t.user.click(
     await screen.findByRole("button", { name: /Add Fixture agent/ }),
   );
   await screen.findByText("Fixture agent added.");
+  await t.user.clear(input);
+  await t.user.type(input, "Morgan");
+  await t.user.click(
+    await screen.findByRole("button", { name: /^Add Morgan/ }),
+  );
+  await screen.findByText(/Morgan is in the chat\./);
   expect(
     t.publish.mock.calls.map(([event]) => [
       event.kind,
       event.tags.find(([tag]) => tag === "p")?.[1],
     ]),
   ).toEqual([
-    [9000, t.person.pubkey],
     [9000, t.agent.pubkey],
+    [9000, t.person.pubkey],
   ]);
 });
 
@@ -3786,10 +3815,14 @@ it.each([
       "Channel owner",
     );
     expect(
-      screen.getByRole("searchbox", {
-        name: solo ? "Search people and channels" : "Search people and agents",
-      }),
-    ).toHaveAttribute("placeholder", "Search members");
+      // Someone else posts here, so even a chat carrying the old Solo tag
+      // reads as a channel to this viewer by the people rule.
+      screen.getByRole("searchbox", { name: "Search people and agents" }),
+    ).toHaveAttribute(
+      "placeholder",
+      // A channel open to members lets a previewer add, as any such channel.
+      joinRole === "member" ? "Add people and agents" : "Search members",
+    );
     expect(load).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   },

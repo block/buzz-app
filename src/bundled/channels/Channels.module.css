@@ -729,6 +729,13 @@ details:not([open]) > summary .sectionChevron {
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
 }
+/* A named conversation's own picture, at the icon's size. */
+.settingsPicture {
+  display: grid;
+  width: 4.5rem;
+  height: 4.5rem;
+}
+
 .settingsIcon {
   display: grid;
   place-items: center;
@@ -982,6 +989,28 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   display: inline-flex;
   flex-shrink: 0;
   color: var(--text-subtle);
+}
+
+.viewOnlyMarker {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-subtle);
+}
+
+/* Unread outranks it: the mark steps aside while the row has a count. */
+[data-channel-indicators]:has(.indicatorLayer > *)
+~ [data-conversation-view-only] {
+  display: none;
+}
+
+/* A tile's corner badge, ringed off the artwork like the unread dot. */
+.viewOnlyBadge {
+  display: inline-flex;
+  padding: var(--space-half);
+  border-radius: var(--radius-pill);
+  background: var(--surface-panel);
+  color: var(--text-subtle);
+  box-shadow: 0 0 0 1px var(--border-color-standard);
 }
 
 .indicatorStack {

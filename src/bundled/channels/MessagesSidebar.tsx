@@ -191,7 +191,6 @@ function ScopedSidebar({
           pages={props.children}
           relay={props.relay}
           navigator={props.navigator}
-          agents={props.agents}
           target={props.target}
           queries={connection.session}
           scope={scope}
@@ -216,6 +215,7 @@ function ScopedSidebar({
             before,
             content,
             team,
+            listEnd,
             after,
             dialogs,
           }) => (
@@ -326,6 +326,7 @@ function ScopedSidebar({
                                 slot={slot}
                               />
                             ))}
+                          {listEnd}
                         </SidebarUnread>
                         {after}
                       </props.Frame>

@@ -27,7 +27,11 @@ const videoAttachment = {
   kind: "video" as const,
 };
 
-function setupReview(initialTime = 7, writable = false) {
+function setupReview(
+  initialTime = 7,
+  writable = false,
+  threadReady?: Promise<void>,
+) {
   const viewer = keypair();
   const relay = keypair();
   const scope = "https://relay.example";
@@ -48,6 +52,7 @@ function setupReview(initialTime = 7, writable = false) {
         }
       : {}),
     async query(filters) {
+      if (threadReady) await threadReady;
       return (
         threadWindowQuery({ relay, scope, viewer: viewer.pubkey }, filters, [
           root,
@@ -101,20 +106,28 @@ it("opens shared video review at the requested frame and tracks playback time", 
   ).toBeChecked();
 });
 
-it("shows unavailable treatment when shared video review playback errors", async () => {
-  setupReview();
-  const video = await waitFor(() => {
-    const element = document.querySelector("video");
-    if (!element) throw new Error("Missing video element");
-    return element;
+it("shows a video playback error while its conversation is still loading", async () => {
+  let finishThread!: () => void;
+  const threadReady = new Promise<void>((resolve) => {
+    finishThread = resolve;
   });
+  setupReview(7, false, threadReady);
+  try {
+    const video = await waitFor(() => {
+      const element = document.querySelector("video");
+      if (!element) throw new Error("Missing video element");
+      return element;
+    });
 
-  fireEvent.error(video);
+    fireEvent.error(video);
 
-  expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
-    "Media unavailable",
-  );
-  expect(document.querySelector("video")).toBeNull();
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
+      "Media unavailable",
+    );
+    expect(document.querySelector("video")).toBeNull();
+  } finally {
+    await act(async () => finishThread());
+  }
 });
 
 it("keeps the same video and playback position when hiding and showing comments", async () => {

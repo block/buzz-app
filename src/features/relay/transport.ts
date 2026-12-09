@@ -1,6 +1,8 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
   ArtifactFrameTooLarge,
   signArtifactWithinFrame,
 } from "./artifact-event-limits";
@@ -350,6 +352,14 @@ export function relayHttpBase(
   return candidate && /^https?:\/\/[^\s/?#@]+\/?$/i.test(candidate)
     ? candidate.replace(/\/$/, "")
     : undefined;
+}
+
+function parseJsonResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ReadError("invalid-response", "Relay response is not valid JSON");
+  }
 }
 
 export async function parseEvents(
@@ -727,7 +737,21 @@ export async function connectBrokerTransport(
       signal,
     });
     if (!result.ok) {
-      if (template.kind === ARTIFACT_KIND && result.status === 413)
+      if (
+        template.kind === ARTIFACT_KIND &&
+        (result.status === 413 ||
+          (result.status === 400 &&
+            (
+              await readApiFailure(result, (body) =>
+                body &&
+                typeof body === "object" &&
+                "error" in body &&
+                body.error === ARTIFACT_SAVE_LIMIT_ERROR
+                  ? ARTIFACT_SAVE_LIMIT_ERROR
+                  : undefined,
+              )
+            ).error === ARTIFACT_SAVE_LIMIT_ERROR))
+      )
         throw new ArtifactFrameTooLarge();
       throw new Error(`Signing failed (${result.status})`);
     }
@@ -1493,8 +1517,7 @@ export async function connectBrokerTransport(
       : {}),
     // Artifact saves are the viewer's own kind 45010 events, signed and
     // published through the ordinary routes, which admit that kind and leave
-    // write permission to the relay. Unlike the desktop host, which allows
-    // nearly 512 KiB, the broker body and socket frame cap them at 64 KiB.
+    // write permission to the relay. The broker checks the signed frame.
     ...(session.writeKinds?.includes(ARTIFACT_KIND)
       ? {
           configArtifacts: {
@@ -1503,11 +1526,8 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              // Leave space for the frame wrapper under the browser host cap.
-              const limit = Math.min(
-                session.artifactFrameBytes ?? 65536,
-                65536,
-              );
+              const limit =
+                session.artifactFrameBytes ?? ARTIFACT_MAX_FRAME_BYTES;
               const event = await signArtifactWithinFrame(
                 template,
                 limit,
@@ -1553,7 +1573,7 @@ export async function connectBrokerTransport(
               });
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
-                JSON.parse(sized(await result.text())),
+                parseJsonResponse(sized(await result.text())),
                 verify,
                 signal,
               );
@@ -1575,7 +1595,7 @@ export async function connectBrokerTransport(
         });
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1603,7 +1623,11 @@ export async function connectBrokerTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
@@ -1777,7 +1801,7 @@ export async function connectSignedTransport(
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1797,7 +1821,11 @@ export async function connectSignedTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };

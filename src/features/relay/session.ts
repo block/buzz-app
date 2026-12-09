@@ -279,6 +279,7 @@ export function createRelaySession(
   let closed = false;
   // Thread views share the store's clock; thread() shadows `options`.
   const storeNow = options.now;
+  const storeCachedOnly = !!options.cachedOnly;
   const lifetime = new AbortController();
   let uploadLifetime = new AbortController();
   function cancelUploads() {
@@ -1380,7 +1381,14 @@ export function createRelaySession(
   });
   const workflows = createWorkflows({
     profiles: profiles.queries,
-    reader: transport ? verified : undefined,
+    reader: transport
+      ? {
+          read: (filters, settings) =>
+            finiteRead(filters, settings, (signal) =>
+              readVerified(filters, { ...settings, signal }),
+            ),
+        }
+      : undefined,
     viewer: transport?.viewer ?? "",
     outbox: writes?.outbox,
     local: localViews,
@@ -2905,7 +2913,11 @@ export function createRelaySession(
                 : "settled";
           },
           (timed) => {
-            for (const thread of threads) thread.retry(timed);
+            for (const thread of threads)
+              thread.retry(timed, liveSnapshot.status === "connected");
+          },
+          () => {
+            for (const thread of threads) thread.reauthorize();
           },
         ),
         // Visibility owns its quiet retries and exhausts without `transient`,
@@ -3431,7 +3443,9 @@ export function createRelaySession(
         dropped: streamDropped,
         now: storeNow,
         recover:
-          options?.reading && recovery ? () => threadRecovery() : undefined,
+          options?.reading && recovery && !storeCachedOnly
+            ? () => threadRecovery()
+            : undefined,
       });
       threads.add(thread);
       // Without its root retained, a first open admits none of these; a view
@@ -3467,6 +3481,7 @@ export function createRelaySession(
         observations.delete(receive);
         threads.delete(thread);
         views.delete(dispose);
+        threadRecovery();
       };
       views.set(dispose, thread.purge);
       return { ...thread.view, dispose };
@@ -4571,6 +4586,7 @@ export function createRelaySession(
               activityRosterKey = undefined;
               refreshChannelActivity();
               inboxFeed.reconnect();
+              workflows.reconnect();
               for (const refresh of refreshers) void refresh();
             }
           }, 0);

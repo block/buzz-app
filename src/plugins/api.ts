@@ -79,6 +79,9 @@ export type PluginManifest = Readonly<{
         envPresence?: readonly string[];
         envFolders?: readonly string[];
       }>;
+      /** Run the program the caller names first, found on the PATH it starts
+       * with. Honored only in a bundled plugin. */
+      chosen?: boolean;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */
@@ -103,6 +106,10 @@ export type PluginManifest = Readonly<{
      * and icon a public HTTPS page names in its head, one hop at a time with
      * no cookies. The page itself never comes back. */
     publicPages?: boolean;
+    /** `host.webhookGateway` may configure webhook integrations at the
+     * gateway a community advertises, signed as the signed-in user. Desktop
+     * only. */
+    webhookGateway?: boolean;
     /** `deviceSettings.set` may change Buzz's own preferences on this
      * device. Every plugin can read and subscribe to them without it. */
     deviceSettingWrites?: boolean;
@@ -126,6 +133,7 @@ declare module "@deepseek-ai/cordis" {
       agentHooks?: readonly string[];
       agentExecution?: readonly string[];
       agentPromptSections?: readonly string[];
+      webhookGateway?: boolean;
       deviceSettingWrites?: boolean;
     }>;
   }

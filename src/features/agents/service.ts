@@ -356,6 +356,8 @@ import { readInterrupted, writeInterrupted } from "./interrupted";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
 import { openMetadata } from "../relay/discovery";
+import { validSidebarChannelId } from "../relay/sidebar-edits";
+import { workspaceSectionOrder } from "../relay/sidebar-preferences";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import {
   loadChannelSetup,
@@ -782,7 +784,21 @@ export type Workspaces = Readonly<{
     workspace: string | undefined,
     signal: AbortSignal,
   ): Promise<WorkspacePlacement>;
+  /** Creates an empty workspace, as New workspace does; resolves its ID. */
+  create(name: string, signal: AbortSignal): Promise<string>;
+  rename(workspace: string, name: string, signal: AbortSignal): Promise<void>;
+  /** Removes `workspace`; its conversations return to their own sections. */
+  remove(workspace: string, signal: AbortSignal): Promise<void>;
+  /** The sidebar's section order. With `keys`, first puts those sections
+   * first, in that order, as dragging them would; the rest keep theirs. */
+  order(
+    keys: readonly string[] | undefined,
+    signal: AbortSignal,
+  ): Promise<readonly WorkspaceOrderEntry[]>;
 }>;
+/** A section in the owner's sidebar order: a workspace as `group:<id>`, or a
+ * built-in section by its key, such as `dms`. */
+export type WorkspaceOrderEntry = Readonly<{ key: string; name: string }>;
 /** The agent as `run` holds it. A run's handle works for as long as the
  * agent exists; one from `Agents.handle` fails each call while `handle`
  * would not return it, and for good once the agent's type or its plugin is
@@ -902,6 +918,17 @@ export type AgentHandle = Readonly<{
       workspace: string | undefined,
       signal?: AbortSignal,
     ): Promise<WorkspacePlacement>;
+    create(name: string, signal?: AbortSignal): Promise<string>;
+    rename(
+      workspace: string,
+      name: string,
+      signal?: AbortSignal,
+    ): Promise<void>;
+    remove(workspace: string, signal?: AbortSignal): Promise<void>;
+    order(
+      keys: readonly string[] | undefined,
+      signal?: AbortSignal,
+    ): Promise<readonly WorkspaceOrderEntry[]>;
   }>;
   /** On a run's handle only: Buzz settings on this device. */
   settings?: DeviceSettings;
@@ -951,14 +978,15 @@ export type AgentAttention = Readonly<{
   interests(search?: string): readonly string[];
   watches(filter?: WatchFilter): readonly WatchSummary[];
   /** Replaces, or with `null` removes, one object; returns it as shown after
-   * the write. Throws an AttentionError when refused. */
+   * the write, and whether an object was at `slug` in the record the write
+   * was applied to. Throws an AttentionError when refused. */
   write(
     slug: string,
     value: AttentionValue | null,
     options: WriteOptions,
     /** Rechecked when the queued mutation is applied, including after token calculation. */
     check?: () => void,
-  ): Promise<Shown>;
+  ): Promise<Shown & Readonly<{ existed: boolean }>>;
 }>;
 export type { ClassifierOutcome } from "./classifier";
 export type {
@@ -2473,6 +2501,13 @@ export type Agents = {
   /** Unarchives an imported agent whose archive state was not checked, as
    * import does, keeping its key and settings. Resolves with what is left. */
   unarchive(agent: AgentKey): Promise<string | undefined>;
+  /** Names what plugin `provider` protects for the signed-in owner: their
+   * agents, then "new agents" when it holds their defaults. */
+  protectedBy(provider: string): Promise<string[]>;
+  /** Before plugin `provider` is deleted, removes the protection it gives the
+   * owner's agents and defaults, so none is left bound to a missing plugin.
+   * Rejects, leaving the plugin, if any agent cannot be released. */
+  releaseProtection(provider: string): Promise<void>;
   /** Whether a watch's classifier can run on this device now. */
   classifier(): ClassifierAvailability;
   /** Creates a team, or replaces the one with `id`. Members, by pubkey, must
@@ -3012,8 +3047,8 @@ export class AgentsService extends Service implements Agents {
   /** Local teams kept from moving, as while their editor has a draft: how
    * many holds each has. */
   private readonly held = new Map<string, number>();
-  /** Teams whose last hold went while a move of them ran: tried again once
-   * it ends. */
+  /** Teams whose last hold went, or whose community reconnected, while a
+   * move of them ran: tried again once it ends. */
   private readonly unheld = new Set<string>();
   /** Local teams whose community already has a different copy, by id: the
    * community. */
@@ -3240,27 +3275,9 @@ export class AgentsService extends Service implements Agents {
           const setProtection = this.native?.setProtection?.bind(this.native);
           if (!setProtection)
             throw new Error("Native agent protection is unavailable");
-          const members = this.identities.filter(
-            (agent) => agent.pubkey === pubkey && !agent.deleted,
+          await this.changeProtection(pubkey, policy !== null, () =>
+            setProtection(pubkey, revision, provider, policy),
           );
-          const agent = members[0];
-          if (!agent) throw new Error("No such agent on this device");
-          const type = this.types().find((type) => type.key === agent.type);
-          if (!type?.retire)
-            throw new Error(
-              "This runtime cannot safely change protection while Buzz is open",
-            );
-          await runnersOf(this).retype(agent.key, agent.name, async () => {
-            if (policy !== null)
-              for (const member of members)
-                if (await this.executions.inspect(member.key))
-                  throw new Error(
-                    "Plugin execution does not support protected agents",
-                  );
-            for (const member of members) await type.retire?.(member.key);
-            await setProtection(pubkey, revision, provider, policy);
-            await this.refresh();
-          });
         },
       },
     );
@@ -4023,6 +4040,95 @@ export class AgentsService extends Service implements Agents {
                 error: errorText(error),
               };
             }
+          },
+          create: async (name, signal) => {
+            const { binding, check, list } = operation();
+            const trimmed = workspaceName(name);
+            await list(signal);
+            const preferences = binding.session.sidebarPreferences;
+            const id = crypto.randomUUID();
+            try {
+              await preferences.createSection(
+                { id, name: trimmed },
+                AbortSignal.any([signal, binding.controller.signal]),
+              );
+            } catch (error) {
+              // The store re-reads after an unconfirmed creation; a saved
+              // workspace is created, so a retry makes no duplicate.
+              if (
+                !preferences
+                  .snapshot()
+                  .data?.sections.some((section) => section.id === id)
+              )
+                throw error;
+            }
+            check(signal);
+            return id;
+          },
+          rename: async (workspace, name, signal) => {
+            const { binding, check, known } = operation();
+            const trimmed = workspaceName(name);
+            await known(workspace, signal);
+            await binding.session.sidebarPreferences.renameSection(
+              workspace,
+              trimmed,
+              undefined,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+          },
+          remove: async (workspace, signal) => {
+            const { binding, check, known } = operation();
+            await known(workspace, signal);
+            await binding.session.sidebarPreferences.removeSection(
+              workspace,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+          },
+          order: async (keys, signal) => {
+            const { binding, check, list } = operation();
+            await list(signal);
+            const preferences = binding.session.sidebarPreferences;
+            const entries = () => {
+              const data = preferences.snapshot().data;
+              // Older layouts order only workspaces, not the built-in sections.
+              if (!data || !Array.isArray(data.sectionOrder))
+                throw new Error("Sidebar order is unavailable");
+              const names = new Map(
+                data.sections.map(({ id, name }) => [`group:${id}`, name]),
+              );
+              return workspaceSectionOrder(data).map((key) => ({
+                key,
+                name: names.get(key) ?? SIDEBAR_SECTION_NAMES[key] ?? key,
+              }));
+            };
+            const current = entries();
+            if (!keys) return current;
+            const live = new Set(current.map(({ key }) => key));
+            const unknown = keys.filter((key) => !live.has(key));
+            if (unknown.length)
+              throw new Error(
+                `Not in the sidebar: ${unknown.join(", ")}; use workspace_order`,
+              );
+            if (!keys.length || new Set(keys).size !== keys.length)
+              throw new Error("order must list sections once each");
+            // The store projects the order it is given as the whole order, so
+            // send the full list: the listed keys, then the rest in place.
+            const wanted = new Set(keys);
+            const full = [
+              ...keys,
+              ...current
+                .map(({ key }) => key)
+                .filter((key) => !wanted.has(key)),
+            ];
+            await preferences.reorderSections(
+              keys[0] ?? "",
+              full,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+            return entries();
           },
         };
       },
@@ -8894,6 +9000,7 @@ export class AgentsService extends Service implements Agents {
       if (move) await this.teamMoves.set(id, undefined);
     } finally {
       this.moving.delete(id);
+      this.unheld.delete(id);
     }
   }
 
@@ -8926,21 +9033,27 @@ export class AgentsService extends Service implements Agents {
    * `origin` there, once its config channels are up and its agent records
    * read. A team that can't move yet stays local and is tried again on the
    * next connection. The move never writes over a relay team this device
-   * didn't create: one that differs keeps the team local, as a conflict. */
-  private async moveTeams(origin: string) {
+   * didn't create: one that differs keeps the team local, as a conflict.
+   * A `retry`, as on reconnecting, that finds the team's move still running
+   * tries again once it ends. */
+  private async moveTeams(origin: string, retry = false) {
     const config = this.communityConfigs.get(origin);
     const binding = this.bound.get(origin)?.binding;
     if (!config || !binding || !this.listings.has(origin)) return;
     for (const { id: localId } of this.teamList) {
       // Read again each time: an earlier move may have taken a while.
       const local = this.teamList.find((team) => team.id === localId);
-      if (!local || this.moving.has(localId) || this.held.has(localId))
-        continue;
+      if (!local || this.held.has(localId)) continue;
       const move = this.teamMoves.get(localId);
       const where = moveHome(local.members, (p) => this.homesOf(p), move);
       if (!("home" in where) || where.home !== origin || "stay" in where)
         continue;
+      if (this.moving.has(localId)) {
+        if (retry) this.unheld.add(localId);
+        continue;
+      }
       this.moving.add(localId);
+      let failed = false;
       // Whether the relay team is this device's own create, and whether a
       // try reached the save that may have made it.
       let own = !!move?.created;
@@ -9020,9 +9133,11 @@ export class AgentsService extends Service implements Agents {
           console.warn(`Team ${local.name} was not moved`, error);
           await journal(true).catch(() => {});
         }
-        this.notify();
+        failed = true;
       } finally {
         this.moving.delete(localId);
+        // Told once the move has ended, so a reaction to it isn't skipped.
+        if (failed) this.notify();
         if (this.unheld.delete(localId)) void this.moveTeams(origin);
       }
     }
@@ -9867,6 +9982,82 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
+  /** Stops its sessions, then saves a protection change for every membership. */
+  private async changeProtection(
+    pubkey: string,
+    protecting: boolean,
+    save: () => Promise<unknown>,
+  ) {
+    const members = this.identities.filter(
+      (agent) => agent.pubkey === pubkey && !agent.deleted,
+    );
+    const agent = members[0];
+    if (!agent) throw new Error("No such agent on this device");
+    const type = this.types().find((type) => type.key === agent.type);
+    if (!type?.retire)
+      throw new Error(
+        "This runtime cannot safely change protection while Buzz is open",
+      );
+    await runnersOf(this).retype(agent.key, agent.name, async () => {
+      if (protecting)
+        for (const member of members)
+          if (await this.executions.inspect(member.key))
+            throw new Error(
+              "Plugin execution does not support protected agents",
+            );
+      for (const member of members) await type.retire?.(member.key);
+      await save();
+      await this.refresh();
+    });
+  }
+  /** The owner's agents and defaults that plugin `provider` protects. Plugins
+   * can change only their owner's, so a release covers no more. */
+  private async protectedState(provider: string) {
+    const owner = this.communities.snapshot().viewer;
+    if (!owner) return { agents: [], defaults: undefined };
+    const agents = new Map<string, AgentIdentity>();
+    for (const agent of this.identities)
+      if (
+        !agent.deleted &&
+        agent.owner === owner &&
+        agent.protection?.provider === provider &&
+        !agents.has(agent.pubkey)
+      )
+        agents.set(agent.pubkey, agent);
+    const saved = await this.native?.protectionDefaults?.(owner);
+    const defaults =
+      saved?.defaults?.provider === provider
+        ? { owner, revision: saved.revision }
+        : undefined;
+    return { agents: [...agents.values()], defaults };
+  }
+  async protectedBy(provider: string) {
+    const { agents, defaults } = await this.protectedState(provider);
+    const names = agents.map((agent) => agent.name);
+    return defaults ? [...names, "new agents"] : names;
+  }
+  async releaseProtection(provider: string) {
+    const { agents, defaults } = await this.protectedState(provider);
+    if (!agents.length && !defaults) return;
+    const native = this.native;
+    const setProtection = native?.setProtection?.bind(native);
+    const setDefaults = native?.setProtectionDefaults?.bind(native);
+    if (!setProtection || !setDefaults)
+      throw new Error("Native agent protection is unavailable");
+    // Each agent's sessions stop before its binding clears, as any protection
+    // change does; the first failure stops the release and the delete.
+    for (const agent of agents)
+      await this.changeProtection(agent.pubkey, false, () =>
+        setProtection(
+          agent.pubkey,
+          agent.protectionRevision ?? 0,
+          provider,
+          null,
+        ),
+      );
+    if (defaults)
+      await setDefaults(defaults.owner, defaults.revision, provider, null);
+  }
   /** The membership of this key, unless it was deleted. */
   private liveMember(key: AgentKey) {
     return this.identities.find(
@@ -10597,7 +10788,7 @@ export class AgentsService extends Service implements Agents {
       if (now && !connected) {
         this.sync();
         this.refreshCore(origin);
-        void this.moveTeams(origin);
+        void this.moveTeams(origin, true);
       }
       connected = now;
       runnersOf(this).catchUp(false);
@@ -11046,6 +11237,25 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
     check();
   });
 }
+
+/** Names of the sidebar's built-in sections, by order key. */
+const SIDEBAR_SECTION_NAMES: Readonly<Record<string, string>> = {
+  pages: "Pages",
+  solo: "Solo",
+  starred: "Starred",
+  channels: "Channels",
+  forums: "Forums",
+  dms: "Direct messages",
+};
+
+/** A workspace name, trimmed, as the New workspace dialog takes it. */
+function workspaceName(name: string) {
+  const trimmed = name.trim();
+  if (!validSidebarChannelId(trimmed))
+    throw new Error("A workspace name has 1 to 256 characters");
+  return trimmed;
+}
+
 /** The membership's community, as its owner knows it. */
 /** The origin of the agent's home community, as native saved it on the row:
  * the community it was first in, where its membership's key is its pubkey. */

@@ -15,7 +15,7 @@ const signedIn = (revision: string): Credential => ({
   },
 });
 
-it("shares hosted-agent settings without the credential or the Beekeeper client", async () => {
+it("shares bounded hosted-agent operations without the credential or the Beekeeper client", async () => {
   const acquire = vi
     .fn<() => Promise<Credential>>()
     .mockResolvedValueOnce(signedIn("first-token"))
@@ -28,6 +28,7 @@ it("shares hosted-agent settings without the credential or the Beekeeper client"
   } as unknown as AgentClient);
   expect(Object.keys(service).sort()).toEqual([
     "account",
+    "createGroupAgent",
     "ensureSignedIn",
     "list",
     "modelCatalog",

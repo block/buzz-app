@@ -10,6 +10,7 @@ export type Builderlab = Readonly<{
    * comparison tells whether the login changed. */
   account(): Readonly<{ subject: string }>;
   list: AgentClient["list"];
+  createGroupAgent?: AgentClient["createGroupAgent"];
   modelCatalog: AgentClient["modelCatalog"];
   updateModel: AgentClient["updateModel"];
   updateInstructions: AgentClient["updateInstructions"];
@@ -31,6 +32,7 @@ export function hostedAgentSettings(
       return token;
     },
     list: (signal) => agents.list(signal),
+    createGroupAgent: agents.createGroupAgent,
     modelCatalog: (signal) => agents.modelCatalog(signal),
     updateModel: (agent, modelId, reasoningEffort, signal) =>
       agents.updateModel(agent, modelId, reasoningEffort, signal),

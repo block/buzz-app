@@ -488,6 +488,22 @@ async function nativeRefusals(origin: string) {
   };
 }
 
+function groupBindingSigning(
+  info: Record<string, unknown>,
+  origin: string,
+  author: string,
+) {
+  const extensions = info.supported_extensions;
+  if (info.self !== author || !Array.isArray(extensions)) return {};
+  if (
+    !["buzz-groups", "buzz-group-agents"].every((name) =>
+      extensions.includes(name),
+    )
+  )
+    return {};
+  return { signGroupBinding: nativeRelaySigner(origin).signEvent };
+}
+
 export async function connectNativeTransport(
   community: string,
   signal?: AbortSignal,
@@ -1132,6 +1148,7 @@ export async function connectNativeTransport(
     uploadAttachment: (file, signal, progress) =>
       nativeAttachmentUpload(origin, file, signal, progress),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
+    ...groupBindingSigning(info, origin, author),
     ...(groups ? { groups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),

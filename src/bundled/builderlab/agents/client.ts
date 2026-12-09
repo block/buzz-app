@@ -1,3 +1,4 @@
+import { enrollGroupAgent, type GroupEnrollment } from "./group-enrollment";
 import { transientStatus } from "../../../features/relay/errors";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
@@ -21,6 +22,7 @@ import {
 import {
   clearRegistration,
   registrationIntent,
+  registrationRequestWasRefused,
   type RegistrationIntent,
 } from "./registration";
 
@@ -191,12 +193,14 @@ export function createAgentClient(
     path: string,
     body: unknown,
     signal: AbortSignal,
+    expected?: Credential,
   ): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     const credential = await remoteCredential(
       signal,
       path === "cancel-agent-turn",
     );
+    if (expected) check(expected, signal);
     let response: HostResponse;
     try {
       response = await session.request(credential, {
@@ -683,6 +687,30 @@ export function createAgentClient(
           : "Builderlab did not stop the agent. Try again.",
       );
     },
+    async createGroupAgent(input: GroupEnrollment) {
+      const signal = AbortSignal.any([
+        input.signal,
+        input.session.lifetimeSignal,
+      ]);
+      const name = input.name.trim();
+      if (!AGENT_NAME.test(name)) throw new Error(INVALID_NAME);
+      await session.ensureSignedIn(signal);
+      const credential = await remoteCredential(signal);
+      const target = sessionTarget(session);
+      await link(signal);
+      check(credential, signal);
+      return enrollGroupAgent(
+        { ...input, name, signal },
+        () => {
+          check(credential, signal);
+          return registrationIntent(target, credential.account.subject, name, {
+            community: input.community,
+            group: input.owner.group,
+          });
+        },
+        (path, body) => request(path, body, signal, credential),
+      );
+    },
     async register(
       name: string,
       signal: AbortSignal,
@@ -719,11 +747,7 @@ export function createAgentClient(
           signal,
         );
       } catch (error) {
-        if (
-          error instanceof Error &&
-          "status" in error &&
-          [400, 401, 403, 404, 409, 422].includes(Number(error.status))
-        ) {
+        if (registrationRequestWasRefused(error)) {
           clearRegistration(intent);
         } else if (error instanceof Error && error.name !== "AbortError") {
           throw new Error(

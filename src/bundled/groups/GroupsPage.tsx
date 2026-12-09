@@ -1,3 +1,6 @@
+import { GroupAgents } from "./GroupAgents";
+import type { Builderlab } from "../builderlab/service";
+import { canManageGroupAgents } from "../../features/group-agents/binding";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   administerMember,
@@ -128,10 +131,12 @@ export function GroupsPage({
   relay,
   navigator,
   navigation,
+  createGroupAgent,
 }: {
   relay: RelayData;
   navigator: Pick<Navigation, "open">;
   navigation?: PageNavigation | undefined;
+  createGroupAgent?: Builderlab["createGroupAgent"];
 }) {
   const connection = useRelayConnection(relay);
   const group = groupRoute(navigation);
@@ -189,6 +194,8 @@ export function GroupsPage({
                 session={connection.session}
                 scope={partition}
                 id={group}
+                community={connection.origin}
+                createGroupAgent={createGroupAgent}
                 onBack={() => open()}
               />
             ) : (
@@ -580,11 +587,15 @@ function GroupDetail({
   session,
   scope,
   id,
+  community,
+  createGroupAgent,
   onBack,
 }: {
   session: RelaySession;
   scope: string;
   id: string;
+  community: string | undefined;
+  createGroupAgent: Builderlab["createGroupAgent"];
   onBack(): void;
 }) {
   const notify = useToastNotification();
@@ -970,6 +981,16 @@ function GroupDetail({
                 ))}
             </LoadingRegion>
           </div>
+          {session.workflowAuthority && community && (
+            <GroupAgents
+              session={session}
+              owner={{ relay: session.workflowAuthority, group: id }}
+              groupName={name}
+              community={community}
+              create={session.signGroupBinding ? createGroupAgent : undefined}
+              canManage={ready && canManageGroupAgents(viewerRole)}
+            />
+          )}
         </>
       )}
       {adding && (

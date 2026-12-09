@@ -195,6 +195,7 @@ export interface ReadTransport {
   /** The relay advertises NIP-CL (`nip-cl` in NIP-11 `supported_extensions`):
    * it keeps channel labels and answers label lookups. */
   readonly channelIdentity?: true;
+  readonly signGroupBinding?: (template: EventTemplate) => Promise<RelayEvent>;
   /** The relay advertises `buzz-groups`: it keeps `group` channels, lists
    * them by `#t:["group"]`, and refuses agents in them. */
   readonly groups?: true;

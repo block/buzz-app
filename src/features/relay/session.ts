@@ -2993,6 +2993,7 @@ export function createRelaySession(
           })) satisfies SnapshotRead)
       : undefined,
     configArtifactWriter: transport?.configArtifacts,
+    signGroupBinding: transport?.signGroupBinding,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
     authorizeGit: transport?.authorizeGit,

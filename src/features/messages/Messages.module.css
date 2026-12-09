@@ -3723,14 +3723,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   :is(.messageAttachments, .imageList:not(.imageGrid)) {
   align-items: flex-end;
 }
-/* Link previews follow the bubble edge too; a row too wide to fit still
-   starts at its first card. */
-.message[data-viewer-message]
-  > .messageBody
-  > .messageContent
-  [data-link-previews] {
-  justify-content: safe flex-end;
-}
 
 .text pre {
   text-wrap-style: auto;

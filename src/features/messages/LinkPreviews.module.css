@@ -27,6 +27,11 @@
   margin: calc(-1 * var(--space-1));
   overflow: clip;
 }
+/* Under a viewer's own bubble the cards end at its edge. A row too wide to
+   fit still starts at its first card. */
+.previews[data-align="end"] {
+  justify-content: safe flex-end;
+}
 .previews:not([data-drawn]) {
   margin: 0;
   padding: 0;

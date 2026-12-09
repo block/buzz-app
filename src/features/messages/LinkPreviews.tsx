@@ -147,6 +147,7 @@ export function LinkPreviews({
   registry,
   onOpenLink,
   settings,
+  align = "start",
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -155,6 +156,8 @@ export function LinkPreviews({
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
   settings?: LinkPreviewSettings | undefined;
+  /** The edge the cards line up with: a viewer's own message ends at the end. */
+  align?: "start" | "end";
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -331,6 +334,7 @@ export function LinkPreviews({
       data-link-previews={cards.length ? "" : undefined}
       data-drawn={drawn ? "" : undefined}
       data-sent={messageId === undefined ? undefined : ""}
+      data-align={align}
     >
       {cards.map(({ url, at, renderer, status, key: cardKey }) => {
         const key = contributionKey(renderer);

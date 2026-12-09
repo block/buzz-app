@@ -651,6 +651,9 @@ function MessageRowContent({
     !row.workflowOwnerId &&
     !!viewer &&
     row.authorId === viewer;
+  // The viewer's own message sits at the end edge, with everything under it.
+  const viewerAligned =
+    !flat && alignViewer && !row.workflowOwnerId && row.authorId === viewer;
   const emojiOnly = usesLargeEmojiPresentation(displayRow.content, row.emoji);
   const canReact = !!(
     extensions &&
@@ -1561,14 +1564,7 @@ function MessageRowContent({
         data-nested-avatar={nestedAvatar || undefined}
         data-stack-previous={stackPrevious || undefined}
         data-stack-next={stackNext || undefined}
-        data-viewer-message={
-          !flat &&
-          alignViewer &&
-          !row.workflowOwnerId &&
-          row.authorId === viewer
-            ? ""
-            : undefined
-        }
+        data-viewer-message={viewerAligned ? "" : undefined}
         data-own={(!attachmentOnly && !row.huddle && ownBubble) || undefined}
       >
         {!renderMessage && <span className={styles.messageGutter} />}
@@ -1821,6 +1817,7 @@ function MessageRowContent({
                     registry={linkPreviewRegistry}
                     onOpenLink={openLink}
                     settings={extensions?.settings}
+                    align={viewerAligned ? "end" : "start"}
                   />
                 </LinkDismissalScope>
               )}

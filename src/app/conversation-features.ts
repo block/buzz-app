@@ -3,6 +3,8 @@ import emojiManifest from "../bundled/emoji/manifest.json";
 import * as emoji from "../bundled/emoji";
 import mentionsManifest from "../bundled/mentions/manifest.json";
 import * as mentions from "../bundled/mentions";
+import scheduledManifest from "../bundled/scheduled/manifest.json";
+import * as scheduled from "../bundled/scheduled";
 import { PLUGIN_REQUEST_REVIEWER } from "../plugins/review-access";
 import * as pluginRequests from "./plugin-request-feature";
 
@@ -11,6 +13,8 @@ import * as pluginRequests from "./plugin-request-feature";
 export const conversationFeatures: readonly BundledPlugin[] = [
   { manifest: { ...emojiManifest, apiVersion: 1 }, module: emoji },
   { manifest: { ...mentionsManifest, apiVersion: 1 }, module: mentions },
+  // Shown in the sidebar only while messages are scheduled; never a pin.
+  { manifest: { ...scheduledManifest, apiVersion: 1 }, module: scheduled },
   {
     manifest: {
       id: PLUGIN_REQUEST_REVIEWER,

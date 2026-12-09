@@ -26,7 +26,6 @@ const bundledOrder = [
   "buzz.channels/channels",
   "buzz.inbox/inbox",
   "buzz.drafts-and-sent/drafts-sent",
-  "buzz.scheduled/scheduled",
   "buzz.reminders/reminders",
   "buzz.bestie/bestie",
 ];
@@ -127,7 +126,27 @@ export function addPinsByLabel(
 /** The card's rows: pinned plugins' pages in pin order, then the open page
  * while it isn't pinned, so the open destination always shows. Without pins,
  * every page. */
+/** Host-owned rows: listed first whenever registered, never pinned. */
+const hostRows = ["buzz.scheduled/scheduled"];
+export const isHostRow = (page: RegisteredPage) => hostRows.includes(page.key);
+
 export function pinnedPages(
+  pages: readonly RegisteredPage[],
+  pins: readonly string[] | undefined,
+  selected: string,
+) {
+  const host = pages.filter(isHostRow);
+  return [
+    ...host,
+    ...pluginPages(
+      pages.filter((page) => !isHostRow(page)),
+      pins,
+      selected,
+    ),
+  ];
+}
+
+function pluginPages(
   pages: readonly RegisteredPage[],
   pins: readonly string[] | undefined,
   selected: string,

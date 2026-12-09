@@ -1,4 +1,9 @@
-import { type PointerEvent, type SyntheticEvent, useRef } from "react";
+import {
+  type MouseEvent,
+  type PointerEvent,
+  type SyntheticEvent,
+  useRef,
+} from "react";
 
 /** How far a mouse press moves sideways before it drags rather than clicks. */
 const SLOP = 4;
@@ -89,6 +94,11 @@ export function useDragScroll() {
     press.current = undefined;
     if (!current.dragging) return;
     dragged.current = true;
+    // The click a drag ends on fires in this task. When none comes, such as a
+    // release off the row, the guard must not outlive it and eat a later click.
+    setTimeout(() => {
+      dragged.current = false;
+    });
     const row = event.currentTarget;
     const recent = current.samples.filter(
       (sample) => event.timeStamp - sample.at <= SAMPLE,
@@ -146,8 +156,10 @@ export function useDragScroll() {
     onDragStart(event: SyntheticEvent) {
       if (press.current) event.preventDefault();
     },
-    onClickCapture(event: SyntheticEvent) {
-      if (!dragged.current) return;
+    onClickCapture(event: MouseEvent<HTMLElement>) {
+      // A click with no press count comes from the keyboard or a script, never
+      // from the drag.
+      if (!dragged.current || event.detail === 0) return;
       dragged.current = false;
       event.preventDefault();
       event.stopPropagation();

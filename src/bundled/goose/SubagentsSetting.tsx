@@ -16,7 +16,7 @@ export function SubagentsSetting({ active }: { active: boolean }) {
     <>
       <SwitchPreferenceRow
         label="Allow Goose subagents"
-        description="Let Goose agents delegate tasks to subagents on this device. Subagents share the agent’s local Buzz session; changing this starts fresh Goose sessions on their next turn."
+        description="Let Goose agents delegate tasks to subagents on this device. While on, other apps that can read Goose’s session files could act as the agent during its turns. Protected agents never use subagents; changing this takes effect after any running or queued work finishes."
         checked={gooseSubagents}
         onCheckedChange={changeGooseSubagents}
       />

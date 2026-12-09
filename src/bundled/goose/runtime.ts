@@ -164,7 +164,10 @@ import {
   reportMcpFailures,
 } from "../../features/agents/mcp-servers";
 import { mcpPrint, savePrint, startedOn } from "./mcp-print";
-import { gooseSubagentsPreference } from "./subagents-preference";
+import {
+  gooseSubagentsPreference,
+  subscribeGooseSubagentsPreference,
+} from "./subagents-preference";
 
 export type Config = Readonly<{
   /** A model the provider offers; empty uses the provider's default, or the
@@ -379,6 +382,9 @@ export class GooseRuntime {
     });
     // Once found, agents on Recommended take it up.
     this.unfollow = recommended?.subscribe(() => this.sync(this.synced));
+    this.unfollowSubagents = subscribeGooseSubagentsPreference(() =>
+      this.subagentsChanged(),
+    );
   }
 
   async voice(seat: AgentVoiceSeat, agent: AgentHandle) {
@@ -572,6 +578,7 @@ export class GooseRuntime {
     );
   }
   private readonly unfollow: (() => void) | undefined;
+  private readonly unfollowSubagents: (() => void) | undefined;
   private synced: readonly Agent[] = [];
   private settings(raw: unknown) {
     return running(raw, this.recommended?.current());
@@ -682,6 +689,15 @@ export class GooseRuntime {
     this.defaultsRevision++;
     for (const entry of this.agents.values())
       if (!entry.config.provider.trim()) entry.sessions.reconfigure();
+  }
+
+  /** Close idle unprotected sessions right away when the device Goose
+   * subagents setting changes, so shared listeners stop and Compact never runs
+   * on a stale session. */
+  subagentsChanged() {
+    for (const entry of this.agents.values())
+      if (!entry.protected && !entry.handle?.protection)
+        entry.sessions.reconfigure();
   }
 
   private readonly retirements = new Map<string, Promise<void>>();
@@ -897,6 +913,7 @@ export class GooseRuntime {
   dispose() {
     this.controls.dispose();
     this.unfollow?.();
+    this.unfollowSubagents?.();
     for (const entry of this.agents.values()) {
       entry.lifetime.abort(new Error("The Goose runtime was disposed"));
       entry.sessions.dispose();

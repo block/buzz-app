@@ -1063,6 +1063,36 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("closes idle shared sessions immediately when Goose subagents is turned off", async () => {
+    const f = setup({ scope: "channel" });
+    const place = { channelId: channel };
+    const agent = {
+      ...f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "channel" },
+    } as unknown as Agent;
+    setGooseSubagentsPreference(true, f.storage);
+    try {
+      await f.deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+      expect(f.fake.servers[0]?.sharedSession).toBe(true);
+      expect(f.fake.servers[0]?.closed).toBe(false);
+
+      setGooseSubagentsPreference(false, f.storage);
+      f.runtime.subagentsChanged();
+
+      await vi.waitFor(() => {
+        expect(f.fake.servers[0]?.closed).toBe(true);
+        expect(f.goose()?.closed).toContain("session-1");
+      });
+      // Ordinary Compact after turning the setting off does not reuse the old
+      // shared session.
+      await f.runtime.session(agent, place, "compact");
+      expect(f.goose()?.turns).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it.each([
     ["connecting", true],
     ["error", true],

@@ -32,7 +32,7 @@ export function gooseSubagentsPreference(storage?: Storage): boolean {
 
 const readDefaultPreference = () => gooseSubagentsPreference();
 
-function subscribe(listener: () => void) {
+export function subscribeGooseSubagentsPreference(listener: () => void) {
   if (typeof window === "undefined") return () => {};
   const storage = (event: StorageEvent) => {
     if (event.key !== GOOSE_SUBAGENTS_KEY && event.key !== null) return;
@@ -48,7 +48,10 @@ function subscribe(listener: () => void) {
 }
 
 export function useGooseSubagentsPreference() {
-  return useSyncExternalStore(subscribe, readDefaultPreference);
+  return useSyncExternalStore(
+    subscribeGooseSubagentsPreference,
+    readDefaultPreference,
+  );
 }
 
 export function setGooseSubagentsPreference(

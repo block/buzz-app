@@ -43,7 +43,7 @@ test("a community that refuses this key says so once, with no raw status", async
     page.getByText("Saved sidebar preferences couldn’t refresh"),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "Buzz is having trouble connecting" }),
+    page.getByRole("dialog", { name: "Buzz is having trouble connecting" }),
   ).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("refused.png") });
 

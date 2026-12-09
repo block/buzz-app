@@ -62,7 +62,7 @@ function savedSignInTrouble(state: SessionSnapshot | undefined) {
   return undefined;
 }
 /** `savedSignInTrouble` for a community's sign-in server, as it changes. */
-function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
+export function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   const state = useSyncExternalStore(
     identity?.subscribe ?? noSubscribe,
     identity?.snapshot ?? noSnapshot,

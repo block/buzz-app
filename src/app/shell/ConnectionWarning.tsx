@@ -1,6 +1,7 @@
 import {
   useEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type FocusEvent,
 } from "react";
@@ -9,6 +10,7 @@ import { communityName } from "../../features/communities/names";
 import {
   CommunityRecoveryNotice,
   communityIdentity,
+  useSavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import {
@@ -17,7 +19,6 @@ import {
   useShownRecoveries,
 } from "../../features/relay/RecoveryNotice";
 import { WarningCircleIcon } from "../../shared/design-system/icons";
-import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   PopoverDescription,
@@ -26,17 +27,20 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
+import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { focusNextTopBarControl } from "../PluginUpdates";
 
 const RETRYING = "Retrying automatically.";
-/** Retry now restarts each recovery's delay sequence, so repeated clicks or a
- * held key within this long do nothing. */
-export const RETRY_NOW_COOLDOWN_MS = 3_000;
+/** After the toast closes, by dismissal or by recovery, trouble that starts
+ * within this long shows the icon alone. */
+export const RECOVERY_TOAST_QUIET_MS = 10 * 60_000;
 
-/** The one relay recovery notice, in the top bar on every page: a warning
- * icon while any held community's recovery has lasted its quiet delay. Its
- * popover names those communities and offers Retry now; recovery keeps
- * retrying on its own either way, and the icon leaves when it succeeds. */
+/** The one relay recovery notice, on every page, while any held community's
+ * recovery has lasted its quiet delay. It starts as a toast; dismissing the
+ * toast leaves a warning icon in the top bar, whose popover names those
+ * communities. Trouble that returns soon after a toast shows the icon alone.
+ * Recovery retries on its own, so neither offers a button to retry, and both
+ * leave when it succeeds. */
 export function ConnectionWarning({
   sessions,
   communities,
@@ -55,8 +59,29 @@ export function ConnectionWarning({
   const root = useRef<HTMLSpanElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
-  const retriedAt = useRef(Number.NEGATIVE_INFINITY);
   const shown = failing.length > 0;
+  // `toast`: the toast is up. `quiet`: this trouble began without one.
+  const [notice, setNotice] = useState({
+    shown: false,
+    toast: false,
+    quiet: false,
+    closedAt: Number.NEGATIVE_INFINITY,
+  });
+  if (notice.shown !== shown) {
+    const now = performance.now();
+    const toast = shown && now - notice.closedAt >= RECOVERY_TOAST_QUIET_MS;
+    setNotice({
+      shown,
+      toast,
+      quiet: shown && !toast,
+      closedAt: notice.toast ? now : notice.closedAt,
+    });
+  }
+  // What on this device holds up the first failing community, as the toast
+  // has room for one line; the popover says it per community.
+  const detail = useSavedSignInTrouble(
+    communityIdentity(identity, failing[0]?.origin),
+  );
   // Recovery removes the icon, and its popover, while one may hold focus. A
   // removed element does not always report blur, so check where focus landed.
   useEffect(() => {
@@ -80,20 +105,35 @@ export function ConnectionWarning({
   };
   return (
     <span ref={root} className="contents" {...track}>
-      {/* Mounted before it has text, and its text never changes while the
-          icon shows, so the notice is announced once, not on every retry. */}
+      {/* The toast announces itself. Trouble that shows the icon alone is
+          announced here: mounted before it has text, and its text never
+          changes while the icon shows, so once, not on every retry. */}
       <span role="status" className="sr-only">
-        {shown && `${RECOVERY_TITLE}. ${RETRYING}`}
+        {shown && notice.quiet && `${RECOVERY_TITLE}. ${RETRYING}`}
       </span>
-      {shown && (
+      {shown && notice.toast && (
+        <ToastNotice
+          title={RECOVERY_TITLE}
+          description={detail ? `${detail} ${RETRYING}` : RETRYING}
+          tone="info"
+          onDismiss={() =>
+            setNotice((now) => ({
+              ...now,
+              toast: false,
+              closedAt: performance.now(),
+            }))
+          }
+        />
+      )}
+      {shown && notice.shown && !notice.toast && (
         <PopoverRoot>
           <PopoverTrigger
+            openOnHover="preview"
             render={
               <IconButton
                 type="button"
                 variant="chrome"
                 aria-label={RECOVERY_TITLE}
-                title={RECOVERY_TITLE}
                 icon={<WarningCircleIcon size={16} className="text-warning" />}
               />
             }
@@ -113,20 +153,6 @@ export function ConnectionWarning({
                 );
               })}
             </ul>
-            <div className="mt-3 flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  const now = performance.now();
-                  if (now - retriedAt.current < RETRY_NOW_COOLDOWN_MS) return;
-                  retriedAt.current = now;
-                  for (const { recovery } of failing) recovery.retryNow();
-                }}
-              >
-                Retry now
-              </Button>
-            </div>
           </PopoverPopup>
         </PopoverRoot>
       )}

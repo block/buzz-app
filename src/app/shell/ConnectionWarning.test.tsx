@@ -20,7 +20,10 @@ import type { HeldRecovery } from "../../features/relay/RecoveryNotice";
 import { federatedFixture } from "../../features/federated-identity/testing";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
-import { ConnectionWarning, RETRY_NOW_COOLDOWN_MS } from "./ConnectionWarning";
+import {
+  ConnectionWarning,
+  RECOVERY_TOAST_QUIET_MS,
+} from "./ConnectionWarning";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -88,39 +91,77 @@ function mount(
 const icon = () => screen.queryByRole("button", { name: TITLE });
 const delay = (ms = RECOVERY_NOTICE_DELAY_MS) =>
   act(() => vi.advanceTimersByTimeAsync(ms));
+const toast = () => screen.queryByRole("dialog", { name: TITLE, hidden: true });
+/** Fails the community past the quiet delay, then dismisses the toast. */
+async function failToIcon(first: ReturnType<typeof community>) {
+  first.set("failed");
+  await delay();
+  await delay(100);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+  await delay(1000);
+}
 async function open() {
   fireEvent.click(screen.getByRole("button", { name: TITLE }));
   await delay(100);
   return screen.getByRole("dialog", { name: TITLE });
 }
 
-it("stays quiet for the notice delay, then shows the icon until recovery settles, and never a toast", async () => {
+it("stays quiet for the notice delay, shows a toast, and leaves the icon once the toast is dismissed", async () => {
   const alpha = community("Alpha");
   mount([alpha]);
   alpha.set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
   expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
   await delay(RECOVERY_NOTICE_DELAY_MS - 1);
+  expect(toast()).not.toBeInTheDocument();
   expect(icon()).not.toBeInTheDocument();
   await delay(1);
-  expect(icon()).toBeInTheDocument();
-  // Sonner would mount a card on its next frame; the icon is the one report.
   await delay(100);
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(toast()).toHaveTextContent(`${TITLE}Retrying automatically.`);
+  expect(icon()).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+  await delay(1000);
+  expect(toast()).not.toBeInTheDocument();
+  expect(icon()).toBeInTheDocument();
   alpha.set("settled");
   expect(icon()).not.toBeInTheDocument();
 });
 
-it("names the communities that are failing, and only those", async () => {
+it("shows the icon alone when trouble returns soon after a toast, and a toast again later", async () => {
+  const alpha = community("Alpha");
+  mount([alpha]);
+  alpha.set("failed");
+  await delay();
+  await delay(100);
+  expect(toast()).toBeInTheDocument();
+  // Recovery closes the toast; the quiet window runs from here.
+  alpha.set("settled");
+  await delay(1000);
+  expect(toast()).not.toBeInTheDocument();
+  await delay(RECOVERY_TOAST_QUIET_MS - RECOVERY_NOTICE_DELAY_MS - 2000);
+  alpha.set("failed");
+  await delay();
+  await delay(100);
+  expect(icon()).toBeInTheDocument();
+  expect(toast()).not.toBeInTheDocument();
+  alpha.set("settled");
+  await delay(RECOVERY_TOAST_QUIET_MS);
+  alpha.set("failed");
+  await delay();
+  await delay(100);
+  expect(toast()).toBeInTheDocument();
+  expect(icon()).not.toBeInTheDocument();
+});
+
+it("names the communities that are failing, and only those, with nothing to press", async () => {
   const [alpha, beta, gamma] = ["Alpha", "Beta", "Gamma"].map(community) as [
     ReturnType<typeof community>,
     ReturnType<typeof community>,
     ReturnType<typeof community>,
   ];
   mount([alpha, beta, gamma]);
-  alpha.set("failed");
   gamma.set("failed");
-  await delay();
+  await failToIcon(alpha);
   const popover = await open();
   expect(popover).toHaveAccessibleDescription("Retrying automatically.");
   expect(
@@ -128,6 +169,8 @@ it("names the communities that are failing, and only those", async () => {
       .getAllByRole("listitem")
       .map((item) => item.textContent),
   ).toEqual(["Alpha", "Gamma"]);
+  // Recovery retries on its own.
+  expect(within(popover).queryByRole("button")).not.toBeInTheDocument();
   // One community recovers while the popover is open: the other stays named.
   alpha.set("settled");
   expect(
@@ -137,38 +180,7 @@ it("names the communities that are failing, and only those", async () => {
   ).toEqual(["Gamma"]);
 });
 
-it("Retry now retries the failing communities at once, and no other", async () => {
-  const alpha = community("Alpha");
-  const beta = community("Beta");
-  mount([alpha, beta]);
-  alpha.set("failed");
-  await delay();
-  alpha.retry.mockClear();
-  const retryNow = within(await open()).getByRole("button", {
-    name: "Retry now",
-  });
-  fireEvent.click(retryNow);
-  expect(alpha.retry).toHaveBeenCalledOnce();
-  expect(beta.retry).not.toHaveBeenCalled();
-  // The read still fails: the icon stays while recovery keeps retrying.
-  expect(icon()).toBeInTheDocument();
-  // Each Retry now restarts the delay sequence, so repeated clicks or a held
-  // key inside the cooldown send nothing more.
-  alpha.retry.mockClear();
-  fireEvent.click(retryNow);
-  fireEvent.click(retryNow);
-  expect(alpha.retry).not.toHaveBeenCalled();
-  // Stop short of recovery's own next retry, one second after Retry now.
-  await delay(900);
-  fireEvent.click(retryNow);
-  expect(alpha.retry).not.toHaveBeenCalled();
-  await delay(RETRY_NOW_COOLDOWN_MS);
-  alpha.retry.mockClear();
-  fireEvent.click(retryNow);
-  expect(alpha.retry).toHaveBeenCalledOnce();
-});
-
-it("says under a community what on this device holds up its saved sign-in, from that community's own sign-in server", async () => {
+it("says what on this device holds up a saved sign-in, in the toast and under that community, from the community's own sign-in server", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
   const [alphaServer, betaServer] = [federatedFixture(), federatedFixture()];
@@ -180,20 +192,26 @@ it("says under a community what on this device holds up its saved sign-in, from 
     relay === beta.membership.id ? betaServer.service : alphaServer.service,
   );
   mount([alpha, beta], { ...alphaServer.service, forCommunity });
-  alpha.set("failed");
   beta.set("failed");
+  await delay();
+  await delay(100);
+  expect(toast()).toHaveTextContent(
+    /credential permissions.* Retrying automatically\.$/,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+  await delay(1000);
+  alpha.set("failed");
   await delay();
   const rows = within(await open()).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent(/^Alpha$/);
   expect(rows[1]).toHaveTextContent(/^Beta.*credential permissions/);
 });
 
-it("announces the notice once, not on each retry or each further community", async () => {
+it("leaves the announcement to the toast, and announces icon-only trouble once", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
   mount([alpha, beta]);
   const status = screen.getByRole("status");
-  expect(status).toBeEmptyDOMElement();
   const announced: string[] = [];
   const observer = new MutationObserver(() => {
     announced.push(status.textContent ?? "");
@@ -203,16 +221,15 @@ it("announces the notice once, not on each retry or each further community", asy
     characterData: true,
     subtree: true,
   });
+  await failToIcon(alpha);
+  alpha.set("settled");
+  expect(announced).toEqual([]);
   alpha.set("failed");
   await delay();
   expect(announced).toEqual([`${TITLE}. Retrying automatically.`]);
-  // Later retries, a manual retry and a second failing community say nothing.
+  // Later retries and a second failing community say nothing.
   await delay(60_000);
   beta.set("failed");
-  await delay();
-  fireEvent.click(
-    within(await open()).getByRole("button", { name: "Retry now" }),
-  );
   await delay(60_000);
   expect(announced).toHaveLength(1);
   alpha.set("settled");
@@ -225,8 +242,7 @@ it("announces the notice once, not on each retry or each further community", asy
 it("hands focus to the next top bar control when recovery removes the focused icon", async () => {
   const alpha = community("Alpha");
   mount([alpha]);
-  alpha.set("failed");
-  await delay();
+  await failToIcon(alpha);
   act(() => icon()?.focus());
   alpha.set("settled");
   expect(screen.getByRole("button", { name: "Next launcher" })).toHaveFocus();
@@ -235,10 +251,9 @@ it("hands focus to the next top bar control when recovery removes the focused ic
 it("hands focus on from the open popover, and leaves focus that already moved away", async () => {
   const alpha = community("Alpha");
   mount([alpha]);
-  alpha.set("failed");
-  await delay();
-  const retry = within(await open()).getByRole("button", { name: "Retry now" });
-  act(() => retry.focus());
+  await failToIcon(alpha);
+  const popover = await open();
+  expect(popover).toContainElement(document.activeElement as HTMLElement);
   alpha.set("settled");
   await delay(0);
   const next = screen.getByRole("button", { name: "Next launcher" });

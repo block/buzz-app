@@ -816,6 +816,50 @@ it.each(["checks disabled", "signature repaired"] as const)(
   },
 );
 
+it("offers folder updates found by one check together when they arrive apart", async () => {
+  const f = fixture();
+  const configuration = f.state().configuration;
+  if (configuration.status !== "ready") throw new Error("Expected catalog");
+  const notes: PluginInfo = {
+    ...f.plugin,
+    updateSource: { root: "/plugins/notes", path: "." },
+  };
+  const other: PluginInfo = {
+    ...f.plugin,
+    manifest: { ...f.plugin.manifest, id: "example.other", name: "Other" },
+    updateSource: { root: "/plugins/other", path: "." },
+  };
+  const reads = new Map<string, () => void>();
+  const checkFolder = vi.fn(
+    (id: string) =>
+      new Promise<typeof f.candidate>((resolve) => {
+        const plugin = id === other.manifest.id ? other : notes;
+        reads.set(id, () =>
+          resolve({ ...f.candidate, manifest: plugin.manifest }),
+        );
+      }),
+  );
+  Object.assign(f.imports, { checkFolder });
+  f.emit({
+    configuration: {
+      ...configuration,
+      catalog: { ...configuration.catalog, plugins: [notes, other] },
+    },
+  });
+  f.mount();
+  await waitFor(() => expect(reads.size).toBe(2));
+  await act(async () => {
+    reads.get(notes.manifest.id)?.();
+  });
+  expect(screen.queryByRole("button", { name: /^Update Notes\b/ })).toBeNull();
+  await act(async () => {
+    reads.get(other.manifest.id)?.();
+  });
+  expect(
+    await screen.findByRole("button", { name: "Update 2 plugins" }),
+  ).toBeInTheDocument();
+});
+
 it("offers several plugin updates from one top-bar menu", async () => {
   const user = userEvent.setup();
   const f = fixture();

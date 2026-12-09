@@ -306,6 +306,12 @@ export function createPluginUpdates(
   // Saved-folder reads in flight. They stay out of the shared status so a
   // slow volume never blocks Git updates; explicit waits are bounded.
   const folderReads = new Set<Promise<void>>();
+  // Reads that still hold back a batch of update notices; a hung read
+  // stops counting after the same bound as the explicit waits.
+  const countedFolderReads = new Map<
+    Promise<void>,
+    ReturnType<typeof setTimeout>
+  >();
   const allFolderReads = () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
@@ -674,6 +680,8 @@ export function createPluginUpdates(
         .check(plugin, authorizeGit, eligible)
         .finally(() => {
           folderReads.delete(read);
+          clearTimeout(countedFolderReads.get(read));
+          countedFolderReads.delete(read);
           // With no Git sources, the folder reads are the whole check.
           if (!folderReads.size && !hasGitSources()) {
             lastCheck = Date.now();
@@ -681,6 +689,13 @@ export function createPluginUpdates(
           } else publish();
         });
       folderReads.add(read);
+      countedFolderReads.set(
+        read,
+        setTimeout(() => {
+          countedFolderReads.delete(read);
+          publish();
+        }, FOLDER_READ_WAIT_MS),
+      );
       started = true;
     }
     if (started) publish();
@@ -1295,10 +1310,14 @@ export function createPluginUpdates(
     check,
     /** Settles when every folder read in flight has published, or after a bound. */
     folderReads: allFolderReads,
+    /** Whether a folder read that started recently is still in flight. */
+    folderReading: () => countedFolderReads.size > 0,
     nextCheck: () => delay(!!pending),
     dispose() {
       closed = true;
       clearTimeout(freshnessTimer);
+      for (const timer of countedFolderReads.values()) clearTimeout(timer);
+      countedFolderReads.clear();
       unsubscribe();
       unsubscribeChecks();
       for (const queue of queues.values()) {

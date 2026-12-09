@@ -743,8 +743,15 @@ it("stops waiting on a stalled folder read after a bound", async () => {
     await vi.advanceTimersByTimeAsync(14_999);
     expect(checkFolder).toHaveBeenCalledOnce();
     expect(settled).toBe(false);
+    expect(updates.folderReading()).toBe(true);
+    const listener = vi.fn();
+    const unsubscribe = updates.subscribe(listener);
     await vi.advanceTimersByTimeAsync(1);
+    unsubscribe();
     expect((await refreshed).status).not.toBe("checking");
+    // A hung read stops holding back update notices, and says so.
+    expect(updates.folderReading()).toBe(false);
+    expect(listener).toHaveBeenCalled();
   } finally {
     updates.dispose();
   }

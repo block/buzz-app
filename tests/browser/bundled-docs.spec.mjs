@@ -588,6 +588,14 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   await article.getByRole("button", { name: "Link", exact: true }).click();
   const linkDialog = page.getByRole("dialog", { name: "Add link" });
   await expect(linkDialog.getByRole("textbox", { name: "URL" })).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-back")),
+  );
+  await expect(linkDialog).toBeHidden();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("buzz:history-forward")),
+  );
+  await expect(linkDialog.getByRole("textbox", { name: "URL" })).toBeVisible();
   await expect(
     linkDialog.getByRole("combobox", { name: "Link destination" }),
   ).toHaveCount(0);
@@ -735,6 +743,24 @@ Unsaved source edit. Rich edit.`.trimEnd(),
       )
       .toBe(true);
   }
+  // Resolving a conflict over an open dialog must not stack another visit.
+  await pageAction(page, article, "Revision history");
+  await page
+    .getByRole("menuitem", { name: /Connected docs plan.*You/ })
+    .last()
+    .click();
+  await page.evaluate(() =>
+    window.docsFixture.agentEdit(window.docsFixture.plan, "Unseen edit", false),
+  );
+  await preview.getByRole("button", { name: "Restore this version" }).click();
+  await page
+    .getByRole("dialog", { name: "This doc has a newer revision" })
+    .getByRole("button", { name: "Use latest version" })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  await page.goBack();
+  await expect(preview).toBeHidden();
   expect(errors.unexplained()).toEqual([]);
 });
 

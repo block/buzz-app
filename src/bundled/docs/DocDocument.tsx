@@ -1076,6 +1076,7 @@ export function DocDocument({
               onChange={setMarkdown}
               disabled={blocking}
               linkOpen={dialog === "link"}
+              linkVisit={view?.dialog === "link"}
               onLinkOpenChange={(open) => setDialog(open ? "link" : undefined)}
               onSave={() => {
                 if (!overSizeLimit && (saveError || restoreFrom)) void save();

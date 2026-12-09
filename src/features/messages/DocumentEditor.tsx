@@ -149,6 +149,7 @@ export type DocumentEditorProps = {
   onSave?(): void;
   toolbarTarget?: HTMLElement | null;
   toolbarAction?: ReactNode;
+  tabFocus?: boolean;
   source?: boolean;
   onSourceChange?(source: boolean): void;
 };
@@ -259,6 +260,7 @@ export function DocumentEditor({
   onSave,
   toolbarTarget = null,
   toolbarAction,
+  tabFocus,
   source: sourceMode = false,
   onSourceChange,
   linkVisit = false,
@@ -495,6 +497,7 @@ export function DocumentEditor({
                 aria-label={label}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
+                data-tab-focus={tabFocus || undefined}
                 maxLength={Math.min(
                   maxLength,
                   allowOversizedDraft

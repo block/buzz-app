@@ -914,7 +914,7 @@ it.each([false, true])(
     if (hasDraft)
       expect(
         screen.getByText(
-          "Showing your unsaved local draft. Open History to view saved versions.",
+          "Showing your unsaved local draft. Use the version menu to view saved versions.",
         ),
       ).toBeVisible();
     await user.type(text, "cannot change");
@@ -948,7 +948,7 @@ it.each(["closed", "reopened", "edited"])(
     canvas.save.mockResolvedValueOnce(saved);
     fireEvent.change(text, { target: { value: saved.content } });
     await user.click(screen.getByRole("button", { name: "Save Canvas" }));
-    await waitFor(() => expect(text).toBeEnabled());
+    await waitFor(() => expect(text).toHaveFocus());
     expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toBeNull();
     canvas.history.mockResolvedValue({
       revisions: [saved, old],
@@ -961,6 +961,14 @@ it.each(["closed", "reopened", "edited"])(
     );
     await user.click(screen.getByRole("button", { name: /^Restore$/ }));
     await waitFor(() => expect(canvas.save).toHaveBeenCalledTimes(2));
+    const confirm = screen.getByRole("dialog", {
+      name: "Restore this version?",
+    });
+    expect(
+      within(confirm).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(confirm).toBeVisible();
     cleanup();
     const reopened =
       state !== "closed"
@@ -1032,34 +1040,45 @@ it("loads history only on demand and preserves draft/base through preview and ca
   expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual(before);
   expect(canvas.save).not.toHaveBeenCalled();
 });
-it("keeps a draft when Restore fails and returns to Viewing on retry", async () => {
-  const user = userEvent.setup();
-  const { canvas } = historyFixture();
-  const editor = screen.getByRole("textbox", { name: "Canvas Markdown" });
-  await waitFor(() => expect(editor).toHaveValue(head.content));
-  fireEvent.change(editor, { target: { value: "Local edits" } });
-  canvas.save.mockRejectedValueOnce(new Error("Restore unavailable"));
-  await openHistory(user);
-  await user.click(
-    screen.getByRole("button", { name: "Restore this version" }),
-  );
-  const confirm = screen.getByRole("dialog", { name: "Restore this version?" });
-  const restore = within(confirm).getByRole("button", { name: /^Restore$/ });
-  await user.click(restore);
-  expect(await within(confirm).findByRole("alert")).toHaveTextContent(
-    "Restore unavailable",
-  );
-  expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual({
-    content: "Local edits",
-    base: head.id,
-  });
-  await user.click(restore);
-  await waitFor(() => expect(confirm).not.toBeInTheDocument());
-  expect(
-    screen.getByRole("article", { name: "Saved Canvas" }),
-  ).toHaveTextContent(old.content);
-  expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
-});
+it.each([false, true])(
+  "refreshes after Restore fails and keeps an existing draft: %s",
+  async (hasDraft) => {
+    const user = userEvent.setup();
+    const { canvas } = historyFixture();
+    const editor = screen.getByRole("textbox", { name: "Canvas Markdown" });
+    await waitFor(() => expect(editor).toHaveValue(head.content));
+    if (hasDraft)
+      fireEvent.change(editor, { target: { value: "Local edits" } });
+    const remote = { ...head, id: "e".repeat(64), content: "Remote edit" };
+    canvas.save.mockRejectedValueOnce(new Error("Restore unavailable"));
+    await openHistory(user);
+    await user.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    const confirm = screen.getByRole("dialog", {
+      name: "Restore this version?",
+    });
+    const restore = within(confirm).getByRole("button", { name: /^Restore$/ });
+    canvas.read.mockResolvedValue(remote);
+    await user.click(restore);
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent(
+      "Restore unavailable",
+    );
+    expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual(
+      hasDraft ? { content: "Local edits", base: head.id } : null,
+    );
+    expect(editor).toHaveValue(hasDraft ? "Local edits" : remote.content);
+    expect(!!within(confirm).queryByText(/discards your unsaved draft/)).toBe(
+      hasDraft,
+    );
+    await user.click(restore);
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    expect(
+      screen.getByRole("article", { name: "Saved Canvas" }),
+    ).toHaveTextContent(old.content);
+    expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
+  },
+);
 it("saves a chosen version against the head from Refresh history", async () => {
   const user = userEvent.setup();
   const remote = { ...head, content: "Remote edit", id: "b".repeat(64) };

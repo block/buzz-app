@@ -82,6 +82,7 @@ export function CanvasEditor({
   const historyOpen = !!history;
   const [revisionToUse, setRevisionToUse] = useState<RelayEvent>();
   const [restoreError, setRestoreError] = useState("");
+  const [saveStatus, setSaveStatus] = useState("");
   const [editorRevision, setEditorRevision] = useState(0);
   const revisionTrigger = useRef<HTMLElement | null>(null);
   const revisionApplied = useRef(false);
@@ -238,7 +239,7 @@ export function CanvasEditor({
     setRecovering(true);
     void load(replace, replace).finally(() => setRecovering(false));
   };
-  const save = async (revision?: RelayEvent) => {
+  const save = async (revision?: RelayEvent, trigger?: HTMLButtonElement) => {
     if (readOnly || busy) return;
     const generation = ++operation.current;
     // An editor that opens during this write starts from this snapshot and
@@ -261,6 +262,12 @@ export function CanvasEditor({
       // Retire the saved draft even if this editor has closed since.
       if (!revision || ownsStoredDraft) retire(stored);
       if (generation === operation.current) {
+        if (
+          trigger &&
+          (document.activeElement === trigger ||
+            document.activeElement === document.body)
+        )
+          handoff.current = trigger;
         setHead(event);
         setBase(event.id);
         setAdopted(event.content);
@@ -271,7 +278,7 @@ export function CanvasEditor({
           setHistory(undefined);
           revisionApplied.current = true;
           setRevisionToUse(undefined);
-        }
+        } else setSaveStatus("Canvas saved.");
       }
     } catch (reason) {
       if (generation === operation.current) {
@@ -279,7 +286,7 @@ export function CanvasEditor({
           reason instanceof Error ? reason.message : String(reason);
         if (revision) {
           setRestoreError(message);
-          await load();
+          await load(!dirty);
         } else setError(message);
       }
     } finally {
@@ -290,6 +297,7 @@ export function CanvasEditor({
     }
   };
   const updateDraft = (content: string) => {
+    setSaveStatus("");
     setDraft(content);
     if (differs(content)) writeView(scope, key, { content, base });
     else retire(viewRevision(scope, key));
@@ -321,7 +329,14 @@ export function CanvasEditor({
       aria-label="Save Canvas"
       title="Save Canvas"
       loading={busy}
-      onClick={() => void save()}
+      onClick={(event) =>
+        void save(
+          undefined,
+          event.currentTarget === document.activeElement
+            ? event.currentTarget
+            : undefined,
+        )
+      }
     >
       Save
     </Button>
@@ -396,6 +411,9 @@ export function CanvasEditor({
       >
         {readOnly && <p role="status">Canvas is read-only.</p>}
         {controls}
+        <span aria-live="polite" className="sr-only">
+          {saveStatus}
+        </span>
         <section hidden={tab !== "view"} aria-label="Saved Canvas view">
           {/* View stays mounted so returning to it does not render again. */}
           <CanvasView
@@ -419,8 +437,8 @@ export function CanvasEditor({
           <div className={`${styles.stack} ${panelStyles.editBody}`}>
             {readOnly && loaded && dirty && (
               <p role="status">
-                Showing your unsaved local draft. Open History to view saved
-                versions.
+                Showing your unsaved local draft. Use the version menu to view
+                saved versions.
               </p>
             )}
             {sourceEditing ? (
@@ -442,6 +460,7 @@ export function CanvasEditor({
                 key={editorRevision}
                 ref={formattedEditor}
                 label="Canvas body"
+                tabFocus
                 placeholder="Write your Canvas…"
                 editing={tab === "edit"}
                 disabled={!loaded || busy}
@@ -529,7 +548,11 @@ export function CanvasEditor({
             </Button>
             <Button
               variant="prominent"
-              disabled={!revisionToUse || !canUseRevision(revisionToUse)}
+              disabled={
+                !revisionToUse ||
+                !canUseRevision(revisionToUse) ||
+                (!!restoreError && head?.content === revisionToUse.content)
+              }
               loading={busy}
               onClick={() => {
                 if (revisionToUse && canUseRevision(revisionToUse)) {

@@ -542,7 +542,15 @@ export function createChannelKit({
               : []),
           ],
         });
-        await confirm(id);
+        try {
+          await confirm(id);
+        } catch (reason) {
+          if (!source || reason instanceof CanvasConflictError) throw reason;
+          // The restore may be selected even if exact confirmation was lost.
+          const selected = await canvas.read(channel).catch(() => undefined);
+          if (selected?.id === id) return selected;
+          throw reason;
+        }
         const selected = await canvas.read(channel);
         if (selected?.id !== id)
           throw new Error(

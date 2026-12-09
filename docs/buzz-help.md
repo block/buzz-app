@@ -90,7 +90,8 @@ if that desktop app is up and running.
   right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
-  for formatting tools or **Markdown source** for direct Markdown editing.
+  for formatting tools. In Editing, toggle **Markdown source** to edit the
+  Markdown directly.
   Open the dropdown beside the mode selector to choose a saved version.
   Review the changes and choose **Restore** to publish that version immediately.
   The version you replaced stays in history.

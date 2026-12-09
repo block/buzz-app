@@ -235,16 +235,28 @@ export function threadInChannel(
 /** The visit of `opening`'s tab, for `current`'s viewer: the conversation
  * the tab is beside, with the panel as its detail. The detail names the
  * conversation the panel was opened in when that is another one, so the
- * address restores the panel acting where it was opened. */
+ * address restores the panel acting where it was opened. A tab beside the
+ * current conversation leaves its inline thread in place. */
 export function panelVisit(
   current: ConversationTarget,
   opening: Pick<PanelOpening, "channelId" | "rootId" | "beside" | "target">,
 ) {
+  const channelId = panelSide(opening);
+  const inline = channelId === current.channelId && current.inline;
   return {
     version: 1 as const,
     kind: "conversation" as const,
     scope: current.scope,
-    channelId: panelSide(opening),
+    channelId,
+    ...(inline && {
+      inline,
+      ...(current.inlineMessage
+        ? { inlineMessage: current.inlineMessage }
+        : {}),
+      ...(current.inlineChannel
+        ? { inlineChannel: current.inlineChannel }
+        : {}),
+    }),
     detail: {
       target: opening.target,
       ...(opening.rootId ? { rootId: opening.rootId } : {}),

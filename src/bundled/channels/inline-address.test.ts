@@ -97,14 +97,20 @@ describe("inline address", () => {
       messageLink: true as const,
     };
     const earlier = { ...inline, messageId: reply, threadRootId: reply };
+    const panel = { ...inline, detail: { target: "https://example.org/item" } };
     const closed = inlineDismissal(tab, root, true);
     // The visit on screen leaves; the tab's earlier visit stays for Back.
     expect(closed?.visits(tab)).toBe(true);
     expect(closed?.visits(inline)).toBe(true);
     expect(closed?.visits(earlier)).toBe(false);
+    expect(closed?.visits(panel)).toBe(false);
     // The side pane keeps its own selection: the fallback names no tab.
     expect(parseOpenTarget(closed?.fallback)).toEqual(conversation);
     expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
+    expect(inlineDismissal(panel, root)?.fallback).toEqual({
+      ...conversation,
+      detail: panel.detail,
+    });
   });
 
   it("renames a reply's inline visits to its root, and only when they differ", () => {

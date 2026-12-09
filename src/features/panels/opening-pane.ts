@@ -77,15 +77,16 @@ export function besideInline(
 }
 
 /** The visits that leave with the thread `rootId` read inline over
- * `current`'s conversation: the ones that read it there and name no message
- * of their own, and `current`, the visit on screen. A tab's visit that kept
- * the sheet beside it stays, so Back still reaches that tab. */
+ * `current`'s conversation: the ones that read it there and name no tab
+ * of their own, and `current`, the visit on screen. An earlier tab's visit
+ * that kept the sheet beside it stays, so Back still reaches that tab. */
 export const sheetVisits =
   (current: Conversation, rootId: string) => (visit: OpenTarget) =>
     sameConversation(visit, current) &&
     visit.kind === "conversation" &&
     visit.inline === rootId &&
-    (!visit.messageId || targetKey(visit) === targetKey(current));
+    ((!visit.messageId && (!visit.detail || !!visit.layer)) ||
+      targetKey(visit) === targetKey(current));
 
 /** Opens `target` for a link chosen in a tab or panel of `pane`. A visit
  * opened from the side pane is remembered, so the page that applies it knows

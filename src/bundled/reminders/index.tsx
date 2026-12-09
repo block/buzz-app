@@ -27,6 +27,7 @@ import type { ChannelMessage } from "../../features/relay/contracts";
 import { canMarkMessageUnread } from "../../features/messages/MessageManagement";
 import styles from "./Reminders.module.css";
 import { noState, noSubscribe, scopeOf, useReminders } from "./react";
+import { reminderCreateTool } from "./tools";
 
 export const inject = [
   "pages",
@@ -34,6 +35,7 @@ export const inject = [
   "navigation",
   "conversation",
   "notifications",
+  "agents",
 ];
 
 // The last check time per `<origin>:<viewer>`, so reminders that came due
@@ -76,6 +78,7 @@ export function suggestsIn(session: RelaySession, channelId: string) {
 
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
+  ctx.agents.addTool(reminderCreateTool((key) => ctx.agents.relay(key)));
   // Checks, and a tick while the page is open, advance `now` for the badge and
   // page.
   let now = nowSeconds();

@@ -63,10 +63,11 @@ export type Reminders = Readonly<{
    * undefined, and resolves with the new item's id. Keeps the arguments
    * existing callers pass, so `label` comes last. */
   create(
-    target: ReminderTarget,
+    target: ReminderTarget | undefined,
     notBefore?: number,
     note?: string,
     label?: string,
+    signal?: AbortSignal,
   ): Promise<string>;
   /** Makes a reminder pending at this due time, or undated when undefined. */
   snooze(id: string, notBefore: number | undefined): Promise<void>;
@@ -288,9 +289,11 @@ export function createReminders(options: {
       .catch(() => {});
     return run;
   }
-  async function write(intent: ReminderIntent) {
-    const event = await host.sign(intent, signal);
-    await options.publish(event, signal);
+  async function write(intent: ReminderIntent, active = signal) {
+    active.throwIfAborted();
+    const event = await host.sign(intent, active);
+    active.throwIfAborted();
+    await options.publish(event, active);
     if (await accept([event])) publishChange();
   }
   // `label` is explicit: passing undefined removes it.
@@ -386,19 +389,25 @@ export function createReminders(options: {
       loading = read;
       return loading;
     },
-    async create(target, notBefore, note, label) {
+    async create(target, notBefore, note, label, caller) {
+      const trimmed = note?.trim();
+      if (!target && !trimmed)
+        throw new Error("A reminder needs a message or note");
       const d = randomD();
-      await write({
-        d,
-        createdAt: now(),
-        ...(notBefore !== undefined ? { notBefore } : {}),
-        content: {
-          target,
-          ...(note?.trim() ? { note: note.trim() } : {}),
-          status: "pending",
-          ...(label !== undefined ? { label } : {}),
+      await write(
+        {
+          d,
+          createdAt: now(),
+          ...(notBefore !== undefined ? { notBefore } : {}),
+          content: {
+            ...(target ? { target } : {}),
+            ...(trimmed ? { note: trimmed } : {}),
+            status: "pending",
+            ...(label !== undefined ? { label } : {}),
+          },
         },
-      });
+        caller ? AbortSignal.any([signal, caller]) : signal,
+      );
       return d;
     },
     snooze: (id, notBefore) =>

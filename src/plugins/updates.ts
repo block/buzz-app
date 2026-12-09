@@ -315,7 +315,8 @@ export function createPluginUpdates(
   const allFolderReads = () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
-      Promise.all([...folderReads]),
+      // A read already past its bound doesn't make later callers wait again.
+      Promise.all([...countedFolderReads.keys()]),
       new Promise((resolve) => {
         timer = setTimeout(resolve, FOLDER_READ_WAIT_MS);
       }),

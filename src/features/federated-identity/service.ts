@@ -56,7 +56,8 @@ export type SignInEnding = Readonly<{
     | "ended-by-server"
     | "signed-out"
     | "already-ended"
-    | "not-confirmed";
+    | "not-confirmed"
+    | "unusable";
   /** The failure code that came with it, such as `network-timeout`. */
   failure: string | null;
 }>;

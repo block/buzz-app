@@ -670,10 +670,12 @@ computer running Buzz, then select **Retry upload**.
   checks the saved sign-in once more before it opens the browser.
 - **Asked to sign in again often**: **Recent sign-in events** in **Settings →
   Identity** lists recent sign-ins that expired, were ended by the server or
-  were signed out on this device, and sign-in checks that couldn't finish,
-  with why when Buzz knows. A failed check less than a day after the last
-  one listed is merged into that entry, which keeps its time and reason,
-  unless a sign-in ended in between. Each ending is listed once, however many
+  were signed out on this device, saved sign-ins this computer couldn't use
+  (its secure key was missing or refused, or the server changed how it signs
+  you in), and sign-in checks that couldn't finish, with why when Buzz knows.
+  A failed check less than a day after the last one listed is merged into
+  that entry, which keeps its time and reason, unless a sign-in ended in
+  between. Each ending is listed once, however many
   Buzz windows saw it, after Buzz removes that sign-in from this device; while
   a sign-out couldn't finish, the list stays beside **Try again**. It holds
   times and reasons only, and removing your key from this device clears it.

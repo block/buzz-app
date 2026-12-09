@@ -3041,8 +3041,9 @@ export class AgentsService extends Service implements Agents {
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
-  /** The latest list request still being read. */
-  private latestList?: Promise<void> | undefined;
+  /** The newest list request that has landed, and who waits for one. */
+  private listSettled = 0;
+  private listWaiters: (() => void)[] = [];
   /** Each running cleanup of a deleted membership, by key, how to stop it,
    * and whether it finished. */
   private cleaning = new Map<
@@ -4209,8 +4210,7 @@ export class AgentsService extends Service implements Agents {
       return () => {
         clearInterval(tick);
         // A list still being read is stale: it must not reopen communities.
-        this.listed++;
-        this.latestList = undefined;
+        this.settleList(++this.listed);
         for (const stop of stops) stop();
         for (const origin of [...this.bound.keys()]) this.unbind(origin);
         runnersOf(this).clear();
@@ -10311,13 +10311,17 @@ export class AgentsService extends Service implements Agents {
   async refresh() {
     if (!this.native) return;
     const turn = ++this.listed;
-    const run = this.readList(this.native, turn).finally(() => {
-      if (this.latestList === run) this.latestList = undefined;
-    });
-    this.latestList = run;
-    await run;
-    // A newer read replaced this one: its caller waits for the latest to land.
-    while (turn !== this.listed && this.latestList) await this.latestList;
+    await this.readList(this.native, turn);
+    // A newer read replaced this one: wait until one at least as new lands.
+    while (this.listSettled < turn)
+      await new Promise<void>((resolve) => {
+        this.listWaiters.push(resolve);
+      });
+  }
+
+  private settleList(turn: number) {
+    if (turn > this.listSettled) this.listSettled = turn;
+    for (const wake of this.listWaiters.splice(0)) wake();
   }
 
   private async readList(native: AgentsNative, turn: number) {
@@ -10375,10 +10379,14 @@ export class AgentsService extends Service implements Agents {
         error: message(error),
       });
     }
-    this.watch();
-    this.update();
-    this.notify();
-    this.sync();
+    try {
+      this.watch();
+      this.update();
+      this.notify();
+      this.sync();
+    } finally {
+      this.settleList(turn);
+    }
   }
 
   /** Brings the relay in line with the saved identities: publishes each name

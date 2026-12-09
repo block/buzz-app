@@ -10012,6 +10012,40 @@ describe("overlapping list reads", () => {
     expect(service.local()).toMatchObject({ status: "ready" });
   });
 
+  it("wakes a superseded refresh when a newer read lands past one that never settles", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const stuck = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    const third = service.refresh();
+    await vi.waitFor(() => expect(reads.at(-1)).not.toBe(stuck));
+    reads.at(-1)?.resolve([identity]);
+    await Promise.all([first, third]);
+    expect(service.local()).toMatchObject({
+      status: "ready",
+      agents: [{ pubkey: bot }],
+    });
+    stuck?.resolve([]);
+    await second;
+  });
+
+  it("lets an older refresh go once a newer read has already landed", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    reads.at(-1)?.resolve([identity]);
+    await second;
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await first;
+    expect(service.local()).toMatchObject({ status: "ready" });
+  });
+
   it("gives every overlapping refresh the newest read's failure", async () => {
     const { service, reads } = start();
     const first = service.refresh();

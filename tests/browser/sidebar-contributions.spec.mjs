@@ -989,16 +989,10 @@ appTest.describe("Solo header accessories", () => {
         });
         const draft = group.getByRole("textbox", { name: "New task title" });
         const channel = group.getByRole("button", { name: title, exact: true });
-        const label = channel.locator(".navigation-item-label");
         await channel.hover();
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(newTask).toHaveCSS("opacity", "1");
-        const mask = await label.evaluate(
-          (element) => getComputedStyle(element).maskImage,
-        );
-        expect(mask).not.toBe("none");
         await newTask.hover();
-        await expect(label).toHaveCSS("mask-image", mask);
         await actions.click();
         const menu = page.getByRole("menu", { name: `Actions for ${title}` });
         await expect(menu).toBeVisible();

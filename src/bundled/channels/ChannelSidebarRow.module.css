@@ -70,14 +70,12 @@
   :where(html[data-keyboard-navigation])
     .row[data-row-action]:has(:focus-visible)
     :is([data-channel-row-action], [data-solo-row-action]) {
-    --sidebar-action-hover-delay: var(--sidebar-action-hover-enter-delay, 0s);
     opacity: 1;
     pointer-events: auto;
   }
   .row[data-row-action]:not([data-action-menu-open], :has(:focus-visible))
     :is([data-channel-row-action], [data-solo-row-action]) {
-    transition: opacity var(--sidebar-action-hover-timing, 0s)
-      var(--sidebar-action-hover-delay, 0s);
+    transition: opacity var(--sidebar-action-hover-timing, 0s);
   }
   .row[data-row-action="solo"] > [data-solo-shared] {
     transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
@@ -98,11 +96,6 @@
     visibility: hidden;
     transition: none;
   }
-  /* Keep mask state stable at rest so hover fade triggers no layout pass. */
-  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
-  :where(.row[data-row-action] .select) :global(.navigation-item-label) {
-    mask-image: linear-gradient(black, black);
-  }
   /* Keep badges in their usual column until the trailing menu appears.
      Shift with transform so hover triggers no layout pass. */
   :is(
@@ -119,11 +112,11 @@
     }
     /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; a class selector, not [class~=], because Chromium treats [class~=] as a class-attribute feature and this :has() rule would restyle every classed element in the sidebar on unread changes. */
     & .select :global(.navigation-item-label) {
-      mask-image: linear-gradient(
-        to left,
-        transparent var(--row-action-reserve),
-        black calc(var(--row-action-reserve) + var(--space-2))
-      );
+      clip-path: inset(0 var(--row-action-reserve) 0 0);
+    }
+    /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+    &:dir(rtl) .select :global(.navigation-item-label) {
+      clip-path: inset(0 0 0 var(--row-action-reserve));
     }
   }
 }

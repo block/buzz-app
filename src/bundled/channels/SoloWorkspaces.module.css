@@ -149,7 +149,6 @@
     :has([aria-expanded="true"][aria-haspopup="menu"])
   )
   > [data-solo-row-action] {
-  --sidebar-action-hover-delay: var(--sidebar-action-hover-enter-delay, 0s);
   opacity: 1;
   pointer-events: auto;
 }
@@ -278,8 +277,7 @@
       :has([aria-expanded="true"][aria-haspopup="menu"])
     )
     > [data-solo-row-action] {
-    transition: opacity var(--sidebar-action-hover-timing, 0s)
-      var(--sidebar-action-hover-delay, 0s);
+    transition: opacity var(--sidebar-action-hover-timing, 0s);
   }
   .organizedRow :is([data-solo-row-action], [data-solo-shared]) {
     position: absolute;

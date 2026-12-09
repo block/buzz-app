@@ -152,14 +152,10 @@
           }
         }
 
-        /* Fade before the portaled plus even while it holds the pointer. */
+        /* Clip the title before the portaled plus even while it holds the pointer. */
         /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
         &:has(> [data-channel-row-action]) :global(.navigation-item-label) {
-          mask-image: linear-gradient(
-            to left,
-            transparent calc(var(--size-control-sm) + var(--space-1)),
-            black calc(var(--size-control-sm) + var(--space-3))
-          );
+          clip-path: inset(0 calc(var(--size-control-sm) + var(--space-1)) 0 0);
         }
       }
     }

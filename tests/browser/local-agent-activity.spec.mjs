@@ -1114,6 +1114,6 @@ test.describe("A membership note during a Solo chat turn", () => {
         tags: [["h", "alpha"]],
       }),
     );
-    await expect(end.getByRole("button")).toHaveCount(1);
+    await expect(end.getByRole("button", { name: /plan\.md/ })).toHaveCount(1);
   });
 });

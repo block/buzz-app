@@ -17,6 +17,7 @@ import { VideoPlayer } from "./VideoPlayer";
 import { AudioAttachment } from "./AudioAttachment";
 import { VoiceNoteCard } from "../../bundled/voice-notes/VoiceNoteCard";
 import { AttachmentDownloadContext } from "./AttachmentDownloadContext";
+import { MessageRow } from "./MessageRow";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -263,4 +264,60 @@ it("does not listen for menu downloads outside the desktop host", () => {
     </ToastProvider>,
   );
   expect(listen).not.toHaveBeenCalled();
+});
+
+it("downloads every image of a message from its menu", async () => {
+  const image = (letter: string) =>
+    `https://relay.test/media/${letter.repeat(64)}.png`;
+  const native = (target: string) =>
+    `buzz-media://localhost/${encodeURIComponent(target)}`;
+  render(
+    <ToastProvider>
+      <MessageRow
+        row={{
+          id: "message",
+          channelId: "channel",
+          authorId: "author",
+          content: "Screenshots",
+          createdAt: 1,
+          mentions: [],
+          participants: [],
+          reactions: [],
+          replyCount: 0,
+          attachments: [
+            { url: image("b"), kind: "image", name: "one.png" },
+            { url: image("c"), kind: "image" },
+          ],
+        }}
+        profile={undefined}
+        media={native}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+      />
+    </ToastProvider>,
+  );
+  const downloadAll = async () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Download all images" }),
+    );
+  };
+  await downloadAll();
+  expect(await screen.findByText("Saved 2 images to Downloads")).toBeVisible();
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "media_download"),
+  ).toEqual([
+    ["media_download", { source: native(image("b")), name: "one.png" }],
+    ["media_download", { source: native(image("c")), name: "" }],
+  ]);
+  vi.mocked(invoke).mockRejectedValueOnce("offline");
+  await downloadAll();
+  expect(
+    await screen.findByText("Couldn’t download 1 of 2 images"),
+  ).toBeVisible();
 });

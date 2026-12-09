@@ -48,6 +48,10 @@ import {
   useMarkdownAsTypedPreference,
 } from "../features/messages/markdown-input-preference";
 import {
+  setEmoticonPreference,
+  useEmoticonPreference,
+} from "../features/messages/emoticon-preference";
+import {
   setUnreadFirstPreference,
   useUnreadFirstPreference,
 } from "../features/search/unread-first-preference";
@@ -123,6 +127,7 @@ export function AppearanceSettings({
   const smoothWheel = smoothWheelPreference.usePreference();
   const smoothWheelError = smoothWheelPreference.useSaveError();
   const markdownAsTyped = useMarkdownAsTypedPreference();
+  const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
   const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
@@ -602,6 +607,12 @@ export function AppearanceSettings({
               onCheckedChange={setMarkdownAsTypedPreference}
             />
             <SwitchPreferenceRow
+              label="Convert emoticons to emoji"
+              description="An emoticon typed as its own word, such as :D or <3, becomes its emoji when you press Space or Enter."
+              checked={emoticons.enabled}
+              onCheckedChange={setEmoticonPreference}
+            />
+            <SwitchPreferenceRow
               label="Show unread first in search"
               description="With nothing typed, search leads with unread channels and DMs and selects the newest."
               checked={unreadFirst.enabled}
@@ -729,6 +740,20 @@ export function AppearanceSettings({
               }
             >
               Retry saving formatting preference
+            </Button>
+          </ToastNotice>
+        )}
+        {active && emoticons.unsaved && (
+          <ToastNotice
+            title="Emoticon preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device. Try again."
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setEmoticonPreference(emoticons.enabled)}
+            >
+              Retry saving emoticon preference
             </Button>
           </ToastNotice>
         )}

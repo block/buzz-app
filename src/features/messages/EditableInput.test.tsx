@@ -38,6 +38,7 @@ import {
 import { messageLinkParts } from "./message-link-parts";
 import { setMessageAutocorrectPreference } from "./autocorrect-preference";
 import { setMarkdownAsTypedPreference } from "./markdown-input-preference";
+import { setEmoticonPreference } from "./emoticon-preference";
 import { profileMentionParts } from "./profile-mentions";
 import {
   serializeNode,
@@ -2002,6 +2003,21 @@ it("converts the emoticon ending at the caret on request, in one undo step", () 
   const fence = mount("```\n:)");
   act(() => expect(fence.input.convertEmoticon()).toBe(false));
   expect(fence.markdown()).toBe("```\n:)");
+});
+
+it("keeps emoticons as typed once this device turns conversion off", async () => {
+  act(() => setEmoticonPreference(false));
+  try {
+    const h = mount();
+    await h.user.keyboard("nice :D ");
+    expect(h.input).toHaveValue("nice :D ");
+    await h.user.keyboard(":)");
+    act(() => expect(h.input.convertEmoticon()).toBe(false));
+    expect(h.input).toHaveValue("nice :D :)");
+  } finally {
+    act(() => setEmoticonPreference(true));
+    localStorage.removeItem("buzz-message-emoticons.v1");
+  }
 });
 
 it("keeps typing after an Enter conversion as its own undo step", async () => {

@@ -111,6 +111,7 @@ import {
   sharedComponents,
 } from "../markdown/MarkdownDocument";
 import { composerEmoticon } from "./composer-emoticons";
+import { useEmoticonPreference } from "./emoticon-preference";
 import {
   MARKDOWN_IMAGE_LIMIT,
   type MarkdownImageOptions,
@@ -504,6 +505,7 @@ export function EditableInput({
   const view = useRef<EditorView | null>(null);
   const { enabled: autocorrect } = useMessageAutocorrectPreference();
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
+  const { enabled: emoticons } = useEmoticonPreference();
   const current = useRef({
     draft,
     decorationsFor,
@@ -526,6 +528,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   });
   current.current = {
     draft,
@@ -549,6 +552,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   };
   const tokenClassName = styles.token ?? "";
   const tokenClass = useRef(tokenClassName);
@@ -2759,7 +2763,9 @@ export function EditableInput({
                 text,
                 current.current.markdownMode,
               ) ??
-              composerEmoticon(editor.state, text);
+              (current.current.emoticons
+                ? composerEmoticon(editor.state, text)
+                : null);
             const conversion = block ?? editor.state.tr;
             if (
               block ||
@@ -3431,7 +3437,12 @@ export function EditableInput({
       convertEmoticon: {
         configurable: true,
         value: () => {
-          if (!editable() || composing.current || editor.composing)
+          if (
+            !current.current.emoticons ||
+            !editable() ||
+            composing.current ||
+            editor.composing
+          )
             return false;
           const tr = composerEmoticon(editor.state, "");
           if (!tr) return false;

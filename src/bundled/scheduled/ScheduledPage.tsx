@@ -15,6 +15,7 @@ import type {
 import type { RelayData } from "../../features/relay/service";
 import { ClockIcon } from "../../shared/design-system/icons";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { FullPageSurface } from "../../shared/design-system/ui/FullPageSurface";
 import {
   PanelHeader,
@@ -46,15 +47,39 @@ function useAllScheduled(relay: RelayData) {
   return { connection, scheduled, state };
 }
 
-/** Sidebar count of scheduled messages still to send or to recover. */
-export function ScheduledBadge({ relay }: { relay: RelayData }) {
-  const { state } = useAllScheduled(relay);
-  const count = state.schedules.filter(needsAttention).length;
-  return count ? (
-    <span className={styles.badge}>
-      <CountBadge count={count} label={`${count} scheduled`} />
-    </span>
-  ) : null;
+/** How many scheduled messages are still to send or to recover. */
+export function useScheduledCount(scheduled: ScheduledSends | undefined) {
+  const state = useSyncExternalStore(
+    scheduled?.subscribe ?? noSubscribe,
+    scheduled?.snapshot ?? noState,
+    scheduled?.snapshot ?? noState,
+  );
+  return state.schedules.filter(needsAttention).length;
+}
+
+/** The Messages sidebar's Scheduled row, opening the Scheduled page. */
+export function ScheduledSidebarRow({
+  count,
+  selected,
+  onOpen,
+}: {
+  count: number;
+  selected: boolean;
+  onOpen(): void;
+}) {
+  return (
+    <NavigationItem
+      label="All scheduled"
+      icon={<ClockIcon size={16} />}
+      selected={selected}
+      onClick={onOpen}
+      trailing={
+        <span className={styles.badge}>
+          <CountBadge count={count} label={`${count} scheduled`} />
+        </span>
+      }
+    />
+  );
 }
 
 export function ScheduledPage({

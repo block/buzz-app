@@ -3,7 +3,6 @@ import {
   BellIcon,
   BrowserIcon,
   ChatsCircleIcon,
-  ClockIcon,
   NoteIcon,
   GearIcon,
   LightningIcon,
@@ -48,7 +47,6 @@ export function orderPages(pages: readonly RegisteredPage[]) {
 const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.inbox/inbox", BellIcon],
   ["buzz.drafts-and-sent/drafts-sent", SendIcon],
-  ["buzz.scheduled/scheduled", ClockIcon],
   ["buzz.reminders/reminders", AlarmIcon],
   ["buzz.agents/agents", RobotIcon],
   ["buzz.workflows/workflows", LightningIcon],
@@ -126,27 +124,7 @@ export function addPinsByLabel(
 /** The card's rows: pinned plugins' pages in pin order, then the open page
  * while it isn't pinned, so the open destination always shows. Without pins,
  * every page. */
-/** Host-owned rows: listed first whenever registered, never pinned. */
-const hostRows = ["buzz.scheduled/scheduled"];
-export const isHostRow = (page: RegisteredPage) => hostRows.includes(page.key);
-
 export function pinnedPages(
-  pages: readonly RegisteredPage[],
-  pins: readonly string[] | undefined,
-  selected: string,
-) {
-  const host = pages.filter(isHostRow);
-  return [
-    ...host,
-    ...pluginPages(
-      pages.filter((page) => !isHostRow(page)),
-      pins,
-      selected,
-    ),
-  ];
-}
-
-function pluginPages(
   pages: readonly RegisteredPage[],
   pins: readonly string[] | undefined,
   selected: string,

@@ -1,7 +1,7 @@
 import type { PluginModule } from "../../plugins/api";
 import { needsAttention } from "../../features/messages/ScheduleSend";
 import type { ScheduledSends } from "../../features/relay/scheduled-sends";
-import { ScheduledBadge, ScheduledPage } from "./ScheduledPage";
+import { ScheduledPage } from "./ScheduledPage";
 
 export const inject = ["pages", "relay", "navigation"];
 
@@ -13,8 +13,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "scheduled",
     title: "Scheduled",
     layout: "workspace",
-    primary: true,
-    badge: () => <ScheduledBadge relay={relay} />,
+    // Listed by the Messages sidebar's own Scheduled section, not as a plugin.
+    conversationNavigation: true,
     component: () => <ScheduledPage relay={relay} navigator={navigation} />,
   } as const;
   ctx.effect(() => {

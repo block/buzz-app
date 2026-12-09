@@ -57,6 +57,7 @@ import { SpringLoadedNavigationItem } from "../../features/channel-navigation/Sp
 import {
   DEFAULT_ACTIVE_WINDOW_SECONDS,
   SIDEBAR_PAGES_SECTION,
+  SIDEBAR_SCHEDULED_SECTION,
   workspaceSectionOrder,
   type SidebarFilterMode,
 } from "../../features/relay/sidebar-preferences";
@@ -171,6 +172,10 @@ import {
   useChannelNavigation,
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
+import {
+  ScheduledSidebarRow,
+  useScheduledCount,
+} from "../scheduled/ScheduledPage";
 import styles from "./Channels.module.css";
 import { dmIdentity } from "../../features/identity-names/participant-order";
 import {
@@ -691,6 +696,8 @@ export function ChannelInventory({
       });
   }, []);
   const hasPages = !!pages;
+  const scheduledCount = useScheduledCount(queries.scheduledSends);
+  const hasScheduled = scheduledCount > 0;
   const cards = useMemo(
     () =>
       sidebarSections(
@@ -701,9 +708,11 @@ export function ChannelInventory({
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
         hasPages,
+        hasScheduled,
       ),
     [
       hasPages,
+      hasScheduled,
       sidebarChannels,
       preferences.data,
       hiddenDms.hiddenIds,
@@ -1023,6 +1032,17 @@ export function ChannelInventory({
     },
     [navigator, relay, queries, scope, viewer],
   );
+  const openScheduled = useCallback(() => {
+    const parts = splitPartition(scope);
+    if (!viewer || !parts) return;
+    void navigator.open({
+      version: 1,
+      kind: "page",
+      pluginId: "buzz.scheduled",
+      pageId: "scheduled",
+      scope: { viewer, communityOrigin: parts.communityOrigin },
+    });
+  }, [navigator, scope, viewer]);
   const openActivityMessage = useCallback(
     (
       channelId: string,
@@ -2472,6 +2492,29 @@ export function ChannelInventory({
                         onToggle={(open) => sidebar.toggle(section.key, open)}
                       >
                         {pages}
+                      </DroppableSidebarSection>
+                    ) : section.key === SIDEBAR_SCHEDULED_SECTION ? (
+                      <DroppableSidebarSection
+                        key={section.key}
+                        groupIndex={topLevelGroupIds.indexOf(section.key)}
+                        // A section drop target that accepts no rows.
+                        accepts={[]}
+                        reorderable={orderWritable}
+                        move={sectionMove(section.key)}
+                        sectionKey={section.key}
+                        title={section.title}
+                        hideMoreActions={!orderWritable}
+                        open={!sidebar.collapsed.includes(section.key)}
+                        onToggle={(open) => sidebar.toggle(section.key, open)}
+                      >
+                        <ScheduledSidebarRow
+                          count={scheduledCount}
+                          selected={
+                            target.kind === "page" &&
+                            target.pluginId === "buzz.scheduled"
+                          }
+                          onOpen={openScheduled}
+                        />
                       </DroppableSidebarSection>
                     ) : (
                       <DroppableSidebarSection

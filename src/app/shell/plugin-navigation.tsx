@@ -15,7 +15,6 @@ import {
   listsInSidebar,
   pagePresentation,
   resolvePluginPins,
-  isHostRow,
 } from "./presentation";
 
 /** The Plugins card's pins and its All plugins row, which lists every plugin
@@ -42,10 +41,7 @@ export function usePluginNavigation({
   const saved = useSavedPluginPins();
 
   const sidebarPages = useMemo(
-    () =>
-      orderPages(
-        pages.filter((page) => listsInSidebar(page) && !isHostRow(page)),
-      ),
+    () => orderPages(pages.filter(listsInSidebar)),
     [pages],
   );
   const pins = useMemo(

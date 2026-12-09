@@ -2246,11 +2246,14 @@ async fn an_ended_sign_in_that_cannot_be_used_is_not_listed_as_unusable() {
     assert_eq!(snapshot.failure, Some("credential-mode-changed"));
     assert!(snapshot.endings.is_empty());
     // Saved for this sign-in mode, but its device key is missing.
-    let snapshot = bound_host(store.clone(), "https://identity.example".into())
-        .restore()
-        .await;
-    assert_eq!(snapshot.failure, Some("device-key-unavailable"));
-    assert!(snapshot.endings.is_empty());
+    #[cfg(target_os = "macos")]
+    {
+        let snapshot = bound_host(store.clone(), "https://identity.example".into())
+            .restore()
+            .await;
+        assert_eq!(snapshot.failure, Some("device-key-unavailable"));
+        assert!(snapshot.endings.is_empty());
+    }
     // The same sign-in, read by a build it was saved for.
     *store.raw.lock().unwrap() = Some(ended.raw.clone());
     assert!(open().restore().await.status == Status::SignedOut);

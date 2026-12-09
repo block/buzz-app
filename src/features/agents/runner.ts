@@ -35,7 +35,7 @@ import type {
   Trigger,
   TurnPlace,
   Agents,
-} from "./service";
+} from "./types";
 import type { AttentionSpend } from "./attention-spend";
 import type { RoutedPick, TurnPick } from "./model-routes";
 import type {
@@ -793,7 +793,7 @@ export type RunnerHost = {
     signal: AbortSignal,
     nativePlacement?: true,
     pinNativePlacement?: () => Promise<void> | undefined,
-  ): ReturnType<NonNullable<import("./service").Delivery["routeConversation"]>>;
+  ): ReturnType<NonNullable<import("./types").Delivery["routeConversation"]>>;
   protection?(agent: Agent): AgentHandle["protection"];
   agentTypes(): ReturnType<NonNullable<AgentHandle["agentTypes"]>>;
   createAgent(
@@ -4225,7 +4225,7 @@ export class AgentRunners {
         | ReturnType<NonNullable<RunnerHost["prepareSession"]>>
         | undefined;
       const prepareSession: NonNullable<
-        import("./service").Delivery["prepareSession"]
+        import("./types").Delivery["prepareSession"]
       > = async (placement, deferred = false) => {
         admission ??=
           this.host.prepareSession?.(
@@ -4298,7 +4298,7 @@ export class AgentRunners {
           ? {
               routeConversation: async (
                 placement: Parameters<
-                  NonNullable<import("./service").Delivery["routeConversation"]>
+                  NonNullable<import("./types").Delivery["routeConversation"]>
                 >[0],
                 admissionSignal = signal,
               ) => {

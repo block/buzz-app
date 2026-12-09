@@ -37,6 +37,14 @@ export function publicMessageNeighbor(
   index: number,
   direction: -1 | 1,
 ) {
+  return rows[publicMessageNeighborIndex(rows, index, direction)];
+}
+
+function publicMessageNeighborIndex(
+  rows: readonly ChannelMessage[],
+  index: number,
+  direction: -1 | 1,
+) {
   for (
     let next = index + direction;
     next >= 0 && next < rows.length;
@@ -44,10 +52,10 @@ export function publicMessageNeighbor(
   ) {
     const row = rows[next];
     if (!row) continue;
-    if (row.audience !== "agents") return row;
-    if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
+    if (row.audience !== "agents") return next;
+    if (rows[index] && row.authorId !== rows[index]?.authorId) break;
   }
-  return undefined;
+  return -1;
 }
 
 /** The conversation's latest message for its working cue: the newest public
@@ -68,4 +76,38 @@ export function newestRow(
     if (row && test(row)) return row;
   }
   return undefined;
+}
+
+/** Bubbles end a group with its avatar; compact lists start it with one. Only
+ * the group joined by the current response cue can borrow its playback. */
+export function responseAvatarAnchors(
+  rows: readonly ChannelMessage[],
+  respondingAgent: string | undefined,
+  sameGroup: (
+    previous: ChannelMessage,
+    current: ChannelMessage,
+  ) => boolean = continuesMessageGroup,
+): ReadonlySet<string> {
+  if (!respondingAgent) return new Set();
+  let index = publicMessageNeighborIndex(rows, rows.length, -1);
+  const last = rows[index];
+  if (
+    last?.authorId !== respondingAgent ||
+    last.membership ||
+    last.workflowOwnerId
+  )
+    return new Set();
+  let first = last;
+  while (index > 0) {
+    index = publicMessageNeighborIndex(rows, index, -1);
+    const previous = rows[index];
+    if (
+      !previous ||
+      previous.threadRootId !== first.threadRootId ||
+      !sameGroup(previous, first)
+    )
+      break;
+    first = previous;
+  }
+  return new Set([first.id, last.id]);
 }

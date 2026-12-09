@@ -2742,6 +2742,8 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     profiles: { snapshot: () => profiles, subscribe },
     agentChoices: { snapshot: () => library, subscribe },
     typing: { snapshot: () => noTyping, subscribe },
+    // A focused avatar opens its profile preview, which reads this.
+    directMessages: { available: false },
   } as unknown as RelaySession;
   // What an accessory draws under the row for work the row's author still
   // runs: `live` while it shows, `leaving` while it animates out, and
@@ -2807,6 +2809,11 @@ it("stacks onto its author's work shown under it, and is whole again when that w
       accessories: { snapshot: () => entries, subscribe },
     },
   };
+  // jsdom has no top layer: show an open preview, so focus can enter it.
+  const showPopover = HTMLElement.prototype.showPopover;
+  HTMLElement.prototype.showPopover = function () {
+    this.style.display = "block";
+  };
   const view = renderMessage(props);
   try {
     const part = (selector: string) => {
@@ -2818,6 +2825,9 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     const work = () => part("[data-agent-response-preview]");
     const avatar = (inside: HTMLElement) =>
       within(inside).queryByRole("button", { name: "View Mic profile" });
+    // The first control of the one profile preview that is open.
+    const inPreview = () =>
+      screen.getByRole("button", { name: "View profile" });
     // Alone, the message ends its own group, with its avatar.
     expect(avatar(message())).toBeInTheDocument();
     expect(message()).not.toHaveAttribute("data-stack-next");
@@ -2869,7 +2879,12 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     act(() => show(undefined));
     expect(message()).toHaveAttribute("data-stack-next");
     expect(avatar(message())).toHaveFocus();
-    act(() => avatar(message())?.blur());
+    // Focus in the avatar's preview holds it as focus on the avatar does.
+    const held = inPreview();
+    act(() => held.focus());
+    expect(held).toHaveFocus();
+    expect(avatar(message())).toBeInTheDocument();
+    act(() => held.blur());
     expect(avatar(message())).toBeNull();
     // Two requests' work under the message end its group with one avatar, on
     // the later one. When that one leaves and the other stays, the avatar,
@@ -2891,8 +2906,17 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     act(() => show(undefined));
     expect(avatar(message())).toBeInTheDocument();
     expect(avatar(message())).not.toHaveFocus();
+    // Focus in the preview of the avatar on the work is focus on that avatar:
+    // it returns to the message's own when the work moves.
+    act(() => show("live"));
+    act(() => avatar(work())?.focus());
+    act(() => inPreview().focus());
+    act(() => show(undefined));
+    expect(avatar(message())).toHaveFocus();
   } finally {
     view.unmount();
+    if (showPopover) HTMLElement.prototype.showPopover = showPopover;
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   }
 });
 

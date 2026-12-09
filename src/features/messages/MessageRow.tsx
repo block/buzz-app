@@ -403,6 +403,26 @@ function MessageRowContent({
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
+  // The control last focused in this row's own avatar or in its profile
+  // preview. The preview is drawn outside the avatar, but is inside it in
+  // React's tree, so its focus events arrive at the avatar.
+  const ownAvatarFocus = useRef<EventTarget | null>(null);
+  // A window in the background reports no focus or blur, so a focus that moved
+  // on while it was there released nothing. Back in front, the avatar keeps
+  // its place only while the focus is still on it or in its preview.
+  useEffect(() => {
+    if (!avatarFocused) return;
+    const recheck = () => {
+      const active = document.activeElement;
+      if (
+        !ownAvatar.current?.contains(active) &&
+        active !== ownAvatarFocus.current
+      )
+        setAvatarFocused(false);
+    };
+    window.addEventListener("focus", recheck);
+    return () => window.removeEventListener("focus", recheck);
+  }, [avatarFocused]);
   // The control that had keyboard focus in the avatar on work that has left.
   // The focus stays on the group's avatar, wherever that is drawn next.
   const avatarFocusReturns = useRef<Element | undefined>(undefined);
@@ -418,6 +438,12 @@ function MessageRowContent({
       if (!avatarFocus) return;
       avatarFocusReturns.current = avatarFocus;
       setAvatarReturns(true);
+      // Where the avatar is drawn next settles in commits that end with this
+      // task. Past it, an avatar drawn under this row is not this one moving.
+      queueMicrotask(() => {
+        if (avatarFocusReturns.current === avatarFocus)
+          avatarFocusReturns.current = undefined;
+      });
     };
   }, []);
   // An intervening move of the focus wins.
@@ -430,10 +456,16 @@ function MessageRowContent({
   useLayoutEffect(() => {
     if (!avatarReturns) return;
     // Work still joined draws the avatar, and takes the focus when it does.
-    if (!continued && takeAvatarFocus())
-      ownAvatar.current
-        ?.querySelector("button")
-        ?.focus({ preventScroll: true });
+    if (!continued && takeAvatarFocus()) {
+      const own = ownAvatar.current?.querySelector("button");
+      own?.focus({ preventScroll: true });
+      // A window in the background reports no focus, so the hold does not
+      // wait for the event.
+      if (own && document.activeElement === own) {
+        ownAvatarFocus.current = own;
+        setAvatarFocused(true);
+      }
+    }
     setAvatarReturns(false);
   }, [avatarReturns, continued, takeAvatarFocus]);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
@@ -1201,13 +1233,12 @@ function MessageRowContent({
       channelId={row.channelId}
       target={target}
       onOpen={openLink}
-      // Only this row's own copy holds its place for focus; the copy that
-      // ends the group stays where it is drawn.
-      onFocusChange={(focused) =>
-        setAvatarFocused(
-          focused && !!ownAvatar.current?.contains(document.activeElement),
-        )
-      }
+      // Only this row's own copy holds its place for focus, which it takes
+      // where it is drawn; the copy that ends the group stays where it is
+      // drawn. Focus that leaves either releases the hold.
+      onFocusChange={(focused) => {
+        if (!focused) setAvatarFocused(false);
+      }}
       trigger={
         <IconButton
           size={
@@ -1740,10 +1771,15 @@ function MessageRowContent({
               (!(flat ? stackPrevious : stackNext) ||
                 avatarFocused ||
                 (avatarReturns && !continued)) && (
+                // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
                 <div
                   ref={ownAvatar}
                   className={styles.messageAvatar}
                   data-message-avatar=""
+                  onFocus={(event) => {
+                    ownAvatarFocus.current = event.target;
+                    setAvatarFocused(true);
+                  }}
                 >
                   {avatar}
                 </div>

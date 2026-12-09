@@ -77,6 +77,10 @@ export function AgentResponsePreview({
   const stackPrevious = stacked || !!group;
   const hiddenAvatar = stackPrevious && flat;
   const avatarSlot = useRef<HTMLDivElement>(null);
+  // The control last focused in the avatar or in its profile preview. The
+  // preview is drawn outside the slot, but is inside it in React's tree, so
+  // its focus events arrive at the slot.
+  const avatarFocus = useRef<EventTarget | null>(null);
   const join = continues === "live" ? group?.join : undefined;
   // The group's avatar is here only while this is joined, so no painted frame
   // shows it on the message as well. The slot outlives the leave by one
@@ -88,9 +92,14 @@ export function AgentResponsePreview({
     const leave = join();
     setJoined(true);
     return () => {
+      // Focus in the avatar's preview is focus on the avatar.
       const focused = avatarSlot.current?.ownerDocument.activeElement;
       leave(
-        focused && avatarSlot.current?.contains(focused) ? focused : undefined,
+        focused &&
+          (avatarSlot.current?.contains(focused) ||
+            focused === avatarFocus.current)
+          ? focused
+          : undefined,
       );
       setJoined(false);
     };
@@ -143,7 +152,14 @@ export function AgentResponsePreview({
         <div className={styles.messageContent}>
           {group && !flat ? (
             drawsAvatar && (
-              <div ref={avatarSlot} className={styles.messageAvatar}>
+              // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
+              <div
+                ref={avatarSlot}
+                className={styles.messageAvatar}
+                onFocus={(event) => {
+                  avatarFocus.current = event.target;
+                }}
+              >
                 {group.avatar}
               </div>
             )

@@ -119,8 +119,13 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(popups).toHaveLength(0);
 
     // A card that draws in ahead of the ones beside it leaves the row at its
-    // start, and once someone scrolls the row it still snaps to a card.
-    const late = rows.filter({ has: page.locator("[data-late-card]") });
+    // start, even after a click on one of them, and once someone scrolls the
+    // row it still snaps to a card.
+    const late = rows.filter({
+      has: page.locator('a[href="https://f.example.org/"]'),
+    });
+    await late.getByRole("link").first().click();
+    await page.evaluate(() => dispatchEvent(new Event("fixture:draw-late")));
     await expect(late.locator("[data-late-card]")).toBeVisible();
     const frames = () =>
       page.evaluate(

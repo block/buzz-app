@@ -176,7 +176,7 @@ const siteOverride: PluginModule = {
         </button>
       ),
     });
-    // Draws nothing until its read lands, after the web cards beside it.
+    // Draws nothing until the test lands its read, after the cards beside it.
     ctx.conversation.registerLinkPreview({
       id: "late",
       title: "Late notes",
@@ -184,8 +184,9 @@ const siteOverride: PluginModule = {
       component: function Late({ open }) {
         const [ready, setReady] = useState(false);
         useEffect(() => {
-          const timer = setTimeout(() => setReady(true), 900);
-          return () => clearTimeout(timer);
+          const draw = () => setReady(true);
+          addEventListener("fixture:draw-late", draw);
+          return () => removeEventListener("fixture:draw-late", draw);
         }, []);
         return ready ? (
           <button type="button" data-late-card onClick={open}>

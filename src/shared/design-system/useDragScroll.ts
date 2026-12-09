@@ -88,8 +88,17 @@ function settle(row: HTMLElement, speed: number) {
 }
 
 /** Snapping starts with the first input that could scroll the row. */
-function moved(row: HTMLElement) {
+function startSnapping(row: HTMLElement) {
   row.dataset.moved = "";
+}
+
+/** Focus from the keyboard, which may scroll the row to the tile. A mouse
+ * press focuses the tile under it, which must stay put. */
+function keyboardFocus(event: FocusEvent<HTMLElement>) {
+  return (
+    event.target !== event.currentTarget &&
+    event.target.matches(":focus-visible")
+  );
 }
 
 /** Settles the row on a snap position once it stops scrolling. A passive
@@ -143,7 +152,8 @@ export function useDragScroll() {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       dragged.current = false;
       const row = event.currentTarget;
-      moved(row);
+      // Touch scrolls the row natively; a mouse moves it only once it drags.
+      if (event.pointerType !== "mouse") startSnapping(row);
       if (event.pointerType !== "mouse" || event.button !== 0) return;
       if (row.scrollWidth <= row.clientWidth) return;
       if (
@@ -171,6 +181,7 @@ export function useDragScroll() {
         row.setPointerCapture(event.pointerId);
         // Snapping would pull the row back to a tile on every step.
         row.dataset.dragging = "";
+        startSnapping(row);
         stopGlide(row);
         row.ownerDocument.getSelection()?.removeAllRanges();
       }
@@ -183,14 +194,14 @@ export function useDragScroll() {
       const row = event.currentTarget;
       if (!event.deltaX && !event.shiftKey) return;
       if (row.dataset.moved !== undefined) return;
-      moved(row);
+      startSnapping(row);
       settleWhenStill(row);
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
-      moved(event.currentTarget);
+      startSnapping(event.currentTarget);
     },
     onFocus(event: FocusEvent<HTMLElement>) {
-      moved(event.currentTarget);
+      if (keyboardFocus(event)) startSnapping(event.currentTarget);
     },
     onPointerUp: release,
     onPointerCancel: release,

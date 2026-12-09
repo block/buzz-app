@@ -68,6 +68,7 @@ import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
+import { useResponseBoundaries } from "./response-boundaries";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
@@ -833,6 +834,8 @@ function ThreadMessages({
     channelId,
   );
   const stableActivity = useStableRowActivity();
+  const { boundaries: responseBoundaries, register: registerResponseBoundary } =
+    useResponseBoundaries();
   const resolvedRoot = snapshot.root?.id;
   const reportRoot = useRef(onResolvedRoot);
   reportRoot.current = onResolvedRoot;
@@ -2320,17 +2323,19 @@ function ThreadMessages({
         row.audience === "agents"
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
-      const children = tree.children.get(row.id);
-      const continuation =
-        !!previousReply &&
+      const previousRow =
+        previousReply &&
         previousReply !== snapshot.root &&
-        previousParent === parent &&
-        continuesMessageGroup(
-          row.audience === "agents"
+        previousParent === parent
+          ? row.audience === "agents"
             ? previousReply
-            : publicMessageNeighbor(siblings, index, -1),
-          row,
-        );
+            : publicMessageNeighbor(siblings, index, -1)
+          : undefined;
+      const continuation =
+        !!previousRow &&
+        !responseBoundaries.has(previousRow.id) &&
+        continuesMessageGroup(previousRow, row);
+      const children = tree.children.get(row.id);
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
       // order; the top level compares with its own previous row.
@@ -2366,6 +2371,11 @@ function ThreadMessages({
               presentation.repliedAgents.get(row.id),
             )}
             stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
+            registerResponseBoundary={
+              !inside && row.audience !== "agents"
+                ? registerResponseBoundary
+                : undefined
+            }
             recordedActivity={stableActivity.activity(
               row.id,
               recordedActivity,
@@ -2386,6 +2396,7 @@ function ThreadMessages({
               presentation.bubbleAnchors.has(row.id) ||
               (joinsLive && row.id === lastMessage?.id) ||
               (!!nextRow &&
+                !responseBoundaries.has(row.id) &&
                 continuesMessageGroup(row, nextRow) &&
                 !children?.length)
             }

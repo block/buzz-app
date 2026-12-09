@@ -22,6 +22,7 @@ export function continuesMessageGroup(
     !current.threadTitle &&
     previous.channelId === current.channelId &&
     previous.authorId === current.authorId &&
+    current.groupAfter !== previous.id &&
     // Agent activity stacks under anything; details are for people too, so
     // they stack with the author's messages.
     (current.audience === "agents" || previous.audience !== "agents") &&
@@ -36,6 +37,7 @@ export function publicMessageNeighbor(
   rows: readonly ChannelMessage[],
   index: number,
   direction: -1 | 1,
+  authorId = rows[index]?.authorId,
 ) {
   for (
     let next = index + direction;
@@ -45,7 +47,7 @@ export function publicMessageNeighbor(
     const row = rows[next];
     if (!row) continue;
     if (row.audience !== "agents") return row;
-    if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
+    if (authorId !== undefined && row.authorId !== authorId) return undefined;
   }
   return undefined;
 }

@@ -167,6 +167,8 @@ export type ChannelMessage = Readonly<{
   /** Signed `buzz:request` tag: the agent's claim of the triggering message
    * this update belongs to, separate from its flattened reply link. */
   request?: string;
+  /** The author's preceding message whose agent response began a new visual turn. */
+  groupAfter?: string;
   /** Signed display metadata for an automatic execution-failure reply. */
   notice?: "execution-failure";
   /** Original kind 40008. Untrusted display metadata; content stays a raw patch. */

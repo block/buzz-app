@@ -45,6 +45,7 @@ import {
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
+import { useResponseBoundaries } from "./response-boundaries";
 import {
   continuesMessageGroup,
   newestRow,
@@ -885,6 +886,8 @@ function Timeline({
     [presentation.groups, chronologicalRows, newMessageBoundaryId],
   );
   const stableActivity = useStableRowActivity(chronologicalRows);
+  const { boundaries: responseBoundaries, register: registerResponseBoundary } =
+    useResponseBoundaries();
   const rowById = useMemo(() => {
     let byId: Map<string, ChannelMessage> | undefined;
     return (id: string) => {
@@ -2839,6 +2842,11 @@ function Timeline({
                     presentation.repliedAgents.get(row.id),
                   )}
                   stoppedRequest={stoppedRequest(row.id)}
+                  registerResponseBoundary={
+                    !inside && row.audience !== "agents"
+                      ? registerResponseBoundary
+                      : undefined
+                  }
                   recordedActivity={stableActivity.activity(
                     row.id,
                     presentation.byRow.get(row.id),
@@ -2847,6 +2855,7 @@ function Timeline({
                   stackPrevious={
                     inside ||
                     (!!previousRow &&
+                      !responseBoundaries.has(previousRow.id) &&
                       !foldedActivity.has(previousRow.id) &&
                       continuesMessageGroup(previousRow, row))
                   }
@@ -2858,6 +2867,7 @@ function Timeline({
                       !row.membership &&
                       row.authorId === liveAgents[0]) ||
                     (!!nextRow &&
+                      !responseBoundaries.has(row.id) &&
                       !foldedActivity.has(nextRow.id) &&
                       continuesMessageGroup(row, nextRow))
                   }

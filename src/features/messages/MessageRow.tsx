@@ -41,6 +41,10 @@ import { WorkflowByline } from "./WorkflowByline";
 import { threadWorkingAgents } from "../agents/thread-working";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
+import {
+  ResponseOwner,
+  type RegisterResponseBoundary,
+} from "./response-boundaries";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { MessageLink } from "../conversation/MessageLink";
 import {
@@ -166,6 +170,7 @@ export type MessageRowProps = {
   representedAgents?: readonly string[] | undefined;
   repliedAgents?: readonly string[] | undefined;
   stoppedRequest?: ChannelMessage | undefined;
+  registerResponseBoundary?: RegisterResponseBoundary | undefined;
   staticMentions?: boolean | undefined;
   getThreadRoot?: (() => ChannelMessage | undefined) | undefined;
   session?: RelaySession | undefined;
@@ -353,6 +358,7 @@ function MessageRowContent({
   representedAgents,
   repliedAgents,
   stoppedRequest,
+  registerResponseBoundary,
   alignViewer = true,
 
   mediaMode = "inline",
@@ -1436,25 +1442,33 @@ function MessageRowContent({
   // Work the message started, such as an agent's activity and its controls.
   const responseContent = () =>
     active && session && scope && extensions?.accessories ? (
-      <ComposerAccessories
-        registry={extensions.accessories}
-        placement="response"
-        representedAgents={representedAgents}
-        repliedAgents={repliedAgents}
-        stoppedRequest={stoppedRequest}
-        messageLayout={layout}
-        session={session}
-        scope={scope}
-        channelId={row.channelId}
-        threadRootId={row.threadRootId}
-        message={row}
-        onFocusedRemoval={() =>
-          menuTrigger.current?.focus({ preventScroll: true })
-        }
-        openThread={openSummaryThread}
-        canOpen={canOpenLink ?? (() => false)}
-        open={openLink}
-      />
+      <ResponseOwner
+        value={{
+          messageId: row.id,
+          authorId: row.authorId,
+          register: registerResponseBoundary,
+        }}
+      >
+        <ComposerAccessories
+          registry={extensions.accessories}
+          placement="response"
+          representedAgents={representedAgents}
+          repliedAgents={repliedAgents}
+          stoppedRequest={stoppedRequest}
+          messageLayout={layout}
+          session={session}
+          scope={scope}
+          channelId={row.channelId}
+          threadRootId={row.threadRootId}
+          message={row}
+          onFocusedRemoval={() =>
+            menuTrigger.current?.focus({ preventScroll: true })
+          }
+          openThread={openSummaryThread}
+          canOpen={canOpenLink ?? (() => false)}
+          open={openLink}
+        />
+      </ResponseOwner>
     ) : null;
   const reactionsInBubble =
     !attachmentOnly && !row.huddle && !shownRow && !emojiOnly && !row.diff;

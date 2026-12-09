@@ -6,7 +6,14 @@ import {
 } from "../../features/agents/attention";
 import type { Agent, AgentChange, Agents } from "../../features/agents/service";
 import { type AgentRecord, setAttention } from "../../features/agents/store";
-import { dream, memory, notes, withFeature } from "./features";
+import {
+  dream,
+  featureState,
+  interestState,
+  memory,
+  notes,
+  withFeature,
+} from "./features";
 import {
   cannotEdit,
   featureOn,
@@ -154,7 +161,7 @@ it("arms Nightly review at 03:00 where the device is, so its first wake is the n
     const timer = change.attention?.["watch/bestie-dream"] as TimerWatch;
     expect(timer).toMatchObject({
       interest_id: "bestie-dream",
-      prompt: "Nightly review wake",
+      prompt: "Dreaming wake",
       interval_secs: 86_400,
       channel: DM,
     });
@@ -220,6 +227,117 @@ it("turns Nightly review on and off without Hourly notes, and memory off takes b
     "watch/bestie-notes",
   ]);
   expect(save.mock.calls[1]?.[1].config).toEqual({ instructions: "Be brief." });
+});
+
+it("turns memory off and on again with the owner's reference on a marker's line, keeping it", async () => {
+  const name = "buzz:bestie/memory";
+  const versioned = `${name} v2`;
+  const section = withFeature("", memory, true).trimEnd();
+  const fence = "```\nexample\n```";
+  const after = "Always answer in French.";
+  const cases = [
+    // After the closing comment, before the opening one, and alone: the
+    // bare name keeps its own line.
+    [`Be brief.\n\n${section} ${name}`, `Be brief.\n\n${name}`],
+    [`Be brief.\n\n${name} ${section}`, `Be brief.\n\n${name}`],
+    [`${section} ${name}`, name],
+    [`${name} ${section}\n`, `${name}\n`],
+    // After a code fence, with an instruction after it, lines stay lines.
+    [
+      `${fence}\n\n${section} ${name}\n${after}`,
+      `${fence}\n\n${name}\n${after}`,
+    ],
+    // With a version too: in the owner's instructions it is their words.
+    [`Be brief.\n\n${section} ${versioned}`, `Be brief.\n\n${versioned}`],
+    [`${section} ${versioned}`, versioned],
+    [`${fence}\n\n${section} ${versioned}`, `${fence}\n\n${versioned}`],
+    [
+      `> ${fence.replaceAll("\n", "\n> ")}\n\n${section} ${versioned}\n${after}`,
+      `> ${fence.replaceAll("\n", "\n> ")}\n\n${versioned}\n${after}`,
+    ],
+  ] as const;
+  for (const [instructions, off] of cases) {
+    const saves: string[] = [];
+    const agents = {
+      save: vi.fn<Agents["save"]>(async (_key, change) => {
+        const config = change.config as { instructions?: string } | undefined;
+        if (config?.instructions !== undefined) saves.push(config.instructions);
+      }),
+      types: () => [],
+    };
+    expect(featureState(instructions, memory)).toBe("on");
+    await saveFeature(agents, ada({}, instructions), memory, false);
+    expect(saves).toEqual([off]);
+    // Off reads as off, the reference is the owner's, and On works again.
+    expect(featureState(off, memory)).toBe("off");
+    await saveFeature(agents, ada({}, off), memory, true);
+    const on = saves[1] ?? "";
+    expect(on).toContain(name);
+    expect(featureState(on, memory)).toBe("on");
+    expect(withFeature(on, memory, false)).toBe(off);
+  }
+});
+
+it("turns memory off with the owner's references on both marker lines, quoting them so they read as theirs, not a section", async () => {
+  const opening = "buzz:bestie/memory v2";
+  const closing = "/buzz:bestie/memory";
+  const section = withFeature("", memory, true).trimEnd();
+  const cases = [
+    // Before the opening comment and after the closing one.
+    [`${opening} ${section} ${closing}`, `\`${opening}\`\n\n\`${closing}\``],
+    // Across two whole sections with the owner's text between them.
+    [
+      `${opening} ${section}\n\nMine.\n\n${section} ${closing}`,
+      `\`${opening}\`\n\nMine.\n\n\`${closing}\``,
+    ],
+    // Only the moved one is quoted; the owner's own line stays as written.
+    [
+      `${opening} ${section}\n\nMine.\n\n${closing}`,
+      `\`${opening}\`\n\nMine.\n\n${closing}`,
+    ],
+    // A quoted line keeps its Windows line ending after the backtick.
+    [
+      `${opening} ${section} ${closing}\r\n`,
+      `\`${opening}\`\n\n\`${closing}\`\r\n`,
+    ],
+    [
+      `Be brief.\r\n\r\n${opening} ${section}\r\nMine.\r\n\r\n${section} ${closing}\r\n`,
+      `Be brief.\r\n\r\n\`${opening}\`\n\nMine.\n\n\`${closing}\`\r\n`,
+    ],
+  ] as const;
+  for (const [instructions, off] of cases) {
+    const saves: string[] = [];
+    const agents = {
+      save: vi.fn<Agents["save"]>(async (_key, change) => {
+        const config = change.config as { instructions?: string } | undefined;
+        if (config?.instructions !== undefined) saves.push(config.instructions);
+      }),
+      types: () => [],
+    };
+    expect(featureState(instructions, memory)).toBe("on");
+    await saveFeature(agents, ada({}, instructions), memory, false);
+    expect(saves).toEqual([off]);
+    expect(featureState(off, memory)).toBe("off");
+    await saveFeature(agents, ada({}, off), memory, true);
+    const on = saves[1] ?? "";
+    expect(featureState(on, memory)).toBe("on");
+    // Off again saves the same text, down to its last line ending.
+    await saveFeature(agents, ada({}, on), memory, false);
+    expect(saves).toEqual([off, on, off]);
+  }
+});
+
+it("refuses to turn memory on beside a section whose comments were taken off", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const agents = { save, types: () => [] };
+  const stripped = withFeature("Be brief.", memory, true)
+    .replace(/<!-- (buzz:bestie\/memory v\d+) -->/, "$1")
+    .replace("<!-- /buzz:bestie/memory -->", "/buzz:bestie/memory");
+  expect(featureState(stripped, memory)).toBe("edited");
+  await expect(
+    saveFeature(agents, ada({}, stripped), memory, true),
+  ).rejects.toThrow("restore it first");
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {
@@ -447,3 +565,45 @@ function attentionOf({ timer }: typeof notes): Record<string, unknown> {
     [`watch/${timer?.id}`]: { type: "timer" },
   };
 }
+
+it("replaces an old hourly check-in with Nightly review as it first shipped, leaving its new version to the owner", async () => {
+  const checkingIn = withFeature(remembering, v1CheckIn, true);
+  const save = vi.fn<Agents["save"]>(async () => {});
+  await replaceCheckIn(
+    { save, types: () => [] },
+    ada(held(LEGACY_TIMER), checkingIn),
+  );
+  const [first] = save.mock.calls;
+  const made = first?.[1].attention?.["interest/bestie-dream"];
+  // Version 2, byte for byte and without markers, so its update row offers
+  // version 3 the way it does to anyone who had version 2.
+  expect(made).toEqual({
+    type: "interest",
+    instructions: dream.timer?.earlier?.[2],
+  });
+  expect(
+    interestState(made?.type === "interest" ? made.instructions : "", dream),
+  ).toEqual({ state: "stock-old", version: 2 });
+});
+
+it("leaves a Nightly review already there as it is when it replaces an old hourly check-in", async () => {
+  const checkingIn = withFeature(remembering, v1CheckIn, true);
+  const save = vi.fn<Agents["save"]>(async () => {});
+  await replaceCheckIn(
+    { save, types: () => [] },
+    ada(
+      held({
+        ...LEGACY_TIMER,
+        "interest/bestie-dream": { type: "interest", instructions: "Mine." },
+      }),
+      checkingIn,
+    ),
+  );
+  const changes = save.mock.calls.map(([, change]) => change.attention ?? {});
+  for (const change of changes) {
+    expect(change).not.toHaveProperty("interest/bestie-dream");
+    expect(change).not.toHaveProperty("watch/bestie-dream");
+  }
+  // Hourly notes, which wasn't there, still replaces it.
+  expect(changes[0]?.["interest/bestie-notes"]).toBeDefined();
+});

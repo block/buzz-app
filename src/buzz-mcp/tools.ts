@@ -1067,6 +1067,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     let more: Args;
     let found: readonly BuzzEvent[];
     let first: BuzzEvent | undefined;
+    /** The event a thread read names, reply or root, shown on its first page
+     * wherever it falls, with its author's own edits. */
+    let named: BuzzEvent | undefined;
     if (text(args.thread) || (args.channel === undefined && context.root)) {
       if (author || since !== undefined)
         throw new Error(
@@ -1078,6 +1081,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         const event = await tools.event(id);
         root = rootOf(event);
         channel = tag(event, "h") ?? channel;
+        named = event;
       }
       if (!channel) throw new Error("channel is required here.");
       const sourceRoot = root === context.root ? context.sourceRoot : undefined;
@@ -1108,6 +1112,8 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ]);
       first = events.find((event) => event.id === root);
       found = events.filter((event) => event.id !== root);
+      // The current thread's root, named as the thread, is not fetched above.
+      if (!named && text(args.thread)) named = first;
       scope = { channel, root };
       more = { thread: root, limit: max };
     } else {
@@ -1137,6 +1143,23 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const shown = found.slice(0, max);
     const last = shown.at(-1);
     const page = first ? [first, ...shown] : shown;
+    // A page of a busy thread may hold neither the named reply nor its edit,
+    // and may miss the named root's edit, as the page's own edit lookup is
+    // bounded.
+    const pinned =
+      named && before === undefined && !context.sourceRoot
+        ? [
+            ...(page.some((event) => event.id === named.id) ? [] : [named]),
+            ...(await client.query([
+              {
+                kinds: [40003],
+                authors: [named.pubkey],
+                "#e": [named.id],
+                limit: 1,
+              },
+            ])),
+          ]
+        : [];
     const branch =
       scope.root && scope.root === context.root && context.sourceRoot
         ? await readSubthread(
@@ -1146,7 +1169,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
             (filters) => client.query(filters),
           )
         : undefined;
-    const lines = await tools.messages(branch?.events ?? page, scope);
+    const lines = await tools.messages(
+      branch?.events ?? [...page, ...pinned],
+      scope,
+    );
     if (!lines.length && !(scope.root === context.root && context.sourceRoot))
       return "No messages.";
     const noun = scope.root ? "replies" : "messages";
@@ -3461,7 +3487,7 @@ class Tools {
 /** A message's line in a read, omitting what `scope` names, then its other
  * tags. */
 function messageLine(
-  event: BuzzEvent,
+  event: Edited,
   name: string | undefined,
   scope: Readonly<{ channel?: string; root?: string }>,
 ) {
@@ -3488,6 +3514,8 @@ function messageLine(
       reference.parentId !== thread &&
       `reply_to ${reference.parentId}`,
     tags.length > 0 && `tags ${JSON.stringify(tags)}`,
+    // The text is its author's latest edit, not what was first sent.
+    event.edited !== undefined && `edited ${time(event.edited)}`,
     `at ${time(event.created_at)}: ${event.content}`,
   ]
     .filter(Boolean)
@@ -3504,11 +3532,15 @@ function rootOf(event: BuzzEvent) {
   return ((root && reply ? root : reply)?.[1] ?? event.id) as string;
 }
 
+/** A message as a read shows it, with its latest edit's time when its
+ * author edited it. */
+type Edited = BuzzEvent & { edited?: number };
+
 /** Messages oldest first, each showing its author's latest edit, with the
  * files it leaves (none when it clears them, as the relay serves; the
  * timeline's `foldMessages` still shows the last files) and its custom
  * emoji. */
-function edited(events: readonly BuzzEvent[]) {
+function edited(events: readonly BuzzEvent[]): Edited[] {
   const messages = events.filter((event) => event.kind !== 40003);
   const byId = new Map(messages.map((event) => [event.id, event]));
   const edits = new Map<string, BuzzEvent>();
@@ -3530,6 +3562,7 @@ function edited(events: readonly BuzzEvent[]) {
       return edit
         ? {
             ...event,
+            edited: edit.created_at,
             content: edit.content,
             tags: editedTags(
               event.tags,

@@ -237,6 +237,10 @@ export type Launch = Readonly<{
   systemPrompt: string;
   mcp?: AcpMcp;
   subagents?: boolean;
+  /** Fingerprint for the settings this launch captured; when set, `start`
+   * reopens if either the pre-launch or captured fingerprint disagrees with
+   * the current one. */
+  fingerprint?: string;
 }>;
 
 export type SessionsOptions<S = unknown> = Readonly<{
@@ -275,6 +279,8 @@ export type SessionsOptions<S = unknown> = Readonly<{
     resumed?: boolean,
     /** The process it opened in. */
     process?: AcpProcess,
+    /** The launch values the session opened with. */
+    launch?: Launch,
   ): void;
   /** The tags a session opens with, for the conversation it opens for:
    * none for a one-off turn. */
@@ -1724,10 +1730,16 @@ export class AgentSessions<S = unknown> {
       live.claim = claim;
       session.parity = this.parity(key, claim, session);
       session.parity.onState?.(session.state);
-    } else if (fingerprint !== this.options.fingerprint() && !this.disposed) {
-      // Settings saved while it opened: it would work with the old ones.
-      void this.close(live);
-      return this.open(key, title, use, named, pinned, untimed);
+    } else if (!this.disposed) {
+      const current = this.options.fingerprint();
+      if (
+        fingerprint !== current ||
+        (launch.fingerprint !== undefined && launch.fingerprint !== current)
+      ) {
+        // Settings saved while it opened: it would work with the old ones.
+        void this.close(live);
+        return this.open(key, title, use, named, pinned, untimed);
+      }
     }
     this.options.started?.(
       session.id,
@@ -1737,6 +1749,7 @@ export class AgentSessions<S = unknown> {
       this.onceLabels.get(key),
       session.resumed,
       live.process,
+      launch,
     );
     // Removed meanwhile: the callers are gone, and `shutdown` waits for this.
     if (this.disposed) void this.close(live);

@@ -9,13 +9,8 @@ import {
   rememberAgentsPreference,
   setRememberAgentsPreference,
 } from "../features/messages/mention-preferences";
-import {
-  GOOSE_SUBAGENTS_KEY,
-  gooseSubagentsPreference,
-  setGooseSubagentsPreference,
-} from "../bundled/goose/subagents-preference";
 import { ownerChoices } from "../features/agents/prompt-sections";
-import type { Agents } from "../features/agents/service";
+import type { Agents, RegisteredAgentType } from "../features/agents/service";
 import { localStore } from "../features/agents/store";
 import {
   bindKeepAwake,
@@ -27,7 +22,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setRememberAgentsPreference(true);
-  setGooseSubagentsPreference(false);
   setKeepAwakePreference({ mode: "off", after: 60 });
   localStorage.clear();
 });
@@ -271,61 +265,47 @@ it("does not prefill when storage cannot be read", () => {
     throw new Error("storage unavailable");
   });
   expect(rememberAgentsPreference()).toBe(false);
-  expect(gooseSubagentsPreference()).toBe(false);
 });
 
-it("defaults Goose subagents off, persists opt-in, and follows another window's preference", async () => {
-  const user = userEvent.setup();
-  render(<AgentSettings />, {
+it("renders registered agent type behavior controls only while that type is registered", () => {
+  const listeners = new Set<() => void>();
+  let registered: readonly RegisteredAgentType[] = [
+    {
+      key: "example.harness/sample",
+      pluginId: "example.harness",
+      id: "sample",
+      title: "Sample",
+      Behavior: ({ active }: { active: boolean }) => (
+        <div data-testid="type-behavior" data-active={String(active)}>
+          Sample behavior
+        </div>
+      ),
+    } as unknown as RegisteredAgentType,
+  ];
+  const agents = {
+    storage: localStore(),
+    types: () => registered,
+    snapshot: () => ({ status: "ready", running: [] }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Agents;
+  const view = render(<AgentSettings agents={agents} />, {
     wrapper: ToastProvider,
   });
-  const toggle = () =>
-    screen.getByRole("switch", { name: "Allow Goose subagents" });
-  expect(toggle()).not.toBeChecked();
-  await user.click(toggle());
-  expect(gooseSubagentsPreference()).toBe(true);
-  expect(localStorage.getItem(GOOSE_SUBAGENTS_KEY)).toBe("on");
-  cleanup();
-  render(<AgentSettings />, {
-    wrapper: ToastProvider,
-  });
-  expect(toggle()).toBeChecked();
+  expect(screen.getByTestId("type-behavior")).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  view.rerender(<AgentSettings agents={agents} active={false} />);
+  expect(screen.getByTestId("type-behavior")).toHaveAttribute(
+    "data-active",
+    "false",
+  );
   act(() => {
-    localStorage.removeItem(GOOSE_SUBAGENTS_KEY);
-    window.dispatchEvent(
-      new StorageEvent("storage", { key: GOOSE_SUBAGENTS_KEY }),
-    );
+    registered = [];
+    for (const listener of listeners) listener();
   });
-  expect(toggle()).not.toBeChecked();
-});
-
-it("keeps an unsaved Goose subagents choice effective and offers retry", async () => {
-  const user = userEvent.setup();
-  const view = render(<AgentSettings />, {
-    wrapper: ToastProvider,
-  });
-  const write = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementation(() => {
-      throw new Error("storage unavailable");
-    });
-  await user.click(
-    screen.getByRole("switch", { name: "Allow Goose subagents" }),
-  );
-  expect(gooseSubagentsPreference()).toBe(true);
-  expect(screen.getByRole("dialog")).toHaveTextContent("could not be saved");
-  view.rerender(<AgentSettings active={false} />);
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  view.rerender(<AgentSettings />);
-  expect(await screen.findByRole("dialog")).toHaveTextContent(
-    "could not be saved",
-  );
-  write.mockRestore();
-  await user.click(
-    screen.getByRole("button", { name: "Retry saving Goose subagents" }),
-  );
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(localStorage.getItem(GOOSE_SUBAGENTS_KEY)).toBe("on");
+  expect(screen.queryByTestId("type-behavior")).not.toBeInTheDocument();
 });

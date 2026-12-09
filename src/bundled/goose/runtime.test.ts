@@ -1033,6 +1033,36 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("reopens cleanly when the Goose subagents setting changes while a session is opening", async () => {
+    const opening = gated("session/new");
+    const { deliver, fake, goose, runtime, storage } = setup({
+      scope: "channel",
+      wrap: opening.wrap,
+    });
+    try {
+      const delivered = deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(opening.waiting()).toHaveLength(1));
+      setGooseSubagentsPreference(true, storage);
+      opening.release();
+      await vi.waitFor(() => expect(opening.waiting()).toHaveLength(1));
+      opening.release();
+      await delivered;
+      await vi.waitFor(() => expect(goose()?.turns).toHaveLength(1));
+      const process = goose();
+      expect(process?.opened).toHaveLength(2);
+      expect(fake.servers[0]?.sharedSession).toBe(false);
+      expect(fake.servers[1]?.sharedSession).toBe(true);
+      expect(
+        (process?.opened[1]?._meta as { enabledExtensions?: unknown[] })
+          ?.enabledExtensions,
+      ).toContainEqual({ type: "platform", name: "summon" });
+      expect(process?.turns[0]?.sessionId).toBe("session-2");
+    } finally {
+      opening.release();
+      runtime.dispose();
+    }
+  });
+
   it.each([
     ["connecting", true],
     ["error", true],

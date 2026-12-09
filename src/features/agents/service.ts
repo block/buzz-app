@@ -1408,6 +1408,9 @@ export type AgentType<Config = unknown> = {
   /** Device-wide readiness and management. Agents supplies the menu row,
    * provider identity, modal framing and focus behavior. */
   provider?: AgentProvider;
+  /** Device-wide behavior controls rendered in Settings → Agent setup →
+   * Agent behavior while this type is registered. */
+  Behavior?: ComponentType<{ active: boolean }>;
   /** The type's settings tabs, in order. */
   tabs?: readonly AgentTab<Config>[];
   /** Each agent's sessions, for views across agents. */

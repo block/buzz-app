@@ -142,6 +142,11 @@ export async function forwardedTurn(
       turn.launch(),
       halt.signal,
     );
+    // Each forwarded turn opens a new loopback Buzz MCP listener, and
+    // `session/load` refreshes only the parent session's extensions. Fresh
+    // delegates spawned in this turn inherit the refreshed listener, whereas
+    // resuming an earlier turn's subagent across forwarded turns is unsupported
+    // for Buzz tools (its saved extensions still point at the closed listener).
     session = await abortable(
       goose.open({
         cwd,

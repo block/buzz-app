@@ -2168,7 +2168,16 @@ export class GooseRuntime {
       tools,
       process: { get },
       store: localSessions(this.storage, agent),
-      started: (session, text, title, conversation, wake, _resumed, goose) => {
+      started: (
+        session,
+        text,
+        title,
+        conversation,
+        wake,
+        _resumed,
+        goose,
+        launched,
+      ) => {
         // What a forwarded turn checks before it resumes this session.
         if (goose)
           void mcpPrint(
@@ -2177,7 +2186,7 @@ export class GooseRuntime {
             mcpId(entry),
             strictMcp(entry),
             startList(entry.config).enabledInherited,
-            this.subagents(entry),
+            launched?.subagents ?? false,
           ).then(
             (print) => savePrint(this.storage, session, print),
             () => undefined,
@@ -2207,21 +2216,28 @@ export class GooseRuntime {
       // as its next turn starts. A changed compaction threshold reaches only
       // new sessions, in a goose started with it: open ones keep their
       // history in theirs.
-      fingerprint: () =>
-        JSON.stringify([
-          entry.config.provider.trim() ? 0 : this.defaultsRevision,
-          entry.config.workspace,
-          entry.config.scope,
-          // A session starts its MCP servers once: a new list needs a new one.
-          mcpId(entry),
-          mcpGeneration(pubkeyOf(agent)),
-          addedKey(this.added()),
-          this.subagents(entry),
-        ]),
+      fingerprint: () => this.fingerprint(agent, entry),
       launch: (conversation) => this.launch(agent, entry, conversation),
     });
     this.agents.set(agent, entry);
     return entry;
+  }
+
+  private fingerprint(
+    agent: AgentKey,
+    entry: Entry,
+    subagents = this.subagents(entry),
+  ) {
+    return JSON.stringify([
+      entry.config.provider.trim() ? 0 : this.defaultsRevision,
+      entry.config.workspace,
+      entry.config.scope,
+      // A session starts its MCP servers once: a new list needs a new one.
+      mcpId(entry),
+      mcpGeneration(pubkeyOf(agent)),
+      addedKey(this.added()),
+      subagents,
+    ]);
   }
 
   private choice(entry: Entry) {
@@ -2241,6 +2257,7 @@ export class GooseRuntime {
   }
   private async launch(agent: AgentKey, entry: Entry, conversation?: string) {
     const { workspace, instructions, scope } = entry.config;
+    const subagents = this.subagents(entry);
     const memory = await this.core(agent);
     // A conversation given its own folder starts there, and the folder
     // must still exist; the agent's workspace stays its home.
@@ -2256,7 +2273,8 @@ export class GooseRuntime {
     return {
       workspace: cwd,
       mcp: await this.mcp(entry),
-      subagents: this.subagents(entry),
+      subagents,
+      fingerprint: this.fingerprint(agent, entry, subagents),
       systemPrompt: systemPrompt({
         scope,
         cwd,

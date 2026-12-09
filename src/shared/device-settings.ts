@@ -14,9 +14,9 @@ export type SettingSchema =
       maximum: number;
       multipleOf: number;
     }>;
-export type DeviceSetting = Readonly<{
+export type DeviceSetting<K extends string = string> = Readonly<{
   /** Stable, `area.name`. */
-  key: string;
+  key: K;
   description: string;
   schema: SettingSchema;
   /** When a change takes effect, if not at once. */
@@ -31,8 +31,8 @@ export type DeviceSetting = Readonly<{
    * the setting's own controls, or another window. Returns an unsubscribe. */
   subscribe(listener: () => void): () => void;
 }>;
-export type SettingState = Readonly<{
-  key: string;
+export type SettingState<K extends string = string> = Readonly<{
+  key: K;
   description: string;
   schema: SettingSchema;
   applies?: string;
@@ -40,7 +40,12 @@ export type SettingState = Readonly<{
   saved: boolean;
   problem?: string;
 }>;
-export type DeviceSettings = ReturnType<typeof createDeviceSettings>;
+export type DeviceSettings<K extends string = string> = Readonly<{
+  list(): SettingState<K>[];
+  subscribe(listener: () => void): () => void;
+  get(key: unknown): SettingState<K>;
+  set(key: unknown, value: unknown): SettingState<K>;
+}>;
 
 const KEY = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
@@ -53,11 +58,17 @@ const frozen = (schema: SettingSchema): SettingSchema =>
       : { ...schema },
   );
 
-type Entry = Readonly<{ definition: DeviceSetting; schema: SettingSchema }>;
+type Entry<K extends string = string> = Readonly<{
+  definition: DeviceSetting<K>;
+  schema: SettingSchema;
+}>;
 
-export function createDeviceSettings(definitions: readonly DeviceSetting[]) {
-  const byKey = new Map<string, Entry>();
-  for (const definition of definitions) {
+export function createDeviceSettings<const T extends readonly DeviceSetting[]>(
+  definitions: T,
+): DeviceSettings<T[number]["key"]> {
+  type Key = T[number]["key"];
+  const byKey = new Map<string, Entry<Key>>();
+  for (const definition of definitions as readonly DeviceSetting<Key>[]) {
     if (!KEY.test(definition.key) || byKey.has(definition.key))
       throw new Error(`Device setting ${definition.key} needs a unique key`);
     byKey.set(definition.key, {
@@ -71,7 +82,7 @@ export function createDeviceSettings(definitions: readonly DeviceSetting[]) {
       [...byKey.values()].map(({ definition }) => definition.subscribe),
     ),
   ];
-  const state = ({ definition, schema }: Entry): SettingState => {
+  const state = ({ definition, schema }: Entry<Key>): SettingState<Key> => {
     const { value, unsaved } = definition.read();
     return {
       key: definition.key,
@@ -117,7 +128,7 @@ export function createDeviceSettings(definitions: readonly DeviceSetting[]) {
     /** Sets `key` to `value` when it is exactly one of its values and reads
      * it back; throws otherwise, having changed nothing. Synchronous, so a
      * check just before it holds until it returns. */
-    set(key: unknown, value: unknown): SettingState {
+    set(key: unknown, value: unknown): SettingState<Key> {
       const entry = find(key);
       const { definition, schema } = entry;
       const ok =

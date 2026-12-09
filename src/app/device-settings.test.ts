@@ -4,7 +4,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../plugins/runtime";
 import type { PluginInfo } from "../plugins/types";
 import { createAppearance } from "../shared/theme/service";
-import { deviceSettings, provideDeviceSettings } from "./device-settings";
+import {
+  type DeviceSettingKey,
+  deviceSettings,
+  provideDeviceSettings,
+} from "./device-settings";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -20,11 +24,7 @@ const set = (
 
 it("offers appearance, clock, names and the message and agent preferences, and nothing else", () => {
   const appearance = createAppearance(window);
-  expect(
-    deviceSettings(appearance)
-      .list()
-      .map(({ key, value, saved }) => ({ key, value, saved })),
-  ).toEqual([
+  const expected = [
     { key: "appearance.mode", value: "system", saved: true },
     { key: "appearance.interface_size", value: 100, saved: true },
     { key: "appearance.accent", value: "citrus", saved: true },
@@ -60,7 +60,19 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
     { key: "search.message_sort", value: "relevance", saved: true },
-  ]);
+  ] as const;
+  type ExpectedKey = (typeof expected)[number]["key"];
+  // Keep DeviceSettingKey narrowed to the exact literal union, never `string`.
+  type AssertNever<T extends never> = T;
+  type _NoExtraKeys = AssertNever<Exclude<DeviceSettingKey, ExpectedKey>>;
+  type _NoMissingKeys = AssertNever<Exclude<ExpectedKey, DeviceSettingKey>>;
+  const _checked: [_NoExtraKeys?, _NoMissingKeys?] = [];
+  void _checked;
+  expect(
+    deviceSettings(appearance)
+      .list()
+      .map(({ key, value, saved }) => ({ key, value, saved })),
+  ).toEqual(expected);
   appearance.dispose();
 });
 

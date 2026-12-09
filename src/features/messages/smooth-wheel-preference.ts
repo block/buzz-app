@@ -11,7 +11,7 @@ export const smoothWheelPreference = devicePreference(
 );
 
 /** Smooth mouse-wheel scrolling in timelines and threads, as a device setting. */
-export const smoothWheelSetting: DeviceSetting = {
+export const smoothWheelSetting = {
   key: "conversations.smooth_mouse_wheel",
   description:
     "Glides mouse-wheel notches in channel timelines and threads instead of jumping at once.",
@@ -25,4 +25,4 @@ export const smoothWheelSetting: DeviceSetting = {
     smoothWheelPreference.set(value as boolean);
   },
   subscribe: smoothWheelPreference.subscribe,
-};
+} as const satisfies DeviceSetting;

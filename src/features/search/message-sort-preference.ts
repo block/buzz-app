@@ -51,7 +51,7 @@ export function setMessageSortPreference(value: SearchSort): void {
 }
 
 /** Default search message sort order as a device setting. */
-export const messageSortSetting: DeviceSetting = {
+export const messageSortSetting = {
   key: "search.message_sort",
   description:
     "Default order for new searches of a single conversation: most relevant or most recent.",
@@ -66,4 +66,4 @@ export const messageSortSetting: DeviceSetting = {
   }),
   write: (value) => setMessageSortPreference(value as SearchSort),
   subscribe,
-};
+} as const satisfies DeviceSetting;

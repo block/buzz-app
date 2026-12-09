@@ -2,10 +2,10 @@ import { Virtualizer } from "virtua";
 import { Popover } from "@base-ui/react/popover";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAgentChoices } from "../agents/use-choices";
-import { canMessageAgent } from "../agents/choices";
+import { agentUnavailable, canMessageAgent } from "../agents/choices";
 import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
-import { exactName, matchPerson } from "../search/person-match";
+import { exactName, matchPerson, peopleSearch } from "../search/person-match";
 import {
   pickerText,
   readSearchUsage,
@@ -36,6 +36,12 @@ import { useChipRemoval } from "./useChipRemoval";
 import styles from "./NewMessage.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
+export type RecipientChannel = Readonly<{
+  id: string;
+  name: string;
+  private?: boolean;
+}>;
+const noChannels: readonly RecipientChannel[] = [];
 const noExclusions: readonly string[] = [];
 const personKey = (pubkey: string) => `person:${pubkey}`;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -58,8 +64,12 @@ export function RecipientPicker({
   disabled,
   excludedPubkeys = noExclusions,
   initiallyOpen = true,
+  searchOnly = false,
   maxRecipients = 8,
   appearance = "header",
+  channelOptions = noChannels,
+  selectedChannel,
+  onChannelChange,
   onChange,
   onComplete,
   onTyped,
@@ -74,9 +84,14 @@ export function RecipientPicker({
   excludedPubkeys?: readonly string[];
   /** Share dialogs keep the people list closed until the To field is used. */
   initiallyOpen?: boolean;
+  /** Keep results closed until a search is typed. */
+  searchOnly?: boolean;
   maxRecipients?: number;
   /** A panel's header row, or a filled control inside a dialog form. */
   appearance?: "header" | "field";
+  channelOptions?: readonly RecipientChannel[];
+  selectedChannel?: RecipientChannel | undefined;
+  onChannelChange?(channel: RecipientChannel | undefined): void;
   onChange(people: Recipient[]): void;
   onComplete(): void;
   /** Whether the To field holds text that is not a recipient yet. */
@@ -100,9 +115,9 @@ export function RecipientPicker({
     key: query,
     settled: !directory.loading,
   });
-  const agents = useAgentChoices(session, false);
+  const agents = useAgentChoices(session, false, true);
   const removal = useChipRemoval();
-  const atLimit = selected.length >= maxRecipients;
+  const atLimit = !!selectedChannel || selected.length >= maxRecipients;
   const needle = query.trim().toLowerCase();
   const typed = pickerText("dm", needle);
   const invalid = !open && !!needle && selected.length > 0;
@@ -126,12 +141,12 @@ export function RecipientPicker({
     namesOf,
     byPubkey,
     raw,
-    candidates,
+    candidates: allCandidates,
     identities,
-    keys,
+    keys: peopleKeys,
   } = useMemo(() => {
     const controlled = new Set(
-      agents.identities.filter(canMessageAgent).map((agent) => agent.pubkey),
+      agents.selectable.filter(canMessageAgent).map((agent) => agent.pubkey),
     );
     const relationships = peopleRelationships(channels, controlled);
     const inDirectory = new Map(
@@ -139,7 +154,7 @@ export function RecipientPicker({
     );
     // An eligible agent's own name, kept for ranking and for Space.
     const agentName = new Map(
-      agents.identities.flatMap((agent) =>
+      agents.selectable.flatMap((agent) =>
         canMessageAgent(agent) && agent.name
           ? [[agent.pubkey, agent.name] as const]
           : [],
@@ -169,7 +184,8 @@ export function RecipientPicker({
         if (
           identity &&
           [identity.displayName, identity.username, identity.fullName].some(
-            (name) => !!name && matchPerson(name, query) !== undefined,
+            (name) =>
+              !!name && matchPerson(name, query, peopleSearch) !== undefined,
           )
         ) {
           pageNames.set(pubkey, identity);
@@ -190,13 +206,13 @@ export function RecipientPicker({
     const byVerifiedName = withVerifiedNames(pool, pageNames, profiles);
     const typedKey = typedPublicKey(query);
     const localAgents = query.trim()
-      ? agents.identities.flatMap((agent): Recipient[] => {
+      ? agents.selectable.flatMap((agent): Recipient[] => {
           if (
             !canMessageAgent(agent) ||
             !agent.name ||
             inDirectory.has(agent.pubkey) ||
             (agent.pubkey !== typedKey &&
-              matchPerson(agent.name, query) === undefined)
+              matchPerson(agent.name, query, peopleSearch) === undefined)
           )
             return [];
           // Show the profile already seen for this key, as browsing did.
@@ -219,6 +235,7 @@ export function RecipientPicker({
       (person) =>
         person.pubkey !== viewer &&
         !excludedPubkeys.includes(person.pubkey) &&
+        !agentUnavailable(session, person.pubkey) &&
         (!person.isAgent || controlled.has(person.pubkey)) &&
         !selected.some((item) => item.pubkey === person.pubkey),
     );
@@ -238,7 +255,7 @@ export function RecipientPicker({
         key,
         rank: Math.min(
           ...namesOf(person).map(
-            (name) => matchPerson(name, needle)?.tier ?? 3,
+            (name) => matchPerson(name, needle, peopleSearch)?.tier ?? 5,
           ),
         ),
         band: relationships.rank(person.pubkey),
@@ -304,7 +321,7 @@ export function RecipientPicker({
       keys: candidates.map((person) => person.pubkey),
     };
   }, [
-    agents.identities,
+    agents.selectable,
     channels,
     profiles,
     directory.people,
@@ -317,8 +334,10 @@ export function RecipientPicker({
     selected,
     labels,
     excludedPubkeys,
-    session.profiles,
+    session,
   ]);
+  const candidates =
+    channelOptions.length && query.trim().startsWith("#") ? [] : allCandidates;
   const discriminator = (person: Recipient) => identities.get(person.pubkey);
   // Only a community-verified identity supplies the detail beside the name.
   const verifiedDetail = (person: VerifiedPerson<Recipient>) =>
@@ -333,14 +352,40 @@ export function RecipientPicker({
       : undefined;
   const label = (person: Recipient) =>
     [person.name, discriminator(person)].filter(Boolean).join(" ");
-  const listed = open && !disabled && !atLimit;
+  const matchingChannels =
+    selected.length || selectedChannel
+      ? []
+      : channelOptions.filter(
+          (channel) =>
+            !query.trim().replace(/^#/, "") ||
+            matchPerson(channel.name, query.replace(/^#/, "")) !== undefined,
+        );
+  const keys = [
+    ...matchingChannels.map((channel) => `channel:${channel.id}`),
+    ...(candidates.length ? peopleKeys : []),
+  ];
+  const chooseKey = (key: string) => {
+    const channel = matchingChannels.find(
+      (item) => `channel:${item.id}` === key,
+    );
+    if (channel && !disabled) {
+      onChannelChange?.(channel);
+      setQuery("");
+      onTyped(false);
+      setOpen(false);
+      input.current?.focus();
+    } else {
+      const person = byPubkey.get(key);
+      if (person) choose(person);
+    }
+  };
+  const visible = open && !disabled && (!searchOnly || !!needle);
+  const listed = visible && !atLimit;
+  const channelsOnly = channelOptions.length > 0 && needle.startsWith("#");
   const highlight = useSearchHighlight({
     query,
     keys,
-    onChoose: (pubkey) => {
-      const person = byPubkey.get(pubkey);
-      if (person) choose(person);
-    },
+    onChoose: chooseKey,
     open: listed,
     onOpen: () => setOpen(true),
   });
@@ -381,6 +426,7 @@ export function RecipientPicker({
       selection.current.length >= maxRecipients ||
       person.pubkey === session.viewer ||
       excludedPubkeys.includes(person.pubkey) ||
+      agentUnavailable(session, person.pubkey) ||
       (person.isAgent && !controlled.has(person.pubkey)) ||
       selection.current.some((item) => item.pubkey === person.pubkey)
     )
@@ -435,13 +481,13 @@ export function RecipientPicker({
       query={needle}
       media={session.media}
       position={index + 1}
-      count={candidates.length}
+      count={keys.length}
     />
   );
   return (
     <Popover.Root
       modal={false}
-      open={open && !disabled}
+      open={visible}
       onOpenChange={(next, details) => {
         // The editable To field is the anchor, rather than a toggle button.
         const target =
@@ -480,13 +526,29 @@ export function RecipientPicker({
           onClick={focus}
           onKeyDown={(event) => {
             // Escape closes an open list; otherwise it is the host's.
-            if (event.key === "Escape" && open && !disabled) {
+            if (event.key === "Escape" && visible) {
               event.stopPropagation();
               setOpen(false);
             }
           }}
         >
           <label htmlFor={id}>To:</label>
+          {selectedChannel && (
+            <span className={styles.chip}>
+              <Button
+                size="inline"
+                disabled={disabled}
+                aria-label={`Remove ${selectedChannel.name}`}
+                onClick={() => {
+                  onChannelChange?.(undefined);
+                  focus();
+                }}
+              >
+                <XIcon size={12} aria-hidden="true" />
+              </Button>
+              <span className={styles.chipName}>#{selectedChannel.name}</span>
+            </span>
+          )}
           {labels.map((person) => (
             <span className={styles.chip} key={person.pubkey}>
               <button
@@ -521,6 +583,9 @@ export function RecipientPicker({
                 <span className={styles.agent}>{discriminator(person)}</span>
               )}
               {person.isAgent && <span className={styles.agent}>Agent</span>}
+              {agentUnavailable(session, person.pubkey) && (
+                <span className={styles.agent}>Unavailable</span>
+              )}
             </span>
           ))}
           <input
@@ -529,7 +594,7 @@ export function RecipientPicker({
             className={styles.toInput}
             aria-label="Message recipients"
             role="combobox"
-            aria-expanded={open && !disabled}
+            aria-expanded={visible}
             aria-controls={listed ? highlight.listId : undefined}
             aria-autocomplete="list"
             aria-describedby={invalid ? errorId : undefined}
@@ -539,7 +604,9 @@ export function RecipientPicker({
                 ? atLimit
                   ? `${maxRecipients} ${maxRecipients === 1 ? "person" : "people"} selected`
                   : "Add another person…"
-                : "Find a person…"
+                : channelOptions.length
+                  ? "Find a person or channel…"
+                  : "Find a person…"
             }
             value={query}
             disabled={disabled}
@@ -565,12 +632,19 @@ export function RecipientPicker({
                 event.altKey
               )
                 return;
-              if (event.key === "Backspace" && !query && selected.length) {
+              if (event.key === "Backspace" && !query && selectedChannel) {
+                event.preventDefault();
+                onChannelChange?.(undefined);
+              } else if (
+                event.key === "Backspace" &&
+                !query &&
+                selected.length
+              ) {
                 event.preventDefault();
                 const last = selected.at(-1);
                 if (last) remove(last.pubkey);
               } else if (event.key === "Escape") {
-                if (open && !disabled) {
+                if (visible) {
                   event.preventDefault();
                   event.stopPropagation();
                   setOpen(false);
@@ -595,12 +669,9 @@ export function RecipientPicker({
               } else if (event.key === "Tab" && !event.shiftKey) {
                 // Tab picks the highlighted row, as in @ mentions. With no
                 // highlight it moves focus as usual.
-                const person = listed
-                  ? byPubkey.get(highlight.active)
-                  : undefined;
-                if (person) {
+                if (listed && keys.includes(highlight.active)) {
                   event.preventDefault();
-                  choose(person);
+                  chooseKey(highlight.active);
                 }
               } else if (
                 !highlight.keyDown(event) &&
@@ -649,16 +720,20 @@ export function RecipientPicker({
                   limit rather than asking for a choice already made. */}
               {atLimit ? (
                 <p role="status">
-                  {maxRecipients === 1
-                    ? "One person at a time. Remove them to choose someone else."
-                    : `You can message up to ${maxRecipients} people at once.`}
+                  {selectedChannel
+                    ? "Remove this channel to choose another destination."
+                    : maxRecipients === 1
+                      ? "One person at a time. Remove them to choose someone else."
+                      : `You can message up to ${maxRecipients} people at once.`}
                 </p>
               ) : (
                 <div
                   className={styles.people}
                   id={highlight.listId}
                   role="listbox"
-                  aria-label="People"
+                  aria-label={
+                    channelOptions.length ? "People and channels" : "People"
+                  }
                   onPointerMove={(event) => {
                     const key = optionKey(event.target);
                     if (key) highlight.rowProps(key).onPointerMove(event);
@@ -674,14 +749,15 @@ export function RecipientPicker({
                     if (key) highlight.rowProps(key).onKeyDown(event);
                   }}
                   onClick={(event) => {
-                    const person = byPubkey.get(optionKey(event.target) ?? "");
-                    if (person) choose(person);
+                    const key = optionKey(event.target);
+                    if (key) chooseKey(key);
                   }}
                   onScroll={(event) => {
                     const list = event.currentTarget;
                     if (
                       list.scrollHeight - list.scrollTop - list.clientHeight <
                         80 &&
+                      !channelsOnly &&
                       !directory.loading &&
                       !directory.error
                     )
@@ -689,23 +765,56 @@ export function RecipientPicker({
                   }}
                 >
                   <Virtualizer
-                    data={candidates}
+                    data={keys}
                     keepMounted={
-                      highlight.active ? [keys.indexOf(highlight.active)] : []
+                      keys.includes(highlight.active)
+                        ? [keys.indexOf(highlight.active)]
+                        : []
                     }
                   >
-                    {renderOption}
+                    {(key, index) => {
+                      const channel = matchingChannels.find(
+                        (item) => `channel:${item.id}` === key,
+                      );
+                      if (!channel) {
+                        const person = byPubkey.get(key);
+                        return person ? renderOption(person, index) : <></>;
+                      }
+                      return (
+                        <NavigationItem
+                          key={key}
+                          id={highlight.rowProps(key).id}
+                          data-recipient-key={key}
+                          variant="option"
+                          role="option"
+                          tabIndex={-1}
+                          selected={highlight.active === key}
+                          aria-selected={highlight.active === key}
+                          aria-current={false}
+                          aria-label={`${channel.name}, ${channel.private ? "private channel" : "channel"}`}
+                          label={`#${channel.name}`}
+                          trailing={
+                            channel.private ? "Private channel" : "Channel"
+                          }
+                          onMouseDown={(event) => event.preventDefault()}
+                        />
+                      );
+                    }}
                   </Virtualizer>
-                  {!directory.loading &&
-                    !directory.error &&
-                    !candidates.length && (
+                  {(channelsOnly || (!directory.loading && !directory.error)) &&
+                    !candidates.length &&
+                    !matchingChannels.length && (
                       <p>
-                        {directory.tooShort
-                          ? `Type at least ${SEARCH_MIN_CHARS} characters to search people.`
-                          : "No matching people."}
+                        {channelOptions.length &&
+                        (channelsOnly || !directory.tooShort)
+                          ? `No people or channels match "${query.trim()}".`
+                          : directory.tooShort
+                            ? `Type at least ${SEARCH_MIN_CHARS} characters to search people.`
+                            : "No matching people."}
                       </p>
                     )}
-                  {directory.loading &&
+                  {!channelsOnly &&
+                    directory.loading &&
                     (!query.trim() || !candidates.length) && (
                       <div role="status" aria-label="Loading people">
                         <div aria-hidden="true">
@@ -725,10 +834,10 @@ export function RecipientPicker({
                         </div>
                       </div>
                     )}
-                  {directory.error && (
+                  {!channelsOnly && directory.error && (
                     <p role="alert">Could not load people.</p>
                   )}
-                  {!directory.loading && directory.hasMore && (
+                  {!channelsOnly && !directory.loading && directory.hasMore && (
                     <Button
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
@@ -809,7 +918,9 @@ const RecipientOption = memo(function RecipientOption({
             <MatchedLabel
               label={person.name}
               positions={
-                query ? matchPerson(person.name, query)?.positions : undefined
+                query
+                  ? matchPerson(person.name, query, peopleSearch)?.positions
+                  : undefined
               }
             />
           </span>

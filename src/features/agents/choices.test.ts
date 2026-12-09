@@ -7,7 +7,6 @@ import {
   createAgentChoices,
   templateAgentChoices,
 } from "./choices";
-import { soloRecipients } from "../solo/recipients";
 import type { IdentityArchiveSnapshot } from "../relay/identity-archives";
 
 const viewer = "aa".repeat(32);
@@ -230,14 +229,6 @@ it.each(["loading", "failed", "partial"])(
     await Promise.resolve();
     if (mode !== "loading") await pending;
     const state = choices.snapshot();
-    const unknownLegacy = "cd".repeat(32);
-    const channel = {
-      id: "chat",
-      name: "Work",
-      channelType: "solo" as const,
-      members: [viewer, agent.pubkey, unknownLegacy],
-    };
-    const profiles = new Map([[unknownLegacy, { name: "Legacy B" }]]);
     expect(state.status).toBe("ready");
     expect(state.complete).toBe(false);
     expect(state.templates).toMatchObject({
@@ -246,12 +237,6 @@ it.each(["loading", "failed", "partial"])(
       pending: false,
     });
     expect(state.templates.error).toBeUndefined();
-    expect(() => soloRecipients(channel, profiles, state, viewer, [])).toThrow(
-      /still loading/,
-    );
-    expect(
-      soloRecipients(channel, profiles, state, viewer, [agent.pubkey]),
-    ).toEqual([agent.pubkey]);
     expect(
       templateAgentChoices(state, { status: "ready", channels: [] }).map(
         (a) => a.pubkey,
@@ -596,4 +581,25 @@ it("keeps a remotely executing native agent managed without labeling it local", 
   ]);
   lifetime.abort();
   library.dispose();
+});
+
+it("leaves an agent whose Delete started out of template lineups and defaults", async () => {
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [{ pubkey: agent.pubkey, name: agent.name }],
+  }));
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    native: localAgentsFixture([{ ...agent, deleting: true }]),
+    archives: archiveFixture(),
+    signal: new AbortController().signal,
+  });
+  await choices.refresh("templates");
+  expect(
+    templateAgentChoices(choices.snapshot(), { status: "ready", channels: [] }),
+  ).toEqual([]);
+  expect(choices.snapshot().identities.map((a) => a.pubkey)).toEqual([
+    agent.pubkey,
+  ]);
 });

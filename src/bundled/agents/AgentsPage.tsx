@@ -1,3 +1,9 @@
+import { AISettingsIcon } from "../../features/agents/AISettings";
+import {
+  splitChecked,
+  useCheckedAtOpen,
+} from "../../features/search/checked-first";
+import { candidatesFor, onAutomatic } from "../../features/agents/recommended";
 import { visibleTeams } from "../../features/agents/visible-teams";
 import { profileKey } from "../../features/profiles/target";
 import type { JsonValue } from "../../features/navigation/targets";
@@ -41,6 +47,7 @@ import styles from "./AgentsPage.module.css";
 import cardStyles from "./AgentCard.module.css";
 import {
   AgentBrowse,
+  NoImportTypes,
   SharedAgentPanel,
   type SharedAgentSelection,
   SharedImportDialog,
@@ -127,7 +134,10 @@ import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
-import { publicKeyLabels } from "../../shared/identity/public-key";
+import {
+  canonicalPublicKey,
+  publicKeyLabels,
+} from "../../shared/identity/public-key";
 import { readView, writeView } from "../../shared/view-state";
 import {
   agentCardRoute,
@@ -138,6 +148,7 @@ import {
 } from "./routes";
 import { AgentCardCreate } from "./AgentCardCreate";
 import { writeClipboardText } from "../../shared/clipboard";
+import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 
@@ -483,8 +494,8 @@ export function AgentsPage({
   };
   // Read as a team's visit arrives, or as a held leave runs, not a reason
   // to apply them again.
-  const leave = useRef({ browse, editingTeam, editTeam });
-  leave.current = { browse, editingTeam, editTeam };
+  const leave = useRef({ browse, editingTeam, editTeam, selectedKey, unsaved });
+  leave.current = { browse, editingTeam, editTeam, selectedKey, unsaved };
   useEffect(() => {
     if (!routedEntry) return;
     const { browse, editingTeam } = leave.current;
@@ -505,8 +516,12 @@ export function AgentsPage({
     });
   }, [routedTeam, routedEntry]);
   useEffect(() => {
-    // Back to an agent's visit leaves a busy team editor open too.
+    // Back to an agent's visit leaves a busy team editor open too, and
+    // another agent's visit leaves a running save or restart open, so its
+    // failure still shows.
     if (!routedAgent || !routedEntry || teamBusy.current) return;
+    const { selectedKey, unsaved } = leave.current;
+    if (unsaved.saving && routedAgent !== selectedKey) return;
     setEditingTeam(undefined);
     setSharedSelection(undefined);
     setTab("yours");
@@ -881,7 +896,7 @@ export function AgentsPage({
         }
       >
         <div className={styles.main}>
-          <Panel aria-label="Agents">
+          <Panel flat aria-label="Agents">
             <div className="flex h-full min-h-0 flex-col">
               <PanelHeader
                 title={
@@ -908,7 +923,7 @@ export function AgentsPage({
         {shared && tab === "marketplace" && (
           <aside className={styles.side}>
             {split.handle}
-            <Panel aria-label="Shared agent profile">
+            <Panel flat aria-label="Shared agent profile">
               <PanelWorkspace
                 value={shared.agent.id}
                 select={() => {}}
@@ -926,6 +941,7 @@ export function AgentsPage({
                         onImported={leaveListing}
                         // Stays on the listing if an unsaved draft is kept.
                         onOpen={(agent) => browse(agent.pubkey, leaveListing)}
+                        openSettings={openSettings}
                       />
                     ),
                   },
@@ -941,7 +957,7 @@ export function AgentsPage({
             hidden={tab !== "yours"}
           >
             {split.handle}
-            <Panel aria-label="Agent profile">
+            <Panel flat aria-label="Agent profile">
               <PanelWorkspace
                 focusOnMount={false}
                 adoptSelection={selected.pubkey}
@@ -988,6 +1004,16 @@ export function AgentsPage({
               flow === "import" ? () => changeTab("yours") : returnTo("teams")
             }
             onPendingChange={setImporting}
+            // Settings opens in place of the dialog, not over it, so while
+            // an import keeps the dialog open the link is plain text.
+            openSettings={
+              openSettings && !importing
+                ? (section) => {
+                    setFlow(undefined);
+                    openSettings(section);
+                  }
+                : undefined
+            }
           />
         </Dialog>
       )}
@@ -1031,6 +1057,7 @@ export function AgentsPage({
             changeTab("yours");
             build(agent.pubkey);
           }}
+          openSettings={openSettings}
         />
       )}
       {card && (
@@ -1442,6 +1469,18 @@ function InventoryCard({
   const [sharing, setSharing] = useState(false);
   const editable = agent.place !== "elsewhere" && !agent.unfinished;
   const Model = editable ? type?.CreateModel : undefined;
+  const automatic =
+    !!type && !type.remote && onAutomatic(agent.config, type.id);
+  const summary = summaryOf(agent, type);
+  const modelLabel =
+    automatic && type
+      ? (candidatesFor(type.id).find(
+          (candidate) =>
+            summary === candidate.model ||
+            summary ===
+              [candidate.provider, candidate.model].filter(Boolean).join(" · "),
+        )?.label ?? summary)
+      : summary;
   const save = async (config: unknown) => {
     setSaving(true);
     setError("");
@@ -1479,9 +1518,9 @@ function InventoryCard({
       )}
       <MenuItem
         onClick={() => {
-          void writeClipboardText(agent.pubkey).catch((reason) =>
-            setError(message(reason)),
-          );
+          void writeClipboardText(
+            canonicalPublicKey(agent.pubkey) ?? agent.pubkey,
+          ).catch((reason) => setError(message(reason)));
         }}
       >
         Copy public key
@@ -1504,8 +1543,22 @@ function InventoryCard({
       card={
         <AgentCard
           {...props}
-          icon={Model ? undefined : props.icon}
-          detail={Model ? undefined : props.detail}
+          icon={
+            automatic ? (
+              <span className="inline-flex text-primary">
+                <AISettingsIcon automatic harnessIcon={type?.icon} compact />
+              </span>
+            ) : Model ? undefined : (
+              props.icon
+            )
+          }
+          detail={
+            automatic ? (
+              <span className="text-primary">{modelLabel} (Automatic)</span>
+            ) : Model ? undefined : (
+              props.detail
+            )
+          }
           menu={
             <MenuRoot>
               <MenuTrigger
@@ -1522,12 +1575,12 @@ function InventoryCard({
             </MenuRoot>
           }
         >
-          {(Model || error) && (
+          {((Model && !automatic) || error) && (
             <div
               data-card-control=""
               className="flex min-w-0 max-w-full flex-col items-center gap-2"
             >
-              {Model && (
+              {Model && !automatic && (
                 <Model
                   agent={agent}
                   openSettings={onBuild}
@@ -1665,7 +1718,7 @@ function AgentPeek({
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">
-            Its provider made it, but its setup did not finish.
+            This agent was created, but setup didn&apos;t finish.
           </p>
           <Button
             variant="primary"
@@ -1722,6 +1775,10 @@ function PeekIdentity({
 const host = (relay: string) => relay.replace(/^wss:\/\//, "");
 const sentence = (text: string) => text.replace(/\.?$/, ".");
 const LEGACY = "Buzz (Legacy)";
+const lastRun = (saved: string | undefined, now: number) => {
+  const at = Date.parse(saved ?? "");
+  return !Number.isNaN(at) && `Ran ${relativeTimestamp(at / 1000, now)}`;
+};
 
 /** The owner's teams with members `joinable` can add here: adding them gives
  * the team, which every community shares, its members here too. */
@@ -1788,6 +1845,7 @@ function ImportAgents({
   only,
   onImported,
   onPendingChange,
+  openSettings,
 }: {
   agents: Agents;
   community: string | undefined;
@@ -1798,6 +1856,7 @@ function ImportAgents({
   only: "agents" | "teams";
   onImported(): void;
   onPendingChange(pending: boolean): void;
+  openSettings: ((section: string) => void) | undefined;
 }) {
   const [found, setFound] = useState<FoundAgents>();
   const [confirming, setConfirming] = useState<SharedImport>();
@@ -1849,9 +1908,23 @@ function ImportAgents({
   const chooseType = (id: string, key: string) =>
     setChosenTypes((last) => new Map(last).set(id, key));
   const labels = publicKeyLabels(found?.agents.map((a) => a.pubkey) ?? []);
+  // One label per agent, so counting and showing them can't disagree.
+  const now = Date.now() / 1000;
+  const runs = new Map(
+    found?.agents.map((a) => [a.pubkey, lastRun(a.lastStarted, now)]),
+  );
   const named = new Map<string, number>();
   for (const agent of found?.agents ?? [])
-    named.set(agent.name, (named.get(agent.name) ?? 0) + 1);
+    for (const key of [agent.name, `${agent.name}\n${runs.get(agent.pubkey)}`])
+      named.set(key, (named.get(key) ?? 0) + 1);
+  // Its last run tells it apart unless another of its name ran then too.
+  const apart = (agent: PortableAgent) => {
+    const run = runs.get(agent.pubkey);
+    return (
+      (named.get(`${agent.name}\n${run}`) === 1 && run) ||
+      labels.get(agent.pubkey)
+    );
+  };
   const setPort = (pubkey: string, state?: "queued" | "done") =>
     setPorts((last) => {
       const next = new Map(last);
@@ -1990,11 +2063,7 @@ function ImportAgents({
     });
   }, [agents, snapshot]);
   if (!types.length)
-    return (
-      <p className="m-0 text-body-sm text-secondary">
-        Enable an agent type plugin to import agents.
-      </p>
-    );
+    return <NoImportTypes agents={agents} openSettings={openSettings} />;
   const elsewhere = only === "agents" ? offered : [];
   const teamsElsewhere =
     only === "teams" ? teamsToJoin(snapshot.teams, agents.joinable()) : [];
@@ -2155,11 +2224,7 @@ function ImportAgents({
               key={agent.pubkey}
               agent={agent}
               community={agent.relay || undefined}
-              detail={[
-                LEGACY,
-                // Its key tells it apart only from one of the same name.
-                named.get(agent.name) !== 1 && labels.get(agent.pubkey),
-              ]
+              detail={[LEGACY, named.get(agent.name) !== 1 && apart(agent)]
                 .filter(Boolean)
                 .join(" · ")}
             >
@@ -2270,7 +2335,6 @@ function CommunityImportDialog({
     <Dialog
       open
       size="compact"
-      headerGap="compact"
       footerGap="compact"
       title={`Import ${name}`}
       artwork={
@@ -2727,6 +2791,16 @@ function TeamEditor({
         !listed.some((item) => item.pubkey === agent.pubkey),
     ),
   ];
+  // Members when the editor opened, or a revert last applied, list first;
+  // checking one moves no row.
+  const membersAtOpen = new Set(
+    useCheckedAtOpen(members, String(opened?.revision ?? "")),
+  );
+  const ordered = splitChecked(
+    choices,
+    membersAtOpen,
+    (agent) => agent.pubkey,
+  ).flat();
   // What Save gets: members among these choices, ones the team already has,
   // and agents here in other communities.
   const kept = members.filter(
@@ -2843,7 +2917,7 @@ function TeamEditor({
       <Section title="Members">
         {choices.length ? (
           <div className="grid gap-2">
-            {choices.map((agent) => (
+            {ordered.map((agent) => (
               <Checkbox
                 key={agent.pubkey}
                 label={agent.name}

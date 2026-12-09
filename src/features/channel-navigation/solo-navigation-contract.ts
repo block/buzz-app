@@ -13,6 +13,8 @@ export type SoloRegionSnapshot = Readonly<{
   revision: number;
   model?: unknown;
   notice?: string;
+  /** Draws no region while ready; its chats stay out of the Solo list. */
+  hidden?: boolean;
 }>;
 export type SoloRegionAction = Readonly<{
   id: string;
@@ -46,6 +48,25 @@ export type SoloRegionSource = Readonly<{
   actions?: (binding: SoloRegionBinding) => readonly SoloRegionAction[];
   /** Agents a draft from `openDraft` may address. Without it, any available agent. */
   draftAgent?(binding: SoloRegionBinding, pubkey: string): boolean;
+  /** Static labels in the native draft title. Pure presentation, not placement
+   * or parent authority. Input has the current workspace and original draft
+   * context. At most 6 nonempty labels of at most 160 characters each;
+   * empty/undefined keeps the default title. Re-read on source revisions. */
+  draftHeader?(
+    binding: SoloRegionBinding,
+    input: SoloDraftStart,
+  ): readonly string[] | undefined;
+  /** On draft Send, after the start record is saved and before chat creation or
+   * its first message. The host waits up to 3 seconds; rejection or timeout warns
+   * and continues. Timed-out work is not canceled. Not called by createChat. */
+  prepareStart?(
+    binding: SoloRegionBinding,
+    input: Readonly<{
+      channelId: string;
+      members: readonly string[];
+      start: SoloDraftStart;
+    }>,
+  ): void | Promise<void>;
   /** Show and change this chat's workspace in its composer. Read from local
    * state; a change shows through `read`'s next revision. */
   workspace?(
@@ -60,7 +81,12 @@ export type SoloChatWorkspace = Readonly<{
   file(workspaceId: string | undefined): Promise<void>;
 }>;
 /** How a chat this device sent from `openDraft` was started. */
-export type SoloDraftStart = Readonly<{ workspace?: string; lead?: true }>;
+export type SoloDraftStart = Readonly<{
+  workspace?: string;
+  /** Opaque JSON, retained in navigation history and the device's start record.
+   * Keep secrets out of context. A key isolates this draft from workspace drafts. */
+  draft?: Readonly<{ key?: string; context: JsonValue }>;
+}>;
 export type SoloChatInput = Readonly<{
   channelId: string;
   title: string;
@@ -70,15 +96,17 @@ export type SoloChatInput = Readonly<{
 }>;
 export type SoloRegionHandle = Readonly<{
   label: string;
+  /** Keyed draft context is retained in navigation and the saved start record. */
+  draftContext: true;
+  /** `ui.ChannelGroup` accepts `placement: "team-row"`. */
+  teamRowChannelGroups: true;
+  /** `ui.ChannelGroup` renders `rowLead` in Team-row placement. */
+  teamRowLeadChips: true;
   /** The same device state as component props, available before mount. */
   state(binding: SoloRegionBinding): SoloRegionProps["state"];
   /** Open New chat for this region. Its first send creates the chat with this
-   * region's label; until then it is only a draft. With `lead`, the chat starts
-   * as the workspace's lead while the draft still targets that workspace. */
-  openDraft(
-    binding: SoloRegionBinding,
-    input?: Readonly<{ workspace?: string; lead?: true }>,
-  ): void;
+   * region's label; until then it is only a draft. */
+  openDraft(binding: SoloRegionBinding, input?: SoloDraftStart): void;
   /** This device's record of a chat started from `openDraft`, kept until `forget`. */
   started(
     binding: SoloRegionBinding,
@@ -105,18 +133,86 @@ export type SoloRegionProps = Readonly<{
     Conversation: ComponentType<SoloConversationProps>;
     Card: ComponentType<SoloCardProps>;
     Disclosure: ComponentType<SoloDisclosureProps>;
+    /** A workspace's native heading, disclosure and actions around source-owned content. */
     Workspace?: ComponentType<SoloWorkspaceProps>;
+    /** A joined channel's native heading and actions around source-owned content. */
+    ChannelGroup?: ComponentType<SoloChannelGroupProps>;
+    /** Workspace and ChannelGroup accept entries for their Solo overflow menus. */
+    headerMenuActions?: true;
     Chats?: ComponentType<Readonly<{ all?: boolean }>>;
+    /** All ordinary chats without workspace chrome; keeps host rows and filing. */
+    ChatList?: ComponentType;
   }>;
+}>;
+/** A leading action whose artwork shares the native disclosure slot. */
+export type SoloHeaderLeading = Readonly<{
+  /** Non-interactive artwork for the action button. */
+  icon: ReactNode;
+  label: string;
+  onActivate(): void;
+  /** Render the intact controls in a non-interactive anchor, for example for a hover card. */
+  wrapControls?(controls: ReactNode): ReactNode;
+}>;
+/** The channel Lead's chip on a Team sidebar row, right after the channel name. */
+export type SoloRowLead = Readonly<{
+  /** Non-interactive artwork: the Lead agent's avatar. */
+  icon: ReactNode;
+  /** Visible chip text, e.g. "Lead". The host never hardcodes it. */
+  text: string;
+  /** Accessible name and tooltip, e.g. "Open Lead: <task title>". */
+  label: string;
+  /** The Team row Actions menu item that opens the Lead, e.g. "Open Lead". */
+  menuLabel: string;
+  /** The Lead task is the open destination: the chip takes the selected fill. */
+  selected?: boolean;
+  onActivate(): void;
+  /** Render the intact chip in a non-interactive anchor, e.g. for the agent hover card. */
+  wrapControls?(controls: ReactNode): ReactNode;
+}>;
+export type SoloHeaderMenuAction = Pick<
+  SoloRegionAction,
+  "id" | "label" | "onSelect"
+>;
+export type SoloChannelGroupProps = Readonly<{
+  channelId: string;
+  selected?: boolean;
+  onSelect(): void;
+  expanded: boolean;
+  controls: string;
+  disclosureLabel: string;
+  onToggle(): void;
+  /** Offered only while the host permits starting a chat from this channel. */
+  onNewTask?(): void;
+  headerLeading?: SoloHeaderLeading | undefined;
+  /** Team-row placement only: a Lead chip after the channel name. Other placements ignore it. */
+  rowLead?: SoloRowLead | undefined;
+  /** Entries in the Solo channel overflow, after View channel details.
+   * The host ignores these in Team-row placement. */
+  headerMenuActions?:
+    | readonly (SoloHeaderMenuAction &
+        Readonly<{ icon?: ReactNode; hint?: string }>)[]
+    | undefined;
+  /** Independent header content that stays visible when collapsed. */
+  headerAccessory?: ReactNode;
+  /** Compact, non-interactive content shown in place of quiet header actions. */
+  headerMetadata?: ReactNode;
+  /** Shows the disclosure, task action and content with the channel's Team
+   * sidebar row, which stays the heading, instead of in the region. */
+  placement?: "team-row";
+  children?: ReactNode;
 }>;
 export type SoloWorkspaceProps = Readonly<{
   id: string;
-  /** The workspace whose lead draft, from `openDraft` with `lead`, selects this row. */
-  leadWorkspaceId?: string;
   selected?: boolean;
   onSelect?(): void;
   onNewTask?(): void;
-  /** Reveal a moved or externally opened child; selecting the lead does not expand. */
+  headerLeading?: SoloHeaderLeading | undefined;
+  headerMenuActions?: readonly SoloHeaderMenuAction[] | undefined;
+  /** Independent header content that stays visible when collapsed. */
+  headerAccessory?: ReactNode;
+  /** Compact, non-interactive content shown in place of quiet header actions. */
+  headerMetadata?: ReactNode;
+  /** @deprecated Legacy no-op. Use the workspace disclosure to open it. */
   reveal?: string;
   dropTarget?: boolean;
   children?: ReactNode;
@@ -124,6 +220,10 @@ export type SoloWorkspaceProps = Readonly<{
 /** Host conversation behavior. The source composes the presentation from its parts. */
 export type SoloConversationProps = Readonly<{
   channelId: string;
+  /** Use a source-owned destination with the native row controls. */
+  onOpen?(): void;
+  /** Selection from the source-owned destination. */
+  selected?: boolean;
   menuActions?: readonly SoloRegionAction[];
   /** Not called for a conversation outside this region. Renaming replaces it with the host editor. */
   children(conversation: SoloConversation): ReactNode;
@@ -173,6 +273,9 @@ export type SoloDisclosureProps = Readonly<{
 }>;
 export type SoloNavigation = Readonly<{
   version: 2;
+  /** Non-composing sources receive `ui.Workspace` and `openWorkspace` routing
+   * without consuming ordinary Solo chats or workspace sections. */
+  independentWorkspaces?: true;
   workspaces: SoloWorkspaces;
   registerSource(source: SoloRegionSource): SoloRegionHandle;
 }>;

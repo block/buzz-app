@@ -10,7 +10,7 @@ import type { HostPage } from "../../src/features/host/service";
 import * as links from "../../src/bundled/links";
 import { LinkPreview } from "../../src/bundled/link-previews/LinkPreview";
 import { createLoader } from "../../src/bundled/link-previews/loader";
-import { previewable } from "../../src/bundled/link-previews/safety";
+import { wantsCard } from "../../src/bundled/link-previews/safety";
 import channelStyles from "../../src/bundled/channels/Channels.module.css";
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import "@fontsource-variable/inter/wght.css";
@@ -37,13 +37,61 @@ const pages: Record<string, HostPage> = {
     status: 302,
     location: "https://router.local/admin",
   },
+  "https://docs.platform-engineering.developer-tools.example-company.com/guides/start":
+    {
+      status: 200,
+      preview: {
+        siteName: "Example Company Developer Documentation",
+        title: "Getting started with the platform",
+        description: "Set up your first project.",
+        image: "https://img.example.com/wide.png",
+      },
+    },
+  "https://docs.platform-engineering.developer-tools.example-company.com./guides/start":
+    {
+      status: 200,
+      preview: {
+        siteName: "Example Company Developer Documentation",
+        title: "Rooted hostname",
+        image: "https://img.example.com/wide.png",
+      },
+    },
+  "https://support.customer-portal.help-center.example-shop.ne.jp/help": {
+    status: 200,
+    preview: {
+      siteName: "Example Shop Customer Support Center",
+      title: "Shop help under a second level",
+      image: "https://img.example.com/wide.png",
+    },
+  },
+  "https://tight.example-company.com/guides/start": {
+    status: 200,
+    preview: {
+      siteName: "Example Company Developer Documentation Portal",
+      title: "A card with no thumbnail",
+    },
+  },
+  "https://spoof.example.net/login": {
+    status: 200,
+    preview: {
+      siteName: `\u202ePayPal Secure Account Verification Center for Your Protection Today ${"x".repeat(20)}`,
+      title: "Sign in to continue",
+      image: "https://img.example.com/missing.png",
+    },
+  },
 };
-const readPage = async (url: string): Promise<HostPage> => {
+const readPage = async (
+  url: string,
+  _options?: { timeoutMs?: number },
+): Promise<HostPage> => {
   await new Promise((resolve) => setTimeout(resolve, 150));
   return (
     pages[url] ?? {
       status: 200,
-      preview: { title: `Page at ${new URL(url).hostname}` },
+      preview: {
+        title: `Page at ${new URL(url).hostname}`,
+        description: "A page with something to say.",
+      },
     }
   );
 };
@@ -60,30 +108,58 @@ async function png(width: number, height: number) {
   const blob = await canvas.convertToBlob({ type: "image/png" });
   return new Uint8Array(await blob.arrayBuffer());
 }
-const requestBytes = async () => ({
-  status: 200,
-  headers: { "content-type": "image/png" },
-  body: await png(1200, 630),
-});
+const requestBytes = async ({ url }: { url: string }) => {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (url.includes("missing"))
+    return { status: 404, headers: {}, body: new Uint8Array() };
+  return {
+    status: 200,
+    headers: { "content-type": "image/png" },
+    body: await png(1200, 630),
+  };
+};
 const asked: string[] = [];
-const loader = createLoader({
-  readPage: (url, options) => {
+const images: string[] = [];
+const host = {
+  readPage: (url: string, options?: { timeoutMs?: number }) => {
     asked.push(url);
     return readPage(url, options);
   },
-  requestBytes,
-});
-Object.assign(window, { linkPreviewFixture: { asked } });
+  requestBytes: (request: { url: string }) => {
+    images.push(request.url);
+    return requestBytes(request);
+  },
+};
+const heights: number[] = [];
+new MutationObserver(() => {
+  const card = document.querySelector<HTMLElement>(
+    "[data-link-previews] a[href='https://news.example.com/launch']",
+  );
+  const height = card?.getBoundingClientRect().height;
+  if (height && heights.at(-1) !== height) heights.push(height);
+}).observe(document, { subtree: true, childList: true, attributes: true });
+Object.assign(window, { linkPreviewFixture: { asked, images, heights } });
 
 const webPreviews: PluginModule = {
   inject: ["conversation"],
   apply(ctx) {
+    const loader = createLoader(host as never);
+    ctx.effect(() => () => loader.stop());
     ctx.conversation.registerLinkPreview({
       id: "web",
       title: "Web page preview",
-      matches: (url) => !!previewable(url),
+      matches: wantsCard,
       order: 100,
-      component: (props) => <LinkPreview {...props} loader={loader} />,
+      drafts: true,
+      // Stands in for the host, which offers removal only on messages the
+      // viewer may edit and refuses one it can't publish.
+      component: (props) => (
+        <LinkPreview
+          {...props}
+          dismiss={() => Promise.reject(new Error("The message changed."))}
+          loader={loader}
+        />
+      ),
     });
   },
 };
@@ -104,7 +180,7 @@ const siteOverride: PluginModule = {
 };
 const modules: Record<string, PluginModule> = {
   "buzz.links": links,
-  "buzz.link-previews": webPreviews,
+  "buzz.web-previews": webPreviews,
   "fixture.tracker": siteOverride,
 };
 const root = new Context();
@@ -125,7 +201,7 @@ const plugin = (id: string, name: string) => ({
 function mode(override: boolean, previews: boolean) {
   runtime.reconcile([
     plugin("buzz.links", "Links"),
-    ...(previews ? [plugin("buzz.link-previews", "Link previews")] : []),
+    ...(previews ? [plugin("buzz.web-previews", "Link previews")] : []),
     ...(override ? [plugin("fixture.tracker", "Tracker")] : []),
   ]);
 }
@@ -153,9 +229,27 @@ const rows = [
     "Quiet link, no card: <https://quiet.example.com/>. In code: `https://code.example.com/`. Redirected: [docs](https://short.example.com/x). Refused redirect: https://evil.example.com/",
   ),
   message(
+    "services",
+    "Already labelled inline: https://github.com/block/buzz-app/pull/3225 and https://www.figma.com/file/abc",
+  ),
+  message("spoof", "Odd one: https://spoof.example.net/login"),
+  message(
     "three",
     "Reading list: https://a.example.org/ https://b.example.org/ https://c.example.org/ https://d.example.org/ https://e.example.org/",
   ),
+  message(
+    "narrow",
+    "Narrow: https://docs.platform-engineering.developer-tools.example-company.com/guides/start",
+  ),
+  message(
+    "rooted",
+    "Rooted: https://docs.platform-engineering.developer-tools.example-company.com./guides/start",
+  ),
+  message(
+    "second-level",
+    "Second level: https://support.customer-portal.help-center.example-shop.ne.jp/help",
+  ),
+  message("tight", "Tight: https://tight.example-company.com/guides/start"),
 ];
 const profiles = new Map([["a".repeat(64), { name: "Morgan" }]]);
 const directory = { status: "ready", channels: [] };
@@ -234,23 +328,37 @@ function Preview() {
         </button>
       </div>
       {rows.map((row) => (
-        <conversation.ui.Message
+        <div
           key={row.id}
-          row={row}
-          session={session}
-          scope={`https://preview.example:${"a".repeat(64)}`}
-          profile={{ name: "Morgan" }}
-          media={() => undefined}
-          onOpenLink={(url) => {
-            setOpened(url);
-            return true;
-          }}
-          canOpenLink={() => true}
-          day={false}
-          retry={undefined}
-        />
+          style={
+            row.id === "tight"
+              ? { width: 320 }
+              : ["narrow", "rooted", "second-level"].includes(row.id)
+                ? { width: 440 }
+                : {}
+          }
+        >
+          <conversation.ui.Message
+            row={row}
+            session={session}
+            scope={`https://preview.example:${"a".repeat(64)}`}
+            profile={{ name: "Morgan" }}
+            media={() => undefined}
+            onOpenLink={(url) => {
+              // Buzz has no panel for an ordinary page, so the browser opens it.
+              if (url === "https://a.example.org/") return false;
+              setOpened(url);
+              return true;
+            }}
+            canOpenLink={() => true}
+            day={false}
+            retry={undefined}
+          />
+        </div>
       ))}
-      <p role="status">{opened}</p>
+      <p role="status" aria-label="Opened link">
+        {opened}
+      </p>
     </main>
   );
 }

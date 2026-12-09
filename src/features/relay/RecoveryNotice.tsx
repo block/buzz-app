@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { isSignInRefusal, type RelayRecovery } from "./recovery";
 import type { RelaySession } from "./session";
+import { headReadPending } from "./live-recovery";
 
 const NONE = Object.freeze({
   recovering: false,
@@ -91,21 +92,35 @@ export function useRecoveryOwns(
   return recovering && owned;
 }
 
+/** headReadPending for one channel, as live state. */
+export function useHeadReadPending(
+  live: RelaySession["live"] | undefined,
+  channelId: string,
+) {
+  const read = () => headReadPending(live, channelId);
+  return useSyncExternalStore(live?.subscribe ?? subscribeNone, read, read);
+}
+
 export const RECOVERY_TITLE = "Buzz is having trouble connecting";
 
 /** The one relay recovery notice, on every page. Recovery retries on its own,
- * so it offers no button. */
+ * so it offers no button. `detail` says what on this device may need
+ * attention meanwhile, such as secure storage. */
 export function RecoveryNotice({
   recovery,
+  detail,
 }: {
   recovery: RelayRecovery | undefined;
+  detail?: string | undefined;
 }) {
   const { shown } = useRecovery(recovery);
   if (!shown) return null;
   return (
     <ToastNotice
       title={RECOVERY_TITLE}
-      description="Retrying automatically."
+      description={
+        detail ? `${detail} Retrying automatically.` : "Retrying automatically."
+      }
       tone="info"
     />
   );

@@ -17,8 +17,18 @@ import {
   outsideMentionDetail,
   remoteMentionDetail,
 } from "./mention-candidates";
+import {
+  directMessageAddsAgents,
+  FixedDirectMessage,
+  outsideMentionReferences,
+} from "../../features/messages/mention-admission";
 import { matchesMentionQuery, pendingMentionQuery } from "./mention-query";
-import { continuedMention, matchingMentions } from "./mention-ranking";
+import {
+  channelMember,
+  continuedMention,
+  matchingMentions,
+  withTeams,
+} from "./mention-ranking";
 import { resolveSpaceMention } from "./resolve-space-mention";
 import { SelectedMentionContext } from "../../features/messages/selected-mention-context";
 import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
@@ -90,6 +100,9 @@ export function MentionCompletion({
   const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   const memberKey = members.join(":");
   const parentAdmission = !!channel && channel.channelType !== "solo";
+  // A DM adds the agents tagged in it; its people stay references.
+  const fixed = useContext(FixedDirectMessage);
+  const addsAgents = directMessageAddsAgents(session, channel, fixed);
   // The shared budget is append-only for this query, including late teams and
   // directory people. Neither source may displace an already displayed choice.
   const shown = useRef<{
@@ -231,11 +244,20 @@ export function MentionCompletion({
               model.managedBy.get(recipient.pubkey),
               memberKeys.has(recipient.pubkey)
                 ? undefined
-                : inviteAgents
+                : inviteAgents &&
+                    !outsideMentionReferences(
+                      channel,
+                      agents.identities,
+                      recipient.pubkey,
+                    )
                   ? parentAdmission
                     ? "Adds to channel"
                     : "Adds to chat"
-                  : outsideMentionDetail(channel, elsewhere),
+                  : outsideMentionDetail(
+                      channel,
+                      elsewhere,
+                      agent && addsAgents,
+                    ),
             ]
               .filter(Boolean)
               .join(" · ") ||
@@ -265,7 +287,10 @@ export function MentionCompletion({
                 shape={agent ? "squircle" : "circle"}
               />
             ),
-            edit: { mention: recipient },
+            // An agent tag stops a DM send whose profile check fails.
+            edit: {
+              mention: agent ? { ...recipient, agent: true } : recipient,
+            },
           };
         },
       ),
@@ -294,18 +319,17 @@ export function MentionCompletion({
         ? shown.current.ids
         : [];
     const known = new Set(ids);
-    // Reserve space for teams already ready at first publication. Once shown,
-    // the budget is append-only, regardless of which source arrives next.
-    const additions = ids.length
-      ? available.filter((item) => !known.has(item.id))
-      : [
-          ...available.slice(
-            0,
-            Math.min(matching.length, MENTION_ROWS - matchingTeams.length),
-          ),
-          ...available.slice(matching.length),
-        ];
-    const next = [...ids, ...additions.map((item) => item.id)].slice(
+    // Teams ready at first publication take their ranked place among the
+    // choices within the cap, so on a bare `@` they and your own agents lead.
+    // Once shown, the budget is append-only, regardless of which source
+    // arrives next; new rows keep that order among themselves.
+    const ranked = withTeams(
+      matching,
+      matchingTeams,
+      (team) => team.name,
+      query.query,
+    ).map((row) => ("team" in row ? row.team.id : row.choice.recipient.pubkey));
+    const next = [...ids, ...ranked.filter((id) => !known.has(id))].slice(
       0,
       MENTION_ROWS,
     );
@@ -314,8 +338,8 @@ export function MentionCompletion({
     // Space is undecided, not declined, only while evidence is still arriving:
     // members, names or agents loading, or the directory search waiting or
     // running. Then the host may hold the name and let the resolver apply
-    // section 5 once the choice set is known. A name already known to continue
-    // the query declines Space whatever else arrives: the next word may
+    // section 5 once the choice set is known. A known longer name that blocks
+    // the query whatever else arrives declines Space: the next word may
     // complete that longer name, so Space stays prose and the query open. The
     // known set is every candidate the chooser has, not only the shown rows:
     // members or roster, offered agents and the directory rows received so
@@ -326,9 +350,14 @@ export function MentionCompletion({
       !teams.blocksSpace &&
       (model.pending || model.directory.loading) &&
       pendingMentionQuery(query.query) &&
-      // A continuing name starts with the query: only indexed matches can have one.
       !continuedMention(
-        matchingMentions(model.candidates, query.query),
+        // A continuing name starts with the query: only indexed matches can
+        // have one. A member still unknown or unnamed may have the exact
+        // name, which no outside name blocks, so until every member is known
+        // and named only members' names decline.
+        matchingMentions(model.candidates, query.query).filter(
+          (c) => channelMember(c) || !model.missingNames,
+        ),
         query.query,
       );
     const withdraw = publish({
@@ -347,6 +376,7 @@ export function MentionCompletion({
                     selected,
                     elsewhere: community?.joinable(),
                     teamNames: teams.readNames,
+                    fixed,
                   },
                   query.query,
                   signal,
@@ -427,8 +457,10 @@ export function MentionCompletion({
     roster,
     inviteAgents,
     parentAdmission,
+    addsAgents,
     selected,
     community,
+    fixed,
   ]);
   return null;
 }

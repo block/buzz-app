@@ -8,6 +8,7 @@ import { IMETA_DIM, safeAttachmentName } from "./message-content.ts";
 
 import {
   mediaByteLimit,
+  oversizeRejection,
   relayRejection,
   UPLOAD_MAX_BYTES,
   UPLOAD_TIMEOUT_MS,
@@ -22,6 +23,23 @@ export type UploadedAttachment = Readonly<{
   dim?: string;
   voice?: Readonly<{ duration: number; waveform: readonly number[] }>;
 }>;
+/** A descriptor read back from device storage. */
+export function isUploadedAttachment(a: unknown): a is UploadedAttachment {
+  const v = a as UploadedAttachment | null;
+  return (
+    !!v &&
+    typeof v.name === "string" &&
+    typeof v.url === "string" &&
+    typeof v.type === "string" &&
+    typeof v.sha256 === "string" &&
+    Number.isFinite(v.size) &&
+    (v.voice === undefined ||
+      (!!v.voice &&
+        Number.isFinite(v.voice.duration) &&
+        Array.isArray(v.voice.waveform) &&
+        v.voice.waveform.every(Number.isFinite)))
+  );
+}
 /** Bytes of the transferred file handed to the connection so far. */
 export type UploadProgress = (sent: number, total: number) => void;
 export type AttachmentUpload = (
@@ -35,7 +53,7 @@ export const UPLOAD_FAILURES = {
   image: "Image conversion failed. This HEIC/HEIF photo could not be prepared.",
   ffmpeg:
     "Media conversion requires ffmpeg on this computer (version 8 or newer for HEIC images). Install or update it, then restart the app.",
-  io: "Media preparation could not access temporary storage. Check available disk space and retry.",
+  io: "Media preparation could not access upload storage. Retry, or restart Buzz if it keeps failing.",
   video:
     "Video preparation failed. This recording could not be converted to MP4.",
   capacity: "Uploads are busy. Retry this file shortly.",
@@ -43,10 +61,13 @@ export const UPLOAD_FAILURES = {
     "This file needs metadata cleanup before it can be uploaded. Choose an exported copy without metadata, or remove it for now.",
   resolution:
     "This video is larger than 4K (3840×2160). Export it at a smaller size, then retry.",
+  dimensions:
+    "Images can be at most 25 megapixels. Export this one at a smaller size, then retry.",
   duration:
     "Videos can be at most 10 minutes long. Trim this recording, then retry.",
   codec:
     "This file’s codec isn’t supported. Use H.264 video and AAC audio, then retry.",
+  type: "This file type isn’t supported.",
   rejected:
     "The server could not accept this file. Its format or metadata may not be supported.",
   denied: "You don’t have permission to upload here.",
@@ -249,41 +270,33 @@ export function hostUpload(
 
 /** One relay-status and bounded-body policy for raw and host-prepared uploads. */
 export async function readUploadResponse(response: Response): Promise<unknown> {
-  if ([401, 403, 413, 429].includes(response.status)) {
+  if ([401, 403, 429].includes(response.status)) {
     try {
       await response.body?.cancel();
     } catch {
       /* Keep the known failure. */
     }
+    throw new UploadError(response.status === 429 ? "capacity" : "denied");
+  }
+  if (response.status === 413) {
+    let text = "";
+    try {
+      text = await boundedText(response);
+    } catch (error) {
+      // A missing or oversized body is still a size refusal; aborts propagate.
+      if (!(error instanceof UploadError)) throw error;
+    }
+    let code: unknown;
+    try {
+      code = (JSON.parse(text) as { code?: unknown } | null)?.code;
+    } catch {
+      /* The relay's body is `{ error }`. */
+    }
     throw new UploadError(
-      response.status === 413
-        ? "size"
-        : response.status === 429
-          ? "capacity"
-          : "denied",
+      code === "dimensions" ? code : oversizeRejection(text),
     );
   }
-  let text = "";
-  const reader = response.body?.getReader();
-  if (!reader) throw new UploadError("invalid");
-  try {
-    const decoder = new TextDecoder();
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 8192) throw new UploadError("invalid");
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      /* Do not replace a parsing failure. */
-    }
-  }
+  const text = await boundedText(response);
   if (!response.ok) {
     let code: unknown;
     try {
@@ -307,6 +320,31 @@ export async function readUploadResponse(response: Response): Promise<unknown> {
     throw new UploadError("invalid");
   }
   return body;
+}
+
+async function boundedText(response: Response): Promise<string> {
+  let text = "";
+  const reader = response.body?.getReader();
+  if (!reader) throw new UploadError("invalid");
+  try {
+    const decoder = new TextDecoder();
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 8192) throw new UploadError("invalid");
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* Do not replace a parsing failure. */
+    }
+  }
+  return text;
 }
 
 /** Only completed uploads enter the existing message/outbox contract. */

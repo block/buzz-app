@@ -89,10 +89,15 @@ export class NativeSocket implements LiveSocket {
         "grant-refused",
         "invalid-proof",
         "invalid-assertion",
+        // This computer's clock is too far behind the issuer's.
+        "clock-skew",
         "invalid-response",
         "invalid-expiry",
         "invalid-viewer",
         "adapter-refused",
+        "fresh-authentication-required",
+        "invalid-dpop-proof",
+        "sign-in-again",
         // The relay's 403: a decision, not an outage. 401/503 reconnect.
         "relay-forbidden",
         "response-too-large",

@@ -1,24 +1,58 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   activityPresentation,
-  useChannelActivitySnapshot,
+  useActivityPresentation,
   useStableRowActivity,
   type ActivityRowPresentation,
 } from "./activity-presentation";
 import { useActivityIndicator } from "./use-activity-indicator";
 import { useLiveConversationAgents } from "./TypingIndicator";
-import {
-  agent,
-  entry,
-  fixture,
-  root,
-  type Snapshot,
-} from "./typing-indicator-testing";
+import { agent, entry, fixture, root } from "./typing-indicator-testing";
 
 afterEach(cleanup);
+
+it("presents nothing until a row belongs to an agent, then follows it", () => {
+  const human = (id: string, authorId: string, createdAt: number) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId,
+      audience: "everyone",
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    }) as unknown as ChannelMessage;
+  const request = human("request", "person", 1);
+  const reply = human("reply", agent, 2);
+  const none = activityPresentation([request], undefined, new Set([agent]));
+  expect(none.groups).toEqual([]);
+  expect(none.representedAgents.size + none.byRow.size).toBe(0);
+
+  const answered = activityPresentation(
+    [request, reply],
+    undefined,
+    new Set([agent]),
+  );
+  expect([...answered.representedAgents.values()]).toEqual([[agent]]);
+  expect([...answered.repliedAgents.values()]).toEqual([[agent]]);
+
+  const update = {
+    ...reply,
+    id: "update",
+    audience: "agents",
+  } as ChannelMessage;
+  const working = activityPresentation([request, update], undefined, undefined);
+  expect(working.groups.map((group) => group.ids)).toEqual([["update"]]);
+  expect(working.byRow.get("update")?.container).toBe("standalone");
+});
 
 it("keeps row activity props identical while each projection's values are equal", () => {
   const { result } = renderHook(() => useStableRowActivity());
@@ -40,6 +74,29 @@ it("keeps row activity props identical while each projection's values are equal"
   const agents = result.current.agents("row", [agent]);
   expect(result.current.agents("row", [agent])).toBe(agents);
   expect(result.current.agents("row", [agent, "other"])).not.toBe(agents);
+});
+
+it("forgets row activity props for rows that left the timeline", () => {
+  const row: ActivityRowPresentation = {
+    requestId: root,
+    active: false,
+    ownsLive: true,
+    container: "history",
+  };
+  const { result, rerender } = renderHook(
+    ({ rows }: { rows: readonly { id: string }[] }) =>
+      useStableRowActivity(rows),
+    { initialProps: { rows: [{ id: "row" }, { id: "kept" }] } },
+  );
+  const first = result.current.activity("row", row);
+  const replied = result.current.agents("replied:row", [agent]);
+  const kept = result.current.activity("kept", row);
+  // Trimmed from history, then loaded again as an older page.
+  rerender({ rows: [{ id: "kept" }] });
+  rerender({ rows: [{ id: "row" }, { id: "kept" }] });
+  expect(result.current.activity("row", row)).not.toBe(first);
+  expect(result.current.agents("replied:row", [agent])).not.toBe(replied);
+  expect(result.current.activity("kept", row)).toBe(kept);
 });
 
 it("re-renders on typing and activity only for the row that owns the live signal", () => {
@@ -85,35 +142,160 @@ it("re-renders a live-agents host only when its working agents change", () => {
   expect(result.current).toEqual([agent]);
 });
 
-it("keeps a conversation's activity snapshot through other channels' work", () => {
+it("hides channel-level work that belongs to a thread once its root has replies", () => {
   const live = fixture();
-  const record = (id: string, channelId: string) =>
-    Object.freeze({
-      id,
-      channelIds: Object.freeze([channelId]),
-    }) as unknown as Snapshot["records"][number];
-  const turn = (channelId: string, timestamp: number) =>
-    ({ agent, turnId: "t", channelId, timestamp, state: "working" }) as const;
-  const elsewhere = record("elsewhere", "other");
-  const here = record("here", "channel");
-  const channels = new Set(["channel"]);
+  let rows: readonly { id: string; replyCount: number }[] = [
+    { id: root, replyCount: 0 },
+  ];
+  Object.assign(live.session.channels, { window: () => ({ rows }) });
+  const { result } = renderHook(() =>
+    useLiveConversationAgents(live.session, "channel", undefined, false),
+  );
+  const local = {
+    agent,
+    scope: "scope",
+    channelId: "channel",
+    messageId: "request",
+    threadRootId: root,
+    startedAt: 1,
+    state: "working" as const,
+  };
+  live.update([], { local: [local] });
+  expect(result.current).toEqual([agent]);
+  rows = [{ id: root, replyCount: 1 }];
+  live.update([], { local: [local] });
+  expect(result.current).toEqual([]);
+  rows = [{ id: root, replyCount: 0 }];
+  live.update([], { local: [local] });
+  expect(result.current).toEqual([agent]);
+});
+
+it("keeps message history stable while an agent starts and stops typing", () => {
+  const live = fixture();
+  const rows: ChannelMessage[] = [
+    {
+      id: root,
+      channelId: "channel",
+      authorId: agent,
+      createdAt: 1,
+      content: "Update",
+      mentions: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      participants: [],
+      audience: "agents",
+    },
+  ];
+  const agents = new Set([agent]);
   let renders = 0;
-  const { result } = renderHook(() => {
+  renderHook(() => {
     renders++;
-    return useChannelActivitySnapshot(live.session.agentActivity, channels);
+    return useActivityPresentation(rows, live.session.agentActivity, agents);
   });
-  const initial = result.current;
-  const idle = renders;
-  live.update([], { records: [elsewhere] });
-  live.update([], { records: [elsewhere], turns: [turn("other", 1)] });
-  live.update([], { records: [elsewhere], turns: [turn("other", 2)] });
-  expect(renders).toBe(idle);
-  expect(result.current).toBe(initial);
-  live.update([], { records: [elsewhere, here] });
-  expect(result.current?.records).toEqual([elsewhere, here]);
-  const withRecord = result.current;
-  live.update([], { records: [elsewhere, here], turns: [turn("channel", 3)] });
-  expect(result.current).not.toBe(withRecord);
+  const initial = renders;
+  live.update([], {
+    local: [],
+    turnsTrimmed: false,
+    typing: [
+      {
+        agent,
+        channelId: "channel",
+        threadRootId: root,
+        startedAt: 1,
+        working: true,
+      },
+    ],
+  });
+  live.update([], { typing: [] });
+  expect(renders).toBe(initial);
+
+  live.update([], { trimmed: 1 });
+  expect(renders).toBeGreaterThan(initial);
+  const afterTrim = renders;
+  live.update([], { turnsTrimmed: true });
+  expect(renders).toBeGreaterThan(afterTrim);
+});
+
+it("only updates mounted activity rows in the channel that received a tool step", () => {
+  const live = fixture();
+  let generation: number | null = null;
+  const activity = createAgentActivity(
+    true,
+    (value) => {
+      generation = value;
+    },
+    () => true,
+  );
+  activity.queries.activate();
+  activity.state({
+    status: "connected",
+    routes: [{ id: "observer", status: "live", replay: "unknown" }],
+  });
+  const session = { ...live.session, agentActivity: activity.queries };
+  const mountRow = (channelId: string) => {
+    const row = { id: root, authorId: agent, channelId } as ChannelMessage;
+    let renders = 0;
+    const view = renderHook(() => {
+      renders++;
+      return useActivityIndicator(session, row, true);
+    });
+    return { result: view.result, renders: () => renders };
+  };
+  let seq = 0;
+  const receive = (kind: string, channelId: string, payload: unknown = {}) => {
+    const now = Date.now();
+    if (generation === null) throw new Error("Observer is not active");
+    activity.receive(
+      {
+        id: (++seq).toString(16).padStart(64, "0"),
+        agent,
+        createdAt: Math.floor(now / 1000),
+        plaintext: JSON.stringify({
+          kind,
+          channelId,
+          turnId: channelId,
+          seq,
+          timestamp: new Date(now).toISOString(),
+          payload,
+        }),
+      },
+      generation,
+    );
+  };
+  try {
+    receive("turn_started", "channel");
+    receive("turn_started", "other");
+    live.update([
+      { pubkey: agent, channelId: "channel" },
+      { pubkey: agent, channelId: "other" },
+    ]);
+    const here = mountRow("channel");
+    const there = mountRow("other");
+    expect(here.result.current).toBe(true);
+    expect(there.result.current).toBe(true);
+    const hereBefore = here.renders();
+    const thereBefore = there.renders();
+    act(() =>
+      receive("acp_read", "channel", {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "read",
+            title: "Read",
+            kind: "read",
+            status: "in_progress",
+          },
+        },
+      }),
+    );
+    expect(here.renders()).toBeGreaterThan(hereBefore);
+    expect(there.renders()).toBe(thereBefore);
+  } finally {
+    act(() => activity.dispose());
+  }
 });
 
 it("maps each request to its agents' latest public replies", () => {
@@ -287,4 +469,92 @@ it("binds an agent update to the request it claims only when that is a loaded hu
   );
   expect(flatRows.get("answersFirst")?.requestId).toBe("first");
   expect(flatRows.get("toThreadReply")?.requestId).toBe("second");
+});
+
+it("lets a membership note follow an agent's activity without retiring its working cue", () => {
+  const row = (id: string, extra: Partial<ChannelMessage>) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId: agent,
+      content: id,
+      createdAt: 1,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      ...extra,
+    }) as ChannelMessage;
+  const update = row("update", { audience: "agents" });
+  const note = row("note", {
+    authorId: "person",
+    createdAt: 2,
+    content: "",
+    membership: { type: "member_joined", actor: "person", target: "other" },
+  });
+  const message = row("message", { authorId: "person", createdAt: 3 });
+  const present = (rows: ChannelMessage[]) =>
+    activityPresentation(rows, undefined, new Set([agent]));
+  // A note about who joined sits beside the work; it is not a newer message.
+  const noted = present([update, note]);
+  expect(noted.groups[0]?.followingMessage).toBeUndefined();
+  expect(noted.byRow.get("update")).toMatchObject({
+    followed: false,
+    ownsLive: true,
+  });
+  // The first real message after the note is what follows the work.
+  const followed = present([update, note, message]);
+  expect(followed.groups[0]?.followingMessage?.id).toBe("message");
+  expect(followed.byRow.get("update")?.followed).toBe(true);
+});
+
+it("keeps one live owner when a membership note splits an agent's activity", () => {
+  const row = (id: string, createdAt: number, extra: Partial<ChannelMessage>) =>
+    ({
+      id,
+      channelId: "channel",
+      authorId: agent,
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      ...extra,
+    }) as ChannelMessage;
+  const first = row("first", 1, { audience: "agents" });
+  const note = row("note", 2, {
+    authorId: "person",
+    content: "",
+    membership: { type: "member_joined", actor: "person", target: "other" },
+  });
+  const second = row("second", 3, { audience: "agents" });
+  const message = row("message", 4, { authorId: "person" });
+  const owners = (rows: ChannelMessage[]) => {
+    const presented = activityPresentation(rows, undefined, new Set([agent]));
+    return {
+      groups: presented.groups.map((group) => group.ids),
+      live: [...presented.byRow]
+        .filter(([, value]) => value.ownsLive)
+        .map(([id]) => id),
+      followed: [...presented.byRow]
+        .filter(([, value]) => value.followed)
+        .map(([id]) => id),
+    };
+  };
+  // The note still separates the visible groups, but only the newest update
+  // owns the live work.
+  expect(owners([first, note, second])).toEqual({
+    groups: [["first"], ["second"]],
+    live: ["second"],
+    followed: ["first"],
+  });
+  // A genuine follow-up then follows the newest update too.
+  expect(owners([first, note, second, message])).toEqual({
+    groups: [["first"], ["second"]],
+    live: [],
+    followed: ["first", "second"],
+  });
 });

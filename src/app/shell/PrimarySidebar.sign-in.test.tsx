@@ -59,7 +59,7 @@ async function refusedLive(refusal: string) {
 it("offers explicit sign-in when the live socket refuses a protected community", async () => {
   const h = await refusedLive("Federated sign-in is required");
   // The cached channel list stays; nothing signs in on its own.
-  expect(screen.getByRole("button", { name: "Chats" })).toBeVisible();
+  expect(screen.getByLabelText("Solo", { selector: "summary" })).toBeVisible();
   expect(
     await screen.findByText(
       "This community requires builderlab.example sign-in.",
@@ -105,14 +105,23 @@ it.each([
   await tryAgainReconnects(h);
 });
 
-it.each(["adapter-refused", "grant-refused", "invalid-response"])(
+it.each([
+  "adapter-refused",
+  "grant-refused",
+  "invalid-response",
+  "sign-in-again",
+  "invalid-dpop-proof",
+  "fresh-authentication-required",
+])(
   "explains a %s issuer refusal and offers Try again, not sign-in",
   async (refusal) => {
     const h = await refusedLive(refusal);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Buzz couldn’t confirm your organization sign-in for this community. Try again. If it keeps happening, contact your administrator.",
     );
-    expect(screen.getByRole("button", { name: "Chats" })).toBeVisible();
+    expect(
+      screen.getByLabelText("Solo", { selector: "summary" }),
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Sign in with builderlab.example" }),
     ).toBeNull();

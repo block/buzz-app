@@ -13,6 +13,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CONFIG_STORAGE_KEY } from "./agent-config";
 import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
+import { CONVERSATION_SECTIONS_PREFIX } from "./conversation-sections";
+import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
@@ -41,6 +43,12 @@ export function isAgentKey(key: string) {
     key.startsWith(RECORD_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
+    // The standing instructions plugins gave agents' conversations.
+    key.startsWith("buzz.agents.conversation-instructions.v1:") ||
+    // The owner's choices for the base prompt's sections.
+    key === PROMPT_SECTIONS_KEY ||
+    // The sections plugins replaced in the conversations they manage.
+    key.startsWith(CONVERSATION_SECTIONS_PREFIX) ||
     // The sessions the bundled agent types save.
     key.startsWith("buzz.claude-code.sessions.") ||
     key.startsWith("buzz.codex.sessions.") ||
@@ -208,6 +216,8 @@ export function fileStore(
   const durable = new Map(items);
   /** Each key's last write, until it is saved. */
   const pending = new Map<string, Promise<unknown>>();
+  /** Counts every change to `items`. */
+  let revision = 0;
   let queue: Promise<unknown> = Promise.resolve();
   const write = (key: string, value: string | null, absent = false) => {
     const same = pending.get(key)?.catch(() => {});
@@ -225,7 +235,10 @@ export function fileStore(
         else durable.set(key, kept);
         if (pending.get(key) !== next) return kept;
         pending.delete(key);
-        if (kept !== null) items.set(key, kept);
+        if (kept !== null && items.get(key) !== kept) {
+          items.set(key, kept);
+          revision++;
+        }
         return kept;
       },
       (error: unknown) => {
@@ -235,6 +248,7 @@ export function fileStore(
           const kept = durable.get(key);
           if (kept === undefined) items.delete(key);
           else items.set(key, kept);
+          revision++;
         }
         throw error;
       },
@@ -264,6 +278,7 @@ export function fileStore(
     set: async (key: string, value: string | null) => {
       if (value === null) items.delete(key);
       else items.set(key, value);
+      revision++;
       await write(key, value);
     },
     add: async (key: string, value: string) => {
@@ -273,7 +288,9 @@ export function fileStore(
         return durable.get(key) ?? held;
       }
       items.set(key, value);
+      revision++;
       return (await write(key, value, true)) ?? value;
     },
+    revision: () => revision,
   });
 }

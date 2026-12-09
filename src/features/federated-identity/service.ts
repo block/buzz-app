@@ -37,6 +37,28 @@ export type SessionSnapshot = Readonly<{
   /** Signing in again waits on the browser while this session stays
    * signed in; `cancelSignIn` ends only that wait. */
   renewing?: boolean;
+  /** The latest issuer or relay refusal's response `Date` minus this
+   * computer's clock, in seconds, when far enough off to suggest the clock
+   * is wrong. The refusal keeps its own meaning; this only adds a hint. */
+  clockOffset?: number | null;
+  /** Why the latest sign-ins ended, oldest first (`endings.rs`): codes and
+   * times only, never the account or the session. */
+  endings?: readonly SignInEnding[];
+  /** The signed-in session is bound to this device's key. Features that need
+   * a bearer token are not available with it. */
+  deviceBound?: boolean;
+}>;
+export type SignInEnding = Readonly<{
+  /** RFC 3339, UTC. */
+  at: string;
+  reason:
+    | "expired"
+    | "ended-by-server"
+    | "signed-out"
+    | "already-ended"
+    | "not-confirmed";
+  /** The failure code that came with it, such as `network-timeout`. */
+  failure: string | null;
 }>;
 /** First run's sign-in choices (`FirstRunIdentity`); plugins see `signIn()`. */
 export type SignInOptions = Readonly<{
@@ -63,17 +85,23 @@ export type AuthenticatedRequest = Readonly<{
     name: string;
     contentType: string;
   }>;
+  /** With the session of this community's sign-in server (`forCommunity`)
+   * instead of the build's Builderlab; native allows only the bundled
+   * Builderlab plugin, and never with `apps`. */
+  relay?: string;
 }>;
 export interface FederatedIdentity {
   /** Granted routes are forwarded natively with the session as a Bearer token. */
   readonly apiAvailable: boolean;
   snapshot(): SessionSnapshot;
   subscribe(listener: () => void): () => void;
-  signIn(): Promise<SessionSnapshot>;
+  signIn(options?: SignInOptions): Promise<SessionSnapshot>;
   cancelSignIn(): Promise<void>;
   /** Checks a session whose restore failed again, keeping its stored record:
    * native retries the restore; a signed-in session answers as it is. */
   recheck?(): Promise<SessionSnapshot>;
+  /** The page the pending sign-in opened, to paste into a browser by hand. */
+  signInLink(): Promise<string | null>;
   /** With `revision`, only while that session is current: native leaves a
    * newer one signed in. Answers with native's own snapshot. */
   signOut(options?: { revision?: string }): Promise<SessionSnapshot>;
@@ -225,6 +253,9 @@ export class FederatedIdentityService
   }
   communityRequiresSignIn = communityRequiresSignIn;
   askAgain = askAgain;
+  signInLink() {
+    return invoke<string | null>("federated_identity_sign_in_link");
+  }
   forCommunity = (relay: string): FederatedIdentity => {
     let session = this.shared.communities.get(relay);
     if (!session) {
@@ -249,7 +280,9 @@ export class FederatedIdentityService
         "Authenticated requests require an active desktop plugin",
       );
     // The account this call started under; native refuses another's token.
-    const session = this.shared.snapshot.revision;
+    const session = (
+      request.relay ? this.forCommunity(request.relay) : this
+    ).snapshot().revision;
     for (let attempt = 0; ; attempt++) {
       const registration = this.registration(owner);
       try {
@@ -432,6 +465,12 @@ class CommunitySession implements FederatedIdentity {
   }
   recheck() {
     return this.operation("federated_identity_snapshot");
+  }
+  signInLink() {
+    return invoke<string | null>(
+      "federated_identity_sign_in_link",
+      this.target,
+    );
   }
   request(): Promise<HostResponse> {
     return Promise.reject(

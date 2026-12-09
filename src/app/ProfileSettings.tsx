@@ -1,3 +1,5 @@
+import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import { Select } from "../shared/design-system/ui/Select";
 import { useProfileGeneration } from "../features/relay/react";
 import { ProfileBackdrop } from "../features/profiles/ProfileBackdrop";
 import hero from "../features/profiles/ProfileHero.module.css";
@@ -29,10 +31,37 @@ import {
   profilesEqual,
 } from "../features/communities/ProfileFields";
 import * as communityApi from "../features/communities/api";
+import {
+  backgroundProfileWrites,
+  beginProfileSave,
+  endProfileSave,
+  isCurrentProfileSave,
+} from "../features/communities/profile-saves";
 import type { Membership } from "../features/communities/service";
 import { communityName } from "../features/communities/names";
+import { profileTimeZone } from "../features/profiles/local-time";
+import { TimeZoneField } from "../features/profiles/TimeZoneField";
+import {
+  setTimeZonePromptPreference,
+  useTimeZonePromptPreference,
+} from "../features/profiles/time-zone-prompt-preference";
+import {
+  answerTimeZone,
+  forgetTimeZoneAnswers,
+  deviceTimeZone,
+  withDeviceTimeZone,
+} from "../features/profiles/share-time-zone";
 
 type LoadedProfile = Awaited<ReturnType<typeof communityApi.inspectProfile>>;
+
+/** The profile content with `tz` shared as chosen. An empty `tz` records the
+ * opt-out, so sharing by default never brings it back. */
+function withTimeZone(
+  existing: Record<string, unknown>,
+  tz: string | undefined,
+): Record<string, unknown> {
+  return { ...existing, tz: tz ?? "" };
+}
 
 function selectedProfileSession(
   communities: Communities,
@@ -71,16 +100,6 @@ function mergeRefreshedDraft(
         ? (after.about ?? "")
         : (draft.about ?? ""),
   };
-}
-
-const profileSaveGenerations = new WeakMap<Communities, number>();
-function beginProfileSave(communities: Communities) {
-  const generation = (profileSaveGenerations.get(communities) ?? 0) + 1;
-  profileSaveGenerations.set(communities, generation);
-  return generation;
-}
-function isCurrentProfileSave(communities: Communities, generation: number) {
-  return profileSaveGenerations.get(communities) === generation;
 }
 
 export function ProfileSettings({
@@ -123,7 +142,10 @@ export function ProfileSettings({
   >(community ? "idle" : "ready");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
+  const timeZonePreference = useTimeZonePromptPreference();
   const [draft, setDraft] = useState<PersonalProfile | null>(null);
+  // Unset until the time zone is edited; null clears the shared zone.
+  const [tzDraft, setTzDraft] = useState<string | null>();
   const latestPersisted = useRef<PersonalProfile>(client.profile);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -145,6 +167,7 @@ export function ProfileSettings({
     if (previousScope.current === profileScope) return;
     previousScope.current = profileScope;
     setDraft(null);
+    setTzDraft(undefined);
     setLoaded(cachedProfile(selectedProfileSession(communities, communityId)));
     setLoadStatus(communityId ? "idle" : "ready");
     setSaved(false);
@@ -238,7 +261,20 @@ export function ProfileSettings({
     ? { ...(draft ?? persisted), name: persisted.name }
     : (draft ?? persisted);
   const profile = previewReady ? edited : { name: "", picture: "", about: "" };
-  const hasChanges = draft !== null && !profilesEqual(edited, persisted);
+  // A profile without a `tz` key gets this device's zone by default, so the
+  // control shows that zone as shared and any save writes it; unchecking
+  // records the opt-out.
+  const tzByDefault = !!community && !!loaded && !("tz" in loaded.existing);
+  const persistedTz =
+    community && loaded
+      ? tzByDefault
+        ? deviceTimeZone()
+        : profileTimeZone(loaded.existing.tz)
+      : undefined;
+  const tz = tzDraft === undefined ? persistedTz : (tzDraft ?? undefined);
+  const tzChanged = tzDraft !== undefined && tz !== persistedTz;
+  const profileEdited = draft !== null && !profilesEqual(edited, persisted);
+  const hasChanges = profileEdited || tzChanged;
   // A dispatched save continues after Settings closes, so it is not
   // discardable. Before then (the fresh read), closing would drop the edit.
   const discardable = hasChanges && !dispatched;
@@ -352,7 +388,7 @@ export function ProfileSettings({
                       (community && (!loaded || loadStatus !== "ready"))
                     )
                       return;
-                    const next = {
+                    let next = {
                       ...profile,
                       name: profile.name.trim(),
                       about: profile.about?.trim() ?? "",
@@ -362,6 +398,7 @@ export function ProfileSettings({
                       communities,
                       community?.id,
                     );
+                    const { scope } = communities.relay.snapshot();
                     const inspect = (id: string) =>
                       session
                         ? communityApi.inspectProfile(id, session)
@@ -373,24 +410,54 @@ export function ProfileSettings({
                     void (async () => {
                       try {
                         if (community && loaded) {
+                          // A background write already handed to the writer
+                          // would land after this save; read after it instead.
+                          const background =
+                            backgroundProfileWrites(communities);
+                          if (background) await background;
                           // Preserve fields outside this editor even if another client edited them.
                           const latest = await inspect(community.id);
                           if (!mounted.current) return;
+                          // A save about `tz` alone keeps fields another
+                          // client changed since Settings opened.
+                          if (
+                            !profileEdited &&
+                            latest.exists &&
+                            latest.profile.name.trim()
+                          )
+                            next = {
+                              ...latest.profile,
+                              name: latest.profile.name.trim(),
+                              about: latest.profile.about?.trim() ?? "",
+                            };
                           setDispatched(true);
                           await communityApi.publishProfile(
                             community.id,
                             next,
-                            latest.existing,
+                            tzChanged
+                              ? withTimeZone(latest.existing, tz)
+                              : // Any save shares the default zone the box
+                                // shows, unless a zone arrived since.
+                                tzByDefault
+                                ? withDeviceTimeZone(latest.existing, tz)
+                                : latest.existing,
                           );
                           // Once dispatched, finish on this session even if Settings closes.
                           const confirmed = await inspect(community.id);
                           if (
                             !confirmed.exists ||
-                            !profilesEqual(confirmed.profile, next)
+                            !profilesEqual(confirmed.profile, next) ||
+                            (tzChanged &&
+                              profileTimeZone(confirmed.existing.tz) !== tz)
                           )
                             throw new Error(
                               "Your profile change is not current. Your edits are retained; save again to retry.",
                             );
+                          // A zone chosen here answers the change prompt
+                          // for the zone this device is in.
+                          const device = deviceTimeZone();
+                          if (tzChanged && tz && scope && device)
+                            answerTimeZone(scope, device);
                           setLoaded(confirmed);
                         }
                         if (isCurrentProfileSave(communities, saveGeneration))
@@ -402,6 +469,7 @@ export function ProfileSettings({
                             ),
                           );
                         setDraft(null);
+                        setTzDraft(undefined);
                         setSaved(true);
                       } catch (reason) {
                         if (mounted.current)
@@ -411,6 +479,7 @@ export function ProfileSettings({
                               : String(reason),
                           );
                       } finally {
+                        endProfileSave(communities);
                         if (mounted.current) {
                           setSaving(false);
                           setDispatched(false);
@@ -430,6 +499,19 @@ export function ProfileSettings({
                       setError("");
                     }}
                   />
+                  {community && (
+                    <TimeZoneField
+                      value={tz}
+                      fallback={persistedTz}
+                      byDefault={tzByDefault && !tzChanged}
+                      disabled={saving || !previewReady}
+                      onChange={(next) => {
+                        setTzDraft(next ?? null);
+                        setSaved(false);
+                        setError("");
+                      }}
+                    />
+                  )}
                   {error && (
                     <p role="alert" className="error">
                       {error}
@@ -445,6 +527,7 @@ export function ProfileSettings({
                         disabled={saving || uploading}
                         onClick={() => {
                           setDraft(null);
+                          setTzDraft(undefined);
                           setSaved(false);
                           setError("");
                         }}
@@ -475,6 +558,47 @@ export function ProfileSettings({
                   )}
                 </form>
               </SettingsGroup>
+              {community && (
+                <SettingsGroup>
+                  <PreferenceRow
+                    title="When this computer’s time zone differs from my profile"
+                    subtitle="Applies to every community on this computer."
+                    trailing={
+                      <Select
+                        variant="compact"
+                        label="When this computer’s time zone differs from my profile"
+                        value={timeZonePreference}
+                        groups={[
+                          {
+                            label: "Time zone",
+                            options: [
+                              { value: "always", label: "Always update" },
+                              { value: "ask", label: "Ask" },
+                              { value: "never", label: "Never" },
+                            ],
+                          },
+                        ]}
+                        onValueChange={(value) => {
+                          if (
+                            value !== "ask" &&
+                            value !== "always" &&
+                            value !== "never"
+                          )
+                            return;
+                          // An earlier Not now does not hold back Always update.
+                          if (value === "always")
+                            try {
+                              forgetTimeZoneAnswers();
+                            } catch {
+                              // Kept: the next move to another zone updates.
+                            }
+                          setTimeZonePromptPreference(value);
+                        }}
+                      />
+                    }
+                  />
+                </SettingsGroup>
+              )}
             </div>
           </LoadingRegion>
         )}

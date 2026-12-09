@@ -1366,8 +1366,9 @@ it("refuses custom emoji edits with a clock-skew error before signing when the v
     { writer: { sign, publish } },
   );
   try {
-    expect(directory.queries.remove).toBeDefined();
-    await expect(directory.queries.remove!("party")).rejects.toThrow(
+    const remove = directory.queries.remove;
+    if (!remove) throw new Error("Expected remove capability");
+    await expect(remove("party")).rejects.toThrow(
       "Your custom emoji list is dated too far in the future. Check your devices’ clocks and try again later.",
     );
     expect(sign).not.toHaveBeenCalled();

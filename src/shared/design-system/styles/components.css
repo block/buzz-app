@@ -172,11 +172,14 @@
     height: var(--space-4);
   }
   /* Small identity buttons: leading avatars sit as close to the leading
-     edge as to the top and bottom, and a trailing icon tucks in to match. */
+     edge as to the top and bottom, and a trailing icon tucks in to match.
+     The inset keeps a small avatar within the small control height, so the
+     button lines up with icon buttons and avatar buttons in the same row. */
   .buzz-button[data-size="sm"]:has(
     > .buzz-button-label > [data-avatar-stack]:first-child
   ) {
-    padding-inline: var(--space-1h) var(--space-3);
+    padding-block: var(--space-1);
+    padding-inline: var(--space-1) var(--space-3);
   }
   .buzz-button[data-size="lg"] {
     min-height: var(--size-control-lg);

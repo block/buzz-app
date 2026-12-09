@@ -117,6 +117,7 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
+  MAX_ATTACHMENT_FILES,
   unsupportedTypes,
   uploadedItem,
   useAttachmentDraft,
@@ -128,9 +129,11 @@ import {
   useBackgroundSendPending,
 } from "./background-upload";
 import { BackgroundUploadStatus } from "./BackgroundUploadStatus";
+import { splitPartition } from "../relay/partition";
 import {
   attachmentMarkdown,
   imetaAttachments,
+  validateUploadResult,
   type UploadedAttachment,
 } from "../relay/attachments";
 import {
@@ -2122,6 +2125,7 @@ function Composer({
       !replyHeld &&
       !editingDisabled &&
       !editing.target &&
+      !replacing &&
       !voice.capturing,
     attachFiles,
   );
@@ -2133,7 +2137,7 @@ function Composer({
       !files.length
     )
       return;
-    if (editing.target) {
+    if (editing.target || replacingRef.current) {
       refuseAttachment("Finish editing before attaching new files.");
       return;
     }
@@ -2572,11 +2576,26 @@ function Composer({
     // the text ends with exactly the links attachmentMessage appended for
     // them; the rest of the text stays as written. Otherwise it is edited
     // as text, links and all.
+    // Only uploads this community's relay holds, as a new send checks them.
+    const origin = splitPartition(session.scope)?.communityOrigin;
     const uploads = imetaAttachments(item.message.tags);
+    const ours =
+      !!origin &&
+      uploads.length <= MAX_ATTACHMENT_FILES &&
+      uploads.length ===
+        item.message.tags.filter(([name]) => name === "imeta").length &&
+      uploads.every((upload) => {
+        try {
+          validateUploadResult(upload, origin, upload.size, upload.name);
+          return true;
+        } catch {
+          return false;
+        }
+      });
     const links = uploads
       .map((upload) => attachmentMarkdown(upload.name, upload))
       .join("\n\n");
-    const caption = !uploads.length
+    const caption = !(ours && uploads.length)
       ? undefined
       : text === links
         ? ""
@@ -2723,6 +2742,7 @@ function Composer({
     if (
       !gifPreview ||
       editing.target ||
+      replacingRef.current ||
       !stageableGif(text) ||
       !draftGif(text, session.media)
     )
@@ -3578,7 +3598,7 @@ function Composer({
       admission.current ||
       submission?.disabled ||
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
-      attachments.blocked ||
+      (!replaced && attachments.blocked) ||
       sendPending ||
       sendAttempt.current ||
       !outbox
@@ -3798,6 +3818,8 @@ function Composer({
     const capturedRecipients = routing ? recipientsNow : captured.recipients;
     // A scheduled edit keeps its own attachments; staged files stay in the draft.
     const capturedAttachments = replaced ? [] : attachments.store.snapshot();
+    // A scheduled edit sends its kept files; the draft's stay staged.
+    const sendingFiles = () => (replaced ? [] : attachments.store.snapshot());
     // Mention resolution can update recipients before their picker commits.
     // Capture only a snapshot validated for the saved choices being sent.
     const capturedPicks = picksNow.picks;
@@ -3929,10 +3951,7 @@ function Composer({
             attempt.signal,
             () =>
               valueRef.current === captured &&
-              sameAttachmentSelection(
-                attachments.store.snapshot(),
-                capturedAttachments,
-              ) &&
+              sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
               permitted.current,
           );
           if (decision === null) return;
@@ -3944,10 +3963,7 @@ function Composer({
         if (channel?.members && allowsOutsideMentions(channel)) {
           const current = () =>
             valueRef.current === captured &&
-            sameAttachmentSelection(
-              attachments.store.snapshot(),
-              capturedAttachments,
-            ) &&
+            sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
             permitted.current;
           // The owner's agents from their other communities join first.
           let added: readonly string[] = [];
@@ -4004,14 +4020,10 @@ function Composer({
         }
       }
       attempt.signal.throwIfAborted();
-      if (attachments.store.snapshot().some((item) => item.status === "error"))
-        return;
+      if (sendingFiles().some((item) => item.status === "error")) return;
       if (
         valueRef.current !== captured ||
-        !sameAttachmentSelection(
-          attachments.store.snapshot(),
-          capturedAttachments,
-        )
+        !sameAttachmentSelection(sendingFiles(), capturedAttachments)
       )
         return;
       const preparedRevision = viewRevision(scope, draftKey);
@@ -4047,10 +4059,7 @@ function Composer({
           permitted.current &&
           valueRef.current === captured &&
           viewRevision(scope, draftKey) === savedRevision &&
-          sameAttachmentSelection(
-            attachments.store.snapshot(),
-            capturedAttachments,
-          );
+          sameAttachmentSelection(sendingFiles(), capturedAttachments);
         if (!(await linkSharing.prepare(linkedChats, attempt.signal, current)))
           return;
         attempt.signal.throwIfAborted();
@@ -4986,7 +4995,12 @@ function Composer({
             )}
             {!editing.target && (
               <ComposerAttachments
-                media={session.media}
+                // A scheduled message's files are its conversation's media.
+                media={
+                  replacing
+                    ? (url: string) => session.media(url, undefined, channelId)
+                    : session.media
+                }
                 renderers={extensions?.attachments}
                 items={sentFiles}
                 gifs={
@@ -5525,7 +5539,7 @@ function Composer({
                   sending ||
                   submission?.disabled ||
                   (!editing.target && forwarded.blocked) ||
-                  (!editing.target && attachments.blocked) ||
+                  (!editing.target && !replacing && attachments.blocked) ||
                   (!draft.trim() &&
                     !value.forward &&
                     !chatCards?.length &&

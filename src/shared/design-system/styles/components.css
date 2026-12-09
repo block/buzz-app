@@ -2663,9 +2663,10 @@
     /* Navigation labels are controls, not selectable document text. */
     -webkit-user-select: none;
     user-select: none;
-    transition:
+    --navigation-item-transition:
       color var(--duration-state) var(--easing-state),
       background-color var(--duration-state) var(--easing-state);
+    transition: var(--navigation-item-transition);
   }
 
   /* Hover is the lightest acknowledgement; selection is a persistent, one-step

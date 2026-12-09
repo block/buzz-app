@@ -293,8 +293,9 @@
     :where(.organizedRow:has(> [data-solo-row-action]))
     > div
     > [data-variant="row"] {
-    transition: padding-inline-end var(--sidebar-action-hover-duration, 0s)
-      step-end;
+    transition:
+      var(--navigation-item-transition),
+      padding-inline-end var(--sidebar-action-hover-duration, 0s) step-end;
   }
   /* Separate from the reveal rule below: working changes often, and WebKit
      restyles the whole document for a :has() inside :is(). */
@@ -345,6 +346,6 @@
       var(--session-action-size) +
       var(--working-row-inset, var(--session-trailing-offset))
     );
-    transition: none;
+    transition: var(--navigation-item-transition);
   }
 }

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   TIME_PRESETS,
   dueDateLabel,
@@ -32,6 +39,7 @@ import {
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { CollapsibleMessage } from "./CollapsibleMessage";
 import styles from "./ScheduleSend.module.css";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -435,6 +443,7 @@ export function ScheduledList({
   empty,
   notify,
   place,
+  body,
   open,
 }: {
   items: ScheduledSend[];
@@ -444,7 +453,9 @@ export function ScheduledList({
   empty: string;
   notify(title: string): void;
   /** Where each row goes, when the list spans conversations. */
-  place?(item: ScheduledSend): string | undefined;
+  place?(item: ScheduledSend): ReactNode;
+  /** The message as a conversation shows it; plain text without it. */
+  body?(item: ScheduledSend): ReactNode;
   open?(item: ScheduledSend): void;
 }) {
   if (!items.length)
@@ -467,6 +478,7 @@ export function ScheduledList({
                 unavailable={unavailable}
                 notify={notify}
                 place={place?.(item)}
+                body={body?.(item)}
                 {...(open ? { open: () => open(item) } : {})}
               />
             ))}
@@ -483,13 +495,15 @@ function ScheduledRow({
   unavailable,
   notify,
   place,
+  body,
   open,
 }: {
   item: ScheduledSend;
   scheduled: ScheduledSends;
   unavailable: boolean;
   notify(title: string): void;
-  place?: string | undefined;
+  place?: ReactNode;
+  body?: ReactNode;
   open?(): void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -515,8 +529,20 @@ function ScheduledRow({
   };
   const isEditing = editing !== undefined;
   useEffect(() => {
-    if (isEditing) editor.current?.focus();
+    const field = editor.current;
+    if (!isEditing || !field) return;
+    // As the composer does, editing continues from the end of the text.
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
   }, [isEditing]);
+  // The field grows with its text, as the composer does.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each edit re-measures.
+  useLayoutEffect(() => {
+    const field = editor.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }, [editing]);
   const text = item.message?.content;
   const pending = item.state === "pending" && !item.unconfirmed;
   // The relay decides whether one past due, or of unknown outcome, still holds.
@@ -550,21 +576,23 @@ function ScheduledRow({
             ).then((ok) => ok && setEditing(undefined));
           }}
         >
-          <Field label="Message">
-            <Textarea
-              ref={editor}
-              rows={3}
-              value={editing}
-              disabled={busy}
-              onChange={(event) => setEditing(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setEditing(undefined);
-                }
-              }}
-            />
-          </Field>
+          <div className={styles.editor}>
+            <Field label="Message">
+              <Textarea
+                ref={editor}
+                rows={1}
+                value={editing}
+                disabled={busy}
+                onChange={(event) => setEditing(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.stopPropagation();
+                    setEditing(undefined);
+                  }
+                }}
+              />
+            </Field>
+          </div>
           <div className={styles.actions}>
             <Button
               size="sm"
@@ -585,12 +613,23 @@ function ScheduledRow({
           </div>
         </form>
       ) : (
-        <p className={`text-body ${styles.preview}`}>
-          {text ?? "Message text is no longer available."}
-        </p>
+        <CollapsibleMessage>
+          {text === undefined ? (
+            <p className={`text-body ${styles.preview}`}>
+              Message text is no longer available.
+            </p>
+          ) : (
+            (body ?? <p className={`text-body ${styles.preview}`}>{text}</p>)
+          )}
+        </CollapsibleMessage>
       )}
       <p className={`text-caption text-subtle ${styles.status}`} role="status">
-        {place && `${place} · `}
+        {place && (
+          <>
+            {place}
+            {" · "}
+          </>
+        )}
         {item.unconfirmed
           ? "Checking whether your last change was saved…"
           : outcome(item, now)}

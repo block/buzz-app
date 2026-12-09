@@ -70,21 +70,33 @@
   :where(html[data-keyboard-navigation])
     .row[data-row-action]:has(:focus-visible)
     :is([data-channel-row-action], [data-solo-row-action]) {
+    --sidebar-action-hover-delay: var(--sidebar-action-hover-enter-delay, 0s);
     opacity: 1;
     pointer-events: auto;
+  }
+  .row[data-row-action]:not([data-action-menu-open], :has(:focus-visible))
+    :is([data-channel-row-action], [data-solo-row-action]) {
+    transition: opacity var(--sidebar-action-hover-timing, 0s)
+      var(--sidebar-action-hover-delay, 0s);
+  }
+  .row[data-row-action="solo"] > [data-solo-shared] {
+    transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
   }
   /* The revealed menu covers Shared. Separate rules: the build wraps a list of
      :has() selectors in :is(), and WebKit then restyles the whole document. */
   .row[data-action-menu-open] > [data-solo-shared] {
     visibility: hidden;
+    transition: none;
   }
   .row[data-row-action="solo"]:hover > [data-solo-shared] {
     visibility: hidden;
+    transition: none;
   }
   html[data-keyboard-navigation]
     .row[data-row-action]:has(:focus-visible)
     > [data-solo-shared] {
     visibility: hidden;
+    transition: none;
   }
   /* Keep mask state stable at rest so hover fade triggers no layout pass. */
   /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */

@@ -1,6 +1,12 @@
 @import "./composer.css" layer(components);
 @import "./tab-drag.css";
 
+@property --navigation-heading-actions-width {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
 @layer components {
   /* DropLine: one landing line for every list, card and tab drag. */
   .buzz-drop-line {
@@ -2126,6 +2132,15 @@
     outline-offset: -2px;
   }
 
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .buzz-sidebar-navigation {
+      --sidebar-action-hover-duration: var(--duration-fast);
+      --sidebar-action-hover-timing: var(--sidebar-action-hover-duration)
+        var(--easing-state);
+      --sidebar-action-hover-enter-delay: 100ms;
+    }
+  }
+
   @media (hover: hover) {
     .navigation-section-heading {
       position: relative;
@@ -2133,6 +2148,20 @@
 
     .navigation-section-heading [data-navigation-reveal] {
       opacity: 0;
+    }
+
+    .navigation-section-heading:where(
+        :not(
+          :focus-within,
+          :has([aria-expanded="true"][aria-haspopup]),
+          [data-context-menu-present] > *
+        )
+      )
+      [data-navigation-reveal] {
+      --navigation-heading-hover-transition: opacity
+        var(--sidebar-action-hover-timing, 0s)
+        var(--sidebar-action-hover-delay, 0s);
+      transition: var(--navigation-heading-hover-transition);
     }
 
     .navigation-section-heading-buttons[data-navigation-reveal] {
@@ -2149,8 +2178,14 @@
     .navigation-section-heading-actions[data-navigation-reveal="true"] {
       flex-wrap: nowrap;
       justify-content: flex-start;
-      max-width: 0;
+      max-width: var(--navigation-heading-actions-width, 0%);
       overflow: hidden;
+      /* Hold the action slot during fade-out. Measuring it changes max-width
+         directly, so those temporary measurements never start a transition. */
+      transition:
+        var(--navigation-heading-hover-transition, opacity 0s),
+        --navigation-heading-actions-width
+        var(--sidebar-action-hover-duration, 0s) step-end;
     }
 
     /* Actions that can't fit beside the label keep their wrapped row while
@@ -2198,6 +2233,10 @@
       }
     }
 
+    .navigation-section-heading-metadata[data-navigation-reveal-rest] {
+      transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
+    }
+
     /* In-flow actions replace metadata when their heading or card is hovered. */
     :is(
         :is(
@@ -2231,11 +2270,16 @@
           > [data-has-metadata]
       ) {
       > [data-navigation-reveal] {
+        --sidebar-action-hover-delay: var(
+          --sidebar-action-hover-enter-delay,
+          0s
+        );
         opacity: 1;
         pointer-events: auto;
       }
       > [data-navigation-reveal-rest] {
         visibility: hidden;
+        transition: none;
       }
     }
 
@@ -2267,13 +2311,18 @@
       [data-navigation-reveal]:not(
           [data-has-metadata] > .navigation-section-heading-buttons
         ) {
+        --sidebar-action-hover-delay: var(
+          --sidebar-action-hover-enter-delay,
+          0s
+        );
         opacity: 1;
 
         &.navigation-section-heading-actions[data-navigation-reveal="true"] {
           flex-wrap: wrap;
           justify-content: flex-end;
-          max-width: 100%;
+          --navigation-heading-actions-width: 100%;
           overflow: visible;
+          transition: var(--navigation-heading-hover-transition, opacity 0s);
         }
 
         &.navigation-section-heading-actions

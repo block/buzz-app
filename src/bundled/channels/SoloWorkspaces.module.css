@@ -149,6 +149,7 @@
     :has([aria-expanded="true"][aria-haspopup="menu"])
   )
   > [data-solo-row-action] {
+  --sidebar-action-hover-delay: var(--sidebar-action-hover-enter-delay, 0s);
   opacity: 1;
   pointer-events: auto;
 }
@@ -271,6 +272,15 @@
 /* The menu reuses Shared’s slot. A working pill stays visible beside it.
    Touch keeps status and the menu in the flow above. */
 @media (hover: hover) and (pointer: fine) {
+  .organizedRow:not(
+      [data-context-menu-present],
+      :has(:focus-visible),
+      :has([aria-expanded="true"][aria-haspopup="menu"])
+    )
+    > [data-solo-row-action] {
+    transition: opacity var(--sidebar-action-hover-timing, 0s)
+      var(--sidebar-action-hover-delay, 0s);
+  }
   .organizedRow :is([data-solo-row-action], [data-solo-shared]) {
     position: absolute;
     top: 50%;

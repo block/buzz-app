@@ -659,6 +659,46 @@ export function EditableInput({
     };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
+    // WebKit saves the caret as a character count before a system text
+    // replacement (smart quotes, autocorrect) and restores it by that count
+    // afterwards. Beside an uneditable chip that restore can fail, and WebKit
+    // falls back to one character past the replacement, so typing resumes
+    // inside the corrected word ("I’ltakel"). The caret from
+    // before the replacement, mapped through later edits, is put back before
+    // the next key or at the end of the task, whichever comes first.
+    let replacedCaret: number | undefined;
+    const restoreReplacedCaret = () => {
+      const head = replacedCaret;
+      replacedCaret = undefined;
+      if (head === undefined || editor.isDestroyed) return;
+      const { selection, doc } = editor.state;
+      if (
+        !selection.empty ||
+        selection.head === head ||
+        head > doc.content.size
+      )
+        return;
+      editor.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(doc, head)),
+      );
+    };
+    const rememberReplacedCaret = (event: InputEvent) => {
+      replacedCaret = undefined;
+      const { selection } = editor.state;
+      const [range] = event.getTargetRanges?.() ?? [];
+      if (
+        !selection.empty ||
+        !range ||
+        !editor.dom.contains(range.endContainer)
+      )
+        return;
+      if (
+        editor.posAtDOM(range.endContainer, range.endOffset) >= selection.head
+      )
+        return;
+      replacedCaret = selection.head;
+      setTimeout(restoreReplacedCaret);
+    };
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
     // `buzz:paste-plain` sent just before its command, marks it as raw.
@@ -1054,6 +1094,7 @@ export function EditableInput({
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
+      replacedCaret = undefined;
       openTokens(start, end);
       // A plugin can restore an exact saved source range inside a table. Open
       // just that table as source, just as openTokens opens an indivisible chip.
@@ -1324,7 +1365,16 @@ export function EditableInput({
         onTooLong?.();
         return null;
       }
-      if (projected.tables.length && !fitsDocumentRenderBudget(markdown))
+      if (
+        projected.tables.length &&
+        !fitsDocumentRenderBudget(
+          markdown,
+          undefined,
+          current.current.markdownMode === "document"
+            ? current.current.maxLength
+            : undefined,
+        )
+      )
         preserveTableSources(tr, true);
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
@@ -2517,7 +2567,11 @@ export function EditableInput({
             )
               tr.addStoredMark(code.create());
           }
-          const next = previous.applyTransaction(tr).state;
+          const applied = previous.applyTransaction(tr);
+          const next = applied.state;
+          if (replacedCaret !== undefined)
+            for (const each of applied.transactions)
+              replacedCaret = each.mapping.map(replacedCaret);
           if (previous === next) {
             editor.updateState(previous);
             return;
@@ -2847,6 +2901,7 @@ export function EditableInput({
           },
           mousedown() {
             flushTokens();
+            replacedCaret = undefined;
             plainPaste = false;
             return false;
           },
@@ -2864,6 +2919,16 @@ export function EditableInput({
           // default capture otherwise prevents Escape before React can cancel edits.
           keydown(_view, event) {
             flushTokens();
+            if (replacedCaret !== undefined) {
+              if (
+                event.isComposing ||
+                event.metaKey ||
+                event.ctrlKey ||
+                /^(Arrow|Home$|End$|Page)/.test(keyboardKey(event))
+              )
+                replacedCaret = undefined;
+              else restoreReplacedCaret();
+            }
             // Let the shortcut dispatcher see Command arrows before ProseMirror
             // captures them for caret movement in an empty message input.
             if (
@@ -2899,6 +2964,7 @@ export function EditableInput({
           },
           compositionstart() {
             flushTokens();
+            replacedCaret = undefined;
             return false;
           },
           beforeinput(_view, event) {
@@ -2912,6 +2978,7 @@ export function EditableInput({
               return true;
             }
             flushTokens();
+            restoreReplacedCaret();
             // Native insertion can restore focus before its input/selectionchange
             // events. That focus must not overwrite the just-advanced caret.
             // Hold until the task ends: ProseMirror reads the inserted text in
@@ -2922,6 +2989,11 @@ export function EditableInput({
               nativeEditing.current = false;
             });
             if (!event.isComposing) syncNativeSelection();
+            if (
+              event.inputType === "insertReplacementText" &&
+              !event.isComposing
+            )
+              rememberReplacedCaret(event);
             // The host's native text-input path can commit a caret key as a
             // control character (Right Arrow arrives as U+001D, or as AppKit's
             // U+F703) typed as text. Cancel it before the DOM changes;

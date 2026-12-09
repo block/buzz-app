@@ -141,6 +141,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   SidebarRightIcon,
@@ -3155,6 +3156,83 @@ function ChannelWorkspace({
     contentReadyChannel === currentId,
   );
   // The conversation: full width for Solo, or the first main-pane tab.
+  // The header title opens the same menu on right-click as the `…` button.
+  const channelHeaderMenu = (
+    trigger: RefObject<HTMLButtonElement | null>,
+    children?: ReactNode,
+  ) => (
+    <ChannelHeaderMenu
+      trigger={trigger}
+      startChat={
+        navigator && current && canStartLinkedChat(queries) ? (
+          <StartLinkedChat
+            session={queries}
+            navigation={navigator}
+            channelId={current.id}
+          />
+        ) : undefined
+      }
+      key={`channel-actions:${currentId ?? "empty"}`}
+      channel={current}
+      session={queries}
+      origin={navigation?.signal}
+      finishConversion={
+        current && conversions.has(current.id)
+          ? () =>
+              setConversion({
+                channelId: current.id,
+                navigation,
+                trigger: settingsTrigger.current,
+              })
+          : undefined
+      }
+      openDetails={() => {
+        drawer.close();
+        requestSettingsFocus((value) => value + 1);
+        setSettings({ channelId: currentId });
+      }}
+      menuPanels={
+        current && !cached
+          ? available.filter((panel) =>
+              panel.channelMenu?.eligible(current, queries),
+            )
+          : []
+      }
+      openMenuPanel={(panel) => {
+        const connection = relay.snapshot();
+        const channel = queries.channels
+          .list()
+          .channels.find((item) => item.id === currentId);
+        if (
+          connection.status !== "ready" ||
+          connection.cached ||
+          connection.session !== queries ||
+          !drawerContext ||
+          drawerContext.channelId !== channel?.id ||
+          !channel ||
+          channel.cached ||
+          (channel.readOnly && channel.viewerRole !== "guest") ||
+          !viewerMember(channel, queries.viewer) ||
+          !panels.snapshot().includes(panel) ||
+          !panel.channelMenu?.eligible(channel, queries)
+        )
+          return;
+        drawer.close();
+        panelTrigger.current = settingsTrigger.current;
+        open(
+          {
+            panel,
+            channelId: channel.id,
+            target: channel.id,
+            channelContext: drawerContext,
+          },
+          true,
+        );
+      }}
+    >
+      {children}
+    </ChannelHeaderMenu>
+  );
   const body = (
     <div className={styles.conversationBody}>
       {/* The pill mounts with its text, so announce changes in the existing status. */}
@@ -3618,7 +3696,9 @@ function ChannelWorkspace({
                     drag={secondary.drag.main}
                     label="Channel tabs"
                     identity={
-                      current && (
+                      current &&
+                      channelHeaderMenu(
+                        membersHeaderTrigger,
                         <ChannelHeaderIdentity
                           session={queries}
                           channelId={current.id}
@@ -3627,7 +3707,7 @@ function ChannelWorkspace({
                           ref={membersHeaderTrigger}
                           aria-expanded={membersOpen}
                           onClick={(event) => openMembers(event.currentTarget)}
-                        />
+                        />,
                       )
                     }
                     focusOnMount={false}
@@ -3641,78 +3721,7 @@ function ChannelWorkspace({
                     actions={
                       <>
                         {drawer.launchers}
-                        <ChannelHeaderMenu
-                          startChat={
-                            navigator &&
-                            current &&
-                            canStartLinkedChat(queries) ? (
-                              <StartLinkedChat
-                                session={queries}
-                                navigation={navigator}
-                                channelId={current.id}
-                              />
-                            ) : undefined
-                          }
-                          key={`channel-actions:${currentId ?? "empty"}`}
-                          channel={current}
-                          session={queries}
-                          origin={navigation?.signal}
-                          trigger={settingsTrigger}
-                          finishConversion={
-                            current && conversions.has(current.id)
-                              ? () =>
-                                  setConversion({
-                                    channelId: current.id,
-                                    navigation,
-                                    trigger: settingsTrigger.current,
-                                  })
-                              : undefined
-                          }
-                          openDetails={() => {
-                            drawer.close();
-                            requestSettingsFocus((value) => value + 1);
-                            setSettings({ channelId: currentId });
-                          }}
-                          menuPanels={
-                            current && !cached
-                              ? available.filter((panel) =>
-                                  panel.channelMenu?.eligible(current, queries),
-                                )
-                              : []
-                          }
-                          openMenuPanel={(panel) => {
-                            const connection = relay.snapshot();
-                            const channel = queries.channels
-                              .list()
-                              .channels.find((item) => item.id === currentId);
-                            if (
-                              connection.status !== "ready" ||
-                              connection.cached ||
-                              connection.session !== queries ||
-                              !drawerContext ||
-                              drawerContext.channelId !== channel?.id ||
-                              !channel ||
-                              channel.cached ||
-                              (channel.readOnly &&
-                                channel.viewerRole !== "guest") ||
-                              !viewerMember(channel, queries.viewer) ||
-                              !panels.snapshot().includes(panel) ||
-                              !panel.channelMenu?.eligible(channel, queries)
-                            )
-                              return;
-                            drawer.close();
-                            panelTrigger.current = settingsTrigger.current;
-                            open(
-                              {
-                                panel,
-                                channelId: channel.id,
-                                target: channel.id,
-                                channelContext: drawerContext,
-                              },
-                              true,
-                            );
-                          }}
-                        />
+                        {channelHeaderMenu(settingsTrigger)}
                         {current && hasChannelPanel && !showingChannelPanel && (
                           <span className={panelStyles.paneToggle}>
                             <IconButton

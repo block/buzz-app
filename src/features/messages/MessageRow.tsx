@@ -33,7 +33,11 @@ import {
   InfoIcon,
 } from "../../shared/design-system/icons";
 import { useProfileOwner } from "../profiles/useProfileOwner";
-import { RemoteAgentHint, RemoteWorkIcon } from "./RemoteAgentHint";
+import {
+  AgentOwnerHint,
+  RemoteAgentHint,
+  RemoteWorkIcon,
+} from "./RemoteAgentHint";
 import { messagePreviewText } from "../conversation/message-preview-text";
 import { profileMentionParts } from "./profile-mentions";
 import { addressedMessage } from "./audience-address";
@@ -1357,6 +1361,12 @@ function MessageRowContent({
           >
             <ReplySummary
               hideEmptyLabel={!!activity}
+              fitAvatars={
+                !activity &&
+                row.replyCount > 0 &&
+                !threadDraft &&
+                !threadAgents.length
+              }
               draft={threadDraft}
               replied={row.replyCount > 0}
               count={activity ? 0 : row.replyCount}
@@ -2186,11 +2196,19 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       <AgentResponsePreview
         name={author.name}
         bylineHint={
-          <RemoteAgentHint
-            session={session}
-            viewer={props.viewer ?? session?.viewer}
-            pubkey={author.pubkey}
-          />
+          <>
+            <RemoteAgentHint
+              session={session}
+              viewer={props.viewer ?? session?.viewer}
+              pubkey={author.pubkey}
+            />
+            <AgentOwnerHint
+              session={session}
+              viewer={props.viewer ?? session?.viewer}
+              pubkey={author.pubkey}
+              resolveName={resolveName}
+            />
+          </>
         }
         participants={[
           {

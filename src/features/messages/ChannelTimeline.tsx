@@ -51,6 +51,7 @@ import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
   newestRow,
+  latestConversationMessage,
   publicMessageNeighbor,
   responseAvatarAnchors,
 } from "./message-grouping";
@@ -78,6 +79,7 @@ import {
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
 import { useMessageLinkOffer } from "./use-message-link-offer";
+import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
 import type { PageNavigation } from "../navigation/service";
 import { messageViewKey } from "./view-key";
 import { useKnownAgentPubkeys } from "../agents/use-known";
@@ -192,6 +194,12 @@ function afterIdle(callback: () => void) {
 // above the reader so a fling on open stays inside loaded rows.
 const FILL_PAGES = 5;
 const READ_AHEAD_SCREENS = 6;
+/** Within the reach of bottom follow. A mouse-wheel glide is judged where it
+ * will come to rest, as its native notch would have landed in one frame. */
+function nearBottom(element: HTMLElement) {
+  const top = glideTarget(element) ?? element.scrollTop;
+  return latestScrollTop(element) - top < 80;
+}
 // A row's content sits below its day divider and byline, and its virtual item
 // adds group spacing. All depend on the row before it, so older rows landing
 // above can remove them. Offsets of the content from the row and item tops.
@@ -262,7 +270,7 @@ function positionAt(
     }) ??
     mounted.find((candidate) => candidate.getBoundingClientRect().bottom > top);
   return {
-    bottom: latestScrollTop(element) - element.scrollTop < 80,
+    bottom: nearBottom(element),
     ...(row?.dataset.messageId
       ? {
           anchor: {
@@ -907,14 +915,17 @@ function Timeline({
       : undefined);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // The working cue skips membership notes: one landing mid-turn, such as an
+  // agent's addition to a new chat, must not show the same work twice.
+  const cueMessageId = latestConversationMessage(rows)?.id;
   // The composer's working status follows the same latest message as the cue.
-  useLatestMessageName(queries, channelId, undefined, lastPublicMessage?.id);
+  useLatestMessageName(queries, channelId, undefined, cueMessageId);
   const { agents: liveAgents, responding } = useLiveConversationActivity(
     queries,
     channelId,
     undefined,
     false,
-    lastPublicMessage?.id,
+    cueMessageId,
   );
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
@@ -1022,6 +1033,7 @@ function Timeline({
       : [],
   );
   const scroller = useRef<HTMLElement>(null);
+  useWheelSmoothing(scroller, intent);
   const edge = useRef<HTMLDivElement>(null);
   const activityTail = useRef<HTMLDivElement>(null);
   // The trailing card scrolls in its own sheet over the history's end; rows
@@ -1346,7 +1358,7 @@ function Timeline({
     [rows],
   );
   const updateJumpToLatest = useCallback((element: HTMLElement) => {
-    const bottom = latestScrollTop(element) - element.scrollTop < 80;
+    const bottom = nearBottom(element);
     setShowJumpToLatest(!bottom);
     if (bottom) setNewMessageCount(0);
   }, []);
@@ -3009,7 +3021,7 @@ function Timeline({
           inFlow
           session={queries}
           channelId={channelId}
-          latestMessageId={lastPublicMessage?.id}
+          latestMessageId={cueMessageId}
           previousAuthor={
             lastPublicMessage && !lastPublicMessage.membership
               ? lastPublicMessage.authorId

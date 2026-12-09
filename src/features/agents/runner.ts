@@ -852,8 +852,6 @@ export type RunnerHost = {
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
   /** The agent wrote this memory through its handle. */
   remembered(key: AgentKey, slug: string, body: string | null): void;
-  /** A mention was admitted as a turn of the agent: queued to run. */
-  admitted?(key: AgentKey, event: RelayEvent): void;
   woke?(
     key: AgentKey,
     object: AttentionObject,
@@ -3399,8 +3397,6 @@ export class AgentRunners {
     rate.admitted++;
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
-    if (job.trigger.type === "mention" && !job.trigger.resumed)
-      this.host.admitted?.(runner.key, job.trigger.event);
     void this.drain(runner);
     return true;
   }
@@ -4456,6 +4452,30 @@ export class AgentRunners {
               workspaces.move(
                 id,
                 workspace,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            create: (name: string, signal?: AbortSignal) =>
+              workspaces.create(
+                name,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            rename: (workspace: string, name: string, signal?: AbortSignal) =>
+              workspaces.rename(
+                workspace,
+                name,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            remove: (workspace: string, signal?: AbortSignal) =>
+              workspaces.remove(
+                workspace,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            order: (
+              keys: readonly string[] | undefined,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.order(
+                keys,
                 AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
               ),
             prepare: async (

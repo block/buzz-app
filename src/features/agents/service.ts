@@ -356,6 +356,8 @@ import { readInterrupted, writeInterrupted } from "./interrupted";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
 import { openMetadata } from "../relay/discovery";
+import { validSidebarChannelId } from "../relay/sidebar-edits";
+import { workspaceSectionOrder } from "../relay/sidebar-preferences";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import {
   loadChannelSetup,
@@ -782,7 +784,21 @@ export type Workspaces = Readonly<{
     workspace: string | undefined,
     signal: AbortSignal,
   ): Promise<WorkspacePlacement>;
+  /** Creates an empty workspace, as New workspace does; resolves its ID. */
+  create(name: string, signal: AbortSignal): Promise<string>;
+  rename(workspace: string, name: string, signal: AbortSignal): Promise<void>;
+  /** Removes `workspace`; its conversations return to their own sections. */
+  remove(workspace: string, signal: AbortSignal): Promise<void>;
+  /** The sidebar's section order. With `keys`, first puts those sections
+   * first, in that order, as dragging them would; the rest keep theirs. */
+  order(
+    keys: readonly string[] | undefined,
+    signal: AbortSignal,
+  ): Promise<readonly WorkspaceOrderEntry[]>;
 }>;
+/** A section in the owner's sidebar order: a workspace as `group:<id>`, or a
+ * built-in section by its key, such as `dms`. */
+export type WorkspaceOrderEntry = Readonly<{ key: string; name: string }>;
 /** The agent as `run` holds it. A run's handle works for as long as the
  * agent exists; one from `Agents.handle` fails each call while `handle`
  * would not return it, and for good once the agent's type or its plugin is
@@ -902,6 +918,17 @@ export type AgentHandle = Readonly<{
       workspace: string | undefined,
       signal?: AbortSignal,
     ): Promise<WorkspacePlacement>;
+    create(name: string, signal?: AbortSignal): Promise<string>;
+    rename(
+      workspace: string,
+      name: string,
+      signal?: AbortSignal,
+    ): Promise<void>;
+    remove(workspace: string, signal?: AbortSignal): Promise<void>;
+    order(
+      keys: readonly string[] | undefined,
+      signal?: AbortSignal,
+    ): Promise<readonly WorkspaceOrderEntry[]>;
   }>;
   /** On a run's handle only: Buzz settings on this device. */
   settings?: DeviceSettings;
@@ -1700,35 +1727,6 @@ export type AgentUpdateRequest = AgentUpdate &
     /** Its type when requested, shown as what the review changes from. */
     agentType: string;
   }>;
-/** What Bestie's Self-review may do as an agent: read as it, and write only
- * `mem/lessons`, at most `LESSONS_LIMIT` bytes. */
-export type SelfReviewAccess = Readonly<{
-  query(filters: readonly object[]): Promise<RelayEvent[]>;
-  /** A strong read of `mem/lessons`: its body and `created_at`, `null` when
-   * there is none. Rejects when the read was partial. */
-  lessons(
-    signal: AbortSignal,
-  ): Promise<Readonly<{ body: string; createdAt: number }> | null>;
-  /** Writes `mem/lessons` newer than `after`; `null` deletes it. */
-  writeLessons(body: string | null, after: number): Promise<void>;
-}>;
-/** How a Self-review instructions edit ended: `saved`, as `revision`;
- * `superseded`, accepted as `revision` and since replaced by another;
- * `conflict`, when the head had moved and nothing was saved; `unknown`, when
- * `revision` was sent and whether the relay kept it is not known; `refused`,
- * with nothing sent. */
-export type InstructionsApplied = Readonly<
-  | { status: "saved" | "superseded" | "unknown"; revision?: string }
-  | { status: "conflict"; head?: string }
-  | { status: "refused"; message: string }
->;
-/** What the relay shows of an instructions revision: the head, accepted and
- * replaced since, or nothing that settles it. */
-export type InstructionsRevision = "current" | "superseded" | "unknown";
-/** The most `mem/lessons` holds, in UTF-8 bytes. */
-export const LESSONS_LIMIT = 2_000;
-/** What an agent's Self-review writes. */
-export const LESSONS_SLUG = "mem/lessons";
 /** What `agent_read` shows of one of the owner's agents. Instructions are
  * null for a type that has none. An agent hosted or on another device shows
  * its synced instructions when the owner can read them here, and otherwise
@@ -2272,50 +2270,6 @@ export type Agents = {
     agent: AgentKey,
     signal?: AbortSignal,
   ): Promise<string | null | undefined>;
-  /** Bestie's Self-review only. Adds a fixed line to the core memory `core`
-   * gives the agent's turns while `line` returns it; nothing is written to
-   * core. */
-  addCoreLine?(line: (agent: AgentKey) => string | undefined): void;
-  /** Bestie's Self-review only: reads as the agent and writes its one
-   * lessons entry, while this copy of the app holds the agent. */
-  selfReviewAccess?(agent: AgentKey): SelfReviewAccess | undefined;
-  /** Bestie's Self-review only: saves `instructions` as the next revision of
-   * the synced head `base`, which the relay refuses once another revision
-   * replaced it. */
-  applyInstructions?(
-    agent: AgentKey,
-    base: string,
-    instructions: string,
-    beforeSend?: (revision: string) => Promise<void>,
-  ): Promise<InstructionsApplied>;
-  /** Bestie's Self-review only: what the relay shows of the agent's
-   * instructions revision `revision`, for an edit whose result was lost. */
-  instructionsRevision?(
-    agent: AgentKey,
-    revision: string,
-  ): Promise<InstructionsRevision>;
-  /** Bestie's Self-review only: says how an Interest that the app runs
-   * itself, with no timer in Attention, is scheduled for an agent. Call the
-   * function it returns when what `describe` says may have changed. */
-  registerHostSchedule?(
-    interest: string,
-    describe: (agent: AgentKey) => string | undefined,
-  ): () => void;
-  /** How the app itself runs the agent's Interest `interest`, for Attention
-   * to show in place of its timers; undefined for an ordinary Interest. */
-  hostSchedule?(agent: AgentKey, interest: string): string | undefined;
-  /** Hears when a host schedule may say something new. */
-  subscribeHostSchedules?(listener: () => void): () => void;
-  /** Bestie's Self-review only: hears each memory write an agent makes
-   * through its handle; `body` is null for a deletion. */
-  onRemembered?(
-    listener: (agent: AgentKey, slug: string, body: string | null) => void,
-  ): () => void;
-  /** Bestie's Self-review only: hears each mention the runner admits as a
-   * turn for an agent, after it is queued. */
-  onAdmitted?(
-    listener: (agent: AgentKey, event: RelayEvent) => void,
-  ): () => void;
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
@@ -2547,6 +2501,13 @@ export type Agents = {
   /** Unarchives an imported agent whose archive state was not checked, as
    * import does, keeping its key and settings. Resolves with what is left. */
   unarchive(agent: AgentKey): Promise<string | undefined>;
+  /** Names what plugin `provider` protects for the signed-in owner: their
+   * agents, then "new agents" when it holds their defaults. */
+  protectedBy(provider: string): Promise<string[]>;
+  /** Before plugin `provider` is deleted, removes the protection it gives the
+   * owner's agents and defaults, so none is left bound to a missing plugin.
+   * Rejects, leaving the plugin, if any agent cannot be released. */
+  releaseProtection(provider: string): Promise<void>;
   /** Whether a watch's classifier can run on this device now. */
   classifier(): ClassifierAvailability;
   /** Creates a team, or replaces the one with `id`. Members, by pubkey, must
@@ -3086,8 +3047,8 @@ export class AgentsService extends Service implements Agents {
   /** Local teams kept from moving, as while their editor has a draft: how
    * many holds each has. */
   private readonly held = new Map<string, number>();
-  /** Teams whose last hold went while a move of them ran: tried again once
-   * it ends. */
+  /** Teams whose last hold went, or whose community reconnected, while a
+   * move of them ran: tried again once it ends. */
   private readonly unheld = new Set<string>();
   /** Local teams whose community already has a different copy, by id: the
    * community. */
@@ -3314,27 +3275,9 @@ export class AgentsService extends Service implements Agents {
           const setProtection = this.native?.setProtection?.bind(this.native);
           if (!setProtection)
             throw new Error("Native agent protection is unavailable");
-          const members = this.identities.filter(
-            (agent) => agent.pubkey === pubkey && !agent.deleted,
+          await this.changeProtection(pubkey, policy !== null, () =>
+            setProtection(pubkey, revision, provider, policy),
           );
-          const agent = members[0];
-          if (!agent) throw new Error("No such agent on this device");
-          const type = this.types().find((type) => type.key === agent.type);
-          if (!type?.retire)
-            throw new Error(
-              "This runtime cannot safely change protection while Buzz is open",
-            );
-          await runnersOf(this).retype(agent.key, agent.name, async () => {
-            if (policy !== null)
-              for (const member of members)
-                if (await this.executions.inspect(member.key))
-                  throw new Error(
-                    "Plugin execution does not support protected agents",
-                  );
-            for (const member of members) await type.retire?.(member.key);
-            await setProtection(pubkey, revision, provider, policy);
-            await this.refresh();
-          });
         },
       },
     );
@@ -4098,6 +4041,95 @@ export class AgentsService extends Service implements Agents {
               };
             }
           },
+          create: async (name, signal) => {
+            const { binding, check, list } = operation();
+            const trimmed = workspaceName(name);
+            await list(signal);
+            const preferences = binding.session.sidebarPreferences;
+            const id = crypto.randomUUID();
+            try {
+              await preferences.createSection(
+                { id, name: trimmed },
+                AbortSignal.any([signal, binding.controller.signal]),
+              );
+            } catch (error) {
+              // The store re-reads after an unconfirmed creation; a saved
+              // workspace is created, so a retry makes no duplicate.
+              if (
+                !preferences
+                  .snapshot()
+                  .data?.sections.some((section) => section.id === id)
+              )
+                throw error;
+            }
+            check(signal);
+            return id;
+          },
+          rename: async (workspace, name, signal) => {
+            const { binding, check, known } = operation();
+            const trimmed = workspaceName(name);
+            await known(workspace, signal);
+            await binding.session.sidebarPreferences.renameSection(
+              workspace,
+              trimmed,
+              undefined,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+          },
+          remove: async (workspace, signal) => {
+            const { binding, check, known } = operation();
+            await known(workspace, signal);
+            await binding.session.sidebarPreferences.removeSection(
+              workspace,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+          },
+          order: async (keys, signal) => {
+            const { binding, check, list } = operation();
+            await list(signal);
+            const preferences = binding.session.sidebarPreferences;
+            const entries = () => {
+              const data = preferences.snapshot().data;
+              // Older layouts order only workspaces, not the built-in sections.
+              if (!data || !Array.isArray(data.sectionOrder))
+                throw new Error("Sidebar order is unavailable");
+              const names = new Map(
+                data.sections.map(({ id, name }) => [`group:${id}`, name]),
+              );
+              return workspaceSectionOrder(data).map((key) => ({
+                key,
+                name: names.get(key) ?? SIDEBAR_SECTION_NAMES[key] ?? key,
+              }));
+            };
+            const current = entries();
+            if (!keys) return current;
+            const live = new Set(current.map(({ key }) => key));
+            const unknown = keys.filter((key) => !live.has(key));
+            if (unknown.length)
+              throw new Error(
+                `Not in the sidebar: ${unknown.join(", ")}; use workspace_order`,
+              );
+            if (!keys.length || new Set(keys).size !== keys.length)
+              throw new Error("order must list sections once each");
+            // The store projects the order it is given as the whole order, so
+            // send the full list: the listed keys, then the rest in place.
+            const wanted = new Set(keys);
+            const full = [
+              ...keys,
+              ...current
+                .map(({ key }) => key)
+                .filter((key) => !wanted.has(key)),
+            ];
+            await preferences.reorderSections(
+              keys[0] ?? "",
+              full,
+              AbortSignal.any([signal, binding.controller.signal]),
+            );
+            check(signal);
+            return entries();
+          },
         };
       },
       tabs: (agent) => {
@@ -4151,23 +4183,7 @@ export class AgentsService extends Service implements Agents {
         )?.channelType;
         return kind ? kind === "solo" : undefined;
       },
-      remembered: (key, slug, body) => {
-        this.coreMemory.wrote(key, slug, body);
-        for (const listener of this.rememberedListeners)
-          try {
-            listener(key, slug, body);
-          } catch (error) {
-            console.warn("A memory listener failed", error);
-          }
-      },
-      admitted: (key, event) => {
-        for (const listener of this.admittedListeners)
-          try {
-            listener(key, event);
-          } catch (error) {
-            console.warn("An admission listener failed", error);
-          }
-      },
+      remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       woke: (key, object, events) => {
         const at = Math.floor(Date.now() / 1000);
         this.history(
@@ -5981,248 +5997,8 @@ export class AgentsService extends Service implements Agents {
   }
   conversationReads = (key: AgentKey): AgentReads | undefined =>
     this.inbox(key)?.reads ?? ownerReads(this.relay(key), pubkeyOf(key));
-  core = async (key: AgentKey, signal?: AbortSignal) => {
-    const core = await this.coreMemory.core(key, signal);
-    // A protected agent's core is its own: no plugin adds to it.
-    if (this.liveMember(key)?.protection) return core;
-    // Lines a plugin adds follow the agent's own, unless core has them
-    // already, as when the agent copied one into it.
-    const lines = [...this.coreLines].flatMap((line) => {
-      try {
-        const text = line(key)?.trim();
-        return text && !core?.split("\n").some((each) => each.trim() === text)
-          ? [text]
-          : [];
-      } catch (error) {
-        console.warn("A core line failed", error);
-        return [];
-      }
-    });
-    if (!lines.length || core === undefined) return core;
-    return [core?.trimEnd(), ...lines].filter(Boolean).join("\n");
-  };
-  private readonly coreLines = new Set<
-    (agent: AgentKey) => string | undefined
-  >();
-  private readonly rememberedListeners = new Set<
-    (agent: AgentKey, slug: string, body: string | null) => void
-  >();
-  /** Bestie's Self-review only: hears each memory write an agent makes
-   * through its handle, as `mem_rm` of its lessons note. */
-  onRemembered(
-    listener: (agent: AgentKey, slug: string, body: string | null) => void,
-  ) {
-    this.bestieOnly();
-    this.rememberedListeners.add(listener);
-    const stop = () => void this.rememberedListeners.delete(listener);
-    this.ctx.effect(() => stop);
-    return stop;
-  }
-  private readonly admittedListeners = new Set<
-    (agent: AgentKey, event: RelayEvent) => void
-  >();
-  /** Self-review's host access is Bestie's alone. */
-  private bestieOnly() {
-    // The build's own Bestie: any plugin can claim its id through
-    // ctx.extend, but only the runtime marks the owner it bundles.
-    const owner = this.ctx.pluginOwner;
-    if (!owner || !isBundledOwner(owner) || owner.id !== "buzz.bestie")
-      throw new Error("Only Bestie's Self-review uses this");
-  }
-  addCoreLine(line: (agent: AgentKey) => string | undefined) {
-    this.bestieOnly();
-    if (typeof line !== "function")
-      throw new Error("A core line is a function");
-    this.coreLines.add(line);
-    this.ctx.effect(() => () => {
-      this.coreLines.delete(line);
-    });
-  }
-  private readonly hostSchedules = new Map<
-    string,
-    (agent: AgentKey) => string | undefined
-  >();
-  registerHostSchedule(
-    interest: string,
-    describe: (agent: AgentKey) => string | undefined,
-  ) {
-    this.bestieOnly();
-    if (typeof describe !== "function" || !interest)
-      throw new Error("A host schedule needs an Interest and a description");
-    this.hostSchedules.set(interest, describe);
-    const changed = () => {
-      for (const listener of this.hostScheduleListeners) listener();
-    };
-    this.ctx.effect(() => () => {
-      if (this.hostSchedules.get(interest) === describe) {
-        this.hostSchedules.delete(interest);
-        changed();
-      }
-    });
-    changed();
-    return () => {
-      if (this.hostSchedules.get(interest) === describe) changed();
-    };
-  }
-  private readonly hostScheduleListeners = new Set<() => void>();
-  subscribeHostSchedules = (listener: () => void) => {
-    this.hostScheduleListeners.add(listener);
-    return () => void this.hostScheduleListeners.delete(listener);
-  };
-  hostSchedule(agent: AgentKey, interest: string) {
-    try {
-      return this.hostSchedules.get(interest)?.(agent);
-    } catch (error) {
-      console.warn("A host schedule failed", error);
-      return undefined;
-    }
-  }
-  onAdmitted(listener: (agent: AgentKey, event: RelayEvent) => void) {
-    this.bestieOnly();
-    this.admittedListeners.add(listener);
-    const stop = () => {
-      this.admittedListeners.delete(listener);
-    };
-    this.ctx.effect(() => stop);
-    return stop;
-  }
-  selfReviewAccess(key: AgentKey): SelfReviewAccess | undefined {
-    this.bestieOnly();
-    // A protected agent's context goes through its protection, which this
-    // read and model call would skip.
-    if (this.liveMember(key)?.protection) return undefined;
-    // Held by this copy of the app, whatever plugin runs its type.
-    const handle = runnersOf(this).handle(key);
-    if (!handle) return undefined;
-    const reads = () => this.conversationReads(key);
-    return Object.freeze({
-      query: (filters: readonly object[]) => handle.query(filters),
-      lessons: async (signal: AbortSignal) => {
-        const source = reads();
-        if (!source) throw new Error("Buzz is not connected");
-        const { entries, partial } = await source.memoryListing(
-          signal,
-          LESSONS_SLUG,
-          true,
-        );
-        const found = entries.find((entry) => entry.slug === LESSONS_SLUG);
-        if (!found && partial)
-          throw new Error(`Memory ${LESSONS_SLUG} could not be read`);
-        return found ? { body: found.body, createdAt: found.createdAt } : null;
-      },
-      writeLessons: async (body: string | null, after: number) => {
-        if (
-          body !== null &&
-          (typeof body !== "string" ||
-            new TextEncoder().encode(body).length > LESSONS_LIMIT)
-        )
-          throw new Error(`${LESSONS_SLUG} is over ${LESSONS_LIMIT} bytes`);
-        await handle.remember(LESSONS_SLUG, body, after);
-      },
-    });
-  }
-  async applyInstructions(
-    key: AgentKey,
-    base: string,
-    instructions: string,
-    beforeSend?: (revision: string) => Promise<void>,
-  ): Promise<InstructionsApplied> {
-    this.bestieOnly();
-    const identity = this.liveMember(key);
-    if (!identity)
-      return { status: "refused", message: "The agent isn't on this device" };
-    if (identity.protection)
-      return { status: "refused", message: "This agent is protected" };
-    const current = this.view(identity, this.recordOf(identity));
-    const head = current.configBase?.instructions;
-    if (typeof head !== "string")
-      return {
-        status: "refused",
-        message: "Its instructions aren't synced here yet",
-      };
-    if (head !== base) return { status: "conflict", head };
-    // The text was made from the instructions the editor shows, which are
-    // the head's own only while its copy is readable here.
-    const shown = (current.config as { instructions?: unknown } | undefined)
-      ?.instructions;
-    if (current.configProblem || typeof shown !== "string")
-      return {
-        status: "refused",
-        message: "Its instructions can't be read here now",
-      };
-    if (runnersOf(this).transitioning(key))
-      return {
-        status: "refused",
-        message: `${identity.name}'s provider is already changing`,
-      };
-    const config = { ...(current.config as object), instructions };
-    let revision: string | undefined;
-    try {
-      // Only the instructions revision, on the relay: device settings and
-      // the local copy stay as they are, so nothing here can fail after the
-      // relay accepted it.
-      await this.saveSynced(
-        identity,
-        config,
-        { instructions: base },
-        undefined,
-        "instructions",
-        async (side, signed) => {
-          if (side !== "instructions") return;
-          await beforeSend?.(signed);
-          // Protected or changing provider meanwhile, nothing is sent: this
-          // is the last check before the send.
-          if (this.liveMember(key)?.protection)
-            throw new Error("This agent is protected");
-          if (runnersOf(this).transitioning(key))
-            throw new Error(`${identity.name}'s provider is already changing`);
-          revision = signed;
-        },
-      );
-      return { status: "saved", ...(revision && { revision }) };
-    } catch (error) {
-      const result = (error as { outcomes?: Partial<Record<Side, Saved>> })
-        .outcomes?.instructions;
-      const sent = (result && "sent" in result && result.sent) || revision;
-      switch (result?.status) {
-        case "saved":
-          return { status: "saved", revision: result.head.id };
-        case "conflict":
-          return {
-            status: "conflict",
-            ...(result.head ? { head: result.head.id } : {}),
-          };
-        case "superseded":
-          return { status: "superseded", ...(sent && { revision: sent }) };
-        case "accepted-unavailable":
-          return { status: "saved", ...(sent && { revision: sent }) };
-        case "unknown":
-          return { status: "unknown", ...(sent && { revision: sent }) };
-        case "refused":
-          // Nothing was sent, or the relay definitely refused it.
-          return { status: "refused", message: result.message };
-        default:
-          // Signed and handed on with no outcome to show: only the relay's
-          // record of that revision settles it.
-          return sent
-            ? { status: "unknown", revision: sent }
-            : { status: "refused", message: message(error) };
-      }
-    }
-  }
-  async instructionsRevision(
-    key: AgentKey,
-    revision: string,
-  ): Promise<InstructionsRevision> {
-    this.bestieOnly();
-    const identity = this.liveMember(key);
-    const live = identity
-      ? this.communityConfigs.get(this.configHome(identity))
-      : undefined;
-    if (!identity || !live) return "unknown";
-    return live.instructionsRevision(identity.pubkey, revision);
-  }
-
+  core = (key: AgentKey, signal?: AbortSignal) =>
+    this.coreMemory.core(key, signal);
   private localCache:
     | {
         identities: readonly AgentIdentity[];
@@ -7347,7 +7123,6 @@ export class AgentsService extends Service implements Agents {
     key: AgentKey,
     change: AgentChange,
     onRevision?: (side: Side, revision: string) => void,
-    beforeSend?: (side: Side, revision: string) => Promise<void>,
   ) {
     const identity = this.liveMember(key);
     // A hosted agent's key is its pubkey.
@@ -7369,8 +7144,6 @@ export class AgentsService extends Service implements Agents {
         change.config as object,
         change.base,
         onRevision,
-        undefined,
-        beforeSend,
       );
     if (!home && change.config !== undefined)
       await this.change(pubkey, (saved) =>
@@ -7420,7 +7193,6 @@ export class AgentsService extends Service implements Agents {
     base: ConfigBase = this.editorConfig(identity, config)?.base ?? {},
     onRevision?: (side: Side, revision: string) => void,
     only?: Side,
-    beforeSend?: (side: Side, revision: string) => Promise<void>,
   ) {
     const live = this.communityConfigs.get(this.configHome(identity));
     const binding = this.configBinding(identity);
@@ -7457,10 +7229,11 @@ export class AgentsService extends Service implements Agents {
       })
     )
       throw new Error(problem);
-    const opened = only ? { [only]: base[only] } : base;
-    const saved = await (beforeSend
-      ? live.save(agent, config, opened, beforeSend)
-      : live.save(agent, config, opened));
+    const saved = await live.save(
+      agent,
+      config,
+      only ? { [only]: base[only] } : base,
+    );
     for (const side of SIDES) {
       const result = saved[side];
       if (result?.status === "saved") onRevision?.(side, result.head.id);
@@ -7471,10 +7244,7 @@ export class AgentsService extends Service implements Agents {
     // Not bound here yet, or not opened by the editor: nothing was sent.
     if (edited.some((side) => !saved[side]))
       failures.push("This agent's config isn't synced here yet; try again");
-    // Each side's outcome goes with the error, for a caller that tells a
-    // refusal from an unknown result.
-    if (failures.length)
-      throw Object.assign(new Error(failures.join(" ")), { outcomes: saved });
+    if (failures.length) throw new Error(failures.join(" "));
   }
   /** Saved now, an edit would land in the local copy being moved and never
    * be sent, so it stays in its editor until the move is confirmed. */
@@ -9230,6 +9000,7 @@ export class AgentsService extends Service implements Agents {
       if (move) await this.teamMoves.set(id, undefined);
     } finally {
       this.moving.delete(id);
+      this.unheld.delete(id);
     }
   }
 
@@ -9262,21 +9033,27 @@ export class AgentsService extends Service implements Agents {
    * `origin` there, once its config channels are up and its agent records
    * read. A team that can't move yet stays local and is tried again on the
    * next connection. The move never writes over a relay team this device
-   * didn't create: one that differs keeps the team local, as a conflict. */
-  private async moveTeams(origin: string) {
+   * didn't create: one that differs keeps the team local, as a conflict.
+   * A `retry`, as on reconnecting, that finds the team's move still running
+   * tries again once it ends. */
+  private async moveTeams(origin: string, retry = false) {
     const config = this.communityConfigs.get(origin);
     const binding = this.bound.get(origin)?.binding;
     if (!config || !binding || !this.listings.has(origin)) return;
     for (const { id: localId } of this.teamList) {
       // Read again each time: an earlier move may have taken a while.
       const local = this.teamList.find((team) => team.id === localId);
-      if (!local || this.moving.has(localId) || this.held.has(localId))
-        continue;
+      if (!local || this.held.has(localId)) continue;
       const move = this.teamMoves.get(localId);
       const where = moveHome(local.members, (p) => this.homesOf(p), move);
       if (!("home" in where) || where.home !== origin || "stay" in where)
         continue;
+      if (this.moving.has(localId)) {
+        if (retry) this.unheld.add(localId);
+        continue;
+      }
       this.moving.add(localId);
+      let failed = false;
       // Whether the relay team is this device's own create, and whether a
       // try reached the save that may have made it.
       let own = !!move?.created;
@@ -9356,9 +9133,11 @@ export class AgentsService extends Service implements Agents {
           console.warn(`Team ${local.name} was not moved`, error);
           await journal(true).catch(() => {});
         }
-        this.notify();
+        failed = true;
       } finally {
         this.moving.delete(localId);
+        // Told once the move has ended, so a reaction to it isn't skipped.
+        if (failed) this.notify();
         if (this.unheld.delete(localId)) void this.moveTeams(origin);
       }
     }
@@ -10203,6 +9982,82 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
+  /** Stops its sessions, then saves a protection change for every membership. */
+  private async changeProtection(
+    pubkey: string,
+    protecting: boolean,
+    save: () => Promise<unknown>,
+  ) {
+    const members = this.identities.filter(
+      (agent) => agent.pubkey === pubkey && !agent.deleted,
+    );
+    const agent = members[0];
+    if (!agent) throw new Error("No such agent on this device");
+    const type = this.types().find((type) => type.key === agent.type);
+    if (!type?.retire)
+      throw new Error(
+        "This runtime cannot safely change protection while Buzz is open",
+      );
+    await runnersOf(this).retype(agent.key, agent.name, async () => {
+      if (protecting)
+        for (const member of members)
+          if (await this.executions.inspect(member.key))
+            throw new Error(
+              "Plugin execution does not support protected agents",
+            );
+      for (const member of members) await type.retire?.(member.key);
+      await save();
+      await this.refresh();
+    });
+  }
+  /** The owner's agents and defaults that plugin `provider` protects. Plugins
+   * can change only their owner's, so a release covers no more. */
+  private async protectedState(provider: string) {
+    const owner = this.communities.snapshot().viewer;
+    if (!owner) return { agents: [], defaults: undefined };
+    const agents = new Map<string, AgentIdentity>();
+    for (const agent of this.identities)
+      if (
+        !agent.deleted &&
+        agent.owner === owner &&
+        agent.protection?.provider === provider &&
+        !agents.has(agent.pubkey)
+      )
+        agents.set(agent.pubkey, agent);
+    const saved = await this.native?.protectionDefaults?.(owner);
+    const defaults =
+      saved?.defaults?.provider === provider
+        ? { owner, revision: saved.revision }
+        : undefined;
+    return { agents: [...agents.values()], defaults };
+  }
+  async protectedBy(provider: string) {
+    const { agents, defaults } = await this.protectedState(provider);
+    const names = agents.map((agent) => agent.name);
+    return defaults ? [...names, "new agents"] : names;
+  }
+  async releaseProtection(provider: string) {
+    const { agents, defaults } = await this.protectedState(provider);
+    if (!agents.length && !defaults) return;
+    const native = this.native;
+    const setProtection = native?.setProtection?.bind(native);
+    const setDefaults = native?.setProtectionDefaults?.bind(native);
+    if (!setProtection || !setDefaults)
+      throw new Error("Native agent protection is unavailable");
+    // Each agent's sessions stop before its binding clears, as any protection
+    // change does; the first failure stops the release and the delete.
+    for (const agent of agents)
+      await this.changeProtection(agent.pubkey, false, () =>
+        setProtection(
+          agent.pubkey,
+          agent.protectionRevision ?? 0,
+          provider,
+          null,
+        ),
+      );
+    if (defaults)
+      await setDefaults(defaults.owner, defaults.revision, provider, null);
+  }
   /** The membership of this key, unless it was deleted. */
   private liveMember(key: AgentKey) {
     return this.identities.find(
@@ -10933,7 +10788,7 @@ export class AgentsService extends Service implements Agents {
       if (now && !connected) {
         this.sync();
         this.refreshCore(origin);
-        void this.moveTeams(origin);
+        void this.moveTeams(origin, true);
       }
       connected = now;
       runnersOf(this).catchUp(false);
@@ -11382,6 +11237,25 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
     check();
   });
 }
+
+/** Names of the sidebar's built-in sections, by order key. */
+const SIDEBAR_SECTION_NAMES: Readonly<Record<string, string>> = {
+  pages: "Pages",
+  solo: "Solo",
+  starred: "Starred",
+  channels: "Channels",
+  forums: "Forums",
+  dms: "Direct messages",
+};
+
+/** A workspace name, trimmed, as the New workspace dialog takes it. */
+function workspaceName(name: string) {
+  const trimmed = name.trim();
+  if (!validSidebarChannelId(trimmed))
+    throw new Error("A workspace name has 1 to 256 characters");
+  return trimmed;
+}
+
 /** The membership's community, as its owner knows it. */
 /** The origin of the agent's home community, as native saved it on the row:
  * the community it was first in, where its membership's key is its pubkey. */

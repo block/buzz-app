@@ -127,6 +127,15 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     row("first-retry", 103),
     row("last-retry", 104),
   ];
+  const withMembershipNote = [
+    ...rows,
+    row("membership", 105, {
+      authorId: human,
+      replyParentId: undefined,
+      content: "",
+      membership: { type: "member_joined", actor: human, target: agent },
+    }),
+  ];
   function LiveBubble({ messageId }: { messageId: string }) {
     useActivityTypingReplacement(
       {
@@ -143,7 +152,7 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     );
     return null;
   }
-  const timeline = (messageId: string) => (
+  const timeline = (messageId: string, messages = rows) => (
     <ActivityIndicatorPresentation>
       <LiveBubble messageId={messageId} />
       <ChannelTimeline
@@ -153,7 +162,7 @@ it("plays the visible compact retry portrait after a folded public failure", asy
         chatPresentation
         window={{
           channelId: "channel",
-          rows,
+          rows: messages,
           status: "ready",
           hasMore: false,
           loadingOlder: false,
@@ -166,7 +175,13 @@ it("plays the visible compact retry portrait after a folded public failure", asy
   );
   const view = render(timeline("last-retry"));
   const animations = () =>
-    view.container.querySelectorAll('img[src^="blob:avatar-"]');
+    view.container.querySelectorAll<HTMLImageElement>(
+      'img[src^="blob:avatar-"]',
+    );
+  const cue = () =>
+    view.container.querySelector(
+      "[data-conversation-activity] [data-agent-response-preview]",
+    );
   try {
     expect(
       screen.getByRole("button", { name: /Show activity history/ }),
@@ -202,18 +217,12 @@ it("plays the visible compact retry portrait after a folded public failure", asy
       ],
     });
     // The latest bubble owns the cue. An older bubble leaves it on the reply group.
-    expect(
-      view.container.querySelector(
-        "[data-conversation-activity] [data-agent-response-preview]",
-      ),
-    ).toBeNull();
+    expect(cue()).toBeNull();
+    view.rerender(timeline("last-retry", withMembershipNote));
+    expect(cue()).toBeNull();
     expect(loads).toHaveLength(0);
     view.rerender(timeline("first-retry"));
-    expect(
-      view.container.querySelector(
-        "[data-conversation-activity] [data-agent-response-preview]",
-      ),
-    ).toBeTruthy();
+    expect(cue()).toBeVisible();
     await waitFor(() => expect(loads).toHaveLength(1));
     expect(transfer.fetch).toHaveBeenCalledWith(`protected:${source}`, {
       signal: expect.any(AbortSignal),
@@ -225,10 +234,20 @@ it("plays the visible compact retry portrait after a folded public failure", asy
     expect(animations()[0]?.closest("[data-message-id]")).toBe(first);
     expect(first?.querySelector('img[src="blob:avatar-1"]')).toBeVisible();
     expect(last?.querySelector('img[src^="blob:avatar-"]')).toBeNull();
-    live.update([], { local: [] });
+
+    // The note separates the cue from the reply group, so the cue owns playback.
+    view.rerender(timeline("first-retry", withMembershipNote));
     await waitFor(() => expect(animations()).toHaveLength(0));
     expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-1");
     expect(first?.querySelector('img[src="still"]')).toBeVisible();
+    await waitFor(() => expect(loads).toHaveLength(2));
+    act(() => loads[1]?.onload?.());
+    expect(animations()).toHaveLength(1);
+    expect(cue()).toContainElement(animations()[0] ?? null);
+
+    live.update([], { local: [] });
+    await waitFor(() => expect(animations()).toHaveLength(0));
+    expect(transfer.revoke).toHaveBeenCalledWith("blob:avatar-2");
   } finally {
     view.unmount();
     owner.dispose();

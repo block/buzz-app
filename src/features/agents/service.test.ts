@@ -104,7 +104,6 @@ import {
   type TurnResult,
   fromOwner,
   HOSTED_INSTRUCTIONS_CHANGED,
-  LESSONS_LIMIT,
   teamPrompt,
 } from "./service";
 import {
@@ -20878,6 +20877,164 @@ it.each([
   },
 );
 
+/** A session whose sidebar has workspace `work` among the built-in sections. */
+function arrangeSession(
+  f: Awaited<ReturnType<typeof setup>>,
+  sectionOrder: readonly string[] | null = [
+    "pages",
+    "solo",
+    "starred",
+    "group:work",
+    "channels",
+    "dms",
+  ],
+) {
+  let data = {
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: {},
+    ...(sectionOrder ? { sectionOrder } : {}),
+  };
+  const preferences = {
+    refresh: vi.fn(async () => {}),
+    writable: true,
+    snapshot: () => ({ status: "ready", data }),
+    createSection: vi.fn(async (section: { id: string; name: string }) => {
+      data = {
+        ...data,
+        sections: [...data.sections, { ...section, order: 1 }],
+      };
+    }),
+    renameSection: vi.fn(async () => {}),
+    removeSection: vi.fn(async () => {}),
+    reorderSections: vi.fn(async (_: string, keys: readonly string[]) => {
+      const rest = (data.sectionOrder ?? []).filter(
+        (key) => !keys.includes(key),
+      );
+      data = { ...data, sectionOrder: [...keys, ...rest] };
+    }),
+  };
+  Object.assign(f.session, {
+    relayAuthor: "f".repeat(64),
+    snapshotRead: vi.fn(async () => []),
+    sidebarPreferences: preferences,
+  });
+  return { preferences };
+}
+
+it("creates, renames and removes only the owner's known workspaces", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  const workspace = handle.workspaces;
+  if (!workspace) throw new Error("Missing run workspace capability");
+  try {
+    const id = await workspace.create("  Credit work ");
+    expect(preferences.createSection).toHaveBeenCalledExactlyOnceWith(
+      { id, name: "Credit work" },
+      expect.any(AbortSignal),
+    );
+    await expect(workspace.create(" ")).rejects.toThrow("1 to 256");
+    await workspace.rename("work", "Team");
+    expect(preferences.renameSection).toHaveBeenCalledExactlyOnceWith(
+      "work",
+      "Team",
+      undefined,
+      expect.any(AbortSignal),
+    );
+    await workspace.remove("work");
+    expect(preferences.removeSection).toHaveBeenCalledExactlyOnceWith(
+      "work",
+      expect.any(AbortSignal),
+    );
+    await expect(workspace.rename("gone", "X")).rejects.toThrow(
+      "No such workspace",
+    );
+    await expect(workspace.remove("gone")).rejects.toThrow("No such workspace");
+    expect(preferences.renameSection).toHaveBeenCalledOnce();
+    expect(preferences.removeSection).toHaveBeenCalledOnce();
+    expect(preferences.createSection).toHaveBeenCalledOnce();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reports a workspace created when the store saved it before failing", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  const save = preferences.createSection.getMockImplementation();
+  preferences.createSection.mockImplementationOnce(async (section) => {
+    await save?.(section);
+    throw new Error("confirmation timed out");
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    await expect(handle.workspaces?.create("New")).resolves.toEqual(
+      expect.any(String),
+    );
+    preferences.createSection.mockRejectedValueOnce(new Error("refused"));
+    await expect(handle.workspaces?.create("Other")).rejects.toThrow("refused");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads the sidebar order by name and puts listed sections first", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    expect(await handle.workspaces?.order(undefined)).toEqual([
+      { key: "pages", name: "Pages" },
+      { key: "solo", name: "Solo" },
+      { key: "starred", name: "Starred" },
+      { key: "group:work", name: "Work" },
+      { key: "channels", name: "Channels" },
+      { key: "dms", name: "Direct messages" },
+    ]);
+    const moved = await handle.workspaces?.order(["pages", "solo", "dms"]);
+    expect(preferences.reorderSections).toHaveBeenCalledExactlyOnceWith(
+      "pages",
+      ["pages", "solo", "dms", "starred", "group:work", "channels"],
+      expect.any(AbortSignal),
+    );
+    expect(moved?.map(({ key }) => key)).toEqual([
+      "pages",
+      "solo",
+      "dms",
+      "starred",
+      "group:work",
+      "channels",
+    ]);
+    await expect(handle.workspaces?.order(["group:gone"])).rejects.toThrow(
+      "Not in the sidebar: group:gone",
+    );
+    await expect(handle.workspaces?.order(["dms", "dms"])).rejects.toThrow(
+      "once each",
+    );
+    expect(preferences.reorderSections).toHaveBeenCalledOnce();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("refuses the sidebar order of a layout that orders only workspaces", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f, null);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    await expect(handle.workspaces?.order(["dms"])).rejects.toThrow(
+      "Sidebar order is unavailable",
+    );
+    expect(preferences.reorderSections).not.toHaveBeenCalled();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
 it.each([
   "cached preferences",
   "read-only preferences",
@@ -26546,6 +26703,63 @@ describe("synced teams", () => {
       expect(moves(f)).toEqual({});
     });
 
+    it("retries a move its community reconnects during, once that try ends", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const answers = [
+        async (edit: { saving?: (sent: TeamSent) => Promise<void> }) => {
+          await edit.saving?.(sent);
+          return first.promise;
+        },
+        async () => ({
+          ok: true,
+          added: [alder],
+          removed: [],
+          skipped: [],
+          created: true,
+        }),
+      ];
+      const channels = teamChannels(async (edit) => answers.shift()?.(edit));
+      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Reconnected while the first try is still out.
+      f.recover();
+      t.confirm(channels.stores.get(home));
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.storage.get(teamsKey)).not.toContain("Mine"),
+      );
+      expect(channels.saveTeam).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't retry a move for another community's reconnect or another team's hold", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const channels = teamChannels(async (edit) => {
+        await edit.saving?.(sent);
+        return first.promise;
+      });
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
+      await vi.waitFor(() =>
+        expect(channels.made.has(f.second.origin)).toBe(true),
+      );
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Another community reconnecting, or another team's hold being
+      // released, asks for moves; neither is this move's own reconnect.
+      f.second.recover();
+      f.service.holdTeam("other")();
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.service.teamSync("local-1")).toEqual({ local: "failed" }),
+      );
+      // A retry would start straight away; let anything queued run.
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(channels.saveTeam).toHaveBeenCalledOnce();
+    });
+
     it("records the attempt durably before its first relay save", async () => {
       const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
       const stored: unknown[] = [];
@@ -29716,464 +29930,4 @@ describe("reload in place", () => {
     canceled.abort(new Error("canceled"));
     await expect(call).rejects.toThrow("canceled");
   });
-});
-
-/** Bestie's plugin, which alone may use Self-review's host access. */
-const asBestie = (ctx: Context) =>
-  ctx.extend({
-    pluginOwner: bundledOwner(
-      Object.freeze({ id: "buzz.bestie", revision: "one" }),
-    ),
-  });
-
-it("gives Self-review's host access to Bestie alone, reading mem/lessons strongly and writing only it, within its limit", async () => {
-  const f = await setup();
-  await f.service.create({ type: "example/echo", name: "Echo" });
-  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
-  // Any other plugin is refused, the agent type's own too.
-  expect(() => f.plugin.agents.selfReviewAccess?.(bot)).toThrow(
-    "Only Bestie's Self-review uses this",
-  );
-  // So is a plugin that claims Bestie's id without being the build's own.
-  const claimed = f.ctx.extend({
-    pluginOwner: Object.freeze({ id: "buzz.bestie", revision: "bundled" }),
-  });
-  expect(() => claimed.agents.selfReviewAccess?.(bot)).toThrow(
-    "Only Bestie's Self-review uses this",
-  );
-  expect(() => claimed.agents.addCoreLine?.(() => "x")).toThrow(
-    "Only Bestie's Self-review uses this",
-  );
-  await expect(
-    claimed.agents.applyInstructions?.(bot, "a", "b"),
-  ).rejects.toThrow("Only Bestie's Self-review uses this");
-  const bestie = asBestie(f.ctx).agents;
-  // Only for an agent this copy of the app holds.
-  expect(bestie.selfReviewAccess?.("d".repeat(64))).toBeUndefined();
-  const access = bestie.selfReviewAccess?.(bot);
-  if (!access) throw new Error("No access");
-  const read = vi.mocked(f.session.agentMemories.read);
-  read.mockResolvedValueOnce({
-    entries: [{ slug: "mem/lessons", body: "# Lessons\n- One.", createdAt: 7 }],
-    partial: false,
-  } as never);
-  await expect(access.lessons(AbortSignal.timeout(1_000))).resolves.toEqual({
-    body: "# Lessons\n- One.",
-    createdAt: 7,
-  });
-  // A strong read of that one entry.
-  expect(read).toHaveBeenLastCalledWith(
-    bot,
-    expect.anything(),
-    "mem/lessons",
-    true,
-  );
-  // A partial listing without it says nothing about whether it is there.
-  read.mockResolvedValueOnce({ entries: [], partial: true } as never);
-  await expect(access.lessons(AbortSignal.timeout(1_000))).rejects.toThrow(
-    "Memory mem/lessons could not be read",
-  );
-  read.mockResolvedValueOnce({ entries: [], partial: false } as never);
-  await expect(access.lessons(AbortSignal.timeout(1_000))).resolves.toBeNull();
-  // Over the limit, nothing is sent.
-  f.native.remember.mockClear();
-  await expect(
-    access.writeLessons("é".repeat(LESSONS_LIMIT / 2 + 1), 7),
-  ).rejects.toThrow(`mem/lessons is over ${LESSONS_LIMIT} bytes`);
-  expect(f.native.remember).not.toHaveBeenCalled();
-  // Within it, mem/lessons, newer than the entry it replaces; null deletes.
-  await access.writeLessons("# Lessons\n- Two.", 7);
-  await access.writeLessons(null, 9);
-  expect(f.native.remember.mock.calls).toEqual([
-    [member(bot), "mem/lessons", "# Lessons\n- Two.", 7],
-    [member(bot), "mem/lessons", null, 9],
-  ]);
-  // The access writes no other slug: it has no way to name one.
-  expect(Object.keys(access).sort()).toEqual([
-    "lessons",
-    "query",
-    "writeLessons",
-  ]);
-  await f.ctx.fiber.dispose();
-});
-
-it("adds Bestie's fixed core line to the core every turn reads, once, while it says so, and drops it when Bestie stops", async () => {
-  const f = await setup();
-  await f.service.create({ type: "example/echo", name: "Echo" });
-  const LINE = "- [[mem/lessons]]: lessons.";
-  let on = true;
-  expect(() => f.plugin.agents.addCoreLine?.(() => LINE)).toThrow(
-    "Only Bestie's Self-review uses this",
-  );
-  const fork = asBestie(f.ctx).plugin({
-    inject: ["agents"],
-    apply: (scope: Context) =>
-      scope.agents.addCoreLine?.((key) =>
-        on && key === bot ? LINE : undefined,
-      ),
-  });
-  await fork;
-  f.memories.set(bot, "My own core.\n");
-  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
-  // Already in core, as when the agent copied it there: not twice.
-  f.memories.set(bot, `My own core.\n${LINE}\n`);
-  f.recover();
-  await settle();
-  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}\n`);
-  // Off, or once Bestie stops, core is the agent's own again.
-  f.memories.set(bot, "My own core.");
-  f.recover();
-  await settle();
-  on = false;
-  await expect(f.service.core(bot)).resolves.toBe("My own core.");
-  on = true;
-  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
-  fork.dispose();
-  await expect(f.service.core(bot)).resolves.toBe("My own core.");
-  await f.ctx.fiber.dispose();
-});
-
-it("gives Self-review nothing for a protected agent: no access, no core line and no Apply", async () => {
-  const identities: AgentIdentity[] = [];
-  const f = await setup({ identities, protection: true });
-  await f.service.create({ type: "example/echo", name: "Echo" });
-  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
-  const LINE = "- [[mem/lessons]]: lessons.";
-  const fork = asBestie(f.ctx).plugin({
-    inject: ["agents"],
-    apply: (scope: Context) => scope.agents.addCoreLine?.(() => LINE),
-  });
-  await fork;
-  const bestie = asBestie(f.ctx).agents;
-  f.memories.set(bot, "My own core.");
-  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
-  expect(bestie.selfReviewAccess?.(bot)).toBeDefined();
-  const identity = identities[0];
-  if (!identity) throw new Error("Missing native identity");
-  identities[0] = {
-    ...identity,
-    protection: { provider: "example", policy: {} },
-    protectionRevision: 1,
-  };
-  await f.service.refresh();
-  await vi.waitFor(() => expect(f.service.find(bot)?.protection).toBeDefined());
-  expect(bestie.selfReviewAccess?.(bot)).toBeUndefined();
-  await expect(f.service.core(bot)).resolves.toBe("My own core.");
-  await expect(bestie.applyInstructions?.(bot, "a", "b")).resolves.toEqual({
-    status: "refused",
-    message: "This agent is protected",
-  });
-  fork.dispose();
-  await f.ctx.fiber.dispose();
-});
-
-it("tells Bestie of each mention the runner admits as a turn, and says how Bestie runs an Interest it schedules", async () => {
-  const f = await setup();
-  await f.service.create({ type: "example/echo", name: "Echo" });
-  const admitted = vi.fn();
-  const bestie = asBestie(f.ctx).agents;
-  expect(() => f.plugin.agents.onAdmitted?.(admitted)).toThrow(
-    "Only Bestie's Self-review uses this",
-  );
-  const stop = bestie.onAdmitted?.(admitted);
-  const mention = event("m1", {
-    pubkey: viewer,
-    tags: [
-      ["h", channel],
-      ["p", bot],
-    ],
-  });
-  f.emit({ events: [mention], channelId: channel });
-  await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
-  expect(admitted).toHaveBeenCalledWith(
-    bot,
-    expect.objectContaining({ id: mention.id }),
-  );
-  stop?.();
-  admitted.mockClear();
-  f.emit({
-    events: [
-      event("m2", {
-        pubkey: viewer,
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
-      }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
-  expect(admitted).not.toHaveBeenCalled();
-  // An Interest Bestie schedules shows how; any other shows none. Attention
-  // hears when what it says may have changed.
-  const heard = vi.fn();
-  const stopHearing = f.service.subscribeHostSchedules(heard);
-  let next = "Next run Tue 4:00 AM.";
-  const changed = bestie.registerHostSchedule?.("bestie-self-review", (key) =>
-    key === bot ? next : undefined,
-  );
-  expect(f.service.hostSchedule(bot, "bestie-self-review")).toBe(
-    "Next run Tue 4:00 AM.",
-  );
-  expect(f.service.hostSchedule(bot, "default")).toBeUndefined();
-  heard.mockClear();
-  next = "Next run Wed 4:00 AM.";
-  changed?.();
-  expect(heard).toHaveBeenCalledOnce();
-  expect(f.service.hostSchedule(bot, "bestie-self-review")).toBe(next);
-  stopHearing();
-  expect(() =>
-    f.plugin.agents.registerHostSchedule?.("default", () => "x"),
-  ).toThrow("Only Bestie's Self-review uses this");
-  await f.ctx.fiber.dispose();
-});
-
-it("applies a Self-review edit only to the synced head it was made for, and tells a refusal and a conflict from an unknown result", async () => {
-  const subject: Subject = {
-    owner: viewer,
-    community: "https://relay.example.test",
-    subject: bot,
-    channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
-    type: "buzz.agent.instructions",
-  };
-  const identities: AgentIdentity[] = [];
-  const f = await setup({
-    identities,
-    protection: true,
-    binding: () => ({ instructions: { mode: "synced", subject } }),
-  });
-  await f.service.create({ type: "example/echo", name: "Echo" });
-  const revision = (text: string, at = 1) =>
-    finalizeEvent(
-      {
-        kind: 45010,
-        created_at: at,
-        content: JSON.stringify({ version: 1, text }),
-        tags: [["op", "create"]],
-      },
-      generateSecretKey(),
-    ) as RelayEvent;
-  const store = internals(f.service).configStore;
-  const head = revision("Be brief.");
-  store.applyRead(subject, store.capture(subject), {
-    kind: "head",
-    event: head,
-  });
-  await vi.waitFor(() =>
-    expect(f.service.find(bot)?.configBase?.instructions).toBe(head.id),
-  );
-  const bestie = asBestie(f.ctx).agents;
-  const outcome = vi.fn();
-  internals(f.service).communityConfigs.set("https://relay.example.test", {
-    save: outcome,
-    attach: vi.fn(async () => {}),
-    remove: vi.fn(),
-    instructionsRevision: vi.fn(async (_pubkey: string, id: string) =>
-      id === head.id ? "current" : "unknown",
-    ),
-  } as never);
-  // A revision is settled from what the relay holds for it.
-  await expect(bestie.instructionsRevision?.(bot, head.id)).resolves.toBe(
-    "current",
-  );
-  await expect(
-    bestie.instructionsRevision?.(bot, "f".repeat(64)),
-  ).resolves.toBe("unknown");
-  // The owner edited it since the suggestion: nothing is sent.
-  await expect(
-    bestie.applyInstructions?.(bot, "an older head", "Be brief.\nNew rule."),
-  ).resolves.toEqual({ status: "conflict", head: head.id });
-  expect(outcome).not.toHaveBeenCalled();
-  // Sent on the head it was made for, with that head as its base.
-  const saved = revision("Be brief.\nNew rule.", 2);
-  outcome.mockResolvedValueOnce({
-    instructions: { status: "saved", head: saved },
-  });
-  await expect(
-    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
-  ).resolves.toEqual({ status: "saved" });
-  expect(outcome).toHaveBeenLastCalledWith(
-    expect.anything(),
-    expect.objectContaining({ instructions: "Be brief.\nNew rule." }),
-    { instructions: head.id },
-    expect.any(Function),
-  );
-  // How the relay answered decides what the card says.
-  for (const [result, expected] of [
-    [
-      { status: "conflict", head: saved },
-      { status: "conflict", head: saved.id },
-    ],
-    [
-      { status: "superseded", sent: "b".repeat(64) },
-      { status: "superseded", revision: "b".repeat(64) },
-    ],
-    [
-      { status: "accepted-unavailable", sent: "c".repeat(64) },
-      { status: "saved", revision: "c".repeat(64) },
-    ],
-    [
-      { status: "unknown", message: "No answer", sent: "d".repeat(64) },
-      { status: "unknown", revision: "d".repeat(64) },
-    ],
-    [{ status: "unknown", message: "No answer" }, { status: "unknown" }],
-    [
-      { status: "refused", refusal: "offline", message: "Offline" },
-      { status: "refused", message: expect.any(String) },
-    ],
-  ] as const) {
-    outcome.mockResolvedValueOnce({ instructions: result });
-    await expect(
-      bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
-    ).resolves.toEqual(expected);
-  }
-  // The caller hears the signed revision before it goes out, and keeps it
-  // when the answer is lost; when the caller refuses, nothing is sent.
-  const signed = "e".repeat(64);
-  const heard: string[] = [];
-  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
-    await beforeSend("instructions", signed);
-    return {
-      instructions: { status: "unknown", message: "No answer", sent: signed },
-    };
-  });
-  await expect(
-    bestie.applyInstructions?.(
-      bot,
-      head.id,
-      "Be brief.\nNew rule.",
-      async (r) => {
-        heard.push(r);
-      },
-    ),
-  ).resolves.toEqual({ status: "unknown", revision: signed });
-  expect(heard).toEqual([signed]);
-  const delivered = vi.fn();
-  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
-    try {
-      await beforeSend("instructions", signed);
-    } catch (error) {
-      return {
-        instructions: {
-          status: "refused",
-          refusal: "unknown",
-          message: String(error),
-        },
-      };
-    }
-    delivered();
-    return { instructions: { status: "saved", head: saved } };
-  });
-  await expect(
-    bestie.applyInstructions?.(
-      bot,
-      head.id,
-      "Be brief.\nNew rule.",
-      async () => {
-        throw new Error("The DM isn't private now");
-      },
-    ),
-  ).resolves.toEqual({ status: "refused", message: expect.any(String) });
-  expect(delivered).not.toHaveBeenCalled();
-  // Signed and handed on, then an error with no outcome: the revision is
-  // kept, for the relay's record of it to settle.
-  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
-    await beforeSend("instructions", signed);
-    throw new Error("Lost");
-  });
-  await expect(
-    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
-  ).resolves.toEqual({ status: "unknown", revision: signed });
-  // Signed, then refused by the relay: a refusal, not an unknown result.
-  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
-    await beforeSend("instructions", signed);
-    return {
-      instructions: {
-        status: "refused",
-        refusal: "restricted",
-        message: "Permission denied",
-      },
-    };
-  });
-  await expect(
-    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
-  ).resolves.toEqual({ status: "refused", message: "Permission denied" });
-  // Protected while the signed revision is being recorded: not sent.
-  const sends = vi.fn();
-  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
-    await beforeSend("instructions", signed);
-    sends();
-    return { instructions: { status: "saved", head: saved } };
-  });
-  await expect(
-    bestie.applyInstructions?.(
-      bot,
-      head.id,
-      "Be brief.\nNew rule.",
-      async () => {
-        const identity = identities[0];
-        if (!identity) throw new Error("Missing native identity");
-        identities[0] = {
-          ...identity,
-          protection: { provider: "example", policy: {} },
-          protectionRevision: 1,
-        };
-        await f.service.refresh();
-        await vi.waitFor(() =>
-          expect(f.service.find(bot)?.protection).toBeDefined(),
-        );
-      },
-    ),
-  ).resolves.toEqual({ status: "refused", message: "This agent is protected" });
-  expect(sends).not.toHaveBeenCalled();
-  const native = identities[0];
-  if (!native) throw new Error("Missing native identity");
-  const { protection: _, protectionRevision: __, ...open } = native;
-  identities[0] = open;
-  await f.service.refresh();
-  await vi.waitFor(() =>
-    expect(f.service.find(bot)?.protection).toBeUndefined(),
-  );
-  // Only the instructions revision is sent: the device's own copy of the
-  // agent's settings is not written.
-  const before = internals(f.service).records[bot];
-  outcome.mockResolvedValueOnce({
-    instructions: { status: "saved", head: saved },
-  });
-  await expect(
-    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
-  ).resolves.toEqual({ status: "saved" });
-  expect(internals(f.service).records[bot]).toBe(before);
-  // A head this build can't read shows no instructions to add a line to:
-  // nothing is sent.
-  const unreadable = finalizeEvent(
-    {
-      kind: 45010,
-      created_at: 3,
-      content: JSON.stringify({ version: 99 }),
-      tags: [["op", "create"]],
-    },
-    generateSecretKey(),
-  ) as RelayEvent;
-  store.applyRead(subject, store.capture(subject), {
-    kind: "head",
-    event: unreadable,
-  });
-  await vi.waitFor(() =>
-    expect(f.service.find(bot)?.configBase?.instructions).toBe(unreadable.id),
-  );
-  outcome.mockClear();
-  await expect(
-    bestie.applyInstructions?.(bot, unreadable.id, "New rule."),
-  ).resolves.toEqual({
-    status: "refused",
-    message: "Its instructions can't be read here now",
-  });
-  expect(outcome).not.toHaveBeenCalled();
-  // Another plugin can't.
-  await expect(
-    f.plugin.agents.applyInstructions?.(bot, head.id, "x"),
-  ).rejects.toThrow("Only Bestie's Self-review uses this");
-  await f.ctx.fiber.dispose();
 });

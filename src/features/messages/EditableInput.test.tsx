@@ -2744,6 +2744,107 @@ it("retains the native caret after replacing text with an unchanged suffix", asy
   expect(h.input.selectionEnd).toBe(10);
 });
 
+/** macOS's delayed smart-quote swap as WebKit runs it behind the caret:
+ * beforeinput while the caret is still after the word, the swap, input with
+ * the caret just past the new quote, then WebKit's own restore. Beside an
+ * uneditable chip that restore falls back to one character past the quote;
+ * `restored` replays a restore that found the saved caret instead. */
+function swapQuoteBehindCaret(
+  input: ComposerInputElement,
+  restored: "fallback" | "saved",
+) {
+  const selection = document.getSelection();
+  const node = selection?.focusNode;
+  const caret = selection?.focusOffset ?? 0;
+  if (!selection || !(node instanceof Text)) throw new Error("No text caret");
+  const at = node.data.lastIndexOf("'");
+  if (at < 0 || at >= caret) throw new Error("No quote behind the caret");
+  const init = { bubbles: true, inputType: "insertReplacementText" };
+  const before = new InputEvent("beforeinput", { ...init, cancelable: true });
+  Object.defineProperty(before, "getTargetRanges", {
+    value: () => [
+      new StaticRange({
+        startContainer: node,
+        startOffset: at,
+        endContainer: node,
+        endOffset: at + 1,
+      }),
+    ],
+  });
+  fireEvent(input, before);
+  node.replaceData(at, 1, "’");
+  selection.collapse(node, at + 1);
+  fireEvent(input, new InputEvent("input", init));
+  selection.collapse(node, restored === "fallback" ? at + 2 : caret);
+  document.dispatchEvent(new Event("selectionchange"));
+}
+const chipThenQuote = "https://github.com/block/buzz/pull/117 I'll ";
+const nextTask = () => act(() => new Promise((resolve) => setTimeout(resolve)));
+
+it("puts the caret back after a smart-quote swap that WebKit restores one past the quote", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  expect(h.input.querySelectorAll("[data-link]")).toHaveLength(1);
+  await act(async () => swapQuoteBehindCaret(h.input, "fallback"));
+  await nextTask();
+  expect(h.input).toHaveValue("https://github.com/block/buzz/pull/117 I’ll ");
+  expect(h.input.selectionStart).toBe(chipThenQuote.length);
+  await h.user.keyboard("take");
+  expect(h.input).toHaveValue(
+    "https://github.com/block/buzz/pull/117 I’ll take",
+  );
+});
+it("puts the caret back for a key typed before the swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.keyDown(h.input, { key: "t" });
+  });
+  expect(h.input.selectionStart).toBe(chipThenQuote.length);
+});
+it("puts the caret back for Shift+Enter typed before the swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.keyDown(h.input, { key: "Enter", shiftKey: true });
+  });
+  expect(h.input.value.startsWith(chipThenQuote.replace("'", "’"))).toBe(true);
+});
+it("keeps a caret an arrow key moves before a smart-quote swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.keyDown(h.input, { key: "ArrowLeft" });
+  });
+  await nextTask();
+  expect(h.input.selectionStart).not.toBe(chipThenQuote.length);
+});
+it("leaves a caret WebKit restored itself after a smart-quote swap", async () => {
+  const h = mount("I'll ");
+  await act(async () => swapQuoteBehindCaret(h.input, "saved"));
+  await nextTask();
+  expect(h.input).toHaveValue("I’ll ");
+  expect(h.input.selectionStart).toBe(5);
+});
+it("keeps a caret a caller sets before a smart-quote swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    h.input.setSelectionRange(0, 0);
+  });
+  await nextTask();
+  expect(h.input.selectionStart).toBe(0);
+});
+it("keeps a caret the person moves before a smart-quote swap's task ends", async () => {
+  const h = mount(chipThenQuote, { links: true });
+  await act(async () => {
+    swapQuoteBehindCaret(h.input, "fallback");
+    fireEvent.mouseDown(h.input);
+    h.input.setSelectionRange(0, 0);
+  });
+  await nextTask();
+  expect(h.input.selectionStart).toBe(0);
+});
+
 /** A character the host's native text-input path can commit as typed text for
  * a caret or function key. The desktop build committed U+001D on a Right
  * Arrow press: a key's raw keyboard-layout translation is a C0 control (the

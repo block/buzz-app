@@ -394,7 +394,7 @@ function TeamRowControl({
       variant="subtle"
       size="xs"
       data-team-row-control=""
-      data-icon={control.icon != null ? "" : undefined}
+      data-icon={hasIcon(control.icon) ? "" : undefined}
       data-text={control.text ? "" : undefined}
       aria-label={control.label}
       aria-current={control.selected ? "page" : undefined}
@@ -403,7 +403,7 @@ function TeamRowControl({
       onPointerDown={(event) => event.stopPropagation()}
       onClick={onActivate}
     >
-      {control.icon != null && (
+      {hasIcon(control.icon) && (
         <span className={styles.controlIcon} aria-hidden="true">
           {control.icon}
         </span>
@@ -418,10 +418,15 @@ function TeamRowControl({
   return control.wrapControls?.(wrapped) ?? wrapped;
 }
 
+/** Whether an icon draws anything: conditional JSX can pass `false` or "". */
+function hasIcon(icon: ReactNode) {
+  return icon != null && typeof icon !== "boolean" && icon !== "";
+}
+
 /** Row controls the host can draw: each needs an icon or text. */
 function drawableControls(controls: SoloChannelGroupProps["rowControls"]) {
   return (controls ?? []).filter(
-    (control) => control.icon != null || !!control.text,
+    (control) => hasIcon(control.icon) || !!control.text,
   );
 }
 
@@ -454,7 +459,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     rowControls.map(
       (control): TeamRowControlShape => ({
         id: control.id,
-        icon: control.icon != null,
+        icon: hasIcon(control.icon),
         text: control.text || undefined,
         menuLabel: control.menuItem?.label,
       }),

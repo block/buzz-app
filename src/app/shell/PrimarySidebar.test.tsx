@@ -1072,12 +1072,20 @@ it("shows a channel group's row controls after its Team row's name, in order", a
     setPlacement = setInline;
     const Group = ui.ChannelGroup;
     if (!Group) return null;
-    // The second control gives no menu item and has only text.
+    // The second control gives no menu item and has only text: its icon is
+    // conditional JSX that rendered nothing. A third has nothing to draw.
     const notes = {
       id: "notes",
+      icon: false,
       text: "Notes",
       label: "Open notes: Source",
       onActivate: openNotes,
+    };
+    const blank = {
+      id: "blank",
+      icon: false,
+      label: "Open blank: Source",
+      onActivate() {},
     };
     return (
       <>
@@ -1118,6 +1126,7 @@ it("shows a channel group's row controls after its Team row's name, in order", a
                       onActivate: openStatus,
                     },
                     notes,
+                    blank,
                   ]
           }
           {...(inline ? { placement: "team-row" as const } : {})}
@@ -1163,6 +1172,10 @@ it("shows a channel group's row controls after its Team row's name, in order", a
     expect(status()).toHaveTextContent("Status");
     expect(status()).toContainElement(screen.getByTestId("status-icon"));
     expect(notes()).toHaveTextContent("Notes");
+    expect(notes()).not.toHaveAttribute("data-icon");
+    expect(
+      screen.queryByRole("button", { name: "Open blank: Source" }),
+    ).toBeNull();
     expect(row()?.contains(status())).toBe(false);
     expect(row()?.contains(notes())).toBe(false);
     const sidebarRow = row()?.closest("[data-channel-sidebar-row]");

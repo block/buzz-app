@@ -71,6 +71,9 @@ export interface ProfileQueries {
    * cancels background reads. A response that never fit does not signal a
    * loss: rereading it immediately would not create room. */
   evictions?(): number;
+  /** Counts background batches cancelled when a reservation shrinks. Lets
+   * readers distinguish an interrupted read from cache churn after a reply. */
+  cancelledReads?(): number;
   /** The community's current verified-profile authority, or undefined while
    * it advertises none. Subscribers are notified when it changes. */
   verifiedAuthority?(): VerifiedProfileAuthority | undefined;
@@ -825,6 +828,7 @@ export function createProfileDirectory(
     reserve,
     limit: () => opened,
     evictions: () => evictions + cancelled,
+    cancelledReads: () => cancelled,
     verifiedAuthority: () => verified?.authority(),
     verifiedChecked: () => publishedVerifiedChecked,
     verifiedEvidence() {

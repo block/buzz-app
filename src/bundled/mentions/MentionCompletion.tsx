@@ -46,6 +46,7 @@ import {
 type Demand = {
   generation: number;
   evictions: number;
+  cancelledReads: number;
   limit: number;
   pending: number;
   ids: Set<string>;
@@ -144,7 +145,7 @@ export function MentionCompletion({
     },
   );
   const profileGeneration = useProfileGeneration(session.profiles);
-  // Evictions also count cancelled reads, so a shrink asks again for this roster.
+  // A shrink already notifies through evictions(), which includes cancellations.
   const readEvictions = () => session.profiles.evictions?.() ?? 0;
   const evictions = useSyncExternalStore(
     session.profiles.subscribe,
@@ -158,17 +159,21 @@ export function MentionCompletion({
     // The base stays free for names outside this roster.
     const cacheLimit = session.profiles.limit?.() ?? PROFILE_CACHE_BASE;
     const limit = profileRosterRoom(cacheLimit);
-    // A purge can drop names, and a shrink can cancel an active read. At the
-    // same limit only react to evictions seen outside an active roster read.
+    // A shrink can cancel an active read even if the limit returns to its
+    // previous value. Unlike cache churn, cancellation invalidates in-flight
+    // demand and must survive settle() absorbing the combined eviction count.
+    const cancelledReads = session.profiles.cancelledReads?.() ?? 0;
     let demand = demands.get(session);
     if (
       demand?.generation !== profileGeneration ||
       demand.limit !== cacheLimit ||
+      demand.cancelledReads !== cancelledReads ||
       (!demand.pending && demand.evictions < evictions)
     ) {
       demand = {
         generation: profileGeneration,
         evictions,
+        cancelledReads,
         limit: cacheLimit,
         pending: 0,
         ids: new Set(),

@@ -6,7 +6,9 @@ import { emoticonSetting } from "../features/messages/emoticon-preference";
 import { detailsDisplaySetting } from "../features/messages/details-preference";
 import { followUpBehaviorSetting } from "../features/messages/follow-up-preference";
 import { rememberAgentsSetting } from "../features/messages/mention-preferences";
+import { smoothWheelSetting } from "../features/messages/smooth-wheel-preference";
 import { threadPlacementSetting } from "../features/messages/thread-preferences";
+import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
 import { namePreferenceSetting } from "../features/profiles/name-preference";
 import { clockSettings } from "../shared/clock-preference";
@@ -33,8 +35,10 @@ export const deviceSettings = (appearance: Appearance) =>
     autocorrectSetting,
     markdownAsTypedSetting,
     emoticonSetting,
+    smoothWheelSetting,
     rememberAgentsSetting,
     unreadFirstSetting,
+    messageSortSetting,
   ]);
 
 /** Provides the registry to plugins as `deviceSettings`. Every plugin can

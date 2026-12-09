@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Communities } from "../communities/service";
+import { createRecovery } from "../relay/recovery";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import type { UnreadSnapshot } from "../relay/unread";
@@ -265,6 +266,9 @@ it("stops observing every channel when disposed", () => {
 
 it("keys every joined community's unread, opening its session and repair once", async () => {
   const [first, second] = [fakeSession(), fakeSession()];
+  const recovery = createRecovery([]);
+  cleanups.push(recovery.dispose);
+  Object.assign(first.session, { recovery });
   const sessions = new Map<string, { relay: RelayData }>(
     (
       [
@@ -304,10 +308,18 @@ it("keys every joined community's unread, opening its session and repair once", 
   expect(opened).not.toHaveBeenCalledWith(two, true);
   // Each held session's recovery is listed, without opening another.
   expect([...unreads.recoveries().keys()]).toEqual([one]);
-  expect(unreads.recoveries().get(one)?.connected()).toEqual({
+  const held = unreads.recoveries().get(one)?.connected();
+  // Observation only: the recovery's state, and none of its commands.
+  expect(held).toEqual({
     origin: undefined,
-    recovery: first.session.recovery,
+    recovery: {
+      snapshot: recovery.snapshot,
+      subscribe: recovery.subscribe,
+    },
   });
+  expect(unreads.recoveries().get(one)?.connected()?.recovery).toBe(
+    held?.recovery,
+  );
   // Repair reads the roster's channels, so it waits for one it can read.
   expect(first.ensure).not.toHaveBeenCalled();
   first.loadUnreadable({ id: "a", members: [viewer], cached: true });

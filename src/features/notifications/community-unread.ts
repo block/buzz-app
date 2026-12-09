@@ -1,6 +1,7 @@
 import type { Communities } from "../communities/service";
 import { communityDestination } from "../communities/destination";
-import type { HeldRecovery } from "../relay/RecoveryNotice";
+import type { HeldRecovery, RecoveryView } from "../relay/RecoveryNotice";
+import type { RelayRecovery } from "../relay/recovery";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
@@ -184,6 +185,18 @@ export function createCommunityUnreads(
   };
   const entries = new Map<string, Entry>();
   let recoveries: ReadonlyMap<string, HeldRecovery> = new Map();
+  // One view per recovery, so an observer sees the same object each read.
+  const views = new WeakMap<RelayRecovery, RecoveryView>();
+  const viewOf = (recovery: RelayRecovery | undefined) => {
+    if (!recovery) return undefined;
+    let view = views.get(recovery);
+    if (!view) {
+      const { snapshot, subscribe } = recovery;
+      view = Object.freeze({ snapshot, subscribe });
+      views.set(recovery, view);
+    }
+    return view;
+  };
   const held = () => {
     recoveries = new Map(
       [...entries].map(([id, entry]) => [id, entry.recovery]),
@@ -340,7 +353,7 @@ export function createCommunityUnreads(
             connected() {
               const { status, cached, origin, session } = relay.snapshot();
               return status === "ready" && !cached
-                ? { origin, recovery: session.recovery }
+                ? { origin, recovery: viewOf(session.recovery) }
                 : undefined;
             },
           }),

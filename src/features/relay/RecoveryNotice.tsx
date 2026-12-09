@@ -102,12 +102,14 @@ export function useHeadReadPending(
 
 export const RECOVERY_TITLE = "Buzz is having trouble connecting";
 
+/** A recovery to observe: its state, and no way to drive it. */
+export type RecoveryView = Pick<RelayRecovery, "snapshot" | "subscribe">;
 /** One community whose recovery notice is showing. */
 export type ShownRecovery = Readonly<{
   /** The community id its session is held under. */
   id: string;
   origin: string | undefined;
-  recovery: RelayRecovery;
+  recovery: RecoveryView;
 }>;
 const NO_RECOVERIES: readonly ShownRecovery[] = Object.freeze([]);
 /** One held community session as the notice sees it. */
@@ -119,7 +121,7 @@ export type HeldRecovery = Readonly<{
   connected():
     | Readonly<{
         origin: string | undefined;
-        recovery: RelayRecovery | undefined;
+        recovery: RecoveryView | undefined;
       }>
     | undefined;
 }>;

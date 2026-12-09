@@ -134,7 +134,7 @@ it("shows the icon alone when trouble returns soon after a toast, and a toast ag
   await delay();
   await delay(100);
   expect(toast()).toBeInTheDocument();
-  // Recovery closes the toast; the quiet window runs from here.
+  // The quiet window runs from the end of the trouble.
   alpha.set("settled");
   await delay(1000);
   expect(toast()).not.toBeInTheDocument();
@@ -151,6 +151,23 @@ it("shows the icon alone when trouble returns soon after a toast, and a toast ag
   await delay(100);
   expect(toast()).toBeInTheDocument();
   expect(icon()).not.toBeInTheDocument();
+});
+
+it("keeps to the icon after a dismissed toast, however long that trouble lasted, and through repeats", async () => {
+  const alpha = community("Alpha");
+  mount([alpha]);
+  await failToIcon(alpha);
+  await delay(RECOVERY_TOAST_QUIET_MS + 60_000);
+  // Each repeat inside the window restarts it.
+  for (let repeat = 0; repeat < 3; repeat++) {
+    alpha.set("settled");
+    await delay(RECOVERY_TOAST_QUIET_MS - RECOVERY_NOTICE_DELAY_MS - 2000);
+    alpha.set("failed");
+    await delay();
+    await delay(100);
+    expect(icon()).toBeInTheDocument();
+    expect(toast()).not.toBeInTheDocument();
+  }
 });
 
 it("names the communities that are failing, and only those, with nothing to press", async () => {
@@ -195,13 +212,15 @@ it("says what on this device holds up a saved sign-in, in the toast and under th
   beta.set("failed");
   await delay();
   await delay(100);
-  expect(toast()).toHaveTextContent(
-    /credential permissions.* Retrying automatically\.$/,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
-  await delay(1000);
+  const detail = /credential permissions.* Retrying automatically\.$/;
+  expect(toast()).toHaveTextContent(detail);
+  // A community listed first that has nothing to say does not hide it.
   alpha.set("failed");
   await delay();
+  await delay(100);
+  expect(toast()).toHaveTextContent(detail);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+  await delay(1000);
   const rows = within(await open()).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent(/^Alpha$/);
   expect(rows[1]).toHaveTextContent(/^Beta.*credential permissions/);

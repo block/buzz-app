@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -10,7 +11,7 @@ import { communityName } from "../../features/communities/names";
 import {
   CommunityRecoveryNotice,
   communityIdentity,
-  useSavedSignInTrouble,
+  useFirstSavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import {
@@ -31,8 +32,8 @@ import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { focusNextTopBarControl } from "../PluginUpdates";
 
 const RETRYING = "Retrying automatically.";
-/** After the toast closes, by dismissal or by recovery, trouble that starts
- * within this long shows the icon alone. */
+/** After a toast, trouble that starts within this long of the last trouble
+ * ending shows the icon alone. */
 export const RECOVERY_TOAST_QUIET_MS = 10 * 60_000;
 
 /** The one relay recovery notice, on every page, while any held community's
@@ -65,22 +66,25 @@ export function ConnectionWarning({
     shown: false,
     toast: false,
     quiet: false,
-    closedAt: Number.NEGATIVE_INFINITY,
+    endedAt: Number.NEGATIVE_INFINITY,
   });
   if (notice.shown !== shown) {
     const now = performance.now();
-    const toast = shown && now - notice.closedAt >= RECOVERY_TOAST_QUIET_MS;
+    const toast = shown && now - notice.endedAt >= RECOVERY_TOAST_QUIET_MS;
     setNotice({
       shown,
       toast,
       quiet: shown && !toast,
-      closedAt: notice.toast ? now : notice.closedAt,
+      endedAt: shown ? notice.endedAt : now,
     });
   }
-  // What on this device holds up the first failing community, as the toast
-  // has room for one line; the popover says it per community.
-  const detail = useSavedSignInTrouble(
-    communityIdentity(identity, failing[0]?.origin),
+  // The toast has room for one line: what on this device holds up the first
+  // failing community that says so. The popover says it per community.
+  const detail = useFirstSavedSignInTrouble(
+    useMemo(
+      () => failing.map(({ origin }) => communityIdentity(identity, origin)),
+      [failing, identity],
+    ),
   );
   // Recovery removes the icon, and its popover, while one may hold focus. A
   // removed element does not always report blur, so check where focus landed.
@@ -116,13 +120,7 @@ export function ConnectionWarning({
           title={RECOVERY_TITLE}
           description={detail ? `${detail} ${RETRYING}` : RETRYING}
           tone="info"
-          onDismiss={() =>
-            setNotice((now) => ({
-              ...now,
-              toast: false,
-              closedAt: performance.now(),
-            }))
-          }
+          onDismiss={() => setNotice((now) => ({ ...now, toast: false }))}
         />
       )}
       {shown && notice.shown && !notice.toast && (

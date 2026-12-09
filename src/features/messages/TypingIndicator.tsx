@@ -364,7 +364,6 @@ export const TypingIndicator = memo(function TypingIndicator({
     | undefined;
 }) {
   const view = useComposerScope();
-  const rootId = threadRootId ?? latestMessageId;
   const named = useNamedLatestMessage(
     session,
     channelId,
@@ -761,9 +760,9 @@ export const TypingIndicator = memo(function TypingIndicator({
                 ((target) =>
                   openActivity(
                     target,
-                    rootId
+                    threadRootId || view
                       ? {
-                          rootId,
+                          ...(threadRootId && { rootId: threadRootId }),
                           ...(view && { view: { rootId: view.rootId } }),
                         }
                       : undefined,

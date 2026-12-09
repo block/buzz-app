@@ -155,7 +155,7 @@ import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
 export type MessageLinkOrigin = Readonly<{
-  rootId: string;
+  rootId?: string;
   /** The view the row reads in, when it reads in one: the conversation, or
    * the thread with this root. An opening can become a dialog on it. */
   view?: Readonly<{ rootId?: string | undefined }> | undefined;

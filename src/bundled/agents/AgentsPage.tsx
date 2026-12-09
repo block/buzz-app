@@ -229,7 +229,6 @@ export function AgentsPage({
     useState<SharedAgentSelection>();
   // The Marketplace's search, kept as you switch tabs.
   const [marketplaceQuery, setMarketplaceQuery] = useState("");
-  const marketplaceSearch = useRef<HTMLElement>(null);
   const catalog = useSharedCatalog(
     connection.status === "ready"
       ? sharedCatalog(connection.session)
@@ -900,7 +899,6 @@ export function AgentsPage({
             <div className={styles.marketplaceSearch}>
               <SearchField
                 variant="capsule"
-                inputRef={marketplaceSearch}
                 label="Search Marketplace"
                 placeholder="Name, creator, or what it does"
                 value={marketplaceQuery}
@@ -933,10 +931,6 @@ export function AgentsPage({
             <AgentBrowse
               relay={relay}
               query={marketplaceQuery}
-              onClearQuery={() => {
-                setMarketplaceQuery("");
-                marketplaceSearch.current?.focus();
-              }}
               selectedId={shared?.agent.id}
               onSelect={(selection, trigger) => {
                 sharedTrigger.current = trigger;

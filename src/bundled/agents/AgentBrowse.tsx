@@ -41,6 +41,8 @@ import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { RobotIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Select } from "../../shared/design-system/ui/Select";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
@@ -87,7 +89,6 @@ type Selection = {
 type Search = {
   /** What the Marketplace's search field holds. */
   query?: string;
-  onClearQuery?(): void;
 };
 
 export function AgentBrowse({
@@ -112,7 +113,6 @@ function SharedAgentList({
   session,
   community,
   query = "",
-  onClearQuery,
   selectedId,
   onSelect,
 }: Selection &
@@ -199,12 +199,11 @@ function SharedAgentList({
         <p>No shared agents found in this community yet.</p>
       )}
       {noMatch && (
-        <div className="flex flex-col items-start gap-2">
-          <p className="m-0">No agents match “{query.trim()}”.</p>
-          <Button variant="subtle" onClick={onClearQuery}>
-            Clear search
-          </Button>
-        </div>
+        <EmptyState
+          icon={<RobotIcon size={24} />}
+          title="No agents match"
+          description="Try another name, creator, or what it does."
+        />
       )}
       <div ref={grid} className={cardStyles.grid}>
         {results.map(({ agent, positions }) => (

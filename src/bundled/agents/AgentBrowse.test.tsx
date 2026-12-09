@@ -776,21 +776,11 @@ it("searches the whole catalog by name, sharer and instructions", async () => {
   );
   const profiles = directory({ [morgan]: { name: "Morgan" } });
   const relay = community(read, profiles);
-  const onClearQuery = vi.fn();
-  const view = render(
-    <Catalog relay={relay} onSelect={vi.fn()} onClearQuery={onClearQuery} />,
-  );
+  const view = render(<Catalog relay={relay} onSelect={vi.fn()} />);
   expect(await screen.findByText("Helper 0")).toBeVisible();
   expect(screen.getByRole("button", { name: "Load more" })).toBeVisible();
 
-  view.rerender(
-    <Catalog
-      relay={relay}
-      query="pr"
-      onSelect={vi.fn()}
-      onClearQuery={onClearQuery}
-    />,
-  );
+  view.rerender(<Catalog relay={relay} query="pr" onSelect={vi.fn()} />);
   // A word in the instructions finds it; "pr" inside "prompt" would not.
   expect(await screen.findByRole("button", { name: "Reviewer" })).toBeVisible();
   expect(screen.queryAllByRole("button", { name: /^(Helper|Scribe)/ })).toEqual(
@@ -801,28 +791,14 @@ it("searches the whole catalog by name, sharer and instructions", async () => {
   ).not.toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("1 agent");
 
-  view.rerender(
-    <Catalog
-      relay={relay}
-      query="morgan"
-      onSelect={vi.fn()}
-      onClearQuery={onClearQuery}
-    />,
-  );
+  view.rerender(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
   const scribe = screen.getByRole("button", { name: "Scribe" });
   expect(within(scribe).getByText("by Morgan")).toBeVisible();
 
-  view.rerender(
-    <Catalog
-      relay={relay}
-      query="zebra"
-      onSelect={vi.fn()}
-      onClearQuery={onClearQuery}
-    />,
-  );
-  expect(screen.getByText("No agents match “zebra”.")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-  expect(onClearQuery).toHaveBeenCalledOnce();
+  view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
+  expect(
+    screen.getByRole("heading", { name: "No agents match" }),
+  ).toBeVisible();
 });
 
 it("waits for the whole catalog before saying nothing matches", async () => {
@@ -849,7 +825,9 @@ it("waits for the whole catalog before saying nothing matches", async () => {
   await screen.findByText("Helper 0");
   view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-  expect(screen.queryByText(/No agents match/)).not.toBeInTheDocument();
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
   await act(async () => finish([]));
-  expect(screen.getByText("No agents match “zebra”.")).toBeVisible();
+  expect(
+    screen.getByRole("heading", { name: "No agents match" }),
+  ).toBeVisible();
 });

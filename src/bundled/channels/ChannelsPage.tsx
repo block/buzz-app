@@ -100,6 +100,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { ChannelHeaderMenu } from "./ChannelHeaderMenu";
 import { ChannelSettingsPanel } from "./ChannelSettingsPanel";
 import { ChannelJoinNotice } from "../../features/messages/ChannelJoinNotice";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { ChannelStateNotice, ChannelStateRegion } from "./ChannelStateNotice";
 import {
   ChannelLifecycleActions,
@@ -3292,6 +3293,16 @@ function ChannelWorkspace({
             {resolving
               ? "Checking conversation access…"
               : "Select a channel to read it."}
+          </div>
+        )}
+        {current && channelNotice && (
+          // No composer here: the recovery line sits on the notice instead,
+          // in the gap the history leaves above it.
+          <div
+            className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
+            style={{ bottom: `calc(${joinNoticeHeight}px - var(--space-3))` }}
+          >
+            <ComposerRecoveryNotice recovery={queries.recovery} />
           </div>
         )}
         {current && channelNotice && (

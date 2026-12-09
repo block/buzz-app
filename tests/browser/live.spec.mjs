@@ -18,8 +18,7 @@ test.use({
 const history = (page) =>
   page.getByRole("region", { name: "Channel message history" });
 const notice = (page) =>
-  page.getByRole("button", {
-    name: "Buzz is having trouble connecting",
+  page.getByText("Buzz is having trouble connecting. Retrying automatically.", {
     exact: true,
   });
 const heads = (app, channel) =>

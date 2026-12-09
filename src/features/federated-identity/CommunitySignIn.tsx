@@ -70,30 +70,6 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   );
   return savedSignInTrouble(state);
 }
-/** The sign-in session for the community's own server, when it has one. */
-export function communityIdentity(
-  identity: FederatedIdentity | undefined,
-  origin: string | undefined,
-) {
-  return (origin && identity?.forCommunity?.(origin)) || identity;
-}
-/** One community in the connection warning: its name and, when that is why
- * it retries, what on this device keeps its saved sign-in from being checked. */
-export function CommunityRecoveryNotice({
-  name,
-  identity,
-}: {
-  name: string;
-  identity: FederatedIdentity | undefined;
-}) {
-  const trouble = useSavedSignInTrouble(identity);
-  return (
-    <li className="break-words">
-      {name}
-      {trouble && <p className="text-body-sm text-secondary">{trouble}</p>}
-    </li>
-  );
-}
 /** While connecting waits on a saved sign-in this device can't check, why. */
 export function SavedSignInTrouble({
   identity,

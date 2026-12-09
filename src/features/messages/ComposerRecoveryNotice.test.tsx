@@ -1,0 +1,54 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  createRecovery,
+  RECOVERY_NOTICE_DELAY_MS,
+  type RecoverySource,
+  type RecoveryStatus,
+} from "../relay/recovery";
+import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it("stays quiet for the notice delay, then shows one buttonless line until recovery settles", async () => {
+  vi.useFakeTimers();
+  let status: RecoveryStatus = "settled";
+  const listeners = new Set<() => void>();
+  const source: RecoverySource = {
+    status: () => status,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    retry() {},
+  };
+  const set = (next: RecoveryStatus) =>
+    act(() => {
+      status = next;
+      for (const listener of [...listeners]) listener();
+    });
+  const recovery = createRecovery([source]);
+  render(<ComposerRecoveryNotice recovery={recovery} />);
+  // The region is there before the line, so the line is announced.
+  const notice = screen.getByRole("status");
+  set("failed");
+  // A wake from sleep or a short outage stays silent for 30 seconds.
+  expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
+  await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS - 1));
+  expect(notice).toBeEmptyDOMElement();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(notice).toHaveTextContent(
+    "Buzz is having trouble connecting. Retrying automatically.",
+  );
+  // Recovery retries on its own; there is nothing to press or dismiss.
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  set("settled");
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(notice).toBeEmptyDOMElement();
+  recovery.dispose();
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { isSignInRefusal, type RelayRecovery } from "./recovery";
 import type { RelaySession } from "./session";
 import { headReadPending } from "./live-recovery";
@@ -100,96 +100,5 @@ export function useHeadReadPending(
   return useSyncExternalStore(live?.subscribe ?? subscribeNone, read, read);
 }
 
-export const RECOVERY_TITLE = "Buzz is having trouble connecting";
-export const RECOVERY_RETRYING = "Retrying automatically.";
-
-/** A recovery to observe: its state, and no way to drive it. */
-export type RecoveryView = Pick<RelayRecovery, "snapshot" | "subscribe">;
-/** One community whose recovery notice is showing. */
-export type ShownRecovery = Readonly<{
-  /** The community id its session is held under. */
-  id: string;
-  origin: string | undefined;
-  recovery: RecoveryView;
-}>;
-const NO_RECOVERIES: readonly ShownRecovery[] = Object.freeze([]);
-/** One held community session as the notice sees it. */
-export type HeldRecovery = Readonly<{
-  subscribe(listener: () => void): () => void;
-  /** Its origin and recovery while connected. Undefined for a cached
-   * session, or one that is connecting or failed: the connection's own state
-   * reports those. */
-  connected():
-    | Readonly<{
-        origin: string | undefined;
-        recovery: RecoveryView | undefined;
-      }>
-    | undefined;
-}>;
-/** Where the notice finds the held sessions, by community id. */
-export type HeldRecoveries = Readonly<{
-  recoveries(): ReadonlyMap<string, HeldRecovery>;
-  subscribe(listener: () => void): () => void;
-}>;
-
-/** Every held community session whose recovery notice is showing, in the
- * order `recoveries` lists them. Follows each session as it is replaced and
- * each recovery as it changes; opens and reads nothing.
- *
- * Scope: the app passes the sessions the unread service holds, which are the
- * selected community, the first BACKGROUND_UNREAD_LIMIT memberships and any
- * community selected this launch. A session opened outside that set, such as
- * one held only for an agent, is not reported. The surfaces that hide their
- * own failure while recovery owns it mount only for the selected community,
- * which is always in the set. */
-export function useShownRecoveries(sessions: HeldRecoveries) {
-  const store = useMemo(() => {
-    let shown = NO_RECOVERIES;
-    const read = () => {
-      const next: ShownRecovery[] = [];
-      for (const [id, held] of sessions.recoveries()) {
-        const { origin, recovery } = held.connected() ?? {};
-        if (recovery?.snapshot().shown) next.push({ id, origin, recovery });
-      }
-      if (
-        next.length !== shown.length ||
-        next.some((entry, index) => entry.recovery !== shown[index]?.recovery)
-      )
-        shown = next.length ? next : NO_RECOVERIES;
-      return shown;
-    };
-    return {
-      read,
-      subscribe(listener: () => void) {
-        const stops = new Map<object, () => void>();
-        const follow = () => {
-          const live = new Set<object>();
-          for (const held of sessions.recoveries().values()) {
-            const recovery = held.connected()?.recovery;
-            for (const source of recovery ? [held, recovery] : [held]) {
-              live.add(source);
-              if (!stops.has(source))
-                stops.set(source, source.subscribe(changed));
-            }
-          }
-          for (const [source, stop] of stops)
-            if (!live.has(source)) {
-              stop();
-              stops.delete(source);
-            }
-        };
-        const changed = () => {
-          follow();
-          listener();
-        };
-        const stop = sessions.subscribe(changed);
-        follow();
-        return () => {
-          stop();
-          for (const stopSource of stops.values()) stopSource();
-        };
-      },
-    };
-  }, [sessions]);
-  return useSyncExternalStore(store.subscribe, store.read, store.read);
-}
+export const RECOVERY_NOTICE =
+  "Buzz is having trouble connecting. Retrying automatically.";

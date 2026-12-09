@@ -1,35 +1,35 @@
 import { WarningCircleIcon } from "../../shared/design-system/icons";
 import type { RelayRecovery } from "../relay/recovery";
-import {
-  RECOVERY_RETRYING,
-  RECOVERY_TITLE,
-  useRecovery,
-} from "../relay/RecoveryNotice";
+import { RECOVERY_NOTICE, useRecovery } from "../relay/RecoveryNotice";
 import styles from "./Messages.module.css";
 
-/** In the gap under the composer, so nothing moves when it comes or goes:
- * this community has had trouble connecting for longer than recovery stays
- * quiet. Nothing to decide, so no control. The top bar icon announces it, so
- * this does not. */
+/** The one relay recovery notice: a small line above the composer, where the
+ * eyes are while writing, once this community has had trouble connecting for
+ * longer than recovery stays quiet. Recovery retries on its own, so it offers
+ * no control. The region stays mounted so the line is announced when it
+ * arrives. */
 export function ComposerRecoveryNotice({
   recovery,
 }: {
   recovery: RelayRecovery | undefined;
 }) {
-  if (!useRecovery(recovery).shown) return null;
+  const { shown } = useRecovery(recovery);
   return (
     <p
+      role="status"
+      data-recovery-notice=""
       className={`${styles.composerRecovery} text-caption`}
-      data-composer-recovery=""
     >
-      <WarningCircleIcon
-        size={12}
-        className="text-warning"
-        aria-hidden="true"
-      />
-      <span>
-        {RECOVERY_TITLE}. {RECOVERY_RETRYING}
-      </span>
+      {shown && (
+        <>
+          <WarningCircleIcon
+            size={12}
+            className="text-warning"
+            aria-hidden="true"
+          />
+          {RECOVERY_NOTICE}
+        </>
+      )}
     </p>
   );
 }

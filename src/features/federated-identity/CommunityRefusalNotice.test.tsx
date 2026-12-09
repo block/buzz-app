@@ -2,7 +2,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -14,10 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
 import { federatedFixture } from "./testing";
-import {
-  CommunityRecoveryNotice,
-  CommunityRefusalNotice,
-} from "./CommunitySignIn";
+import { CommunityRefusalNotice } from "./CommunitySignIn";
 afterEach(cleanup);
 
 function mount(
@@ -308,28 +304,3 @@ it.each(["access", "sign-in"] as const)(
     }
   },
 );
-
-// A saved sign-in that secure storage or the clock keeps from being checked
-// is retried on its own, but only the person can fix the cause.
-it("says when secure storage or the clock holds up a saved sign-in", () => {
-  const h = federatedFixture();
-  render(
-    <ul>
-      <CommunityRecoveryNotice name="Alpha" identity={h.service} />
-    </ul>,
-  );
-  const row = screen.getByRole("listitem");
-  // The network comes back by itself: only the community is named.
-  act(() => {
-    h.publish({ status: "unavailable", failure: "network-unavailable" });
-  });
-  expect(row).toHaveTextContent(/^Alpha$/);
-  act(() => {
-    h.publish({ status: "unavailable", failure: "storage-unavailable" });
-  });
-  expect(row).toHaveTextContent(/^Alpha.*credential permissions/);
-  act(() => {
-    h.publish({ status: "unavailable", failure: "clock-unavailable" });
-  });
-  expect(row).toHaveTextContent(/date and time settings/);
-});

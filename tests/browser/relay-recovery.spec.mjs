@@ -74,10 +74,12 @@ test("relay reads recover automatically after the network returns", async ({
     "alpha",
     Array.from({ length: 500 }, () => missed),
   );
-  const notice = page.getByRole("button", {
-    name: "Buzz is having trouble connecting",
-    exact: true,
-  });
+  const notice = page.getByText(
+    "Buzz is having trouble connecting. Retrying automatically.",
+    {
+      exact: true,
+    },
+  );
   // Wait for the channel's catch-up read to meet the outage. An earlier
   // failure, such as presence or another community's read, can recover once
   // the broker's own relay socket returns, and jumping the clock on it would
@@ -87,12 +89,6 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(30_000);
   await expect(notice).toBeVisible();
-  // The open conversation says so under its composer.
-  await expect(
-    page
-      .getByRole("region", { name: "Alpha" })
-      .getByText("Buzz is having trouble connecting. Retrying automatically."),
-  ).toBeVisible();
   // It is the one report: no button to retry and no failed read repeated in
   // the timeline or panels.
   await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);

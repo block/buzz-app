@@ -47,7 +47,6 @@ import {
   CommunityRefusalNotice,
   CommunitySignIn,
   issuerMayAnswerAgain,
-  communityIdentity,
   SavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
@@ -412,6 +411,14 @@ function ScopedSidebar({
       )}
     </SidebarBoundary>
   );
+}
+
+/** The sign-in session for the community's own server, when it has one. */
+function communityIdentity(
+  identity: FederatedIdentity | undefined,
+  origin: string | undefined,
+) {
+  return (origin && identity?.forCommunity?.(origin)) || identity;
 }
 
 /** A protected community can refuse after its channel list is shown: native

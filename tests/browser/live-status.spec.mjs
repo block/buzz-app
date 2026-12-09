@@ -21,7 +21,7 @@ test.describe("held setup", () => {
       window.__bannerSeen = [];
       window.__bannerObserver = new MutationObserver(() => {
         for (const status of document.querySelectorAll(
-          '[role="status"][aria-label="Live updates limited"], [data-composer-recovery], button[aria-label="Buzz is having trouble connecting"]',
+          '[role="status"][aria-label="Live updates limited"], [data-recovery-notice]:not(:empty)',
         )) {
           window.__bannerSeen.push(status.textContent);
         }
@@ -88,20 +88,11 @@ test.describe("held setup", () => {
   });
 });
 
-/** The top bar icon: the one notice on every page. */
+/** The one notice: a line above the open conversation's composer. */
 const notice = (page) =>
-  page.getByRole("button", {
-    name: "Buzz is having trouble connecting",
+  page.getByText("Buzz is having trouble connecting. Retrying automatically.", {
     exact: true,
   });
-/** The same trouble, said under the open conversation's composer. */
-const line = (page) =>
-  page
-    .getByText("Buzz is having trouble connecting. Retrying automatically.", {
-      exact: true,
-    })
-    // The top bar announces the same words to assistive technology.
-    .and(page.locator(":not([role=status])"));
 
 for (const target of ["alpha", "profiles"]) {
   test(`quota recovery for ${target} stays quiet until attempts exhaust, then keeps retrying automatically until EOSE`, async ({
@@ -181,8 +172,8 @@ for (const target of ["alpha", "profiles"]) {
         await expect(warning).toHaveCount(0);
       }
     }
-    // The notice keeps showing while the retried REQ waits for EOSE, and its
-    // line sits under the composer, inside the window.
+    // The notice keeps showing while the retried REQ waits for EOSE, and it
+    // sits above the composer, inside the window.
     for (const width of [390, 800, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page
@@ -197,7 +188,6 @@ for (const target of ["alpha", "profiles"]) {
       await expect(notice(page)).toHaveCount(1); // Diagnostics must not duplicate it.
       await expect(warning).toHaveCount(0);
       await expect(notice(page)).toBeInViewport({ ratio: 1 });
-      await expect(line(page)).toBeInViewport({ ratio: 1 });
       const composer = page
         .getByRole("textbox", {
           name: "Message #Alpha",
@@ -206,9 +196,9 @@ for (const target of ["alpha", "profiles"]) {
         .locator("xpath=ancestor::form");
       await expect
         .poll(async () => {
-          const box = await line(page).boundingBox();
+          const box = await notice(page).boundingBox();
           const form = await composer.boundingBox();
-          return box && form ? box.y >= form.y + form.height : false;
+          return box && form ? box.y + box.height <= form.y : false;
         })
         .toBe(true);
       await composer
@@ -227,7 +217,6 @@ for (const target of ["alpha", "profiles"]) {
     // No click: the retried REQ reaching EOSE ends recovery.
     app.relay.releaseEose(target);
     await expect(notice(page)).toHaveCount(0);
-    await expect(line(page)).toHaveCount(0);
     await expect(
       page.getByText("Live updates: stream established", { exact: true }),
     ).toBeVisible();
@@ -240,8 +229,8 @@ for (const target of ["alpha", "profiles"]) {
 }
 
 // Browser layout: a long, unbroken relay reason stays out of the notice,
-// which fits under the composer at enlarged text size and moves nothing.
-test("long recovery stays under the composer at enlarged text size", async ({
+// which sits above the composer at enlarged text size without covering Send.
+test("long recovery stays above the composer at enlarged text size", async ({
   page,
   app,
 }, testInfo) => {
@@ -269,16 +258,14 @@ test("long recovery stays under the composer at enlarged text size", async ({
     "alpha",
     `error: ${"Unavailable".repeat(160)}`,
   );
-  const warning = line(page);
+  const warning = notice(page);
   // Jump the quiet delay only once recovery has started: its retry REQ shows
   // the app received the failure.
   await expect.poll(requests).toBeGreaterThan(before);
-  const form = input.locator("xpath=ancestor::form");
-  const quiet = await form.boundingBox();
   await page.clock.fastForward(30_000);
   await expect(warning).toBeVisible();
-  expect(await form.boundingBox()).toEqual(quiet);
   await input.fill("Unsent recovery draft");
+  const form = input.locator("xpath=ancestor::form");
   await expect
     .poll(async () => {
       const box = await warning.boundingBox();
@@ -286,8 +273,9 @@ test("long recovery stays under the composer at enlarged text size", async ({
       return (
         !!box &&
         !!composer &&
-        box.y >= composer.y + composer.height &&
-        box.y + box.height <= 600
+        box.y >= 0 &&
+        box.y + box.height <= composer.y &&
+        composer.y + composer.height <= 600
       );
     })
     .toBe(true);
@@ -302,57 +290,6 @@ test("long recovery stays under the composer at enlarged text size", async ({
   app.relay.releaseEose("alpha");
   await expect(warning).toHaveCount(0);
   await expect(input).toHaveText("Unsent recovery draft");
-});
-
-// Two communities fail together: one top bar icon whose popover names both
-// by tap, with nothing to press. The composer says it of its own community.
-// Both go when the communities have recovered.
-test("the recovery icon names every failing community", async ({
-  page,
-  app,
-}) => {
-  await page.clock.install();
-  await page.goto(app.origin);
-  await openPage(page, "Messages");
-  await expect(
-    page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
-  ).toBeVisible();
-  for (const community of ["primary", "secondary"])
-    await expect.poll(() => app.relay.hasRoute(community, "alpha")).toBe(true);
-  app.relay.holdEose("alpha");
-  const requests = (community) =>
-    app.relay.requests.filter(
-      (r) => r.community === community && r.routes.includes("alpha"),
-    ).length;
-  const before = {
-    primary: requests("primary"),
-    secondary: requests("secondary"),
-  };
-  for (const community of ["primary", "secondary"])
-    app.relay.failRoute(community, "alpha");
-  // Jump the quiet delay only once both recoveries have started.
-  for (const community of ["primary", "secondary"])
-    await expect
-      .poll(() => requests(community))
-      .toBeGreaterThan(before[community]);
-  await expect(notice(page)).toHaveCount(0);
-  await page.clock.fastForward(30_000);
-  await expect(line(page)).toBeVisible();
-  await notice(page).click();
-  await page.clock.runFor(1000);
-  const popover = page.getByRole("dialog", {
-    name: "Buzz is having trouble connecting",
-    exact: true,
-  });
-  await expect(popover.getByRole("listitem")).toHaveText([
-    "Primary",
-    "Secondary",
-  ]);
-  await expect(popover.getByRole("button")).toHaveCount(0);
-  app.relay.releaseEose("alpha");
-  await expect(notice(page)).toHaveCount(0);
-  await expect(popover).toHaveCount(0);
-  await expect(line(page)).toHaveCount(0);
 });
 
 async function openDiagnostics(page) {
@@ -457,7 +394,7 @@ test.describe("public preview recovery", () => {
       releaseHead();
     }
   });
-  // Real browser geometry: the wrapped notice floats above the invitation and
+  // Real browser geometry: the wrapped notice sits above the invitation and
   // leaves Join usable.
   test("keeps wrapped recovery clear of Join", async ({ page, app }) => {
     await page.setViewportSize({ width: 390, height: 700 });
@@ -512,7 +449,10 @@ test.describe("public preview recovery", () => {
       await expect(warning).toBeVisible();
       await expect
         .poll(async () => {
-          const capsule = await invitation.boundingBox();
+          // The region pads its capsule; the line sits in that padding.
+          const capsule = await invitation
+            .locator("[data-ready]")
+            .boundingBox();
           const recovery = await warning.boundingBox();
           return (
             !!capsule && !!recovery && recovery.y + recovery.height <= capsule.y

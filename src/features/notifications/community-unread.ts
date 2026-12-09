@@ -76,27 +76,30 @@ export function observeCommunityUnread(
     publish({ unread, attention }, known && sampled);
   };
   // A roster publishes on every message, but only the changed row is a new
-  // object, so the rest keep their answer.
-  let eligibility = new WeakMap<ChannelSummary, boolean>();
+  // object, so the rest keep their row checks. Plugin gates are live
+  // callbacks, so they are asked on every pass.
+  const rowEligibility = new WeakMap<ChannelSummary, boolean>();
   const eligible = (channel: ChannelSummary) => {
-    let answer = eligibility.get(channel);
-    if (answer === undefined) {
-      answer =
+    let row = rowEligibility.get(channel);
+    if (row === undefined) {
+      row =
         !channel.huddle &&
         !channel.metadataPending &&
         !channel.archived &&
         (channel.channelType === "dm" || !channel.hidden) &&
-        viewerMember(channel, viewer) &&
-        (!gates ||
-          gates.allows({
-            version: 1,
-            kind: "conversation",
-            scope,
-            channelId: channel.id,
-          }));
-      eligibility.set(channel, answer);
+        viewerMember(channel, viewer);
+      rowEligibility.set(channel, row);
     }
-    return answer;
+    return (
+      row &&
+      (!gates ||
+        gates.allows({
+          version: 1,
+          kind: "conversation",
+          scope,
+          channelId: channel.id,
+        }))
+    );
   };
   const roster = () => {
     if (closed) return;
@@ -129,11 +132,7 @@ export function observeCommunityUnread(
   };
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster);
-  const stopGates =
-    gates?.subscribe(() => {
-      eligibility = new WeakMap();
-      roster();
-    }) ?? (() => {});
+  const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
   roster();
   return () => {

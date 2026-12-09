@@ -6,7 +6,8 @@ import {
 } from "prosemirror-model";
 import { bulletList, orderedList, listItem } from "prosemirror-schema-list";
 import { composerLinkUrl } from "./composer-link";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import { scanMarkdown } from "../relay/message-content";
+import { DOCUMENT_DRAFT_LENGTH } from "../markdown/document-profile";
 import type {
   MentionDraft,
   DraftRecipient,
@@ -28,6 +29,7 @@ export const composerSchema = new Schema<
   | "blockquote"
   | "code_block"
   | "markdown_table"
+  | "markdown_image"
   | "bullet_list"
   | "ordered_list"
   | "list_item"
@@ -110,6 +112,23 @@ export const composerSchema = new Schema<
       leafText: (node) => node.attrs.source,
       toDOM: (node) => ["div", { contenteditable: "false" }, node.attrs.source],
     },
+    markdown_image: {
+      group: "inline",
+      inline: true,
+      atom: true,
+      attrs: {
+        source: { validate: "string" },
+        url: { validate: "string" },
+        alt: { validate: "string" },
+        title: { default: null, validate: "string|null" },
+      },
+      leafText: (node) => node.attrs.source,
+      toDOM: (node) => [
+        "span",
+        { contenteditable: "false" },
+        node.attrs.source,
+      ],
+    },
     bullet_list: {
       ...bulletList,
       attrs: {
@@ -133,6 +152,7 @@ export const composerSchema = new Schema<
       attrs: {
         ...listItem.attrs,
         spread: { default: false, validate: "boolean" },
+        checked: { default: null, validate: "boolean|null" },
       },
       content: "paragraph block*",
     },
@@ -180,7 +200,12 @@ export const composerSchema = new Schema<
   },
   marks: {
     recipient: {
-      attrs: { pubkey: {}, name: {}, explicit: { default: null } },
+      attrs: {
+        pubkey: {},
+        name: {},
+        explicit: { default: null },
+        agent: { default: null },
+      },
       inclusive: false,
       toDOM: () => ["span", { spellcheck: "false" }, 0],
     },
@@ -536,7 +561,8 @@ function project(doc: EditorNode) {
       if (
         previous?.end === start &&
         previous.pubkey === identity.attrs.pubkey &&
-        !!previous.explicit === (identity.attrs.explicit === true)
+        !!previous.explicit === (identity.attrs.explicit === true) &&
+        !!previous.agent === (identity.attrs.agent === true)
       )
         recipients[recipients.length - 1] = { ...previous, end: text.length };
       else
@@ -544,6 +570,7 @@ function project(doc: EditorNode) {
           pubkey: identity.attrs.pubkey,
           name: identity.attrs.name,
           ...(identity.attrs.explicit === true ? { explicit: true } : {}),
+          ...(identity.attrs.agent === true ? { agent: true } : {}),
           start,
           end: text.length,
         });
@@ -632,10 +659,11 @@ export function composerMarkdownContext(
       return false;
     }
     if (
-      node.isInline &&
-      (["code", "link", "literal"] as const).some((name) =>
-        composerSchema.marks[name].isInSet(node.marks),
-      )
+      node.type.name === "markdown_image" ||
+      (node.isInline &&
+        (["code", "link", "literal"] as const).some((name) =>
+          composerSchema.marks[name].isInSet(node.marks),
+        ))
     )
       mask(position, position + node.nodeSize);
   });
@@ -671,7 +699,7 @@ function read(
   )
     return;
   const pending = [{ node: value.content, depth: 0 }];
-  const limit = mode === "document" ? MAX_MARKDOWN_LENGTH : 16000;
+  const limit = mode === "document" ? DOCUMENT_DRAFT_LENGTH : 16000;
   let count = 0,
     length = 0;
   while (pending.length) {
@@ -689,14 +717,20 @@ function read(
       return;
     if (
       mode === "chat" &&
-      (node.type === "heading" || node.type === "markdown_table")
+      (node.type === "heading" ||
+        node.type === "markdown_table" ||
+        node.type === "markdown_image")
     )
       return;
     if (node.type === "text") {
       if (typeof node.text !== "string") return;
       length += node.text.length;
     }
-    if (node.type === "token" || node.type === "markdown_table") {
+    if (
+      node.type === "token" ||
+      node.type === "markdown_table" ||
+      node.type === "markdown_image"
+    ) {
       if (
         !node.attrs ||
         typeof node.attrs !== "object" ||

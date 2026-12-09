@@ -9,6 +9,24 @@
   gap: var(--space-1);
 }
 
+/* A failed row's whole error, selectable and scrolled within a fixed height. */
+.errorDetail {
+  padding-inline: var(--space-2);
+}
+.errorDetail > pre {
+  max-height: 12rem;
+  overflow: auto;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* One glanceable line each, ending in an ellipsis; the profile's Activity tab
  * has the full text. NavigationItem's label truncation applies per line. */
 .preview {
@@ -65,9 +83,18 @@
   padding: var(--space-1);
 }
 
+/* Dots alone are narrower than Stop: keep room for the inset, the dots and the
+   Stop slot, so the dots stay visible and open Activity beside Stop. */
 .overlayControls:has(> .inlineStop) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  min-width: calc(
+    var(--space-4) +
+    var(--space-5) +
+    var(--space-2) +
+    var(--space-16) +
+    var(--space-8)
+  );
 }
 .overlayControls > * {
   grid-area: 1 / 1;

@@ -141,7 +141,7 @@ export function objectAt(
   return timerObject(record, parsed.id, value, now);
 }
 
-function canonical(value: unknown): unknown {
+export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -295,6 +295,7 @@ export async function checkedWrite(
   // An interval the owner set stays editable; the agent cannot set a new one.
   if (
     value?.type === "timer" &&
+    value.interval_secs !== undefined &&
     value.interval_secs < MIN_INTERVAL_SECS &&
     !(was?.type === "timer" && was.interval_secs === value.interval_secs)
   )
@@ -311,7 +312,10 @@ export async function checkedWrite(
     );
   const prior = record.attention[slug]?.value;
   checkScope(record, slug, value, interest);
-  if ((await token(objectAt(record, slug, now))) !== expected)
+  const current = objectAt(record, slug, now);
+  // Removing what is already gone is done, whatever token it carries: a
+  // retried remove whose first call succeeded must not report a conflict.
+  if (!(value === null && !current) && (await token(current)) !== expected)
     throw new AttentionError(
       "conflict",
       prior

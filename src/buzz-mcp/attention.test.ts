@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkedWrite,
+  objectAt,
   interestIds,
   show,
   watchSummaries,
@@ -37,8 +38,9 @@ function agent(options: { classifier?: boolean; enabled?: boolean } = {}) {
     interests: (search) => interestIds(record, search),
     watches: (filter = {}) => watchSummaries(record, filter, now()),
     write: async (slug, value, write) => {
+      const existed = objectAt(record, slug, now()) !== null;
       record = await checkedWrite(record, slug, value, write, now());
-      return show(record, slug, now());
+      return { ...(await show(record, slug, now())), existed };
     },
   };
   let id = 0;
@@ -191,7 +193,7 @@ describe("the tool list", () => {
     );
     // Cleared ones say none apply now.
     expect(turnNote(client, "c")).toMatch(
-      /<owner-instructions source="acme.tasks">\nYour owner has no standing instructions for you in this conversation now\./,
+      /<owner-instructions source="acme.tasks">\nNo owner instructions now\./,
     );
     // A conversation without any, or a turn with none, says nothing of them.
     expect(turnNote(client, "d")).not.toContain("<owner-instructions");
@@ -322,6 +324,50 @@ describe("the attention tools", () => {
       expected_state: interest.expected_state,
     });
     expect((await call("interest_list")).interests).toEqual([]);
+  });
+
+  it("says a remove succeeded, and a retried remove succeeds too", async () => {
+    const { call } = agent();
+    await call("interest_set", {
+      id: "triage",
+      instructions: "T.",
+      expected_state: ABSENT,
+    });
+    await call("watch_add", { ...asks, expected_state: ABSENT });
+    const watch = await call("watch_show", { id: "asks" });
+    const interest = await call("interest_show", { id: "triage" });
+    for (const result of ["removed", "absent"]) {
+      expect(
+        await call("watch_remove", {
+          id: "asks",
+          expected_state: watch.expected_state,
+        }),
+      ).toEqual({ classifier: "unavailable", result, expected_state: ABSENT });
+      expect(
+        await call("interest_remove", {
+          id: "triage",
+          expected_state: interest.expected_state,
+        }),
+      ).toEqual({ classifier: "unavailable", result, expected_state: ABSENT });
+    }
+    expect((await call("interest_list")).interests).toEqual([]);
+    // An id that never existed is absent, not removed.
+    expect(
+      (
+        await call("watch_remove", {
+          id: "asks2",
+          expected_state: watch.expected_state,
+        })
+      ).result,
+    ).toBe("absent");
+    // Only removing is forgiven: a stale token still cannot create.
+    await expect(
+      call("interest_set", {
+        id: "triage",
+        instructions: "T.",
+        expected_state: interest.expected_state,
+      }),
+    ).rejects.toThrow(/^conflict:/);
   });
 
   it("scopes watch writes to the Interest the agent works for", async () => {
@@ -480,6 +526,50 @@ describe("the attention tools", () => {
       used: 1,
       next_due: NOW + 121,
     });
+    const schedule = { time: "09:00", time_zone: "Australia/Hobart" };
+    for (const name of ["watch_update", "watch_rearm"])
+      await expect(
+        call(name, {
+          id: "nudge",
+          interval_secs: 120,
+          schedule,
+          expected_state: rearmed.expected_state,
+        }),
+      ).rejects.toThrow(/interval_secs or schedule, not both/);
+    const unchanged = await call("watch_show", { id: "nudge" });
+    expect(unchanged.expected_state).toBe(rearmed.expected_state);
+    expect(unchanged.object).toEqual(rearmed.object);
+    const daily = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: rearmed.expected_state,
+    });
+    expect(daily.object).toMatchObject({ schedule });
+    expect(daily.object).not.toHaveProperty("interval_secs");
+    expect(daily.object.used).toBe(1);
+    // At 13:47 in Hobart, a 09:00 schedule runs tomorrow; an edit to 17:00
+    // moves the pending run to today.
+    const evening = await call("watch_update", {
+      id: "nudge",
+      schedule: { ...schedule, time: "17:00" },
+      expected_state: daily.expected_state,
+    });
+    expect(daily.object.next_due - evening.object.next_due).toBe(16 * 3_600);
+    expect(evening.object.used).toBe(1);
+    // Armed for later, a schedule edit still waits for armed_at.
+    const later = NOW + 3 * 86_400;
+    const armed = await call("watch_rearm", {
+      id: "nudge",
+      at: later,
+      expected_state: evening.expected_state,
+    });
+    const edited = await call("watch_update", {
+      id: "nudge",
+      schedule,
+      expected_state: armed.expected_state,
+    });
+    expect(edited.object.next_due).toBeGreaterThan(later);
+    expect(edited.object.used).toBe(1);
   });
 
   it("accepts a timer budget and an event start sent as digits", async () => {

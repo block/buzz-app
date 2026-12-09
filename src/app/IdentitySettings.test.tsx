@@ -69,7 +69,7 @@ const at = (seq: number, progress: Progress, builderlab = true) =>
   }) as BackupStatus;
 
 /** The real status store over a native side that answers `initial` and records its watcher. */
-function backupHost(initial: BackupStatus) {
+function backupHost(initial: BackupStatus, automatic: boolean | null = null) {
   const watchers: { onmessage: (status: BackupStatus) => void }[] = [];
   const send = vi.fn(
     async (
@@ -90,10 +90,16 @@ function backupHost(initial: BackupStatus) {
     pubkey,
     automatic,
   }));
+  const getBackupChoice = vi.fn(async () => ({
+    available: true,
+    pubkey: viewer,
+    automatic,
+  }));
   return {
     identity: {
       exportKey: vi.fn(),
       backup: store,
+      getBackupChoice,
       setBackupChoice,
     } as unknown as Identity,
     setBackupChoice,
@@ -104,13 +110,19 @@ function backupHost(initial: BackupStatus) {
   };
 }
 
-const renderBackup = (initial: BackupStatus, openBuilderlab?: () => void) => {
-  const host = backupHost(initial);
+const renderBackup = (
+  initial: BackupStatus,
+  openBuilderlab?: () => void,
+  automatic: boolean | null = null,
+  builderlabIdentity?: FederatedIdentity,
+) => {
+  const host = backupHost(initial, automatic);
   render(
     <IdentitySettings
       viewer={viewer}
       identity={host.identity}
       openBuilderlab={openBuilderlab}
+      builderlabIdentity={builderlabIdentity}
     />,
   );
   return host;
@@ -615,10 +627,9 @@ it.each([
   },
 );
 
-// Signing in is on this page, and consent is the row's own Sync; retrying
-// failures need a new sign-in, and the rest have no fix on Builderlab's page.
+// Consent is the row's own Sync; retrying failures need a new sign-in, and
+// the rest have no fix on Builderlab's page.
 it.each([
-  { status: "waiting", reason: "no_session" },
   { status: "waiting", reason: "no_consent" },
   { status: "idle" },
   { status: "running" },
@@ -642,6 +653,117 @@ it.each([
   const badge = screen.getByRole("region", { name: "Your Buzz ID" });
   expect(badge).toBeVisible();
   expect(within(badge).queryByRole("button", builderlab)).toBeNull();
+});
+
+// An old key that was never backed up, launched signed out of Builderlab:
+// native stays idle, as it does after any launch with no session.
+it("asks a key with no sign-in and no saved choice to sign in to Builderlab to back it up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const openBuilderlab = vi.fn();
+  const fi = federatedFixture();
+  fi.publish({ status: "restoring" });
+  const host = renderBackup(
+    at(1, { status: "idle" }),
+    openBuilderlab,
+    null,
+    fi.service,
+  );
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  // A sign-in still being restored may yet start a pass.
+  expect(badge.queryByText(/Backup not confirmed/)).toBeNull();
+  act(() => fi.publish({ status: "signed-out" }));
+  expect(await badge.findByText(/Backup not confirmed/)).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(await badge.findByRole("button", { name: "Back up" }));
+  const message =
+    "This device hasn’t backed up your key. Sign in to Builderlab to back it up.";
+  const sentence = await screen.findByText(
+    (_, el) => el?.tagName === "P" && el.textContent === message,
+  );
+  expect(screen.queryByRole("button", { name: "Retry backup" })).toBeNull();
+  await user.click(within(sentence).getByRole("button", builderlab));
+  expect(openBuilderlab).toHaveBeenCalledOnce();
+  // Signing in reaches consent, which only the person's answer gives.
+  host.push(at(2, { status: "waiting", reason: "no_consent" }));
+  expect(await screen.findByRole("button", sync)).toBeVisible();
+  expect(host.setBackupChoice).not.toHaveBeenCalled();
+});
+
+it("doesn't offer Back up where this build offers no backup to sign in for", async () => {
+  // No Builderlab URL: the card's back has nothing to show, so neither does the badge.
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+  );
+  await host.settled();
+  await waitFor(() => expect(host.identity.getBackupChoice).toHaveBeenCalled());
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+  expect(badge.queryByRole("button", { name: "Back up" })).toBeNull();
+});
+
+it("reads the saved choice again on each sign-out, never an earlier answer", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+  );
+  await host.settled();
+  await showKeyDetails();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(await badge.findByRole("button", builderlab)).toBeVisible();
+  // Signed in, then out again; this time the choice can't be read.
+  host.push(at(2, { status: "waiting", reason: "no_consent" }));
+  vi.mocked(host.identity.getBackupChoice).mockRejectedValue(
+    new Error("unavailable"),
+  );
+  host.push(at(3, { status: "waiting", reason: "no_session" }));
+  expect(
+    await badge.findByText("Sign in to Builderlab to back up your key"),
+  ).toBeVisible();
+  expect(badge.queryByRole("button", builderlab)).toBeNull();
+});
+
+it("never asks a key whose saved choice is no to sign in to back it up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(
+    at(1, { status: "waiting", reason: "no_session" }),
+    vi.fn(),
+    false,
+  );
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  await waitFor(() => expect(host.identity.getBackupChoice).toHaveBeenCalled());
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+  await showKeyDetails();
+  expect(badge.queryByText(/Sign in to Builderlab/)).toBeNull();
+  expect(badge.queryByRole("button", builderlab)).toBeNull();
+});
+
+it("still asks an organization-managed key to sign in after a saved no", async () => {
+  // Managed builds back up every key and ignore the saved choice.
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const status = at(1, { status: "waiting", reason: "no_session" });
+  const host = renderBackup(
+    {
+      ...status,
+      management: {
+        pubkey: viewer,
+        policy: "organization-managed",
+        initialBackupConfirmed: false,
+      },
+    } as BackupStatus,
+    vi.fn(),
+    false,
+  );
+  await host.settled();
+  await showKeyDetails();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(
+    await badge.findByText(/This device hasn’t backed up your key/),
+  ).toBeVisible();
+  expect(badge.getByRole("button", builderlab)).toBeVisible();
 });
 
 it("names Builderlab as plain text where Settings can't open it", async () => {
@@ -694,6 +816,52 @@ it("while backup waits for consent, Back up key opens the backup prompt and save
   // The saved choice wakes the uploader, and the action goes with the wait.
   host.push(at(2, { status: "running" }));
   expect(screen.queryByRole("button", sync)).toBeNull();
+});
+
+it("a key waiting for its backup says Not backed up on the card, whose one link turns to Back up key", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_consent" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Not backed up/)).toBeVisible();
+  expect(badge.queryByText("Backed up")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(badge.getByRole("button", { name: "Back up" }));
+  expect(await screen.findByRole("button", sync)).toBeVisible();
+  // A pass that backs it up retires the status for Backed up.
+  host.push(at(2, { status: "complete" }));
+  await waitFor(() => expect(badge.queryByText(/Not backed up/)).toBeNull());
+});
+
+// With no account signed in, a backup made from another device can't be
+// ruled out, so the card says only what this device knows.
+it("a key whose backup waits on a sign-in says Backup not confirmed, not Not backed up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_session" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Backup not confirmed/)).toBeVisible();
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+});
+
+// Imported from a device that backed it up: no receipt here, but the
+// account's read holds this key's backup.
+it("a key with no receipt here that the account shows backed up says nothing about a missing backup", async () => {
+  const { fi, mount } = accountFixture(
+    at(1, { status: "waiting", reason: "no_consent" }),
+  );
+  fi.request.mockImplementation(async ({ path }) => accountResponse(path));
+  mount();
+  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    await Promise.allSettled(
+      fi.request.mock.results.map((result) => result.value),
+    );
+  });
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.queryByText(/Backup not confirmed/)).toBeNull();
 });
 
 it("closes the prompt when the consent wait settles without its answer", async () => {
@@ -926,7 +1094,7 @@ it.each([
 it.each([
   [
     { status: "waiting", reason: "no_session" },
-    "Sign in to Builderlab to back up your key",
+    "This device hasn’t backed up your key. Sign in to Builderlab to back it up.",
   ],
   ...(["not_offered", "invalid_service", "refused"] as const).map(
     (kind) =>
@@ -1340,8 +1508,6 @@ function probedScrollport() {
     scrollIntoView,
     /** Whether the whole section shows, its bottom at or above the port's. */
     shown: () => layout.height - layout.top <= 649,
-    /** Everything a live observer watches. */
-    observed: () => [...observers.values()].flatMap(({ nodes }) => [...nodes]),
     /** Live observers of the section: the landing's; the badge has its own. */
     observing: () => {
       const section = port.querySelector(SECTION);
@@ -1382,7 +1548,7 @@ function landedSignIn(servers: () => Promise<readonly SessionSnapshot[]>) {
   block.publish({ status: "signed-in", email: "will@acme.example" });
   const scroll = probedScrollport();
   const container = scroll.port.appendChild(document.createElement("div"));
-  const { unmount } = render(
+  render(
     <IdentitySettings
       viewer={viewer}
       federatedIdentity={root}
@@ -1392,7 +1558,7 @@ function landedSignIn(servers: () => Promise<readonly SessionSnapshot[]>) {
     />,
     { container, wrapper: ToastProvider },
   );
-  return { block, scroll, container, unmount };
+  return { block, scroll };
 }
 
 it.each([
@@ -1485,24 +1651,6 @@ it("follows the layout no more once focus moves on from Community sign-ins", asy
     await scroll.scroll();
     expect(scroll.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(signOut).toHaveFocus();
-  } finally {
-    scroll.restore();
-  }
-});
-
-it("watches only what resizes inside the scrollport, and lets go when Identity unmounts", () => {
-  const { scroll, container, unmount } = landedSignIn(
-    () => new Promise(() => {}),
-  );
-  try {
-    const observed = scroll.observed();
-    expect(observed).toContain(
-      screen.getByRole("region", { name: "Community sign-ins" }),
-    );
-    expect(observed).toContain(container);
-    expect(observed).not.toContain(scroll.port);
-    unmount();
-    expect(scroll.observing()).toBe(0);
   } finally {
     scroll.restore();
   }

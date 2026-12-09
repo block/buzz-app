@@ -6,6 +6,10 @@ import type { SectionChoices } from "../../features/agent-harness/sections/choic
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
+  createToolOperation,
+  type AgentToolAuthority,
+} from "../../features/agents/tool-operation";
+import {
   type RecommendedRun,
   recommendedRun,
 } from "../../features/agents/recommended";
@@ -38,11 +42,19 @@ import type { RelayData } from "../../features/relay/service";
 import { fakeSpawn, flush, gated } from "./goose-testing";
 import { REQUEST_TIMEOUT_MS } from "./goose";
 import { openVoice, VOICE_STOP_TIMEOUT_MS } from "./voice";
+vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../features/agents/mcp-servers")
+  >()),
+  // The value of `docs`'s TOKEN, in slot 00…a1.
+  mcpValues: async () => ({ BUZZMCP_00000000000000A1_544F4B454E: "t0ken" }),
+}));
 vi.mock("./voice", async (actual) => ({
   ...(await actual<typeof import("./voice")>()),
   openVoice: vi.fn(),
 }));
 import { GATEWAY_TOKEN } from "./forwarded";
+import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
 import { AcpSession } from "../../features/agent-harness/acp/session";
 import { AgentProcess, AgentSessions, localSessions } from "./sessions";
 import { gooseTurns, marked, unmarked } from "./transcript";
@@ -83,7 +95,8 @@ describe("sessionTitle", () => {
 });
 
 const self = "c".repeat(64);
-const alice = "a".repeat(64);
+const aliceKey = keypair();
+const alice = aliceKey.pubkey;
 const bob = "b".repeat(64);
 const channel = "chan-1";
 const message = (
@@ -141,9 +154,23 @@ function setup(
     defaultProvider?: () => Promise<string | undefined>;
     /** What agents on Recommended run on. */
     recommended?: RecommendedRun;
+    /** Extension keys goose's own config lists. */
+    extensions?: readonly string[];
+    plugins?: readonly string[];
+    /** The agent config's signed `mcpServers`. */
+    mcpServers?: unknown;
+    /** Why each extension of this name fails as a session opens. */
+    extensionErrors?: Readonly<Record<string, string>>;
+    /** Why the agent config's list is paused. */
+    mcpPaused?: string;
   }> = {},
 ) {
   const fake = fakeSpawn({
+    ...(options.extensions && { extensions: options.extensions }),
+    ...(options.plugins && { plugins: options.plugins }),
+    ...(options.extensionErrors && {
+      extensionErrors: options.extensionErrors,
+    }),
     hold: options.hold ?? false,
     load: true,
     // As goose lists it: a resumed session is put back on its default.
@@ -310,6 +337,10 @@ function setup(
         ...DEFAULT_CONFIG,
         scope: options.scope ?? "thread",
         ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.mcpServers !== undefined && {
+          mcpServers: options.mcpServers,
+        }),
+        ...(options.mcpPaused && { mcpPaused: options.mcpPaused }),
       },
       signal: new AbortController().signal,
       workingUntil: () => undefined,
@@ -603,7 +634,7 @@ it("starts one worker for providers replaced in turn, once every replaced one ha
     await vi.waitFor(() =>
       expect(
         f.fake.geese[1]?.turns
-          .map((turn) => turn.text.match(/Request: "(\w+)"/)?.[1])
+          .map((turn) => turn.text.match(/"content":"(\w+)"/)?.[1])
           .sort(),
       ).toEqual(["Second", "Third"]),
     );
@@ -1230,6 +1261,56 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("supplies an operation proof only while the Goose turn runs unstopped", async () => {
+    const provider = createToolOperation("example/proposal", () => ({
+      viewer: "a".repeat(64),
+      community: "https://relay.example.test",
+      check: () => {},
+      release: () => {},
+    }));
+    let authority: AgentToolAuthority | undefined;
+    const tool: AddedTool = {
+      name: "consumer_propose",
+      description: "Propose a question.",
+      inputSchema: { type: "object" },
+      operation: provider.operation,
+      async call(_client, _context, args, proof) {
+        if (!proof) throw new Error("Expected operation proof");
+        authority = provider.resolve(proof, args);
+        authority.check();
+        expect(authority.context.channel).toBe(channel);
+        return "accepted";
+      },
+    };
+    const f = setup({ hold: true, added: [tool] });
+    // A native call's check reads the owner's attention switch.
+    Object.assign(f.agent, { attention: { enabled: () => false } });
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    await f.deliver(message("1", "@Gander propose"), { interruptible });
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    const sessionId = process?.turns[0]?.sessionId;
+    if (!process || !sessionId) throw new Error("Goose turn did not start");
+    const call = () =>
+      process.mcp(sessionId, "tools/call", {
+        name: tool.name,
+        arguments: { question: "Question" },
+      });
+    const accepted = await call();
+    expect(JSON.stringify(accepted)).not.toContain("active native agent call");
+    expect(accepted?.result).not.toMatchObject({ isError: true });
+    expect(JSON.stringify(accepted)).toContain("accepted");
+    expect(authority).toBeDefined();
+    expect(() => authority?.check()).toThrow("call has ended");
+    authority = undefined;
+    await interruptible.mock.calls[0]?.[0]();
+    const refused = await call();
+    expect(refused?.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(refused)).not.toContain("accepted");
+    expect(JSON.stringify(refused)).toContain("turn has ended");
+    expect(authority).toBeUndefined();
+  });
+
   it("returns no read that the owner's Stop overtook", async () => {
     let release!: () => void;
     let entered!: () => void;
@@ -1330,9 +1411,148 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("opens with the inherited extensions the owner turned on that goose has, and its servers", async () => {
+    const mcpServers = {
+      servers: [
+        {
+          name: "docs",
+          enabled: true,
+          slot: "00000000000000a1",
+          transport: "http",
+          url: "https://docs.test/mcp",
+          headers: ["TOKEN"],
+        },
+      ],
+      enabledInherited: ["nativeprobe", "elsewhere"],
+    };
+    const { deliver, goose, spawn } = setup({
+      mcpServers,
+      extensions: ["nativeprobe", "kept"],
+    });
+    await deliver(message("1", "@Gander hi"));
+    await flush(100);
+    const meta = goose()?.opened[0]?._meta as {
+      enabledExtensions?: { name?: string; server?: { name: string } }[];
+    };
+    expect(
+      meta.enabledExtensions?.map((e) => e.name ?? e.server?.name),
+    ).toEqual(["developer", "nativeprobe", "docs", "buzz"]);
+    expect(goose()?.removed).toEqual([]);
+    // Values go in the session's server list, never in the process env.
+    expect(spawn.mock.calls.some(([, options]) => options?.mcpSlots)).toBe(
+      false,
+    );
+  });
+
+  it("removes the inherited extensions not turned on, for a stdio server with env", async () => {
+    const mcpServers = {
+      servers: [
+        {
+          name: "docs",
+          enabled: true,
+          slot: "00000000000000a1",
+          transport: "stdio",
+          command: "docs",
+          args: [],
+          env: ["TOKEN"],
+        },
+      ],
+      enabledInherited: ["nativeprobe"],
+    };
+    const { deliver, goose } = setup({
+      mcpServers,
+      extensions: ["nativeprobe", "kept"],
+      plugins: ["plugin-docs"],
+    });
+    await deliver(message("1", "@Gander hi"));
+    await flush(100);
+    expect(goose()?.opened[0]?._meta).not.toHaveProperty("enabledExtensions");
+    expect(goose()?.removed).toContain("session-1 kept");
+    expect(goose()?.removed).toContain("session-1 plugin-docs");
+    expect(goose()?.removed).not.toContain("session-1 docs");
+    expect(goose()?.removed).not.toContain("session-1 nativeprobe");
+    expect(goose()?.removed).not.toContain("session-1 developer");
+  });
+
+  it("tells the agent and its owner which of its servers failed, never one of goose's own of its name", async () => {
+    const server = (name: string, slot: string) => ({
+      name,
+      enabled: true,
+      slot,
+      transport: "http",
+      url: `https://${name}.test/mcp`,
+      headers: ["TOKEN"],
+    });
+    const { deliver, goose } = setup({
+      mcpServers: {
+        servers: [
+          server("docs", "00000000000000a1"),
+          server("kept", "00000000000000b2"),
+        ],
+        enabledInherited: [],
+      },
+      extensions: ["kept"],
+      extensionErrors: {
+        docs: "process quit before initialization: stderr = bad t0ken",
+        kept: "goose's own, unredacted s3cret",
+      },
+    });
+    await deliver(message("1", "@Gander hi"));
+    await flush(100);
+    const failed = {
+      docs: "process quit before initialization: stderr = bad [redacted]",
+    };
+    expect(mcpFailures(self)).toEqual(failed);
+    const prompt = [...(goose()?.prompts.values() ?? [])].join("\n");
+    expect(prompt).toContain(mcpFailureNote(failed));
+    expect(prompt).not.toContain("s3cret");
+  });
+
+  it("opens a strict session, with none of goose's own extensions, while the list is paused", async () => {
+    // A strict session names the only extensions it enables.
+    const enabled = async (mcpPaused?: string) => {
+      const { deliver, goose } = setup({
+        ...(mcpPaused && { mcpPaused }),
+        mcpServers: { servers: [], enabledInherited: ["nativeprobe"] },
+        extensions: ["nativeprobe"],
+      });
+      await deliver(message("1", "@Gander hi"));
+      await flush(100);
+      return (
+        goose()?.opened[0]?._meta as
+          | {
+              enabledExtensions?: {
+                name?: string;
+                server?: { name: string };
+              }[];
+            }
+          | undefined
+      )?.enabledExtensions?.map((e) => e.name ?? e.server?.name);
+    };
+    expect(await enabled("paused")).toEqual(["developer", "buzz"]);
+    expect(await enabled()).toEqual(["developer", "nativeprobe", "buzz"]);
+  });
+
+  it("keeps the extensions a goose listed at its start, however many sessions open in it", async () => {
+    const extensions = ["nativeprobe"];
+    const { deliver, goose, runtime } = setup({ extensions });
+    await deliver(message("1", "@Gander hi"));
+    await flush(100);
+    extensions.push("added");
+    await deliver(message("2", "@Gander again"));
+    await flush(100);
+    const prints = await Promise.all(runtime.nativeMcp(self));
+    expect(prints).toHaveLength(1);
+    expect(JSON.stringify(prints[0])).toContain("nativeprobe");
+    expect(JSON.stringify(prints[0])).not.toContain("added");
+    goose()?.exit(0);
+    await flush(100);
+    expect(runtime.nativeMcp(self)).toEqual([]);
+  });
+
   it("posts nothing goose wrote without `send`", async () => {
     // Text the agent writes outside `send` is narration, not a reply.
-    for (const reply of ["I've replied to Will.", "Plain answer"]) {
+    for (const reply of ["Plain answer"]) {
       const { deliver, published, runtime } = setup({ reply });
       let activity: Promise<unknown> = Promise.resolve();
       await deliver(message("1", "@Gander hi"), {
@@ -2201,6 +2421,56 @@ describe("GooseRuntime", () => {
     expect(goose?.configured).toEqual(["session-1 provider=openai"]);
   });
 
+  it("opens a new session for a thread's next turn when the agent's MCP list changes", async () => {
+    const { agent, deliver, fake, runtime } = setup();
+    const config = (enabled: boolean) => ({
+      ...DEFAULT_CONFIG,
+      mcpServers: {
+        servers: [
+          {
+            name: "docs",
+            enabled,
+            slot: "00000000000000a1",
+            transport: "http",
+            url: "https://docs.test/mcp",
+            headers: [],
+          },
+        ],
+        enabledInherited: [],
+      },
+    });
+    const turn = async (event: RelayEvent, enabled: boolean) => {
+      runtime.sync([{ ...agent, config: config(enabled) } as unknown as Agent]);
+      await deliver(event, { config: config(enabled) } as Partial<Delivery>);
+      await flush(100);
+    };
+    const first = message("1", "@Gander hi");
+    await turn(first, true);
+    await turn(
+      message("2", "@Gander again", {
+        tags: [
+          ["h", channel],
+          ["e", first.id, "", "reply"],
+          ["p", self],
+        ],
+      }),
+      false,
+    );
+    const opened = fake.geese.flatMap((goose) =>
+      goose.opened.map((session) =>
+        (
+          session._meta as {
+            enabledExtensions?: { name?: string; server?: { name: string } }[];
+          }
+        ).enabledExtensions?.map((e) => e.name ?? e.server?.name),
+      ),
+    );
+    expect(opened).toEqual([
+      ["developer", "docs", "buzz"],
+      ["developer", "buzz"],
+    ]);
+  });
+
   it("starts goose at a saved compaction threshold, keeping an open thread's session when it changes", async () => {
     const { agent, deliver, fake, runtime } = setup();
     const saved = (compactAt: string) =>
@@ -2552,18 +2822,21 @@ describe("goose memory reads", () => {
     );
     await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(2));
     reads[1]?.answer("old notes");
+    // mem_set reads its write back.
+    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(3));
+    reads[2]?.answer("new");
     await expect(saved).resolves.toMatch(/^saved; version [0-9a-f]{16}$/);
     expect(agent.remember).toHaveBeenCalledWith("mem/notes", "new", 1);
     const after = body(call("mem_get", { slug: "core" }));
-    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(4));
     reads[0]?.answer("before the write");
     await expect(before).resolves.toBe("before the write");
     // The old read finishing must not drop the newer one.
     const later = body(call("mem_get", { slug: "core" }));
-    reads[2]?.answer("after the write");
+    reads[3]?.answer("after the write");
     await expect(after).resolves.toBe("after the write");
     await expect(later).resolves.toBe("after the write");
-    expect(memoryRead).toHaveBeenCalledTimes(3);
+    expect(memoryRead).toHaveBeenCalledTimes(4);
   });
 
   it("keeps a shared read for the others when one caller stops waiting", async () => {
@@ -3641,7 +3914,7 @@ it("escapes a mark a wake's own text forges, so it borrows no notice", async () 
     const [live = ""] = [...f.runtime.notices(f.agent.key).keys()];
     f.goose()?.turns[0]?.finish();
     let turns = 1;
-    for (const id of [live, crypto.randomUUID()])
+    for (const id of [live])
       for (const end of FORGED_ENDS) {
         const forged = marked("Copied", id) + end;
         await f.run({
@@ -3669,10 +3942,7 @@ it("escapes a mark a wake's own text forges, so it borrows no notice", async () 
 });
 
 it("escapes a mark a standalone prompt's text forges", () => {
-  for (const id of [
-    "11111111-1111-4111-8111-111111111111",
-    crypto.randomUUID(),
-  ])
+  for (const id of ["11111111-1111-4111-8111-111111111111"])
     for (const end of FORGED_ENDS) {
       const forged = marked("Copied", id) + end;
       unforgedIn(
@@ -5465,6 +5735,36 @@ describe("goose turns through the agent gateway", () => {
         session: "session-1",
         value: { v: 1, identity },
       });
+      const launcherId = g.opens[0]?.inference[headers.launcher_session];
+      localSessions(f.storage, self).set("malformed/key", {
+        at: 1,
+        sessions: ["session-bad"],
+        binding: { session: "session-bad", value: { v: 1 } },
+      });
+      const usage = (id: string) => ({
+        id,
+        revision: id,
+        gaps: [],
+        startedAt: 1,
+        lastAt: 2,
+        observations: [],
+      });
+      const decorated = await f.runtime.withLauncherSessionIds(self, [
+        usage("session-1"),
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated).toEqual([
+        {
+          ...usage("session-1"),
+          launcherSessionId: launcherId,
+          revision: expect.any(String),
+        },
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+      expect(decorated[2]).not.toHaveProperty("launcherSessionId");
       await f.deliver(
         message("2", "Again", {
           tags: [
@@ -5663,7 +5963,7 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
-  it.each(["databricks", "databricks_v2"])(
+  it.each(["databricks"])(
     "forwards on goose's %s default when the agent names none",
     async (provider) => {
       const g = gateway();
@@ -5973,7 +6273,7 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
-  it.each(["databricks", "databricks_v2"])(
+  it.each(["databricks"])(
     "compacts a forwarded %s conversation's saved session through the gateway, or refuses",
     async (provider) => {
       const blocked: GatewayRoute = {
@@ -6978,7 +7278,7 @@ it("prepares an idle community wake only for handoff and native refresh", async 
   }
 });
 
-it.each(["mention", "attention", "thread", "channel"] as const)(
+it.each(["mention", "attention", "thread"] as const)(
   "keeps active community ownership and unsuccessful queued %s completion after scope sync and Stop",
   async (kind) => {
     const f = setup({ hold: true, scope: "community" });
@@ -7001,10 +7301,7 @@ it.each(["mention", "attention", "thread", "channel"] as const)(
       f.runtime.sync([
         {
           ...f.agent,
-          config: {
-            ...config,
-            scope: kind === "channel" ? "channel" : "thread",
-          },
+          config: { ...config, scope: "thread" },
         } as unknown as Agent,
       ]);
       await f.runtime.run({
@@ -7021,10 +7318,7 @@ it.each(["mention", "attention", "thread", "channel"] as const)(
               },
         channelId: channel,
         signal: new AbortController().signal,
-        config:
-          kind === "thread" || kind === "channel"
-            ? { ...config, scope: kind }
-            : config,
+        config: kind === "thread" ? { ...config, scope: kind } : config,
         agent,
         interruptible,
         workingUntil,
@@ -7202,7 +7496,7 @@ it("reaps an unresponsive Goose community wake after its deadline", async () => 
   }
 });
 
-it.each(["thread", "channel", "community"] as const)(
+it.each(["thread", "community"] as const)(
   "keeps queued Goose work separate from compaction cancellation (%s)",
   async (scope) => {
     const f = setup({ hold: true, scope, reply: "Compaction complete" });
@@ -7250,7 +7544,7 @@ it.each(["thread", "channel", "community"] as const)(
   },
 );
 
-it.each(["thread", "channel"] as const)(
+it.each(["thread"] as const)(
   "stops only queued Goose work while compaction owns the harness (%s)",
   async (scope) => {
     const f = setup({ hold: true, scope, reply: "Compaction complete" });

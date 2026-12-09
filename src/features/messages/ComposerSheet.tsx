@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
-import { activeModal } from "../../shared/design-system/overlayLayer";
+import { behindModal } from "../../shared/design-system/overlayLayer";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
@@ -497,6 +497,7 @@ function SheetHeader({
           render={
             <IconButton
               aria-label={closeLabel}
+              title={closeLabel}
               variant="glass"
               shape="round"
               size="compact"
@@ -509,17 +510,21 @@ function SheetHeader({
   );
 }
 
-/** The dialog every sheet is: non-modal, so the rest of the app stays
- * interactive. Moving focus keeps it open, and Escape leaves it to a modal
- * over it, such as media. Once closed, focus returns to what opened it. */
-const behindModal = (sheet: HTMLElement | null) => {
-  const modal = !!sheet && activeModal(sheet.ownerDocument);
-  return !!modal && !modal.contains(sheet);
-};
-
 /** What a press in the history uses, which keeps the sheet open. */
 const pressControl =
   "[data-details-sheet-surface], a[href], button, input, select, textarea, label, summary, [contenteditable]:not([contenteditable=false]), [role=button], [role=link], [role=menuitem], [role=checkbox], [role=switch], [role=tab], [role=option], [role=slider]";
+
+/** A scrim that dims the history keeps the wheel from scrolling it. The
+ * browser can route a wheel to the scroller beneath a fixed layer by its
+ * composited layers, as Chromium on Linux does, so the scrim cancels it. */
+function useScrimHoldsWheel(scrim: HTMLElement | null, enabled: boolean) {
+  useEffect(() => {
+    if (!scrim || !enabled) return;
+    const hold = (event: WheelEvent) => event.preventDefault();
+    scrim.addEventListener("wheel", hold, { passive: false });
+    return () => scrim.removeEventListener("wheel", hold);
+  }, [scrim, enabled]);
+}
 
 /** A press on a scroller's own scrollbar, as a drag that scrolls it starts. */
 function onScrollbar(event: Event | undefined, target: Element) {
@@ -567,6 +572,9 @@ function pressedAroundSheet(
   );
 }
 
+/** The dialog every sheet is: non-modal, so the rest of the app stays
+ * interactive. Moving focus keeps it open, and Escape leaves it to a modal
+ * over it, such as media. Once closed, focus returns to what opened it. */
 function SheetRoot({
   open,
   onOpenChange,
@@ -703,6 +711,8 @@ export function ComposerSheet({
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
+  const [scrim, setScrim] = useState<HTMLDivElement | null>(null);
+  useScrimHoldsWheel(scrim, !scrollBehind);
   const style = useDockGeometry(dock, mounted);
   useCoveredComposer(composer, mounted, containsComposer, readerOnly);
   useHeldPane(dock, mounted);
@@ -754,6 +764,7 @@ export function ComposerSheet({
         data-details-sheet=""
       >
         <BaseDialog.Backdrop
+          ref={setScrim}
           forceRender
           className={styles.scrim}
           style={style.scrim}

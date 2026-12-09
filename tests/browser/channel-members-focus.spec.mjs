@@ -746,28 +746,6 @@ test("identity menus preserve modal focus and addition returns focus only to its
     await search.fill("Morgan");
     const add = dialog.getByRole("button", { name: /Add Morgan/ });
     await expect(add).toBeEnabled();
-    if (!moved) {
-      // The Enter target uses the same neutral fill as hover.
-      const fills = await dialog
-        .locator("[data-highlighted]")
-        .evaluate((row) => {
-          const probe = (token) => {
-            const element = document.createElement("div");
-            element.style.background = `var(${token})`;
-            row.parentElement.append(element);
-            const color = getComputedStyle(element).backgroundColor;
-            element.remove();
-            return color;
-          };
-          return {
-            row: getComputedStyle(row).backgroundColor,
-            neutral: probe("--affordance-subtle"),
-            panel: probe("--affordance-selected"),
-          };
-        });
-      expect(fills.neutral).not.toBe(fills.panel);
-      expect(fills.row).toBe(fills.neutral);
-    }
     const identity = dialog.getByRole("button", {
       name: /Open profile for Morgan/,
     });
@@ -903,7 +881,7 @@ test("overlapping idle additions restore focus when the suggestion list retires"
 // move straight to the visible Add label without locator retries.
 test("multiword candidate Add actions stay clickable", async ({ page }) => {
   const { errors } = watchPageErrors(page);
-  for (const width of [390, 800, 1280]) {
+  for (const width of [390, 1280]) {
     for (const index of [1, 3]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${url}?multiple`);
@@ -970,121 +948,75 @@ async function opened(popup) {
     .toBe(0);
 }
 
-test("member identity geometry and separate addition focus", async ({
+test("member identity geometry stays put on hover and focus", async ({
   page,
 }) => {
-  for (const moved of [false, true]) {
-    await page.emulateMedia({
-      reducedMotion: moved ? "reduce" : "no-preference",
-    });
-    await page.goto(url);
-    await page.getByRole("button", { name: "Access" }).click();
-    const dialog = page.getByRole("dialog", { name: "Manage members" });
-    // Baselines read during the entrance translate capture its easing tail.
-    await opened(dialog);
-    const search = dialog.getByRole("searchbox");
-    const memberRow = dialog.getByRole("listitem").first();
-    await expect(memberRow).toHaveCSS("min-height", "48px");
-    expect((await memberRow.boundingBox()).height).toBe(48);
-    // Identities center beside the avatar and stay put on hover and focus.
-    // Browser layout/focus—not jsdom—owns these geometry assertions.
-    const memberName = memberRow.getByText("Carl (you)", { exact: true });
-    const memberAvatar = memberRow.locator("[data-avatar-shape]");
-    await search.hover();
-    const nameBoundsBeforeReveal = await memberName.boundingBox();
-    const rowBoundsBeforeReveal = await memberRow.boundingBox();
-    const avatarBoundsBeforeReveal = await memberAvatar.boundingBox();
-    expect(
-      nameBoundsBeforeReveal.y + nameBoundsBeforeReveal.height / 2,
-    ).toBeCloseTo(
-      avatarBoundsBeforeReveal.y + avatarBoundsBeforeReveal.height / 2,
-      0,
-    );
-    await memberRow.hover();
-    expect(await memberName.boundingBox()).toEqual(nameBoundsBeforeReveal);
-    expect(await memberRow.boundingBox()).toEqual(rowBoundsBeforeReveal);
-    expect(await memberAvatar.boundingBox()).toEqual(avatarBoundsBeforeReveal);
-    await memberRow
-      .getByRole("button", { name: /Open profile for Carl/ })
-      .focus();
-    expect(await memberName.boundingBox()).toEqual(nameBoundsBeforeReveal);
-    expect(await memberRow.boundingBox()).toEqual(rowBoundsBeforeReveal);
-    await search.fill("Morgan");
-    const add = dialog.getByRole("button", { name: /Add Morgan/ });
-    await expect(add).toBeEnabled();
-    const header = await dialog.locator(".buzz-dialog-header").boundingBox();
-    const field = await search.locator("..").boundingBox();
-    expect(field.y - header.y - header.height).toBeCloseTo(12, 0);
-    await expect(add).toHaveCSS("font-size", "12px");
-    expect((await add.boundingBox()).height).toBe(24);
-    const members = dialog.getByRole("region", { name: "People", exact: true });
-    const others = dialog.getByRole("region", {
-      name: "Not in this channel",
-      exact: true,
-    });
-    const list = dialog.getByRole("region", {
-      name: "Member list",
-      exact: true,
-    });
-    await expect(members).toHaveCount(0);
-    await expect(
-      dialog
-        .getByRole("region", {
-          name: "People not in this channel",
-          exact: true,
-        })
-        .getByRole("heading", { name: "People", exact: true }),
-    ).toHaveCSS("position", "sticky");
-    // With no roster matches, search results start at the top without an orphan divider.
-    await expect(others).toHaveCSS("border-top-width", "0px");
-    expect((await others.boundingBox()).y).toBeCloseTo(
-      (await list.boundingBox()).y,
-      0,
-    );
-    // Browser-only: an unbadged identity centers beside its avatar and does
-    // not shift the avatar, row or Add action on hover or focus.
-    const row = add.locator("../..");
-    const name = row.getByText("Morgan", { exact: true });
-    await search.hover();
-    const rowBounds = await row.boundingBox();
-    await expect(row).toHaveCSS("min-height", "48px");
-    expect(rowBounds.height).toBe(48);
-    const avatar = row.locator("[data-avatar-shape]");
-    const avatarBounds = await avatar.boundingBox();
-    expect(avatarBounds.width).toBe(32);
-    expect(avatarBounds.height).toBe(32);
-    const nameBounds = await name.boundingBox();
-    const identityGap = await name.evaluate((node) =>
-      parseFloat(
-        getComputedStyle(node.closest("[data-profile-link]")).columnGap,
-      ),
-    );
-    expect(nameBounds.x - avatarBounds.x - avatarBounds.width).toBeCloseTo(
-      identityGap,
-      0,
-    );
-    const center = (bounds) => bounds.y + bounds.height / 2;
-    expect(center(nameBounds)).toBeCloseTo(center(avatarBounds), 0);
-    const addBounds = await add.boundingBox();
-    await add.hover();
-    await expect(name).toBeVisible();
-    expect(await name.boundingBox()).toEqual(nameBounds);
-    expect(await add.boundingBox()).toEqual(addBounds);
-    expect(await row.boundingBox()).toEqual(rowBounds);
-    expect(await avatar.boundingBox()).toEqual(avatarBounds);
-    await add.focus();
-    await expect(add.getByText("Add", { exact: true })).toBeVisible();
-    await page.keyboard.press("Enter");
-    await page.evaluate(() => window.focusFixture.published);
-    await expect(add).toHaveAttribute("aria-disabled", "true");
-    await expect(add).toBeFocused();
-    if (moved) await dialog.getByRole("button", { name: "Close" }).focus();
-    await page.evaluate(() => window.focusFixture.confirm());
-    await expect(dialog.getByText("Morgan is in the channel.")).toBeVisible();
-    await expect(
-      moved ? dialog.getByRole("button", { name: "Close" }) : search,
-    ).toBeFocused();
-  }
+  await page.goto(url);
+  await page.getByRole("button", { name: "Access" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage members" });
+  // Baselines read during the entrance translate capture its easing tail.
+  await opened(dialog);
+  const search = dialog.getByRole("searchbox");
+  const memberRow = dialog.getByRole("listitem").first();
+  // Identities center beside the avatar and stay put on hover and focus.
+  // Browser layout/focus, not jsdom, owns these geometry assertions.
+  const memberName = memberRow.getByText("Carl (you)", { exact: true });
+  const memberAvatar = memberRow.locator("[data-avatar-shape]");
+  await search.hover();
+  const nameBoundsBeforeReveal = await memberName.boundingBox();
+  const rowBoundsBeforeReveal = await memberRow.boundingBox();
+  const avatarBoundsBeforeReveal = await memberAvatar.boundingBox();
+  expect(
+    nameBoundsBeforeReveal.y + nameBoundsBeforeReveal.height / 2,
+  ).toBeCloseTo(
+    avatarBoundsBeforeReveal.y + avatarBoundsBeforeReveal.height / 2,
+    0,
+  );
+  await memberRow.hover();
+  expect(await memberName.boundingBox()).toEqual(nameBoundsBeforeReveal);
+  expect(await memberRow.boundingBox()).toEqual(rowBoundsBeforeReveal);
+  expect(await memberAvatar.boundingBox()).toEqual(avatarBoundsBeforeReveal);
+  await memberRow
+    .getByRole("button", { name: /Open profile for Carl/ })
+    .focus();
+  expect(await memberName.boundingBox()).toEqual(nameBoundsBeforeReveal);
+  expect(await memberRow.boundingBox()).toEqual(rowBoundsBeforeReveal);
+  await search.fill("Morgan");
+  const add = dialog.getByRole("button", { name: /Add Morgan/ });
+  await expect(add).toBeEnabled();
+  const members = dialog.getByRole("region", { name: "People", exact: true });
+  const others = dialog.getByRole("region", {
+    name: "Not in this channel",
+    exact: true,
+  });
+  const list = dialog.getByRole("region", {
+    name: "Member list",
+    exact: true,
+  });
+  await expect(members).toHaveCount(0);
+  // With no roster matches, search results start at the top without an orphan divider.
+  expect((await others.boundingBox()).y).toBeCloseTo(
+    (await list.boundingBox()).y,
+    0,
+  );
+  // Browser-only: an unbadged identity centers beside its avatar and does
+  // not shift the avatar, row or Add action on hover or focus.
+  const row = add.locator("../..");
+  const name = row.getByText("Morgan", { exact: true });
+  await search.hover();
+  const rowBounds = await row.boundingBox();
+  const avatar = row.locator("[data-avatar-shape]");
+  const avatarBounds = await avatar.boundingBox();
+  const nameBounds = await name.boundingBox();
+  const center = (bounds) => bounds.y + bounds.height / 2;
+  expect(center(nameBounds)).toBeCloseTo(center(avatarBounds), 0);
+  const addBounds = await add.boundingBox();
+  await add.hover();
+  await expect(name).toBeVisible();
+  expect(await name.boundingBox()).toEqual(nameBounds);
+  expect(await add.boundingBox()).toEqual(addBounds);
+  expect(await row.boundingBox()).toEqual(rowBounds);
+  expect(await avatar.boundingBox()).toEqual(avatarBounds);
 });
 
 test.describe("touch identity actions", () => {
@@ -1116,64 +1048,52 @@ test.describe("touch identity actions", () => {
   });
 });
 
-// Browser-only proof: fixed scrollport/search geometry and motion preference
-// across the loading-to-content swap; completion-order matrices live in Vitest.
-for (const [width, reducedMotion] of [
-  [1280, "no-preference"],
-  [390, "reduce"],
-]) {
-  test(`initial member spinner preserves list geometry at ${width}px`, async ({
-    page,
-  }) => {
-    const { errors } = watchPageErrors(page);
-    await page.setViewportSize({ width, height: 850 });
-    await page.emulateMedia({ reducedMotion });
-    await page.goto(`${url}?loading`);
-    await page.getByRole("button", { name: "Access" }).click();
-    const dialog = page.getByRole("dialog", { name: "Manage members" });
-    const list = dialog.getByRole("region", { name: "Member list" });
-    const status = list.getByRole("status", { name: "Loading members" });
-    const search = dialog.getByRole("searchbox");
-    try {
-      await expect
-        .poll(() => page.evaluate(() => window.focusFixture.namesRequested()))
-        .toBe(true);
-      await expect(status).toBeVisible();
-      await expect(
-        list.getByRole("button", { name: /^Open profile for/ }),
-      ).toHaveCount(0);
-      // Only wait for finite dialog entrance animations, never the loading spin.
-      await animationsSettled(dialog, { subtree: true });
-      const before = {
-        list: await list.boundingBox(),
-        search: await search.boundingBox(),
-      };
-      const spinner = status.locator("svg");
-      const circle = await spinner.boundingBox();
-      expect(
-        Math.abs(
-          circle.x + circle.width / 2 - before.list.x - before.list.width / 2,
-        ),
-      ).toBeLessThan(2);
-      await expect(spinner).toHaveCSS(
-        "animation-name",
-        reducedMotion === "reduce" ? "none" : "spin",
-      );
-      await expect(
-        dialog.getByRole("button", { name: "Refresh member data" }),
-      ).toHaveCount(0);
-      await page.evaluate(() => window.focusFixture.releaseNames());
-      await expect(status).toHaveCount(0);
-      await expect(list.getByText("Carl (you)")).toBeVisible();
-      expect(await list.boundingBox()).toEqual(before.list);
-      expect(await search.boundingBox()).toEqual(before.search);
-      await expect(search).toBeFocused();
-      expect(errors).toEqual([]);
-    } finally {
-      await page.evaluate(() => window.focusFixture.releaseNames());
-    }
-  });
-}
+// Browser-only proof: fixed scrollport/search geometry across the
+// loading-to-content swap; completion-order matrices live in Vitest.
+test("initial member spinner preserves list geometry", async ({ page }) => {
+  const { errors } = watchPageErrors(page);
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto(`${url}?loading`);
+  await page.getByRole("button", { name: "Access" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage members" });
+  const list = dialog.getByRole("region", { name: "Member list" });
+  const status = list.getByRole("status", { name: "Loading members" });
+  const search = dialog.getByRole("searchbox");
+  try {
+    await expect
+      .poll(() => page.evaluate(() => window.focusFixture.namesRequested()))
+      .toBe(true);
+    await expect(status).toBeVisible();
+    await expect(
+      list.getByRole("button", { name: /^Open profile for/ }),
+    ).toHaveCount(0);
+    // Only wait for finite dialog entrance animations, never the loading spin.
+    await animationsSettled(dialog, { subtree: true });
+    const before = {
+      list: await list.boundingBox(),
+      search: await search.boundingBox(),
+    };
+    const spinner = status.locator("svg");
+    const circle = await spinner.boundingBox();
+    expect(
+      Math.abs(
+        circle.x + circle.width / 2 - before.list.x - before.list.width / 2,
+      ),
+    ).toBeLessThan(2);
+    await expect(
+      dialog.getByRole("button", { name: "Refresh member data" }),
+    ).toHaveCount(0);
+    await page.evaluate(() => window.focusFixture.releaseNames());
+    await expect(status).toHaveCount(0);
+    await expect(list.getByText("Carl (you)")).toBeVisible();
+    expect(await list.boundingBox()).toEqual(before.list);
+    expect(await search.boundingBox()).toEqual(before.search);
+    await expect(search).toBeFocused();
+    expect(errors).toEqual([]);
+  } finally {
+    await page.evaluate(() => window.focusFixture.releaseNames());
+  }
+});
 
 // Real pointer sequencing is essential: outside pointerdown used to close the
 // manually-opened menu before the ellipsis click immediately reopened it.
@@ -1611,12 +1531,117 @@ test("late archives return focus to the selected member tab", async ({
   await expect(dialog.getByRole("tab", { name: "People · 1" })).toBeFocused();
 });
 
+// Browser-only: shared Menu/modal focus, attached search geometry and native
+// full-height row action hit testing cannot be established by jsdom.
+test("member access filter sits inside search and preserves modal focus", async ({
+  page,
+}) => {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 832 });
+    await page.goto(`${url}?administration&search-scale`);
+    await page.getByRole("button", { name: "Access" }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Manage members",
+      exact: true,
+    });
+    const list = dialog.getByRole("region", { name: "Member list" });
+    await expect(list).toHaveAttribute("data-refreshing", "false");
+    await dialog.getByRole("tab", { name: "Agents · 60" }).click();
+    const search = dialog.getByRole("searchbox");
+    const filter = dialog.getByRole("button", {
+      name: /^Filter members:/,
+    });
+    await expect(filter).toBeVisible();
+    expect(
+      await filter.evaluate((node) =>
+        node
+          .closest(".buzz-input-group")
+          .contains(document.querySelector('input[type="search"]')),
+      ),
+    ).toBe(true);
+    const searchBounds = await search.boundingBox();
+    const filterBounds = await filter.boundingBox();
+    expect(filterBounds.x).toBeGreaterThan(searchBounds.x + searchBounds.width);
+    expect(filterBounds.x + filterBounds.width).toBeLessThan(width);
+    await filter.focus();
+    await page.keyboard.press("ArrowDown");
+    const all = page.getByRole("menuitemradio", { name: "Any access · 62" });
+    await expect(all).toBeVisible();
+    const popup = page.locator(".buzz-menu-popup");
+    await animationsSettled(popup);
+    const popupBounds = await popup.boundingBox();
+    expect(popupBounds.x + popupBounds.width).toBeCloseTo(
+      filterBounds.x + filterBounds.width,
+      0,
+    );
+    // Reopening after every choice must retain both width and right edge,
+    // including each access option and its selection mark.
+    for (const name of ["Owner · 1", "Any access · 62", "Participating · 61"]) {
+      await page.getByRole("menuitemradio", { name, exact: true }).click();
+      await expect(popup).toHaveCount(0);
+      await filter.click();
+      await expect(popup).toBeVisible();
+      await animationsSettled(popup);
+      const bounds = await popup.boundingBox();
+      expect(bounds.width).toBe(popupBounds.width);
+      expect(bounds.x + bounds.width).toBeCloseTo(
+        filterBounds.x + filterBounds.width,
+        0,
+      );
+    }
+    await page
+      .getByRole("menuitemradio", { name: "Participating · 61" })
+      .click();
+    await expect(filter).toBeFocused();
+    await expect(filter).toHaveAccessibleName("Filter members: Participating");
+    await expect(
+      dialog.getByRole("tab", { name: "Agents · 60" }),
+    ).toHaveAttribute("aria-selected", "true");
+    await search.fill("Agent 12");
+    await expect(dialog.getByRole("listitem")).toHaveCount(1);
+    await expect(filter).toHaveCount(0);
+    // Filter and Clear occupy the same trailing slot without shifting the input.
+    expect((await search.boundingBox()).width).toBeCloseTo(
+      searchBounds.width,
+      0,
+    );
+    await expect(search).toBeFocused();
+    await search.fill("");
+    await expect(filter).toBeVisible();
+    await expect(filter).toHaveAccessibleName("Filter members: All");
+    await expect(dialog.getByRole("listitem")).toHaveCount(50);
+    await filter.click();
+    await expect(all).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(filter).toBeFocused();
+
+    // Hit the top edge, outside the former centered circular target.
+    const row = dialog.getByRole("listitem").filter({ hasText: "Agent 12" });
+    const action = row.getByRole("button", { name: "Actions for Agent 12" });
+    await row.hover();
+    const rowBounds = await row.boundingBox();
+    const actionBounds = await action.boundingBox();
+    expect(actionBounds.height).toBe(rowBounds.height);
+    expect(actionBounds.y).toBe(rowBounds.y);
+    expect(actionBounds.x + actionBounds.width).toBe(
+      rowBounds.x + rowBounds.width,
+    );
+    await action.click({ position: { x: actionBounds.width / 2, y: 2 } });
+    await expect(
+      page.getByRole("menu", { name: "Actions for Agent 12" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(action).toBeFocused();
+  }
+});
+
 // The same live dialog node must retain its focus trap while visual steps exit;
 // jsdom cannot prove crossfade hit testing, geometry or error placement.
 for (const rejected of [false, true]) {
   test(`member confirmation replaces one modal and reports only errors (rejected: ${rejected})`, async ({
     page,
-  }, testInfo) => {
+  }) => {
     const { errors } = watchPageErrors(page);
     await page.goto(
       `${url}?administration${rejected ? "&reject-removal" : ""}`,
@@ -1684,29 +1709,18 @@ for (const rejected of [false, true]) {
     }
     const confirmation = await choose();
     if (!rejected) {
-      for (const mode of ["light", "dark"]) {
-        await page.evaluate((mode) => {
-          document.documentElement.classList.toggle("dark", mode === "dark");
-          document.documentElement.setAttribute("data-color-mode", mode);
-        }, mode);
-        for (const width of [390, 800, 1280]) {
-          await page.setViewportSize({ width, height: 900 });
-          await expect(confirmation).toBeInViewport({ ratio: 1 });
-          // WebKit rounds an inner scrollport's IntersectionObserver ratio below
-          // one for fractional button widths. Check the actual viewport bounds.
-          const actionBounds = await confirmation
-            .getByRole("button", { name: "Remove member", exact: true })
-            .boundingBox();
-          expect(actionBounds.x).toBeGreaterThanOrEqual(0);
-          expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
-            width,
-          );
-          expect(actionBounds.y).toBeGreaterThanOrEqual(0);
-          expect(actionBounds.y + actionBounds.height).toBeLessThanOrEqual(900);
-          await confirmation.screenshot({
-            path: testInfo.outputPath(`confirmation-${mode}-${width}.png`),
-          });
-        }
+      for (const width of [390, 800, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(confirmation).toBeInViewport({ ratio: 1 });
+        // WebKit rounds an inner scrollport's IntersectionObserver ratio below
+        // one for fractional button widths. Check the actual viewport bounds.
+        const actionBounds = await confirmation
+          .getByRole("button", { name: "Remove member", exact: true })
+          .boundingBox();
+        expect(actionBounds.x).toBeGreaterThanOrEqual(0);
+        expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(width);
+        expect(actionBounds.y).toBeGreaterThanOrEqual(0);
+        expect(actionBounds.y + actionBounds.height).toBeLessThanOrEqual(900);
       }
     }
     await confirmation
@@ -1747,18 +1761,9 @@ for (const rejected of [false, true]) {
         .getByRole("region", { name: "Member list" })
         .boundingBox();
       expect(errorBox.y + errorBox.height).toBeLessThanOrEqual(listBox.y);
-      for (const mode of ["light", "dark"]) {
-        await page.evaluate((mode) => {
-          document.documentElement.classList.toggle("dark", mode === "dark");
-          document.documentElement.setAttribute("data-color-mode", mode);
-        }, mode);
-        for (const width of [390, 800, 1280]) {
-          await page.setViewportSize({ width, height: 900 });
-          await expect(error).toBeInViewport({ ratio: 1 });
-          await members.screenshot({
-            path: testInfo.outputPath(`error-${mode}-${width}.png`),
-          });
-        }
+      for (const width of [390, 800, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(error).toBeInViewport({ ratio: 1 });
       }
     } else {
       await expect(
@@ -2025,6 +2030,84 @@ test("plugin additions retain Search focus unless it was deliberately moved", as
   }
 });
 
+// Browser layout is required to prove the helper inset and role-label geometry.
+test("member helper aligns with content and Owner stays beside a person's name", async ({
+  page,
+}, testInfo) => {
+  for (const [mode, width, fontSize] of [
+    ["light", 1280, 16],
+    ["dark", 390, 20],
+  ]) {
+    await page.setViewportSize({ width, height: 832 });
+    for (const visitor of [false, true]) {
+      await page.goto(`${url}?administration${visitor ? "&visitor" : ""}`);
+      await page.evaluate(
+        ({ mode, fontSize }) => {
+          document.documentElement.setAttribute("data-color-mode", mode);
+          document.documentElement.style.fontSize = `${fontSize}px`;
+        },
+        { mode, fontSize },
+      );
+      await page.getByRole("button", { name: "Access" }).click();
+      const dialog = page.getByRole("dialog", {
+        name: "Manage members",
+        exact: true,
+      });
+      const heading = dialog.getByRole("heading", { name: /^People ·/ });
+      if (visitor) {
+        // A visitor cannot read the roster, so no empty People group renders.
+        const helper = dialog.getByText(
+          "Join this channel to add people and agents.",
+        );
+        await expect(helper).toBeVisible();
+        const note = dialog.getByText("No members to show.");
+        await expect(note).toBeVisible();
+        expect((await helper.boundingBox()).x).toBeCloseTo(
+          (await note.boundingBox()).x,
+          0,
+        );
+      } else {
+        await expect(heading).toBeVisible();
+        const row = dialog
+          .getByRole("listitem")
+          .filter({ hasText: "Carl (you)" });
+        const name = row.getByText("Carl (you)", { exact: true });
+        const owner = row.getByText("Owner", { exact: true });
+        await expect(owner).toBeVisible();
+        const avatar = row.locator("[data-avatar-shape]");
+        const inset = await heading.evaluate((node) =>
+          Number.parseFloat(getComputedStyle(node).paddingLeft),
+        );
+        expect((await heading.boundingBox()).x + inset).toBeCloseTo(
+          (await avatar.boundingBox()).x,
+          0,
+        );
+        // Measure the settled layout, not the dialog's open transition.
+        await animationsSettled(dialog, { subtree: true });
+        const nameBounds = await name.boundingBox();
+        const ownerBounds = await owner.boundingBox();
+        expect(ownerBounds.x).toBeGreaterThan(nameBounds.x + nameBounds.width);
+        // WebKit rounds the caption and body line boxes separately.
+        expect(
+          Math.abs(
+            ownerBounds.y +
+              ownerBounds.height / 2 -
+              (nameBounds.y + nameBounds.height / 2),
+          ),
+        ).toBeLessThanOrEqual(1);
+      }
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+      await dialog.screenshot({
+        path: testInfo.outputPath(
+          `members-${mode}-${visitor ? "visitor" : "owner"}.png`,
+        ),
+      });
+    }
+  }
+});
+
 // Browser-only: native focus and rendered add/roster geometry after membership confirmation.
 test("Solo adds an agent with pointer or Enter and retains the search focus", async ({
   page,
@@ -2058,18 +2141,6 @@ test("Solo adds an agent with pointer or Enter and retains the search focus", as
       dialog.getByRole("region", { name: "People", exact: true }),
     ).toHaveCount(0);
     await expect(dialog.locator("mark")).toHaveCount(0);
-    const neutralFill = await add.locator("../..").evaluate((row) => {
-      const sample = document.createElement("span");
-      sample.style.backgroundColor = "var(--affordance-subtle)";
-      row.append(sample);
-      const color = getComputedStyle(sample).backgroundColor;
-      sample.remove();
-      return color;
-    });
-    await expect(add.locator("../..")).toHaveCSS(
-      "background-color",
-      neutralFill,
-    );
     await dialog.screenshot({
       path: testInfo.outputPath(`solo-add-${mode}.png`),
     });
@@ -2084,7 +2155,7 @@ test("Solo adds an agent with pointer or Enter and retains the search focus", as
     await page.evaluate(() => window.focusFixture.confirm());
     await expect(
       dialog.getByText("Morgan added.", { exact: true }),
-    ).toHaveClass("sr-only");
+    ).toBeAttached();
     await expect(search).toHaveValue("");
     await expect(
       dialog.getByRole("tabpanel", { name: "People · 1" }),

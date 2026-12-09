@@ -2115,7 +2115,7 @@ export function SearchResults({
         },
         action: "View in Marketplace",
         score: searchOrder(usage, pickedPerson, { key, rank }),
-        run: choose(key, () => openListing?.(agent.id, peopleText)),
+        run: choose(key, () => openListing?.(agent.id, peopleNeedle)),
       } satisfies SearchDestination & { score: number },
     };
   });
@@ -3045,6 +3045,7 @@ export function SearchResults({
             chatResults.length ||
             channelResults.length ||
             rankedPeople.length ||
+            agentResults.length ||
             pages.length ||
             pluginGroups.some(({ destinations }) => destinations.length)
           ? undefined

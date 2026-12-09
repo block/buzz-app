@@ -6,7 +6,9 @@ import {
   agentRoute,
   agentTarget,
   availableAgentProviderRoute,
+  LISTING_QUERY_MAX,
   listingRoute,
+  listingTarget,
   historyRoute,
   historyTarget,
   teamRoute,
@@ -110,6 +112,28 @@ it("admits a Marketplace listing to preview, with the search that found it", () 
     expect(listingRoute(invalid)).toBeUndefined();
     expect(availableAgentProviderRoute(invalid)).toBe(false);
   }
+});
+
+it("leaves a search too long for a Marketplace link off it", () => {
+  const listing = `${"cd".repeat(32)}:helper`;
+  const longest = "a".repeat(LISTING_QUERY_MAX);
+  expect(listingRoute({ listing, query: longest })).toEqual({
+    id: listing,
+    query: longest,
+  });
+  expect(listingRoute({ listing, query: `${longest}a` })).toBeUndefined();
+  const route = (query: string) =>
+    listingRoute(
+      listingTarget(
+        { viewer: "a".repeat(64), communityOrigin: "wss://relay.example" },
+        listing,
+        query,
+      ).route.params,
+    );
+  expect(route("review")).toEqual({ id: listing, query: "review" });
+  expect(route(longest)).toEqual({ id: listing, query: longest });
+  // The preview still opens, without the search.
+  expect(route(`${longest}a`)).toEqual({ id: listing, query: undefined });
 });
 
 it("admits team routes and their version addresses", () => {

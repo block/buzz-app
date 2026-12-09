@@ -189,7 +189,7 @@ function SharedAgentList({
         <p role="status" className="sr-only">
           {answered || problem
             ? `${results.length} ${results.length === 1 ? "agent" : "agents"}`
-            : ""}
+            : "Searching all shared agents…"}
         </p>
       )}
       {problem && (
@@ -215,26 +215,30 @@ function SharedAgentList({
         />
       )}
       <div ref={grid} className={cardStyles.grid}>
-        {results.map(({ agent, positions }) => (
-          <SurfaceButton
-            key={agent.id}
-            className={`${cardStyles.card} ${cardStyles.agentCard}`}
-            aria-label={agent.name}
-            aria-current={selectedId === agent.id || undefined}
-            data-selected={selectedId === agent.id || undefined}
-            onClick={(event) => {
-              shown.current = agent.id;
-              onSelect({ agent, session, community }, event.currentTarget);
-            }}
-          >
-            <SharedAgentCardContent
-              agent={agent}
-              community={community}
-              name={<MatchedLabel label={agent.name} positions={positions} />}
-              sharer={sharers.profile(agent.owner)?.name}
-            />
-          </SurfaceButton>
-        ))}
+        {results.map(({ agent, positions }) => {
+          const sharer = sharers.profile(agent.owner)?.name;
+          return (
+            <SurfaceButton
+              key={agent.id}
+              className={`${cardStyles.card} ${cardStyles.agentCard}`}
+              // Who shared it tells apart agents with the same name.
+              aria-label={sharer ? `${agent.name}, by ${sharer}` : agent.name}
+              aria-current={selectedId === agent.id || undefined}
+              data-selected={selectedId === agent.id || undefined}
+              onClick={(event) => {
+                shown.current = agent.id;
+                onSelect({ agent, session, community }, event.currentTarget);
+              }}
+            >
+              <SharedAgentCardContent
+                agent={agent}
+                community={community}
+                name={<MatchedLabel label={agent.name} positions={positions} />}
+                sharer={sharer}
+              />
+            </SurfaceButton>
+          );
+        })}
       </div>
       {!searching && !complete && !failed && events.length > 0 && (
         <Button disabled={loading} onClick={() => read(() => catalog.more())}>

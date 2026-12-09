@@ -31,6 +31,7 @@ import {
   profile,
   roster,
   scriptedTransport,
+  signed,
 } from "../../features/relay/testing";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
@@ -744,6 +745,122 @@ it("does not open a DM that finishes opening after search closed and reopened", 
     } finally {
       await act(async () => release());
     }
+  } finally {
+    cleanup();
+    owner.dispose();
+    bindings.dispose();
+    await root.fiber.dispose();
+  }
+});
+
+it("finds Marketplace listings only while the Agents page is available", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const bindings = createShortcutBindings(window);
+  const shortcuts = new ShortcutsService(root, window, bindings);
+  const viewer = keypair(),
+    relay = keypair(),
+    morgan = keypair();
+  const listing = signed(morgan, {
+    kind: 30175,
+    tags: [
+      ["d", "reviewer"],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: "Reviewer" }),
+  });
+  const catalogReads = vi.fn();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      // The shared catalog: every author's listings.
+      if (
+        filters.some(
+          (filter) => filter.kinds?.includes(30175) && !filter.authors,
+        )
+      ) {
+        catalogReads();
+        return [listing];
+      }
+      return filters.some((filter) => filter.kinds?.includes(0))
+        ? [profile(morgan, { display_name: "Morgan" })]
+        : [];
+    },
+  });
+  const connection = {
+    status: "ready",
+    generation: 1,
+    session: owner.session,
+    scope: "s",
+  };
+  const community = { selected: "wss://relay.example", viewer: viewer.pubkey };
+  const open = vi.fn(async () => {});
+  const services = {
+    shortcuts,
+    shortcutBindings: bindings,
+    navigation: {
+      subscribe: () => () => {},
+      snapshot: () => ({ entry: { target: null } }),
+      open,
+    },
+    communities: {
+      subscribe: () => () => {},
+      snapshot: () => community,
+      relay: { subscribe: () => () => {}, snapshot: () => connection },
+    },
+  } as unknown as SearchServices;
+  const page = (key: string, title: string): RegisteredPage => ({
+    key,
+    pluginId: key.split("/")[0] ?? key,
+    id: key.split("/")[1] ?? key,
+    title,
+    revision: "bundled",
+    component: () => null,
+  });
+  const channels = page("buzz.channels/channels", "Channels");
+  const user = userEvent.setup();
+  const search = async () => {
+    await user.click(screen.getByRole("button", { name: "Search Buzz" }));
+    await user.type(
+      await screen.findByRole("combobox", { name: "Search Buzz" }),
+      "review",
+    );
+    await act(
+      async () =>
+        new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 50)),
+    );
+  };
+  try {
+    render(
+      <PageSearch pages={[channels]} onSelect={vi.fn()} services={services} />,
+    );
+    await search();
+    expect(screen.queryByRole("option", { name: /Reviewer/ })).toBeNull();
+    expect(catalogReads).not.toHaveBeenCalled();
+    cleanup();
+
+    render(
+      <PageSearch
+        pages={[channels, page("buzz.agents/agents", "Agents")]}
+        onSelect={vi.fn()}
+        services={services}
+      />,
+    );
+    await search();
+    await user.click(await screen.findByRole("option", { name: /Reviewer/ }));
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: "buzz.agents",
+        pageId: "agents",
+        route: {
+          version: 1,
+          params: { listing: `${morgan.pubkey}:reviewer`, query: "review" },
+        },
+      }),
+    );
   } finally {
     cleanup();
     owner.dispose();

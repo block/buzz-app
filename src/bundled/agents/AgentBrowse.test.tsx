@@ -330,7 +330,10 @@ it("names the sharer by their profile, with their key on hover", async () => {
   const read = vi.fn().mockResolvedValue([shared]);
   const profiles = directory({ [shared.pubkey]: { name: "Cora" } });
   render(<AgentBrowse relay={community(read, profiles)} {...importing()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Shared helper" }));
+  // Who shared it is part of the card's name, so same-named agents differ.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Shared helper, by Cora" }),
+  );
   const dialog = await screen.findByRole("region", {
     name: "Shared agent profile",
   });
@@ -792,7 +795,7 @@ it("searches the whole catalog by name, sharer and instructions", async () => {
   expect(screen.getByRole("status")).toHaveTextContent("1 agent");
 
   view.rerender(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
-  const scribe = screen.getByRole("button", { name: "Scribe" });
+  const scribe = screen.getByRole("button", { name: "Scribe, by Morgan" });
   expect(within(scribe).getByText("by Morgan")).toBeVisible();
 
   view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
@@ -826,7 +829,12 @@ it("waits for the whole catalog before saying nothing matches", async () => {
   view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+  // A screen reader hears that it's still searching, not a count.
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Searching all shared agents…",
+  );
   await act(async () => finish([]));
+  expect(screen.getByRole("status")).toHaveTextContent("0 agents");
   expect(
     screen.getByRole("heading", { name: "No agents match" }),
   ).toBeVisible();
@@ -876,6 +884,8 @@ it("waits for who shared them before saying nothing matches", async () => {
     for (const listener of listeners) listener();
     lookups[1]?.resolve();
   });
-  expect(screen.getByRole("button", { name: "Scribe" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Scribe, by Morgan" }),
+  ).toBeVisible();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

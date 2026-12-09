@@ -73,6 +73,9 @@ export function agentCardRoute(value: JsonValue | undefined) {
     : undefined;
 }
 
+/** The longest search a Marketplace link carries; a longer one is left off. */
+export const LISTING_QUERY_MAX = 256;
+
 /** A Marketplace listing to preview, as `{ listing: "owner:d" }`, with the
  * search that found it as `query`. */
 export function listingRoute(value: JsonValue | undefined) {
@@ -86,7 +89,8 @@ export function listingRoute(value: JsonValue | undefined) {
     typeof listing === "string" &&
     /^[0-9a-f]{64}:./s.test(listing) &&
     listing.length <= 64 + 1 + 1024 &&
-    (query === undefined || (typeof query === "string" && query.length <= 256))
+    (query === undefined ||
+      (typeof query === "string" && query.length <= LISTING_QUERY_MAX))
     ? { id: listing, query: query as string | undefined }
     : undefined;
 }
@@ -105,7 +109,10 @@ export const listingTarget = (
     scope,
     route: {
       version: 1,
-      params: { listing: id, ...(query ? { query } : {}) },
+      params: {
+        listing: id,
+        ...(query && query.length <= LISTING_QUERY_MAX ? { query } : {}),
+      },
     },
   }) as const;
 

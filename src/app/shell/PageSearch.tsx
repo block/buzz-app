@@ -416,6 +416,9 @@ export function PageSearch({
               enabled={pages.some(
                 (page) => page.key === "buzz.channels/channels",
               )}
+              marketplace={pages.some(
+                (page) => page.key === "buzz.agents/agents",
+              )}
               scopedChannelId={scopedChannelId}
               currentChannelId={currentChannelId}
               conversationBinding={conversationBinding}
@@ -462,6 +465,7 @@ function CommunitySearch({
   input,
   open,
   enabled,
+  marketplace,
   scopedChannelId,
   currentChannelId,
   conversationBinding,
@@ -481,6 +485,8 @@ function CommunitySearch({
     target: PageTarget,
   ) => Pick<SearchDestination, "icon" | "image"> | undefined;
   enabled: boolean;
+  /** Whether the Agents page, and with it the Marketplace, is available. */
+  marketplace: boolean;
   scopedChannelId?: string | undefined;
   currentChannelId?: string | undefined;
   /** The chord that searches the current conversation, as rebound. */
@@ -689,11 +695,15 @@ function CommunitySearch({
           close();
           void services.navigation.open(newMessageTarget(scope, pubkey));
         }}
-        openListing={(id, text) => {
-          if (!current()) return;
-          close();
-          void services.navigation.open(listingTarget(scope, id, text));
-        }}
+        openListing={
+          marketplace
+            ? (id, text) => {
+                if (!current()) return;
+                close();
+                void services.navigation.open(listingTarget(scope, id, text));
+              }
+            : undefined
+        }
         openAsk={(question, agent) => {
           const current = services.communities.snapshot();
           const relay = services.communities.relay.snapshot();

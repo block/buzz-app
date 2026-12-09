@@ -910,7 +910,6 @@ export function AgentsPage({
                         <CircleNotchIcon
                           size={16}
                           className="motion-safe:animate-spin"
-                          aria-label="Searching all shared agents…"
                         />
                       )}
                     </span>

@@ -1036,6 +1036,7 @@ function AgentChooser({
             ref={restoreFocusOnRemoval}
             className={styles.inlineStop}
             data-stopping={inline.stopping || undefined}
+            data-focus-handoff-skip
           >
             {inline.stop}
           </span>

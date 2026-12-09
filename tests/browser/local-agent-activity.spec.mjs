@@ -1163,8 +1163,16 @@ test.describe("A Solo chat turn's inline Stop", () => {
         `[data-channel-timeline] [data-message-id="${followUp.id}"]`,
       );
       const nextStop = next.getByRole("button", { name: /^Stop Local tester/ });
-      const nextControls = next.locator("[data-activity-controls]");
+      const nextBubble = next.getByRole("button", {
+        name: /^View agent activity: Local tester\b/,
+      });
       await expect(nextStop).toHaveCount(1);
+      // Its Stop sits about 3px below the bubble. Push the bubble a little
+      // further down, so the Stop is the button nearest the retiring
+      // end-of-chat bubble: the case where the handoff must skip it.
+      await nextBubble.evaluate((button) => {
+        button.style.translate = "0 8px";
+      });
       if (input === "pointer") {
         await bubble.hover({ position: { x: 8, y: 8 } });
         await stop.click();
@@ -1179,14 +1187,9 @@ test.describe("A Solo chat turn's inline Stop", () => {
       await expect
         .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
         .toEqual([request.id]);
-      // The nearest control takes focus: the bubble or its Stop.
-      await expect
-        .poll(() =>
-          nextControls.evaluate((controls) =>
-            controls.contains(document.activeElement),
-          ),
-        )
-        .toBe(true);
+      // The bubble takes focus, never its Stop: after a pointer Stop that
+      // Stop is hidden, and Enter there would stop the queued request unseen.
+      await expect(nextBubble).toBeFocused();
       await expect(nextStop.locator("..")).toHaveCSS(
         "opacity",
         input === "pointer" ? "0" : "1",

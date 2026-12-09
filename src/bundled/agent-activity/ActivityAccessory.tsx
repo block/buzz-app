@@ -909,6 +909,7 @@ function ActivityBubble({
             ref={restoreFocusOnRemoval}
             className={styles.inlineStop}
             data-stopping={singleStopping || undefined}
+            data-focus-handoff-skip
           >
             {stopAction(single)}
           </span>

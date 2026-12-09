@@ -1,6 +1,11 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** Preserve keyboard position when an activity owner retires or is replaced. */
+/**
+ * Preserve keyboard position when an activity owner retires or is replaced.
+ * Controls marked `data-focus-handoff-skip` (an inline Stop that shows only on
+ * hover or keyboard focus) never take focus, so Enter or Space can't act on a
+ * hidden control.
+ */
 export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const node = owner.current;
@@ -24,7 +29,9 @@ export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
           .filter(
             (button) =>
               button.getClientRects().length &&
-              !button.closest("[inert], [aria-hidden='true']"),
+              !button.closest(
+                "[inert], [aria-hidden='true'], [data-focus-handoff-skip]",
+              ),
           )
           .sort(
             (a, b) =>

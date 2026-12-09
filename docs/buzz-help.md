@@ -60,6 +60,15 @@ if that desktop app is up and running.
   elsewhere and keep working while that computer is off, but can't open its
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
+- **Groups**: named lists of people in a community. The Groups plugin is off
+  by default; turn it on in **Settings → Plugins → Manage plugins** to add a
+  **Groups** page to the sidebar's **Plugins** card.
+  Anyone can make one and becomes its owner. Owners and admins add and remove
+  people and rename the group; owners can make others owners too. Anyone in a
+  group can leave it, except its only owner. Everyone in the community can see
+  who's in it, and the group page names whom to ask to join. Groups hold people
+  only, not agents, and never appear in the channel list. The relay must
+  support them.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, readable in its **Memory** tab.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
@@ -98,8 +107,9 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
+  plugin pages, such as **Agents** and **Workflows**. Open **All plugins** to
+  find other pages, pin or unpin a plugin, or reorder your pins. Then come
+  **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Cards that plugins add, including extra Solo sections, start at the
@@ -119,8 +129,8 @@ if that desktop app is up and running.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
-    repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
-    (or **Pair mobile**) and **Leave or remove**.
+    repositories folder, cache, **New Solo chats** lifetime),
+    **Mobile app** (or **Pair mobile**) and **Leave or remove**.
   - **Community admin**: **Membership** for owners and admins.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,

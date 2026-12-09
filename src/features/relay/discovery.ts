@@ -29,7 +29,29 @@ export function metadataName(event: RelayEvent): string | undefined {
 const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
-function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
+const hasViewerEntry = (roster: RelayEvent, viewer: string) =>
+  roster.tags.some(([key, value]) => key === "p" && value === viewer);
+
+/** The viewer's role in a signed roster; undefined when absent or unclear. */
+export function rosterViewerRole(
+  roster: RelayEvent,
+  viewer: string,
+): ChannelSummary["viewerRole"] {
+  const entries = roster.tags.filter(
+    ([key, value]) => key === "p" && value === viewer,
+  );
+  // A contradictory guest entry cannot restore writing through another role.
+  if (entries.some((entry) => entry[3] === "guest")) return "guest";
+  const role = entries.length === 1 ? entries[0]?.[3] : undefined;
+  return ["owner", "admin", "member", "bot"].includes(role ?? "")
+    ? (role as ChannelSummary["viewerRole"])
+    : undefined;
+}
+
+export function rosterKeys(
+  roster: RelayEvent,
+  role?: string,
+): readonly string[] {
   // biome-ignore lint/plugin: signed roster members stay frozen in production; frozen arrays count as stable
   return Object.freeze(
     [
@@ -454,20 +476,11 @@ export class DiscoveryState {
   private parse(roster: RelayEvent) {
     let parsed = this.parsed.get(roster);
     if (!parsed) {
-      const entries = roster.tags.filter(
-        ([key, value]) => key === "p" && value === this.viewer,
-      );
-      const role = entries.length === 1 ? entries[0]?.[3] : undefined;
       parsed = {
-        member: entries.length > 0,
+        member: hasViewerEntry(roster, this.viewer),
         members: rosterKeys(roster),
         owners: rosterKeys(roster, "owner"),
-        // A contradictory guest entry cannot restore writing through another role.
-        viewerRole: entries.some((entry) => entry[3] === "guest")
-          ? "guest"
-          : ["owner", "admin", "member", "bot"].includes(role ?? "")
-            ? (role as ChannelSummary["viewerRole"])
-            : undefined,
+        viewerRole: rosterViewerRole(roster, this.viewer),
       };
       this.parsed.set(roster, parsed);
     }
@@ -552,7 +565,7 @@ export class DiscoveryState {
   }
   private summarize(id: string): ChannelSummary {
     const event = this.metadata.get(id);
-    // The relay tags a system roster too, so a roster that arrives before its
+    // The relay tags system and group rosters too, so a roster that arrives before its
     // metadata (the full pass reads names later) never lists as a channel.
     const roster = this.rosters.get(id);
     const parsed = roster && this.parse(roster);
@@ -563,12 +576,15 @@ export class DiscoveryState {
         ? tag(event, "t")
         : roster && hasTag(roster, "t", "system")
           ? "system"
-          : undefined;
+          : roster && tag(roster, "t") === "group"
+            ? "group"
+            : undefined;
     const channelType =
       type === "stream" ||
       type === "forum" ||
       type === "dm" ||
       type === "system" ||
+      type === "group" ||
       (type === "solo" && this.isSolo(id))
         ? type
         : undefined;
@@ -654,6 +670,9 @@ export class DiscoveryState {
     this.cached.clear();
     this.changedSavedChannels.clear();
   }
+  /** The startup roster's rows. Groups stay out: a build from before groups
+   * restores these rows too, types a group as nothing and would list it as
+   * a chat. */
   savedChannels(
     ids: Iterable<string> = this.rosters.keys(),
   ): ReadonlyMap<string, ConfirmedRoster> {
@@ -661,8 +680,13 @@ export class DiscoveryState {
     for (const id of ids) {
       const roster = this.rosters.get(id);
       if (!roster || !this.authorized(id) || this.cached.has(id)) continue;
-      const events = [roster];
       const metadata = this.metadata.get(id);
+      if (
+        tag(roster, "t") === "group" ||
+        (metadata && tag(metadata, "t") === "group")
+      )
+        continue;
+      const events = [roster];
       const creation = this.creations.get(id);
       if (metadata) {
         events.push(metadata);
@@ -706,13 +730,17 @@ export class DiscoveryState {
     this.lastReadable = { changes: this.changes, channels };
     return channels;
   }
-  /** The channel list. System channels (NIP-CL) hold app data, not
-   * conversation: they stay readable through get() but never list here. */
+  /** The channel list. System channels (NIP-CL) hold app data and groups
+   * hold people, not conversation: they stay readable through get() but never
+   * list here. */
   channels(
     readable: readonly ChannelSummary[] = this.readable(),
   ): ChannelSummary[] {
     return readable
-      .filter((channel) => channel.channelType !== "system")
+      .filter(
+        (channel) =>
+          channel.channelType !== "system" && channel.channelType !== "group",
+      )
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 }

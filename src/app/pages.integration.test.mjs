@@ -149,6 +149,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
           "buzz.performance-diagnostics",
           "buzz.smart-routing",
           "buzz.bitties",
+          "buzz.groups",
         ].includes(plugin.manifest.id),
         plugin.manifest.id,
       );
@@ -157,6 +158,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       "buzz.reminders",
       "buzz.workflows",
       "buzz.drafts-and-sent",
+      "buzz.groups",
     ]) {
       assert.equal(
         services.pages.snapshot().some((page) => page.pluginId === id),

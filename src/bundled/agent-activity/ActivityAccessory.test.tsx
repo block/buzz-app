@@ -2278,9 +2278,11 @@ it.each([true, false])(
         expect(!!screen.queryByRole("button", { name: "Stop Blossom" })).toBe(
           stoppable,
         );
-        fireEvent.click(
-          screen.getByRole("button", { name: "View Blossom activity" }),
-        );
+        // One stoppable request opens its Activity from the bubble itself.
+        if (!stoppable)
+          fireEvent.click(
+            screen.getByRole("button", { name: "View Blossom activity" }),
+          );
         expect(f.props.open).toHaveBeenLastCalledWith(
           `buzz:profile?agent=${A}&tab=activity`,
           { rootId: task.id },

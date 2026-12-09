@@ -17,7 +17,11 @@ import {
   activityOutcomeReason,
 } from "./ActivityOutcome";
 import { AgentResponsePreview } from "./AgentResponsePreview";
-import { RemoteAgentHint, RemoteWorkIcon } from "./RemoteAgentHint";
+import {
+  AgentOwnerHint,
+  RemoteAgentHint,
+  RemoteWorkIcon,
+} from "./RemoteAgentHint";
 import { useActivityIndicator } from "./use-activity-indicator";
 import type { RelaySession } from "../relay/session";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
@@ -152,11 +156,19 @@ export function ActivityGroupPreview({
     <AgentResponsePreview
       name={name}
       bylineHint={
-        <RemoteAgentHint
-          session={session}
-          viewer={session?.viewer}
-          pubkey={primary}
-        />
+        <>
+          <RemoteAgentHint
+            session={session}
+            viewer={session?.viewer}
+            pubkey={primary}
+          />
+          <AgentOwnerHint
+            session={session}
+            viewer={session?.viewer}
+            pubkey={primary}
+            resolveName={resolveName}
+          />
+        </>
       }
       participants={participants.map((id) => ({
         id,

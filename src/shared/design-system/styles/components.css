@@ -2361,6 +2361,21 @@
     > :is(.navigation-card-row, .navigation-card-footer) {
     --text-subtle: var(--text-row-selected-subtle);
   }
+  /* The sidebar's selected fill brings its own ink, wherever the card sits.
+     Inside the sidebar its navigation recipe already supplies this ink; a card
+     elsewhere, like the All plugins popover or a plugin's own page, would
+     otherwise keep standard text on the fill. Its glyph controls (reorder,
+     pin) take the same ink, at rest and on hover. */
+  .navigation-card:not([data-tone="tonal"], [data-tone="inset"]):has(
+    > .navigation-card-row [aria-current="page"]
+  ) > :is(.navigation-card-row, .navigation-card-footer) {
+    --navigation-item-text: var(--text-sidebar-selected);
+    --text-subtle: var(--text-sidebar-selected);
+    --text-metadata: var(--text-sidebar-selected);
+    --text-quiet-control: var(--text-sidebar-selected);
+    --text-standard: var(--text-sidebar-selected);
+    color: var(--text-sidebar-selected);
+  }
   /* Collection selection is neutral; route selection above keeps sidebar paint. */
   .navigation-card:not([data-tone="tonal"], [data-tone="inset"]):has(
     > .navigation-card-row [aria-current="true"]

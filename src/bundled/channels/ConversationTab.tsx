@@ -34,6 +34,8 @@ import {
   PassMainDraft,
 } from "../../features/messages/reply-hold";
 import type { PageNavigation } from "../../features/navigation/service";
+import { Button } from "../../shared/design-system/ui/Button";
+import messageStyles from "../../features/messages/Messages.module.css";
 import styles from "./ChannelTabs.module.css";
 
 type ConversationTabProps = {
@@ -63,7 +65,7 @@ type ConversationTabProps = {
   onRetryNavigation?: (() => void) | undefined;
   onResolvedRoot?: ((rootId: string) => void) | undefined;
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
-  /** Where a thread shown here lives, when it can open there. */
+  /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
 };
 /** Each secondary conversation retains its own editing and media-review scope. */
@@ -237,6 +239,18 @@ export function ConversationTab({
                 </PassMainDraft>
               ) : (
                 <SoloColumn enabled={soloConversation}>
+                  {parent && !soloConversation && (
+                    <p className={messageStyles.threadParent}>
+                      In{" "}
+                      <Button
+                        variant="link"
+                        size="inline"
+                        onClick={parent.open}
+                      >
+                        {parent.label}
+                      </Button>
+                    </p>
+                  )}
                   <ChannelBody
                     intro={intro}
                     trailing={trailing}

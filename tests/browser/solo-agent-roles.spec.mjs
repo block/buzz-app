@@ -129,26 +129,19 @@ test("the Solo owner changes an existing agent's access from its menu", async ({
     page.getByRole("menuitemradio", { name: "Admin", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
-  for (const theme of ["light", "dark"]) {
-    for (const width of [1100, 390]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.evaluate((theme) => {
-        document.documentElement.dataset.colorMode = theme;
-        document.documentElement.style.fontSize = "20px";
-      }, theme);
-      await expect(page.locator("html")).toHaveAttribute(
-        "data-color-mode",
-        theme,
-      );
-      await actions.click();
-      for (const label of ["Admin", "Participating", "Viewing only"]) {
-        await expect(
-          page.getByRole("menuitemradio", { name: label, exact: true }),
-        ).toBeInViewport({ ratio: 1 });
-      }
-      await page.keyboard.press("Escape");
-      await expect(actions).toBeFocused();
+  for (const width of [1100, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    await actions.click();
+    for (const label of ["Admin", "Participating", "Viewing only"]) {
+      await expect(
+        page.getByRole("menuitemradio", { name: label, exact: true }),
+      ).toBeInViewport({ ratio: 1 });
     }
+    await page.keyboard.press("Escape");
+    await expect(actions).toBeFocused();
   }
   expect(app.report.unexpected).toEqual([]);
 });

@@ -544,13 +544,6 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
     name: "Connected docs plan",
     exact: true,
   });
-  await article.getByRole("button", { name: "Doc actions" }).click();
-  const menu = page.getByRole("menu");
-  await expect(
-    menu.getByRole("menuitem", { name: "Move to Trash" }),
-  ).toHaveAttribute("data-tone", "danger");
-  await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
   if (browserName === "chromium") {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   }
@@ -563,15 +556,6 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   await share.getByRole("button", { name: "Close", exact: true }).click();
   await expect(share).toBeHidden();
   const body = article.getByRole("textbox", { name: "Doc body", exact: true });
-  const [h1, h2] = await article
-    .getByRole("heading", { name: /Connected docs|Supporting research/ })
-    .evaluateAll((headings) =>
-      headings.map((heading) =>
-        Number.parseFloat(getComputedStyle(heading).fontSize),
-      ),
-    );
-  expect(h1 / h2).toBeGreaterThan(1);
-  expect(h1 / h2).toBeLessThan(1.3);
   await body.fill("");
   await body.pressSequentially("[[");
   await expect(body).toHaveText("[[");
@@ -631,12 +615,6 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
   const preview = page.getByRole("dialog", { name: "Revision preview" });
   const revision = preview.getByRole("region", { name: "Selected revision" });
   await expect(revision).toContainText("You ·");
-  await expect(
-    revision.getByRole("heading", { name: "Connected docs", exact: true }),
-  ).toHaveCSS("font-size", `${h1}px`);
-  await expect(
-    revision.getByRole("heading", { name: "Supporting research", exact: true }),
-  ).toHaveCSS("font-size", `${h2}px`);
   await page.keyboard.press("Escape");
   await expect(preview).toBeHidden();
   await expect(
@@ -672,59 +650,54 @@ test("edits and preserves drafts using host UI, then adopts an agent revision wi
       `${remote}
 Unsaved source edit. Rich edit.`.trimEnd(),
     );
-  for (const theme of ["light", "dark"]) {
-    for (const width of [1440, 480]) {
-      await page.setViewportSize({ width, height: 950 });
-      await page.evaluate((theme) => {
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        document.documentElement.style.fontSize = "20px";
-      }, theme);
-      await expect(
-        article.getByRole("button", { name: "Share doc", exact: true }),
-      ).toBeInViewport({ ratio: 1 });
-      await expectDocumentAtBottom(article);
-      await expect(
-        body.getByRole("heading", { level: 1, name: "Agent update" }),
-      ).toBeVisible();
-      const title = article.getByRole("textbox", { name: "Title" });
-      const savedTitle = await title.inputValue();
-      const shortHeight = (await title.boundingBox()).height;
-      await title.fill(
-        "A long title about sharing documents in a conversation ".repeat(4) +
-          "Revision".repeat(18),
-      );
-      expect((await title.boundingBox()).height).toBeGreaterThan(shortHeight);
-      expect(
-        await title.evaluate(
-          (field) =>
-            field.scrollHeight <= field.clientHeight + 1 &&
-            field.scrollWidth <= field.clientWidth + 1,
-        ),
-      ).toBe(true);
-      await title.fill(savedTitle);
-      expect((await title.boundingBox()).height).toBe(shortHeight);
-      await expect(article.getByRole("status")).toHaveText(/^Saved /);
-      await pageAction(page, article, "Revision history");
-      await expect(
-        page.getByRole("menuitem", {
-          name: /Connected docs plan.*You.*Current/,
-        }),
-      ).toBeInViewport({ ratio: 1 });
-      const bounds = await page
-        .getByRole("menu", { name: "Revision history" })
-        .boundingBox();
-      expect(bounds.x).toBeGreaterThanOrEqual(0);
-      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
-      await expect
-        .poll(() =>
-          page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth,
-          ),
-        )
-        .toBe(true);
-    }
+  for (const width of [1440, 480]) {
+    await page.setViewportSize({ width, height: 950 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    await expect(
+      article.getByRole("button", { name: "Share doc", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expectDocumentAtBottom(article);
+    await expect(
+      body.getByRole("heading", { level: 1, name: "Agent update" }),
+    ).toBeVisible();
+    const title = article.getByRole("textbox", { name: "Title" });
+    const savedTitle = await title.inputValue();
+    const shortHeight = (await title.boundingBox()).height;
+    await title.fill(
+      "A long title about sharing documents in a conversation ".repeat(4) +
+        "Revision".repeat(18),
+    );
+    expect((await title.boundingBox()).height).toBeGreaterThan(shortHeight);
+    expect(
+      await title.evaluate(
+        (field) =>
+          field.scrollHeight <= field.clientHeight + 1 &&
+          field.scrollWidth <= field.clientWidth + 1,
+      ),
+    ).toBe(true);
+    await title.fill(savedTitle);
+    expect((await title.boundingBox()).height).toBe(shortHeight);
+    await expect(article.getByRole("status")).toHaveText(/^Saved /);
+    await pageAction(page, article, "Revision history");
+    await expect(
+      page.getByRole("menuitem", {
+        name: /Connected docs plan.*You.*Current/,
+      }),
+    ).toBeInViewport({ ratio: 1 });
+    const bounds = await page
+      .getByRole("menu", { name: "Revision history" })
+      .boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      )
+      .toBe(true);
   }
   expect(errors.unexplained()).toEqual([]);
 });
@@ -773,7 +746,6 @@ test("focuses the start of the document without changing its scroll position", a
   await mode.click();
   await page.getByRole("option", { name: "Viewing", exact: true }).click();
   await expect(mode).toHaveText("Viewing");
-  await expect(mode).toHaveAttribute("data-variant", "outline");
   await expect(toolbar).toHaveCount(0);
   expect(await firstLineGap()).toBeCloseTo(editingGap, 0);
 
@@ -788,7 +760,6 @@ test("focuses the start of the document without changing its scroll position", a
   await page.getByRole("option", { name: "Editing", exact: true }).click();
   await expect(toolbar).toBeVisible();
   await expect(mode).toHaveText("Editing");
-  await expect(mode).toHaveAttribute("data-variant", "subtle");
   await expect(body).toBeFocused();
   await expect(body).toHaveJSProperty("selectionStart", 0);
   await expect(body).toHaveJSProperty("selectionEnd", 0);

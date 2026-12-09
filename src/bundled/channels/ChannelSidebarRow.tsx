@@ -1,5 +1,6 @@
 import { FadingLabel } from "./FadingLabel";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
+import { TeamRowLeadContext } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   captureSidebarDeparture,
   recoverSidebarFocus,
@@ -9,9 +10,11 @@ import { useSpringLoaded } from "../../features/messages/spring-loaded-drag";
 import type { Navigation } from "../../features/navigation/controller";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { BellSlashIcon, XIcon } from "../../shared/design-system/icons/index";
 import { useIsPresent } from "motion/react";
 import {
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -25,6 +28,7 @@ import styles from "./ChannelSidebarRow.module.css";
 export function ChannelSidebarRow({
   channel,
   icon,
+  tile,
   nameAccessory,
   title,
   badge,
@@ -34,6 +38,7 @@ export function ChannelSidebarRow({
   dmVisualSpacing = false,
   wrapSelect,
   selected,
+  held = false,
   presenceDescription,
   sharedDescription,
   sharedAction,
@@ -49,6 +54,8 @@ export function ChannelSidebarRow({
 }: {
   channel: ChannelSummary;
   icon: ReactNode;
+  /** Draw the row as this identity tile, named by tooltip, in a card of icons. */
+  tile?: ReactNode;
   nameAccessory?: ReactNode;
   /** Rendered in place of the channel name, which stays its text. */
   title?: ReactNode;
@@ -61,6 +68,8 @@ export function ChannelSidebarRow({
   dmVisualSpacing?: boolean;
   wrapSelect?: ((trigger: ReactElement) => ReactNode) | undefined;
   selected?: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   presenceDescription?: string | undefined;
   sharedDescription?: string | undefined;
   sharedAction?: ReactNode;
@@ -76,6 +85,9 @@ export function ChannelSidebarRow({
 }) {
   const selectRef = useRef<HTMLButtonElement>(null);
   const present = useIsPresent();
+  // A Team row's Lead chip: a tile has no name to follow.
+  const teamRowLead = useContext(TeamRowLeadContext);
+  const lead = tile ? undefined : teamRowLead;
   useLayoutEffect(() => {
     const button = selectRef.current;
     if (!button || !present) return;
@@ -138,16 +150,18 @@ export function ChannelSidebarRow({
       }
       data-working={working || undefined}
       aria-current={selected === channel.id ? "page" : undefined}
+      data-card-held={held || undefined}
       aria-describedby={presenceDescription ? presenceId : sharedDescription}
       onPointerEnter={() => onPrepare(channel.id)}
       onFocus={() => onPrepare(channel.id)}
       {...(onRename ? soloActivation : { onClick: activate })}
       {...springLoaded}
       selected={selected === channel.id}
+      variant={tile ? "avatar" : "row"}
       label={
         <span
           className={styles.nameContent}
-          data-name-accessory={muted || nameAccessory ? "" : undefined}
+          data-name-accessory={muted || nameAccessory || lead ? "" : undefined}
         >
           <FadingLabel className={styles.label}>
             {title ?? channel.name}
@@ -158,32 +172,68 @@ export function ChannelSidebarRow({
             </span>
           )}
           {nameAccessory}
+          {lead?.space}
         </span>
       }
       icon={
-        <span
-          className={styles.iconSpace}
-          data-channel-row-icon=""
-          data-dm-visual={dmVisualSpacing || undefined}
-        >
-          {icon}
-        </span>
-      }
-      trailing={
-        badge && (
-          <span className={styles.badges} data-working={working || undefined}>
-            {badge}
+        tile ? (
+          <span className={styles.tile} aria-hidden="true">
+            {tile}
+          </span>
+        ) : (
+          <span
+            className={styles.iconSpace}
+            data-channel-row-icon=""
+            data-dm-visual={dmVisualSpacing || undefined}
+          >
+            {icon}
           </span>
         )
       }
+      trailing={
+        badge &&
+        (tile ? (
+          // Inside the button, like a row's badges, so unread scans that
+          // resolve a marker to its row find it in either display.
+          <span className={styles.tileBadge}>{badge}</span>
+        ) : (
+          <span className={styles.badges} data-working={working || undefined}>
+            {badge}
+          </span>
+        ))
+      }
     />
   );
+  if (tile) {
+    const name = typeof title === "string" ? title : channel.name;
+    return (
+      <div
+        className={styles.tileRow}
+        data-channel-sidebar-row=""
+        data-ordinary={ordinary || undefined}
+        data-selected={selected === channel.id || undefined}
+      >
+        {/* The activity popover owns the button, so the name hint sits around it. */}
+        <Tooltip content={name} hint="dock">
+          <span className={styles.tileTarget}>
+            {wrapSelect ? wrapSelect(selectButton) : selectButton}
+          </span>
+        </Tooltip>
+        {presenceDescription && (
+          <span className="sr-only" id={presenceId}>
+            {presenceDescription}
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       className={styles.row}
       data-channel-sidebar-row=""
       data-ordinary={ordinary || undefined}
       data-selected={selected === channel.id || undefined}
+      data-working={working || undefined}
       data-row-action={rowActionKind}
       data-action-menu-open={actionMenuOpen || undefined}
     >
@@ -196,6 +246,7 @@ export function ChannelSidebarRow({
         )}
       </div>
 
+      {lead?.slot}
       {sharedAction}
 
       {menuAction}

@@ -31,6 +31,11 @@ export const BASE_UI_PARTS = {
     docs: "checkbox",
     module: "@base-ui/react/checkbox",
   },
+  checkboxGroup: {
+    name: "Checkbox Group",
+    docs: "checkbox-group",
+    module: "@base-ui/react/checkbox-group",
+  },
   avatar: { name: "Avatar", docs: "avatar", module: "@base-ui/react/avatar" },
   button: { name: "Button", docs: "button", module: "@base-ui/react/button" },
   contextMenu: {
@@ -40,6 +45,7 @@ export const BASE_UI_PARTS = {
   },
   field: { name: "Field", docs: "field", module: "@base-ui/react/field" },
   input: { name: "Input", docs: "input", module: "@base-ui/react/input" },
+  meter: { name: "Meter", docs: "meter", module: "@base-ui/react/meter" },
   menu: { name: "Menu", docs: "menu", module: "@base-ui/react/menu" },
   select: { name: "Select", docs: "select", module: "@base-ui/react/select" },
   combobox: {
@@ -136,6 +142,41 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/EmptyState.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
+    slug: "tour",
+    name: "Tour",
+    purpose:
+      "Introduce a shipped change with a few short pages beside the feature they explain.",
+    behavior:
+      "Composes the shared popover surface. Opens without taking focus and ignores outside clicks so work can continue; Escape and Close dismiss it. Each page pairs a decorative visual with a title and optional description. Dots show progress, Back and Next page through, and the forward action carries the device accent. Arrow keys page while focus is inside. Callers own when it appears and remember that it was seen.",
+    variants: ["single page", "multi-page", "final page"],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/Tour.tsx",
+    baseUi: [BASE_UI_PARTS.popover],
+    composes: ["popover", "button", "icon-button"],
+  },
+  {
+    slug: "schematic",
+    name: "Schematic",
+    purpose:
+      "Draw simplified product UI, such as cards, rows, handles and a hand, to illustrate a gesture.",
+    behavior:
+      "Decorative and hidden from assistive tech, so surrounding copy carries the meaning. Parts share one looping timeline (grow, expand, lift, yield, row entry, drag and double-tap); reduced motion holds the finished frame, and a still scene never loops. An alternate drawing takes turns with the main one, one loop each, swapping while the scene is faded out. The resize grip sits inside the card's bottom edge, as in the app. Accent marks only the part a scene is about.",
+    variants: [
+      "grow",
+      "expand",
+      "reorder",
+      "rows entering",
+      "alternating",
+      "still",
+    ],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/Schematic.tsx",
     baseUi: [],
     composes: [],
   },
@@ -241,13 +282,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
   {
     slug: "checkbox",
     name: "Checkbox",
-    purpose: "Choose an independent option.",
+    purpose: "Choose independent options, individually or in a labelled group.",
     behavior: "Base UI owns form and keyboard semantics.",
-    variants: ["default", "size: sm | md", "disabled", "invalid"],
+    variants: ["default", "card", "size: sm | md", "disabled", "invalid"],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/Checkbox.tsx",
-    baseUi: [BASE_UI_PARTS.checkbox],
+    baseUi: [BASE_UI_PARTS.checkbox, BASE_UI_PARTS.checkboxGroup],
     composes: [],
   },
 
@@ -384,32 +425,32 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: ["panel-header"],
   },
   {
-    slug: "theme-picker",
-    name: "ThemePicker",
-    purpose:
-      "Choose System, Light, or Dark using miniature interface previews with the selected message color.",
-    behavior: "Shared radio keyboard navigation and accessible choice labels.",
-    variants: ["default"],
-    status: "proposed",
-    collection: "components",
-    owner: "Buzz Settings",
-    source: "shared/design-system/ui/ThemePicker.tsx",
-    baseUi: [],
-    composes: ["field", "radio-group"],
-  },
-  {
     slug: "badge",
     name: "Badge",
     purpose:
       "Present concise, non-interactive metadata such as a search result’s Best match label.",
     behavior:
-      "XS text capsule with neutral and success tones. Not focusable or interactive.",
-    variants: ["xs neutral", "xs success"],
+      "Non-interactive XS text capsule with neutral, success, warning, and danger tones.",
+    variants: ["xs neutral", "xs success", "xs warning", "xs danger"],
     status: "proposed",
     collection: "components",
     owner: "Global search",
     source: "shared/design-system/ui/Badge.tsx",
     baseUi: [],
+    composes: [],
+  },
+  {
+    slug: "meter",
+    name: "Meter",
+    purpose: "Show how much of a known capacity is in use.",
+    behavior:
+      "Displays a filled track with a prominent value in its full view.",
+    variants: ["capacity", "compact"],
+    status: "proposed",
+    collection: "components",
+    owner: "Docs",
+    source: "shared/design-system/ui/Meter.tsx",
+    baseUi: [BASE_UI_PARTS.meter],
     composes: [],
   },
   {
@@ -419,7 +460,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Show a quiet item count, such as drafts, at the end of a navigation row.",
     behavior:
       "Image role with an exact spoken count; caps the visible number at 99+. Not interactive.",
-    variants: ["single digit", "multiple digits", "capped", "selected row"],
+    variants: [
+      "single digit",
+      "multiple digits",
+      "capped",
+      "selected row",
+      "corner",
+    ],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -509,6 +556,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "slider",
+    name: "Slider",
+    purpose:
+      "Choose one of a few ordered steps, such as sizes, by dragging or with the arrow keys. The current step's name shows beside the track.",
+    behavior:
+      "Base UI owns dragging and keyboard behavior; the step name is announced as the value.",
+    variants: ["steps", "disabled", "named by a visible title or a label"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Design system",
+    source: "shared/design-system/ui/Slider.tsx",
+    baseUi: [BASE_UI_PARTS.slider],
+    composes: [],
+  },
+  {
     slug: "button",
     name: "Button",
     purpose:
@@ -590,6 +652,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "avatar",
       "media",
       "bare (no background in any state; glyph-state toggles use 20px artwork at sm; row-revealed actions retain standard artwork sizing)",
+      "glyph (no background in any state; the icon is quiet at rest and full strength on hover, press or focus; for actions inside a row with its own hover)",
       "shape: inset (container radius minus inset via --control-inset-radius) | control (default, 10px) | round (avatar default) | row-end | squircle (prominent avatar edit action)",
       "size: xs (20px, 12px icon) | sm (default, 32px, 16px icon) | md (40px) | lg (52px)",
       "emoji: a glyph in place of the icon, at --size-emoji-inline",
@@ -614,6 +677,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "small",
       "default",
       "large",
+      "xlarge",
       "fill",
       "circle",
       "squircle",
@@ -707,6 +771,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "message",
       "link",
       "resolved preview",
+      "avatar",
       "loading",
       "unresolved",
     ],
@@ -715,7 +780,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     owner: "desktop-new Messages",
     source: "shared/design-system/ui/InlineChip.tsx",
     baseUi: [],
-    composes: ["preview-card"],
+    composes: ["preview-card", "avatar"],
   },
   {
     slug: "full-page-surface",
@@ -806,7 +871,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose: "A compact filter field with a search cue and clear action.",
     behavior:
       "Base UI Field and Input; trailing actions sit after Clear inside the shared frame.",
-    variants: ["default", "capsule", "palette"],
+    variants: ["default", "capsule", "compact", "palette"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",

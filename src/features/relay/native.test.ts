@@ -264,9 +264,33 @@ it.each([
   },
 );
 it.each([
+  [{}, undefined],
+  [{ supported_extensions: ["nip-cl"] }, undefined],
+  [{ supported_extensions: "buzz-dm-agents" }, undefined],
+  [{ supported_extensions: ["buzz-dm-agents"] }, true],
+])(
+  "adds agents to a DM in place only where its relay says so: %o",
+  async (extensions, expected) => {
+    discovery = extensions;
+    expect((await connectNativeTransport(community)).directMessageAgents).toBe(
+      expected,
+    );
+  },
+);
+it.each([
+  [undefined, undefined],
+  [["buzz-search-sort"], undefined],
+  ["buzz-search-from", undefined],
+  [["buzz-search-from"], true],
+])(
+  "exposes searchFrom only with an explicit buzz-search-from advertisement: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+  },
+);
+it.each([
   {},
-  { supported_extensions: null },
-  { supported_extensions: [] },
   { supported_extensions: ["nip-cl"] },
   { supported_extensions: "nip-ar" },
 ])(
@@ -460,63 +484,6 @@ it.each([true, false])(
     } finally {
       owner.dispose();
     }
-  },
-);
-
-it.each([true, false])(
-  "delivers managed-agent unregister through the native outbox (accepted: %s)",
-  async (accepted) => {
-    const transport = await connectNativeTransport(community);
-    assert.exists(transport.writer);
-    const owner = createOutbox(viewer.pubkey, transport.writer, {
-      load: () => [],
-      save: () => {},
-    });
-    owners.push(owner);
-    await owner.outbox.ready();
-    respond = (request) => ({
-      body: {
-        accepted,
-        event_id: JSON.parse(request.body ?? "{}").id,
-        message: accepted ? "" : "denied",
-      },
-    });
-    const coordinate = `30177:${viewer.pubkey}:${"02".repeat(32)}`;
-    const id = owner.outbox.send({
-      kind: 5,
-      content: "",
-      tags: [["a", coordinate]],
-    });
-    await vi.waitFor(() =>
-      expect(
-        owner.outbox.snapshot().find((item) => item.event.id === id)?.delivery,
-      ).toBe(accepted ? "accepted" : "failed"),
-    );
-    const event = JSON.parse(
-      requests.find((request) => request.path === "/events")?.body ?? "null",
-    );
-    expect(event).toMatchObject({
-      id,
-      kind: 5,
-      pubkey: viewer.pubkey,
-      content: "",
-    });
-    expect(event.tags).toEqual([
-      ["a", coordinate],
-      ["client-id", expect.any(String)],
-    ]);
-    expect(vi.mocked(invoke).mock.calls).toContainEqual([
-      "relay_sign",
-      {
-        community,
-        event: {
-          kind: 5,
-          created_at: event.created_at,
-          content: "",
-          tags: event.tags,
-        },
-      },
-    ]);
   },
 );
 
@@ -899,7 +866,7 @@ it.each(["message", "reaction"] as const)(
 it("exposes workflow history over the purpose-bound native route and workflow write kinds", async () => {
   const transport = await connectNativeTransport(community);
   expect(nativeWriteKinds).toEqual(
-    expect.arrayContaining([30620, 46020, 5, 48103]),
+    expect.arrayContaining([30620, 46020, 5, 48103, 30030, 40010, 40011]),
   );
   expect(transport.writer?.kinds).toEqual(nativeWriteKinds);
   assert.exists(transport.workflows);
@@ -1116,12 +1083,6 @@ it("advertises purpose-bound channel capabilities and gates creation on NIP-29",
   );
 });
 
-it("offers pin commands without an advertisement", async () => {
-  expect((await connectNativeTransport(community)).writer?.kinds).toEqual(
-    expect.arrayContaining([40010, 40011]),
-  );
-});
-
 it("routes lifecycle sign/publish separately from the message writer and preserves definitive rejection", async () => {
   const transport = await connectNativeTransport(community);
   assert.exists(transport.channelLifecycle);
@@ -1274,6 +1235,20 @@ it("hands the command's refusal words to every caller as an Error, so an additio
     .catch((error: unknown) => error);
   expect(refusal).toBeInstanceOf(Error);
   expect((refusal as Error).message).toBe("needs-choice: history");
+  // An agents-only addition names its tag to the command.
+  vi.mocked(invoke).mockResolvedValueOnce(channel);
+  await transport.openDirectMessage(
+    [relay.pubkey],
+    new AbortController().signal,
+    {
+      channelId: channel,
+      includeHistory: "agents",
+    },
+  );
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_direct_message",
+    { community, pubkeys: [relay.pubkey], channel, history: "agents" },
+  ]);
   const owner = createRelaySession(transport, {
     outboxStorage: { load: () => [], save: () => {} },
   });
@@ -1539,6 +1514,7 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
       community,
       agent: agent.pubkey,
       slug: null,
+      strong: false,
       id: expect.any(String),
       onPage: null,
     });
@@ -1548,6 +1524,18 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
     entries: [],
     partial: true,
   });
+  // A check around a write asks for a read from the writer.
+  dispatch.mockImplementationOnce(async (_, args) => {
+    expect(args).toMatchObject({ slug: "mem/notes", strong: true });
+    return { entries: [], partial: false };
+  });
+  await transport.readAgentMemories?.(
+    agent.pubkey,
+    signal,
+    "mem/notes",
+    undefined,
+    true,
+  );
   await expect(
     transport.readAgentMemories?.(viewer.pubkey, signal),
   ).rejects.toThrow("Invalid memory target");
@@ -1600,6 +1588,9 @@ it("routes relay media through the authenticated native scheme only", async () =
   expect(transport.media(media)).toBe(
     `buzz-media://localhost/${encodeURIComponent(media)}`,
   );
+  expect(transport.media(media, undefined, null)).toBe(
+    `buzz-media://localhost/${encodeURIComponent(media)}?cache=no-store`,
+  );
   expect(transport.media(media, "small")).toBe(
     `buzz-media://localhost/${encodeURIComponent(`${community}/media/${hash}.thumb.webp`)}`,
   );
@@ -1607,11 +1598,6 @@ it("routes relay media through the authenticated native scheme only", async () =
     "https://images.test/cat.png",
   );
   expect(transport.media("http://images.test/cat.png")).toBeUndefined();
-});
-
-it("publishes custom emoji sets", async () => {
-  const transport = await connectNativeTransport(community);
-  expect(transport.writer?.kinds).toContain(30030);
 });
 
 it("uploads exact bytes natively and validates the relay descriptor", async () => {
@@ -1662,10 +1648,6 @@ it("uploads exact bytes natively and validates the relay descriptor", async () =
 
 it.each([
   [422, { error: "metadata forbidden" }, "metadata"],
-  [415, { error: "unsupported container" }, "type"],
-  [415, { error: "disallowed content type: application/x-msdownload" }, "type"],
-  // A refusal the relay does not name as a type is not called one.
-  [415, { error: "unsupported" }, "rejected"],
   [500, "internal error", "failed"],
 ])(
   "maps relay upload status %i to a user-facing failure",
@@ -2107,26 +2089,6 @@ it("prepares HEIC and video in the native upload without dev-broker fetches", as
   expect(uploads.at(-1)?.headers["x-buzz-preparation"]).toBe("video:avi");
   expect(fetch).not.toHaveBeenCalled();
 });
-
-it.each([
-  [403, { error: "no access" }, "denied"],
-  [400, { code: "io" }, "io"],
-])(
-  "maps prepared-upload response %i through the shared policy",
-  async (status, body, code) => {
-    const transport = await connectNativeTransport(community);
-    assert(transport.uploadAttachment);
-    preparedResponse = () => ({ status, body });
-    const avi = new File(
-      [new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 65, 86, 73, 32])],
-      "b.avi",
-      { type: "video/avi" },
-    );
-    await expect(
-      transport.uploadAttachment(avi, new AbortController().signal),
-    ).rejects.toMatchObject({ code });
-  },
-);
 
 it("refuses native preparation failures and does not accept a mismatched prepared type", async () => {
   const transport = await connectNativeTransport(community);

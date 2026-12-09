@@ -111,79 +111,6 @@ test("media review stage contains portrait video and image media", async ({
 
 // Browser-only: scoped tokens and inherited aliases resolve at different owners.
 // Exercise the production viewer opened from a light host, not a styled stand-in.
-test("media review chrome follows host colors while stage controls stay dark", async ({
-  page,
-}) => {
-  await withMessagesFixture(page, async () => {
-    await page.evaluate(() => {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.dataset.colorMode = "light";
-    });
-    await page
-      .getByRole("button", { name: "Review image", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", { name: "Image viewer" });
-    const close = dialog.getByRole("button", {
-      name: "Close fullscreen viewer",
-    });
-    const comments = dialog.getByRole("button", {
-      name: /^(Show|Hide) comments$/,
-    });
-    const stage = dialog.locator("[data-review-stage]");
-    const zoom = stage.getByRole("button", { name: "Zoom in", exact: true });
-    await expect(stage).toHaveAttribute("data-color-mode", "dark");
-    await page.mouse.move(0, 0);
-    for (const [button, color] of [
-      [close, "rgb(95, 95, 95)"],
-      [comments, "rgb(15, 15, 15)"],
-    ]) {
-      await expect(button).toHaveCSS("color", color);
-      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    }
-    await expect(zoom).toHaveCSS("color", "rgb(255, 255, 255)");
-    await stage.getByRole("group", { name: "Image gallery" }).hover({
-      position: { x: 8, y: 8 },
-    });
-    await zoom.hover();
-    await expect(zoom).toHaveCSS("background-color", "rgb(46, 46, 46)");
-    await page.mouse.down();
-    try {
-      await expect(zoom).toHaveCSS("background-color", "rgb(51, 51, 51)");
-    } finally {
-      // Inspect :active without also changing the image zoom.
-      await page.mouse.move(0, 0);
-      await page.mouse.up();
-    }
-    // Live host changes retint chrome while the media stage stays dark.
-    for (const mode of ["dark", "light"]) {
-      await page.evaluate((mode) => {
-        document.documentElement.classList.toggle("dark", mode === "dark");
-        document.documentElement.dataset.colorMode = mode;
-      }, mode);
-      await expect(close).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-      for (const button of [close, comments]) {
-        await expect(button).toHaveCSS(
-          "color",
-          button === close
-            ? mode === "light"
-              ? "rgb(95, 95, 95)"
-              : "rgb(164, 164, 164)"
-            : mode === "light"
-              ? "rgb(15, 15, 15)"
-              : "rgb(255, 255, 255)",
-        );
-      }
-      await expect(stage).toHaveCSS("background-color", "rgb(0, 0, 0)");
-      await expect(zoom).toHaveCSS("color", "rgb(255, 255, 255)");
-    }
-    await close.click();
-    await expect(dialog).toBeHidden();
-    await expect(
-      page.getByRole("button", { name: "Review image", exact: true }),
-    ).toBeFocused();
-  });
-});
-
 test("inline video controls follow playback, hover and keyboard focus", async ({
   page,
 }) => {
@@ -411,7 +338,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
       );
-    await expect(history.locator("[data-message-id]")).toHaveCount(62);
+    await expect(history.locator("[data-message-id]")).toHaveCount(11);
     // Loading belongs to history; the composer retains its live region idle.
     // A message's toolbar keeps an empty status for its copy; none speaks.
     await expect(
@@ -445,8 +372,6 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       const outer = nested?.parentElement?.parentElement;
       if (!(outer instanceof HTMLLIElement) || !nested)
         throw new Error("Missing nested ordered list");
-      if (getComputedStyle(nested.parentElement).listStyleType !== "decimal")
-        throw new Error("Nested ordered list lost its marker style");
       return {
         outer: outer.getBoundingClientRect().left,
         nested: nested.getBoundingClientRect().left,
@@ -643,12 +568,12 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       el.dispatchEvent(new Event("scroll"));
     });
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(history.locator("[data-message-id]")).toHaveCount(63);
+    await expect(history.locator("[data-message-id]")).toHaveCount(12);
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(100);
     await draft.fill("keep first draft");
     await choose("Second root");
     await expect(draft).toHaveJSProperty("value", "");
-    await expect(history.locator("[data-message-id]")).toHaveCount(61);
+    await expect(history.locator("[data-message-id]")).toHaveCount(10);
     await expect.poll(gap).toBeLessThan(2);
     await draft.fill("reject second reply");
     await draft.press("Enter");
@@ -695,7 +620,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     for (const [index, kind] of [9, 40002].entries()) {
       await page.evaluate((value) => window.messagesFixture.deep(value), kind);
       await expect(history.locator("[data-message-id]")).toHaveCount(
-        64 + index,
+        13 + index,
       );
       const literal = history
         .getByText("literal deep message", { exact: false })

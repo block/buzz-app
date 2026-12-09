@@ -177,6 +177,142 @@ test.describe("plugin sidebar contributions", () => {
     },
   );
 
+  appTest(
+    "moves a contributed card among Buzz's own sections",
+    async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/work";
+      const before = await order();
+      // Team takes rows, which can't move in this host: cards still land by it.
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      const from = await source.locator("summary").boundingBox();
+      if (!from) throw new Error("The card header is unavailable");
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y - 12, {
+        steps: 3,
+      });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      // Above the section's header middle lands before it.
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+      // The move stays local: Buzz's own sections keep their order.
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
+  appTest(
+    "moves a card without a header by its body",
+    async ({ page, app }) => {
+      await page.addInitScript(() => {
+        window.fixtureHeaderlessCard = true;
+      });
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/agenda";
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const body = source.getByRole("group", { name: "Agenda" });
+      await expect(body).toBeVisible();
+      const before = await order();
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      await body.scrollIntoViewIfNeeded();
+      await expect(body).toBeInViewport({ ratio: 1 });
+      const header = await destination.locator("summary").boundingBox();
+      const tall = await body.boundingBox();
+      if (!header || !tall) throw new Error("The cards are unavailable");
+      // Tall enough that a preview the size of the body would show.
+      expect(tall.height).toBeGreaterThan(header.height * 4);
+
+      // Grab its text, well below the body's top edge.
+      const grab = await source.getByText("Retro").boundingBox();
+      if (!grab) throw new Error("The card's text is unavailable");
+      const x = grab.x + grab.width / 2;
+      const y = grab.y + grab.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 12, { steps: 3 });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // The preview is the card's header alone, under the pointer.
+      const preview = await page
+        .locator("[data-card-drag-preview]")
+        .boundingBox();
+      if (!preview) throw new Error("The drag preview is unavailable");
+      expect(preview.height).toBeLessThan(header.height * 2);
+      expect(preview.y).toBeLessThan(y - 12);
+      expect(preview.y + preview.height).toBeGreaterThan(y - 12);
+
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+
+      // After the drag, the card's controls and fields take clicks again.
+      const prepared = source.getByRole("checkbox", { name: "Prepared" });
+      await prepared.click();
+      await expect(prepared).toBeChecked();
+      const note = source.getByRole("textbox", { name: "Agenda note" });
+      await note.click();
+      await page.keyboard.type("Bring slides");
+      await expect(note).toHaveValue("Bring slides");
+
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
   appTest.describe("failed section icon recovery", () => {
     appTest.use({ expectedSidebarIconFailure: true });
 
@@ -927,6 +1063,138 @@ appTest.describe("Solo header accessories", () => {
         },
       );
     });
+
+    appTest(
+      "shows the Lead chip after the title, clear of the row's actions",
+      async ({ page, app }, testInfo) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead`,
+        );
+        await openPage(page, "Messages");
+        const group = page.locator('[data-team-row-channel-group="alpha"]');
+        const chip = group.getByRole("button", {
+          name: "Open Lead: alpha Lead",
+        });
+        const channel = group.getByRole("button", { name: title, exact: true });
+        const newTask = group.getByRole("button", {
+          name: `New task in ${title}`,
+        });
+        const actions = group.getByRole("button", {
+          name: `Actions for ${title}`,
+        });
+        // A pointer that lands straight on the resting chip's trailing part,
+        // where the hidden New task and revealed actions sit, opens the Lead.
+        const pressRestingChip = async () => {
+          await page.mouse.move(0, 0);
+          await expect(actions).toHaveCSS("opacity", "0");
+          const resting = await chip.boundingBox();
+          await page.mouse.move(
+            resting.x + resting.width - 24,
+            resting.y + resting.height / 2,
+          );
+          await expect(actions).toHaveCSS("opacity", "1");
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(chip).toHaveAttribute("aria-current", "page");
+        };
+        // The name truncates before the chip, and the chip stays on its line.
+        const layout = () =>
+          group.evaluate((element) => {
+            const space = element.querySelector("[data-team-row-lead-space]");
+            const name = space?.parentElement?.firstElementChild;
+            const chip = element.querySelector("[data-team-row-lead]");
+            const row = element.querySelector("[data-channel-id]");
+            const box = (node) => node?.getBoundingClientRect().toJSON();
+            return {
+              name: box(name),
+              chip: box(chip),
+              row: box(row),
+              truncated: name ? name.scrollWidth > name.clientWidth : false,
+            };
+          });
+        const shot = (name) =>
+          group.screenshot({
+            path: testInfo.outputPath(
+              `team-row-lead-${name}-${testInfo.project.name}.png`,
+            ),
+          });
+        // Another channel is open: the row rests unselected.
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        for (const mode of ["light", "dark"]) {
+          await page.evaluate(
+            (mode) =>
+              document.documentElement.setAttribute("data-color-mode", mode),
+            mode,
+          );
+          await page.mouse.move(0, 0);
+          await expect(chip.getByText("Lead", { exact: true })).toBeVisible();
+          const rest = await layout();
+          expect(rest.truncated).toBe(true);
+          expect(rest.chip.left).toBeGreaterThanOrEqual(rest.name.right);
+          expect(rest.chip.right).toBeLessThanOrEqual(rest.row.right);
+          expect(
+            Math.abs(
+              rest.chip.top +
+                rest.chip.height / 2 -
+                (rest.row.top + rest.row.height / 2),
+            ),
+          ).toBeLessThan(2);
+          await shot(`rest-${mode}`);
+          // The revealed row actions keep their own place beside the chip.
+          await channel.hover({ position: { x: 60, y: 8 } });
+          await expect(newTask).toHaveCSS("opacity", "1");
+          const hovered = await layout();
+          expect(hovered.chip.left).toBeGreaterThanOrEqual(hovered.name.right);
+          // Actions leads the revealed pair, so the chip ends before it.
+          expect(hovered.chip.right).toBeLessThanOrEqual(
+            (await actions.boundingBox()).x,
+          );
+          await shot(`row-hover-${mode}`);
+        }
+        await pressRestingChip();
+        // An open Lead marks only its chip: the unselected row, and so its
+        // Actions button, keeps the sidebar's ink.
+        const ink = await actions.evaluate((element) => {
+          const row = element.closest("[data-channel-sidebar-row]");
+          const value = (node) =>
+            getComputedStyle(node).getPropertyValue("--text-standard");
+          return { row: value(row), around: value(row.parentElement) };
+        });
+        expect(ink.row).toBe(ink.around);
+        await page.mouse.move(0, 0);
+        await shot("lead-open-dark");
+
+        // A narrow row keeps the avatar and drops the chip's text.
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "20px";
+        });
+        await expect(chip.getByText("Lead", { exact: true })).toBeHidden();
+        const narrow = await layout();
+        expect(narrow.chip.left).toBeGreaterThanOrEqual(narrow.name.right);
+        expect(narrow.chip.width).toBeLessThan(narrow.chip.height * 1.5);
+
+        // Without New task, a truncated name still moves the chip clear of
+        // the revealed Actions button.
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead&team-row-read-only`,
+        );
+        await openPage(page, "Messages");
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        await page.mouse.move(0, 0);
+        await expect(newTask).toHaveCount(0);
+        expect((await layout()).truncated).toBe(true);
+        await pressRestingChip();
+        await channel.hover({ position: { x: 60, y: 8 } });
+        await expect(actions).toHaveCSS("opacity", "1");
+        await expect
+          .poll(
+            async () =>
+              (await chip.boundingBox()).x + (await chip.boundingBox()).width,
+          )
+          .toBeLessThanOrEqual((await actions.boundingBox()).x);
+      },
+    );
 
     appTest("use the selected row's ink on its fill", async ({ page, app }) => {
       await admitNewTask(page);

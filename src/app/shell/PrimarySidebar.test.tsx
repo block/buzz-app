@@ -40,7 +40,8 @@ import type { ChannelDetailsCapability } from "../../features/relay/channel-deta
 import { SIDEBAR_REVEAL_BUDGET_MS } from "../../bundled/channels/useSidebarStartup";
 import { teamSidebarSource } from "../../bundled/channels/TeamSidebarSource";
 import type { RegisteredSidebarSectionSource } from "../../features/channel-navigation/sidebar-section-components";
-import type { RegisteredSidebarSection } from "../../features/channel-navigation/sidebar-sections-service";
+import type { RegisteredSidebarCard } from "../../features/channel-navigation/sidebar-sections-service";
+import { sidebarRowsCard } from "../../features/channel-navigation/SidebarRowsCard";
 stubAvatarBrowserApis();
 afterEach(() => {
   cleanup();
@@ -213,7 +214,7 @@ it("keeps focus on a different chat after an Enter-save finishes", async () => {
   );
   expect(destination).toHaveFocus();
 });
-it("shows only chats under a plugin restriction and restores the other sections after", async () => {
+it("shows only chats and the Plugins card under a plugin restriction and restores the other sections after", async () => {
   let restrictions: readonly RegisteredSidebarRestriction[] = [];
   const listeners = new Set<() => void>();
   const publish = (next: readonly RegisteredSidebarRestriction[]) => {
@@ -228,20 +229,22 @@ it("shows only chats under a plugin restriction and restores the other sections 
     },
     restrict: () => () => {},
   };
-  const contributions: readonly RegisteredSidebarSection[] = [
+  const contributions: readonly RegisteredSidebarCard[] = [
     {
-      version: 1,
-      id: "inventory",
+      ...sidebarRowsCard({
+        version: 1,
+        id: "inventory",
+        title: "Plugin heading",
+        icon: null,
+        rows: {
+          snapshot: () => sectionRows,
+          subscribe: () => () => {},
+        },
+        select: () => conversationTarget(scope, "team"),
+      }),
       key: "test.sidebar/inventory",
       pluginId: "test.sidebar",
       revision: "fixture",
-      title: "Plugin heading",
-      icon: null,
-      rows: {
-        snapshot: () => sectionRows,
-        subscribe: () => () => {},
-      },
-      select: () => conversationTarget(scope, "team"),
     },
   ];
   const sectionRows = [{ id: "plugin-row", label: "Plugin row" }];
@@ -308,7 +311,8 @@ it("shows only chats under a plugin restriction and restores the other sections 
   expect(screen.queryByRole("tab")).toBeNull();
   expect(screen.queryByRole("tabpanel")).toBeNull();
   expect(screen.getByText("Focusing")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Inbox" })).toBeNull();
+  // Focus keeps the Plugins card, so its pages stay reachable.
+  expect(screen.getByRole("button", { name: "Inbox" })).toBeVisible();
   expect(screen.getByRole("button", { name: /^Planning/ })).toBeVisible();
   expect(
     screen.queryByRole("button", { name: "More actions for Team" }),
@@ -349,7 +353,10 @@ it("keeps Solo creation to chats and the New menu above the sections", async () 
     pluginId: "buzz.channels",
     pageId: "channels",
     scope: { viewer, communityOrigin: "https://relay.test" },
-    route: { version: 1, params: "new-message" },
+    route: {
+      version: 1,
+      params: { kind: "new-message", at: expect.any(Number) },
+    },
   });
 });
 
@@ -540,56 +547,26 @@ it("keeps unavailable creation actions disabled", async () => {
   expect(screen.queryByRole("menuitem", { name: "New section" })).toBeNull();
 });
 
-it.each([["New options", "New workspace"]])(
-  "opens an ordinary workspace draft from %s and ignores later completion after session replacement",
-  async (triggerName, itemName) => {
-    const f = fixture(true, true);
-    const user = userEvent.setup();
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const create = vi
-      .spyOn(f.session.sidebarPreferences, "createSection")
-      .mockResolvedValueOnce(undefined)
-      .mockReturnValue(pending);
-    await user.click(screen.getByRole("button", { name: triggerName }));
-    await user.click(await screen.findByRole("menuitem", { name: itemName }));
-    const first = await screen.findByRole("dialog", { name: "New workspace" });
-    await user.type(
-      within(first).getByRole("textbox", { name: "Name" }),
-      "First workspace",
-    );
-    await user.click(within(first).getByRole("button", { name: "Create" }));
-    const project = create.mock.calls[0]?.[0];
-    if (!project) throw new Error("Missing created workspace");
-    await waitFor(() =>
-      expect(f.open).toHaveBeenCalledWith(
-        soloDraftTarget(scope, { project: project.id }),
-      ),
-    );
-    await waitFor(() => expect(first).not.toBeInTheDocument());
-    f.open.mockClear();
-    await user.click(screen.getByRole("button", { name: triggerName }));
-    await user.click(await screen.findByRole("menuitem", { name: itemName }));
-    const dialog = await screen.findByRole("dialog", { name: "New workspace" });
-    await user.type(
-      within(dialog).getByRole("textbox", { name: "Name" }),
-      "Planning",
-    );
-    try {
-      await user.click(within(dialog).getByRole("button", { name: "Create" }));
-      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-      f.replaceSession();
-    } finally {
-      await act(async () => {
-        finish();
-        await pending;
-      });
-    }
-    expect(f.open).not.toHaveBeenCalled();
-  },
-);
+it("creates a workspace from New options without opening a chat in it", async () => {
+  const f = fixture(true, true);
+  const user = userEvent.setup();
+  const create = vi
+    .spyOn(f.session.sidebarPreferences, "createSection")
+    .mockResolvedValue(undefined);
+  await user.click(screen.getByRole("button", { name: "New options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "New workspace" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "New workspace" });
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Name" }),
+    "Planning",
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(f.open).not.toHaveBeenCalled();
+});
 
 it.each([
   ["New workspace", "New workspace", "Name"],
@@ -656,14 +633,6 @@ it("header channel creation expands the saved destination without changing other
   });
 });
 
-it("reveals Solo when New chat reopens the same destination after filtering it out", async () => {
-  const f = fixture(true);
-  const user = userEvent.setup();
-  f.navigate(soloDraftTarget(scope));
-  await user.click(screen.getByRole("button", { name: "New options" }));
-  await user.click(await screen.findByRole("menuitem", { name: "New chat" }));
-});
-
 const soloFailure = vi.hoisted(() => ({ active: false }));
 vi.mock("../../bundled/channels/SoloInventory", async (original) => {
   const actual =
@@ -709,7 +678,7 @@ it("contains a Solo render failure without rendering the failed inventory in its
     soloFailure.active = false;
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "Retry sidebar" }));
+      .click(screen.getByRole("button", { name: /^Retry / }));
     expect(await screen.findByRole("button", { name: /^Chat$/ })).toBeVisible();
   } finally {
     soloFailure.active = false;
@@ -921,6 +890,13 @@ it("shows a region channel group with its Team row", async () => {
             label: "Open Lead",
             onActivate() {},
           }}
+          rowLead={{
+            icon: <span />,
+            text: "Lead",
+            label: "Open Lead: Source",
+            menuLabel: "Open Lead",
+            onActivate() {},
+          }}
           {...(inline ? { placement: "team-row" as const } : {})}
         >
           <input aria-label="Task draft" />
@@ -1018,7 +994,12 @@ it("shows a region channel group with its Team row", async () => {
     );
 
     // Focus in the group's controls returns to the row when they leave it.
-    for (const name of ["Toggle Source tasks", "New task in Source"]) {
+    const controls = [
+      "Toggle Source tasks",
+      "New task in Source",
+      "Open Lead: Source",
+    ];
+    for (const name of controls) {
       screen.getByRole("button", { name }).focus();
       await act(() => move?.());
       await waitFor(() => expect(row()).toHaveFocus());
@@ -1050,13 +1031,171 @@ it("shows a region channel group with its Team row", async () => {
     const section = row()?.closest("[data-sidebar-section]");
     const heading = section?.querySelector("summary");
     expect(heading).toBeInstanceOf(HTMLElement);
-    for (const name of ["Toggle Source tasks", "New task in Source"]) {
+    for (const name of controls) {
       screen.getByRole("button", { name }).focus();
       await act(() => hide(true));
       await waitFor(() => expect(heading).toHaveFocus());
       await act(() => hide(false));
       expect(group()).toContainElement(row() as HTMLElement);
     }
+  } finally {
+    view.unmount();
+    await h.dispose();
+  }
+});
+
+it("shows a channel group's Lead as a chip after its Team row's name", async () => {
+  const h = createSoloRegionFixture(viewer);
+  h.roster(
+    [
+      ...h.session.channels.list().channels,
+      {
+        id: "source",
+        name: "Source",
+        channelType: "stream",
+        members: [viewer],
+      },
+    ],
+    "ready",
+  );
+  const openLead = vi.fn();
+  type LeadState = "none" | "rest" | "open" | "renamed";
+  let setLead: ((lead: LeadState) => void) | undefined;
+  let setPlacement: ((inline: boolean) => void) | undefined;
+  function Body({ ui }: SoloRegionProps) {
+    const [lead, changeLead] = useState<LeadState>("rest");
+    const [inline, setInline] = useState(true);
+    setLead = changeLead;
+    setPlacement = setInline;
+    const Group = ui.ChannelGroup;
+    if (!Group) return null;
+    return (
+      <>
+        {lead === "none" && (
+          // A destination that takes focus as the chip goes away.
+          <input aria-label="Lead composer" ref={(node) => node?.focus()} />
+        )}
+        <Group
+          channelId="source"
+          onSelect={() => {}}
+          expanded={false}
+          controls="source-tasks"
+          disclosureLabel="Toggle Source tasks"
+          onToggle={() => {}}
+          rowLead={
+            lead === "none"
+              ? undefined
+              : lead === "renamed"
+                ? {
+                    icon: <span data-testid="lead-avatar" />,
+                    text: "Captain",
+                    label: "Open Captain: Source",
+                    menuLabel: "Ask the Captain",
+                    onActivate: openLead,
+                  }
+                : {
+                    icon: <span data-testid="lead-avatar" />,
+                    text: "Lead",
+                    label: "Open Lead: Source Lead",
+                    menuLabel: "Open Lead",
+                    selected: lead === "open",
+                    onActivate: openLead,
+                  }
+          }
+          {...(inline ? { placement: "team-row" as const } : {})}
+        >
+          Source tasks
+        </Group>
+      </>
+    );
+  }
+  const source = await h.register({ title: "Nexus", component: Body });
+  expect(source.handle.teamRowLeadChips).toBe(true);
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={h.navigator}
+        target={conversationTarget(h.scope, "chat")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  const chip = () =>
+    screen.queryByRole("button", { name: "Open Lead: Source Lead" });
+  const row = () =>
+    view.container.querySelector<HTMLElement>(
+      'button[data-channel-id="source"]',
+    );
+  try {
+    await waitFor(() => expect(chip()).toBeInTheDocument(), {
+      timeout: SIDEBAR_REVEAL_BUDGET_MS * 2,
+    });
+    // A collapsed group keeps its chip: a sibling of the row's own button.
+    expect(chip()).toHaveTextContent("Lead");
+    expect(chip()).toContainElement(screen.getByTestId("lead-avatar"));
+    expect(row()?.contains(chip())).toBe(false);
+    expect(row()?.closest("[data-channel-sidebar-row]")).toContainElement(
+      chip(),
+    );
+    expect(chip()).not.toHaveAttribute("aria-current");
+    row()?.focus();
+    await user.tab();
+    expect(chip()).toHaveFocus();
+    await user.click(chip() as HTMLElement);
+    expect(openLead).toHaveBeenCalledOnce();
+    await act(() => setLead?.("open"));
+    expect(chip()).toHaveAttribute("aria-current", "page");
+
+    // The row's Actions menu opens the Lead too.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Open Lead" }),
+    );
+    expect(openLead).toHaveBeenCalledTimes(2);
+
+    // The chip and its menu item use the plugin's wording.
+    await act(() => setLead?.("renamed"));
+    const renamed = screen.getByRole("button", {
+      name: "Open Captain: Source",
+    });
+    expect(renamed).toHaveTextContent("Captain");
+    expect(renamed).not.toHaveTextContent("Lead");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Ask the Captain" }),
+    );
+    expect(openLead).toHaveBeenCalledTimes(3);
+
+    // Without a Lead the row draws neither, and keeps the channel's own name.
+    // Focus that moved on with the chip stays where it went.
+    screen.getByRole("button", { name: "Open Captain: Source" }).focus();
+    await act(() => setLead?.("none"));
+    expect(chip()).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Lead composer" }),
+    ).toHaveFocus();
+    expect(row()).toHaveAccessibleName("Source");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await screen.findByRole("menu");
+    expect(
+      screen.queryByRole("menuitem", { name: "Open Lead" }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Region placement ignores the Lead chip.
+    await act(() => setLead?.("rest"));
+    expect(chip()).toBeInTheDocument();
+    await act(() => setPlacement?.(false));
+    expect(chip()).toBeNull();
   } finally {
     view.unmount();
     await h.dispose();
@@ -1364,6 +1503,85 @@ it("renders each framed workspace once with creation controls and restores the o
   }
 });
 
+it("keeps a workspace name editor through a write outage, and a late save never closes a newer edit", async () => {
+  const h = createSoloRegionFixture(viewer);
+  const groups = {
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "mixed", name: "Mixed", order: 1 },
+    ],
+    assignments: { chat: "work", "public-row": "mixed" },
+  };
+  let failReads = false;
+  const read = vi.fn(async () => {
+    if (failReads) throw new Error("offline");
+    return { ...groups, starred: [], muted: [] };
+  });
+  let release = () => {};
+  const renameSection = vi.fn(
+    () => new Promise<typeof groups>((done) => (release = () => done(groups))),
+  );
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read,
+    renameSection,
+  });
+  await preferences.queries.ensure();
+  Object.assign(h.session, { sidebarPreferences: preferences.queries });
+  h.roster([
+    {
+      id: "chat",
+      name: "Chat",
+      channelType: "solo",
+      creator: viewer,
+      cached: true,
+    },
+    { id: "public-row", name: "Public channel", channelType: "stream" },
+  ]);
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={h.navigator}
+        target={conversationTarget(h.scope, "chat")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  try {
+    await user.dblClick(await screen.findByLabelText("Work"));
+    const work = screen.getByRole("textbox", { name: "Workspace name" });
+    await user.keyboard("Studio");
+    // Writes go away while the editor is open; the draft stays.
+    failReads = true;
+    await act(() => preferences.queries.refresh().catch(() => {}));
+    expect(preferences.queries.sectionRenameWritable).toBe(false);
+    expect(work).toHaveValue("Studio");
+    failReads = false;
+    await act(() => preferences.queries.refresh());
+    expect(preferences.queries.sectionRenameWritable).toBe(true);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(renameSection).toHaveBeenCalledOnce());
+    // A newer edit opens on another workspace before the first save lands.
+    await user.dblClick(screen.getByLabelText("Mixed"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("textbox", { name: "Workspace name" }),
+      ).toHaveValue("Mixed"),
+    );
+    await act(async () => release());
+    expect(screen.getByRole("textbox", { name: "Workspace name" })).toHaveValue(
+      "Mixed",
+    );
+  } finally {
+    view.unmount();
+    preferences.dispose();
+    await h.dispose();
+  }
+});
+
 it("shows a disabled region's chat in Solo while leaving its saved filing dormant", async () => {
   const h = createSoloRegionFixture(viewer);
   const saved = {
@@ -1547,7 +1765,7 @@ it.each([
   },
 );
 
-it("falls back to a host workspace draft when an independent openWorkspace source is unavailable", async () => {
+it("creates the workspace without opening a chat when an independent openWorkspace source is unavailable", async () => {
   const h = createSoloRegionFixture(viewer);
   let saved: SidebarPreferences = {
     sections: [],
@@ -1615,15 +1833,8 @@ it("falls back to a host workspace draft when an independent openWorkspace sourc
     const workspace = saved.sections[0];
     if (!workspace) throw new Error("Missing saved workspace");
     expect(select).not.toHaveBeenCalled();
-    expect(open).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        kind: "page",
-        pageId: "channels",
-        route: expect.objectContaining({
-          params: { kind: "solo-draft", project: workspace.id },
-        }),
-      }),
-    );
+    // Creating a workspace opens no chat; the new card is where it lands.
+    expect(open).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     preferences.dispose();

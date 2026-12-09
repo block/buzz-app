@@ -7,10 +7,11 @@ use crate::federated_identity::{
 };
 use crate::identity::{EventTemplate, IdentityHost};
 pub(crate) use agent::{
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve,
+    relay_agent_control, relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
+    relay_agent_observer, relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use buzz_agent_controller::{ARTIFACT_CONTENT_BYTES, ARTIFACT_MAX_EVENT_BYTES};
 pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -64,6 +65,12 @@ fn template(event: &serde_json::Value, error: &str) -> Result<EventTemplate> {
 }
 
 pub(crate) fn origin(value: &str) -> Result<Url> {
+    crate::relay_policy::allowed(value)?;
+    parse_origin(value)
+}
+
+// Advertised admin hosts are subordinate endpoints, not community destinations.
+pub(crate) fn parse_origin(value: &str) -> Result<Url> {
     let url = Url::parse(value).map_err(|_| "Invalid relay origin")?;
     if value.len() > 2048
         || url.scheme() != "https"
@@ -271,13 +278,6 @@ pub(crate) async fn git_authorization(host: &IdentityHost, url: &Url) -> Result<
     ))
 }
 
-/// The largest complete signed NIP-AR artifact the relay takes: its default
-/// 512 KiB WebSocket frame (`DEFAULT_MAX_FRAME_BYTES`) less the `["EVENT",…]`
-/// wrapper. A 131,072-byte config snapshot plus the relay's 65,536 tag bytes
-/// fits even fully escaped. Mirrors `ARTIFACT_MAX_EVENT_BYTES` in
-/// `agent-config-artifacts.ts`.
-const ARTIFACT_MAX_EVENT_BYTES: usize = 512 * 1024 - 16;
-
 /// Content of a live channel Canvas, in UTF-8 bytes. Mirrors
 /// `LIVE_CANVAS_BYTES` in `canvas-limits.ts`.
 pub(crate) const LIVE_CANVAS_BYTES: usize = 256 * 1024;
@@ -396,7 +396,12 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         if !valid_canvas(event) {
             return Err("Malformed Canvas save".into());
         }
+    } else if event.kind == 45010 {
+        if event.content.len() > ARTIFACT_CONTENT_BYTES {
+            return Err("Relay event is too large".into());
+        }
     } else if event.kind == 28936 {
+        crate::relay_policy::removable(community)?;
         // A NIP-43 leave request revokes the signer's own membership: empty
         // content and exactly the NIP-70 protected tag, nothing else.
         if !event.content.is_empty() || event.tags != vec![vec!["-".to_string()]] {
@@ -476,7 +481,7 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         }
     } else if !matches!(
         event.kind,
-        0 | 7 | 9 | 1984 | 9000 | 9001 | 20001 | 30030 | 30177 | 30315 | 40003 | 42000 | 45010
+        0 | 7 | 9 | 1984 | 9000 | 9001 | 20001 | 30030 | 30177 | 30315 | 40003 | 42000
     ) {
         return Err("This event is not supported by the packaged relay connection".into());
     }
@@ -1016,6 +1021,16 @@ fn read_cancels() -> &'static Uploads {
     CANCELS.get_or_init(Uploads::default)
 }
 
+/// The relay narrows `kind` to `u16`, so 94472 would alias 28936 there:
+/// refuse anything that is not an integer in range instead of comparing raw.
+pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
+    event
+        .get("kind")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|kind| u16::try_from(kind).ok())
+        .ok_or_else(|| "Invalid event kind".into())
+}
+
 #[tauri::command]
 pub(crate) async fn relay_http(
     host: tauri::State<'_, IdentityHost>,
@@ -1037,7 +1052,10 @@ pub(crate) async fn relay_http(
         let event: serde_json::Value =
             serde_json::from_str(body.as_deref().ok_or("Invalid relay request body")?)
                 .map_err(|_| "Invalid relay request body")?;
-        let kind = event.get("kind").and_then(serde_json::Value::as_u64);
+        let kind = Some(u64::from(event_kind(&event)?));
+        if kind == Some(28936) {
+            crate::relay_policy::removable(&community)?;
+        }
         if matches!(kind, Some(41010 | 41011)) {
             return Err("Choose between one and eight other people.".into());
         }

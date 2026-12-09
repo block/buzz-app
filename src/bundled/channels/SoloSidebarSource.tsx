@@ -1,4 +1,5 @@
-import { useContext } from "react";
+import { useContext, useSyncExternalStore } from "react";
+import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import {
   MessagesSidebarEnvironment,
@@ -60,14 +61,27 @@ export const soloSidebarSource: SidebarSectionSource = {
       throw new Error("Solo navigation requires its Messages context");
     const order = useContext(SidebarCardOrder);
     const snapshot = useSoloNavigation(environment.session);
+    const service = soloNavigationFor(environment.session);
+    useSyncExternalStore(
+      service?.subscribeCards ?? (() => () => {}),
+      () =>
+        snapshot.regions
+          .map((region) =>
+            service?.hostedCardKey(region.source?.identity) ? "1" : "0",
+          )
+          .join(""),
+      () => "",
+    );
     const regions = visibleSoloRegions(
       snapshot.regions,
       environment.sidebar.contributionOrder,
+      (identity) => !!service?.hostedCardKey(identity),
     );
     const primary = visibleSoloRegions(
       snapshot.regions,
       environment.sidebar.soloRegionOrder ??
         environment.sidebar.contributionOrder,
+      (identity) => !!service?.hostedCardKey(identity),
     ).find((region) => region.source);
     return render(
       regions.map((region, index) => {

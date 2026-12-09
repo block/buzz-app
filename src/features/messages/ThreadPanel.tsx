@@ -36,7 +36,9 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import {
+  type FocusEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -49,6 +51,7 @@ import {
 import { XIcon } from "../../shared/design-system/icons/index";
 import type {
   ConversationExtensions,
+  ConversationKind,
   ConversationWorkspaceProps,
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
@@ -64,6 +67,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import { useResponseBoundaries } from "./response-boundaries";
@@ -80,8 +84,10 @@ import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
+import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
-import { usePendingRequest } from "./use-pending-request";
+import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
+import { useOpeningFocus, usePendingRequest } from "./use-pending-request";
 import {
   replyTarget,
   retireReplyTarget,
@@ -108,6 +114,8 @@ export type ThreadPanelProps = {
   channelId: string;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  /** For details policies; see MessageRow. */
+  conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
   messageId: string;
   /** Display and compose only within this invocation's branch. */
@@ -154,6 +162,9 @@ export type ThreadPanelProps = {
   navigation?: PageNavigation | undefined;
   /** A projected inline visit shares proof without owning this reader's position. */
   linkNavigation?: PageNavigation | undefined;
+  /** The composer-focused opening an inline thread presents, which it does
+   * not route: its reply box takes focus in place of the revealed message. */
+  composerOpening?: PageNavigation | undefined;
   /** Omit to embed the thread: no header or Escape dismissal; the owner supplies both. */
   close?: (() => void) | undefined;
   /** The conversation this thread lives in, named as Inbox rows name it, when
@@ -170,8 +181,8 @@ export type ThreadPanelProps = {
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
 
-// Read errors are diagnostics, not copy; the notice says what happened.
-const THREAD_FAILED = "This thread didn’t load.";
+const THREAD_RECONNECTING =
+  "Reconnecting. Thread refreshes when the connection is back.";
 
 /** Whether replies new to this snapshot can be counted as live arrivals. A
  * window holds the newest replies from its first read, and still holds them
@@ -325,7 +336,11 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
   const [error, setError] = useState<string>();
   // A failure with its retry is all a quick-opening sheet will show.
   useSheetReady(!!error && !opening);
-  const [failure, setFailure] = useState<{ unavailable: boolean }>();
+  const [failure, setFailure] = useState<{
+    unavailable: boolean;
+    messageId: string;
+    needsTarget?: boolean;
+  }>();
   // Retry keeps its control mounted and focused until the new attempt settles.
   const [pending, setPending] = useState(false);
   const retrying = useRef(false);
@@ -352,6 +367,29 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     unreadRequest,
     threadRootId,
   } = props;
+  // Clear a same-message selection failure once the view itself recovers from a
+  // failed/loading state with that message; never clear a cross-message failure
+  // merely because the reply already sits in the loaded window.
+  useEffect(() => {
+    if (!failure || !opening || failure.messageId !== opening.messageId) return;
+    const isReady = () => {
+      const snap = opening.view.snapshot();
+      return (
+        snap.status === "ready" &&
+        !snap.error &&
+        !snap.recovering &&
+        (failure.needsTarget
+          ? snap.targetStatus === "ready" &&
+            snap.target?.id === failure.messageId
+          : snap.root?.id === failure.messageId ||
+            snap.target?.id === failure.messageId)
+      );
+    };
+    if (isReady()) return;
+    return opening.view.subscribe(() => {
+      if (isReady()) setFailure(undefined);
+    });
+  }, [failure, opening]);
   const retryNavigation = useCallback(() => {
     retrying.current = true;
     setPending(true);
@@ -370,10 +408,13 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setError(undefined);
       setFailure(undefined);
     }
-    const settle = (next?: { unavailable: boolean }, message?: string) => {
+    const settle = (
+      next?: { unavailable: boolean; needsTarget?: boolean },
+      message?: string,
+    ) => {
       retrying.current = false;
       setPending(false);
-      setFailure(next);
+      setFailure(next ? { ...next, messageId } : undefined);
       setError(message);
     };
     async function select() {
@@ -424,8 +465,37 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           differentThread.current(messageId, prior.messageId);
           return;
         }
+        const needsTarget =
+          !!revealSelected ||
+          (!!navigation &&
+            !(
+              navigation.target.kind === "conversation" &&
+              navigation.target.threadRootId === messageId
+            ));
+        if (result === "transient" && prior.messageId === messageId) {
+          const snap = prior.view.snapshot();
+          if (
+            !needsTarget ||
+            (snap.targetStatus === "ready" && snap.target?.id === messageId)
+          ) {
+            // Same-message route confirmation failed transiently and needs no
+            // new exact lookup: let the open view recover quietly.
+            const next = {
+              ...prior,
+              navigation,
+              revealRequest,
+              unreadRequest,
+            };
+            current.current = next;
+            setOpening(next);
+            settle();
+            if (snap.status !== "loading" && !snap.recovering)
+              void prior.view.refresh();
+            return;
+          }
+        }
         if (result !== "different") {
-          settle({ unavailable: result === "unavailable" });
+          settle({ unavailable: result === "unavailable", needsTarget });
           navigation?.complete({
             status: "failed",
             reason: result === "unavailable" ? "not-found" : "unavailable",
@@ -460,7 +530,11 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       } catch (error) {
         // An existing thread stays usable; its notice owns the retry.
         if (prior) settle({ unavailable: false });
-        else settle(undefined, String(error));
+        else
+          settle(
+            undefined,
+            error instanceof Error ? error.message : String(error),
+          );
         navigation?.complete({
           status: "failed",
           reason: "unavailable",
@@ -484,11 +558,14 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
   return (
     <>
       {error && !opening && (
-        <div role="alert" className={styles.empty}>
-          <p>{THREAD_FAILED}</p>
-          <Button loading={pending} onClick={retryNavigation}>
-            Try again
-          </Button>
+        <div className={styles.threadStatus}>
+          <LoadStatusIndicator
+            state="error"
+            label="Retry thread"
+            reason={error}
+            pending={pending}
+            onRetry={retryNavigation}
+          />
         </div>
       )}
       {opening ? (
@@ -527,10 +604,12 @@ function OwnedThreadPanel({
   threadRootId,
   navigation,
   linkNavigation,
+  composerOpening,
   onOpenLink,
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  conversationKind,
   disabled,
   replyRequest,
   focusRequest,
@@ -582,7 +661,7 @@ function OwnedThreadPanel({
         owned.dispose();
       };
     } catch (error) {
-      setError(String(error));
+      setError(error instanceof Error ? error.message : String(error));
       navigation?.complete({
         status: "failed",
         reason: "unavailable",
@@ -605,17 +684,20 @@ function OwnedThreadPanel({
     if (error) linkNavigation?.complete({ status: "opened" });
   }, [error, linkNavigation]);
   return error ? (
-    <div className={styles.empty} role="alert">
-      <p>{THREAD_FAILED}</p>
-      <Button type="button" onClick={() => setAttempt((value) => value + 1)}>
-        Try again
-      </Button>
+    <div className={styles.threadStatus}>
+      <LoadStatusIndicator
+        state="error"
+        label="Retry thread"
+        reason={error}
+        onRetry={() => setAttempt((value) => value + 1)}
+      />
     </div>
   ) : view ? (
     <ThreadMessages
       intro={intro}
       trailing={trailing}
       soloConversation={soloConversation}
+      conversationKind={conversationKind}
       disabled={disabled}
       extensions={extensions}
       session={session}
@@ -625,6 +707,7 @@ function OwnedThreadPanel({
       view={view}
       navigation={navigation}
       linkNavigation={linkNavigation}
+      composerOpening={composerOpening}
       messageId={messageId}
       replyRequest={replyRequest}
       focusRequest={focusRequest}
@@ -661,10 +744,12 @@ function ThreadMessages({
   view,
   navigation,
   linkNavigation,
+  composerOpening,
   onOpenLink,
   onOpenMediaReview,
   canOpenLink,
   soloConversation,
+  conversationKind,
   disabled,
   replyRequest,
   focusRequest,
@@ -696,6 +781,7 @@ function ThreadMessages({
   selectionFailure?: SelectionFailure | undefined;
   /** Solo agents answer at top level, so a Solo thread is read-only. */
   soloConversation?: boolean | undefined;
+  conversationKind?: ConversationKind | undefined;
   disabled?: boolean | undefined;
   extensions?: ConversationExtensions | undefined;
   session: RelaySession;
@@ -720,6 +806,7 @@ function ThreadMessages({
   onSend?: ThreadPanelProps["onSend"];
   navigation?: PageNavigation | undefined;
   linkNavigation?: ThreadPanelProps["linkNavigation"];
+  composerOpening?: ThreadPanelProps["composerOpening"];
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"];
   canOpenLink?: ((target: string) => boolean) | undefined;
@@ -893,6 +980,11 @@ function ThreadMessages({
   const profiles = useRowProfiles(session.profiles, rows);
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const scroller = useRef<HTMLElement>(null);
+  // Raised by reader input and by every scroll this panel makes itself (a
+  // reveal, a send, Jump to latest, a returning visit). A mouse-wheel glide
+  // ends at any newer intent than its own notches.
+  const intent = useRef(0);
+  useWheelSmoothing(scroller, intent);
   // The trailing card scrolls in its own sheet over the replies' end; rows it
   // stops covering can be read.
   const {
@@ -1068,9 +1160,12 @@ function ThreadMessages({
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
   const latestId = useRef<string | undefined>(undefined);
+  // Only the latest message is placed: an older row that opens on its own,
+  // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
-    autoOpened.current = id;
+    if (id === latestId.current) autoOpened.current = id;
   }, []);
+  const [detailsState] = useState(() => new Map<string, DetailsState>());
   /** Follows the end. Details that opened on their own taller than the view
    * show from their start instead, and the reader stops following there, as
    * if they had been expanded there. */
@@ -1095,6 +1190,7 @@ function ThreadMessages({
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new target request retires the previous reveal anchor, not the reader's state.
   useLayoutEffect(() => {
+    intent.current++;
     targetAnchor.current = undefined;
   }, [messageId, navigation?.signal, revealRequest]);
   const selectedRow = useCallback(
@@ -1155,7 +1251,11 @@ function ThreadMessages({
     readingPositioned(scroller.current);
     navigation?.complete({ status: "opened" });
   }, [captureResizePosition, navigation, selectedOffset]);
+  const bumpIntent = useCallback(() => {
+    intent.current++;
+  }, []);
   const prepareTarget = useCallback(() => {
+    intent.current++;
     follow.current = false;
   }, []);
   // Each request reveals its ancestors once; a branch the reader then
@@ -1271,7 +1371,8 @@ function ThreadMessages({
     !revealSelected &&
     !initialPositioned &&
     (!navigation || positionedVisit) &&
-    snapshot.status !== "error";
+    snapshot.status !== "error" &&
+    !snapshot.recovering;
   // Each ordinary opening starts at the first top-level reply with unread in
   // its branch, decided once before positioning so reading it does not move
   // the line. Undefined while deciding.
@@ -1453,10 +1554,55 @@ function ThreadMessages({
   }, [revealSelected, revealRequest]);
   const revealSignal =
     inlineReveal ?? (positionedVisit ? undefined : navigation?.signal);
+  // The reply composer, and the activity lane its TypingIndicator needs.
+  const composerRoot =
+    !preview &&
+    !soloConversation &&
+    (!requireReadyRoot ||
+      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
+      ? snapshot.root
+      : undefined;
+  // A connection that can only read has a footer for a composer, no box.
+  const { readingOnly } = useComposerWrites(
+    session,
+    channelId,
+    soloConversation,
+  );
+  // A composer-focused opening focuses the reply box; a thread without one
+  // (preview access, Solo, an unavailable root, reading only) keeps the
+  // reveal's focus. When the reply box takes focus, the message is read out
+  // instead, unless the person already moved focus. An inline thread presents
+  // the opening without routing it, so its own reveal is the opening's.
+  const focusOpening = navigation ?? composerOpening;
+  const replyFocused =
+    focusOpening?.focus === "composer" && !!composerRoot && !readingOnly;
+  const replyTakesFocus =
+    replyFocused &&
+    (navigation
+      ? revealSignal === navigation.signal
+      : !!inlineReveal && revealSignal === inlineReveal);
+  const [announce, arrivalAnnouncement] = useArrivalAnnouncement(
+    useCallback(
+      (id: string) =>
+        (snapshot.root?.id === id
+          ? snapshot.root
+          : snapshot.replies.find((reply) => reply.id === id)
+        )?.content,
+      [snapshot.root, snapshot.replies],
+    ),
+  );
+  const announceArrival = useCallback(
+    (row: HTMLElement) => {
+      if (!focusOpening?.interrupted) announce(row);
+    },
+    [focusOpening, announce],
+  );
   const revealed = useMessageReveal({
     scroller,
+    arrived: replyTakesFocus ? announceArrival : undefined,
     focus:
       revealFocus !== false &&
+      !replyTakesFocus &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -1474,6 +1620,8 @@ function ThreadMessages({
       snapshot.target?.id === messageId,
     complete: completeTarget,
     prepare: prepareTarget,
+    // A notch between preparing and placing must not glide off the target.
+    placed: bumpIntent,
   });
   // Leaving a visit once it was presented, by navigating on, hiding or
   // unmounting, records where the reader was. A return counts only once
@@ -1565,9 +1713,28 @@ function ThreadMessages({
     untargeted.current = replyRequest;
     setReplyTarget(session, scope, targetKey, undefined);
   }, [replyRequest, session, scope, targetKey]);
+  // Assigned once the reply box's prospects are known, below.
+  const replyBoxComing = useRef(false);
   useEffect(() => {
-    if (focusRequest) setReplyFocus((value) => value + 1);
+    if (!focusRequest) return;
+    if (replyBoxComing.current) {
+      setReplyFocus((value) => value + 1);
+      return;
+    }
+    // A thread with no reply box (a preview, an archived or read-only
+    // channel, a Solo thread) gives the request to its history, as joining
+    // as a guest does, unless focus is already in it.
+    const history = scroller.current;
+    if (
+      history?.isConnected &&
+      !history.closest("[inert]") &&
+      !history.contains(document.activeElement)
+    )
+      history.focus({ preventScroll: true });
   }, [focusRequest]);
+  useOpeningFocus(focusOpening, replyFocused && !!active, () =>
+    setReplyFocus((value) => value + 1),
+  );
   const pendingReplyFocus = usePendingRequest(replyFocus);
   const [mediaSeek, setMediaSeek] = useState<{
     seconds: number;
@@ -1744,12 +1911,14 @@ function ThreadMessages({
       revealed.current = navigation.signal;
       navigation.complete({ status: "opened" });
     }
+    // The height is read last: it lays out the commit, which only an
+    // unhandled request to open at the latest reply needs.
     const openLatest =
       active &&
-      element.clientHeight > 0 &&
       latestRequest &&
       !latestRequest.aborted &&
-      positionedLatestRequest.current !== latestRequest;
+      positionedLatestRequest.current !== latestRequest &&
+      element.clientHeight > 0;
     if (
       (revealSelected && !inlineReveal) ||
       (revealSignal && revealed.current !== revealSignal) ||
@@ -1824,6 +1993,7 @@ function ThreadMessages({
         return;
       }
       restoredVisit.current = navigation.signal;
+      intent.current++;
       lineTop.current = undefined;
       const restoredId = row?.dataset.messageId;
       restoredRow.current = restoredId
@@ -1984,8 +2154,7 @@ function ThreadMessages({
     if (jumpingToLatest.current) {
       setShowJumpToLatest(false);
     } else {
-      const bottom =
-        element.scrollHeight - element.clientHeight - element.scrollTop < 80;
+      const bottom = nearBottom(element);
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
     }
@@ -2138,6 +2307,7 @@ function ThreadMessages({
   const jumpToLatest = () => {
     const element = scroller.current;
     if (!element) return;
+    intent.current++;
     targetAnchor.current = undefined;
     positioned.current = true;
     follow.current = true;
@@ -2158,6 +2328,7 @@ function ThreadMessages({
     }, 1000);
   };
   const keepReadingPosition = () => {
+    intent.current++;
     jumpingToLatest.current = false;
     remounted.current = undefined;
     if (jumpTimer.current !== undefined) {
@@ -2308,7 +2479,9 @@ function ThreadMessages({
             retry={session.messages.retry}
             onExpandDetails={expandDetails}
             onAutoOpenDetails={openedDetails}
+            detailsState={detailsState}
             latest={!inside && row.id === lastMessage?.id}
+            conversationKind={conversationKind}
             {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
             {...(onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
@@ -2536,7 +2709,12 @@ function ThreadMessages({
     void view.loadMore();
   };
   const selectionNotice =
-    selectionFailure && !snapshot.error ? selectionFailure : undefined;
+    selectionFailure &&
+    !snapshot.error &&
+    !snapshot.recovering &&
+    !(snapshot.status === "loading" && snapshot.readKind !== "older")
+      ? selectionFailure
+      : undefined;
   const showOlderPageStatus =
     snapshot.direction === "older" &&
     snapshot.readKind === "older" &&
@@ -2553,31 +2731,20 @@ function ThreadMessages({
     )
       history.focus({ preventScroll: true });
   }, [session.channels, channelId]);
-  // The reply composer, and the activity lane its TypingIndicator needs.
-  const composerRoot =
-    !preview &&
-    !soloConversation &&
-    (!requireReadyRoot ||
-      (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
-      ? snapshot.root
-      : undefined;
   // Layers over this thread wait for its reply box only while one is coming:
   // it shows, or may once the thread's read settles. A preview, a Solo
   // thread, a settled read without a root, or a connection that can only
   // read (whose composer is a footer without a box) has none.
-  const { readingOnly } = useComposerWrites(
-    session,
-    channelId,
-    soloConversation,
-  );
   const composerExpected =
     !readingOnly &&
     (!!composerRoot ||
       (!preview &&
         !soloConversation &&
+        !snapshot.recovering &&
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||
           snapshot.targetStatus === "loading")));
+  replyBoxComing.current = composerExpected;
   const composerHandle = composerView?.handle;
   useLayoutEffect(() => {
     composerHandle?.expect(composerExpected);
@@ -2628,7 +2795,9 @@ function ThreadMessages({
       return;
     if (
       reveal &&
-      (snapshot.status === "ready" || snapshot.status === "error") &&
+      (snapshot.status === "ready" ||
+        snapshot.status === "error" ||
+        snapshot.recovering) &&
       !positioning &&
       !olderAnchor.current &&
       (!composerExpected || composerRoot)
@@ -2636,7 +2805,46 @@ function ThreadMessages({
       reveal.ready();
   });
   const sourceRootId = subthreadId ? composerRoot?.threadRootId : undefined;
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const retryFocused = useRef(false);
+  const statusSlot = historyError
+    ? "error"
+    : snapshot.recovering && !showOlderPageStatus
+      ? "reconnecting"
+      : showOlderPageStatus && snapshot.error
+        ? "older-error"
+        : showOlderPageStatus && snapshot.recovering
+          ? "older-reconnecting"
+          : selectionNotice && !selectionNotice.unavailable
+            ? "selection"
+            : "none";
+  useLayoutEffect(() => {
+    if (!retryFocused.current || document.activeElement !== document.body)
+      return;
+    if (statusSlot !== "none" && retryButton.current?.isConnected) {
+      retryButton.current.focus({ preventScroll: true });
+      return;
+    }
+    retryFocused.current = false;
+    const history = scroller.current;
+    if (history?.isConnected && !history.closest("[inert]"))
+      history.focus({ preventScroll: true });
+  }, [statusSlot]);
+  const statusFocusHandlers = {
+    onFocus: () => {
+      retryFocused.current = true;
+    },
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      if (
+        event.relatedTarget &&
+        !event.currentTarget.contains(event.relatedTarget as Node)
+      )
+        retryFocused.current = false;
+    },
+  };
   const retryThread = () => {
+    if (document.activeElement === retryButton.current)
+      retryFocused.current = true;
     if (showOlderPageStatus) {
       if (scroller.current) captureOlderAnchor(scroller.current);
       void view.loadMore();
@@ -2716,9 +2924,7 @@ function ThreadMessages({
                 previous.contentHeight !== element.scrollHeight)
             )
               return;
-            const bottom =
-              element.scrollHeight - element.clientHeight - element.scrollTop <
-              80;
+            const bottom = nearBottom(element);
             if (jumpingToLatest.current) return;
             captureResizePosition();
             if (element.scrollTop !== lineTop.current) {
@@ -2752,6 +2958,8 @@ function ThreadMessages({
           }}
           onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
+            // Every key is reader intent, including one message selection takes.
+            intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) return;
             if (
@@ -2801,8 +3009,10 @@ function ThreadMessages({
                     }
                     row={snapshot.root}
                     latest={rootLatest}
+                    conversationKind={conversationKind}
                     onExpandDetails={expandDetails}
                     onAutoOpenDetails={openedDetails}
+                    detailsState={detailsState}
                     representedAgents={stableActivity.agents(
                       snapshot.root.id,
                       rootPresentation.representedAgents.get(snapshot.root.id),
@@ -2836,7 +3046,7 @@ function ThreadMessages({
                       ? { onOpenMediaReview: openRootMedia }
                       : {})}
                   />
-                ) : snapshot.status !== "loading" ? (
+                ) : snapshot.status !== "loading" && !snapshot.recovering ? (
                   targetUnavailable ? (
                     // One notice, with its recovery beside it, when nothing loaded.
                     <div className={styles.threadNotice}>
@@ -2850,21 +3060,35 @@ function ThreadMessages({
                         </Button>
                       )}
                     </div>
-                  ) : (
+                  ) : snapshot.missing ||
+                    snapshot.replies.length > 0 ||
+                    !historyError ? (
                     <p className={styles.empty}>
                       Original message unavailable.
                     </p>
-                  )
+                  ) : null
                 ) : null}
                 <ol ref={listRef} className={styles.threadList}>
-                  {showOlderPageStatus && snapshot.error && (
-                    <li className={styles.threadHistoryPageStatus}>
-                      <p role="alert">{snapshot.error}</p>
-                      <Button type="button" onClick={retryThread}>
-                        Try again
-                      </Button>
-                    </li>
-                  )}
+                  {showOlderPageStatus &&
+                    (snapshot.error || snapshot.recovering) && (
+                      <li
+                        className={styles.threadHistoryPageStatus}
+                        {...statusFocusHandlers}
+                      >
+                        <LoadStatusIndicator
+                          key={snapshot.error ? "error" : "reconnecting"}
+                          buttonRef={retryButton}
+                          state={snapshot.error ? "error" : "reconnecting"}
+                          label={
+                            snapshot.error
+                              ? "Retry older replies"
+                              : "Refresh older replies"
+                          }
+                          reason={snapshot.error ?? THREAD_RECONNECTING}
+                          onRetry={retryThread}
+                        />
+                      </li>
+                    )}
                   {renderReplies(undefined)}
                 </ol>
                 {!preview && !positioning && composerRoot && (
@@ -2900,39 +3124,59 @@ function ThreadMessages({
                 origin to check the destination.
               </p>
             )}
-          {positioning || (snapshot.status === "loading" && !rows.length) ? (
+          {positioning ||
+          (snapshot.status === "loading" &&
+            !rows.length &&
+            !snapshot.recovering) ? (
             <MessageLoading label="Loading thread…" placeholders={false} />
           ) : null}
           {selectionNotice && (
-            <p role="alert">
-              {selectionNotice.unavailable
-                ? "That message is no longer available."
-                : "Couldn’t open that message."}
-            </p>
+            <div className={styles.threadStatus} {...statusFocusHandlers}>
+              <LoadStatusIndicator
+                buttonRef={retryButton}
+                state="error"
+                label="Retry message"
+                reason={
+                  selectionNotice.unavailable
+                    ? "That message is no longer available."
+                    : "Couldn’t open that message."
+                }
+                pending={selectionNotice.pending}
+                onRetry={
+                  selectionNotice.unavailable
+                    ? undefined
+                    : selectionNotice.retry
+                }
+              />
+            </div>
           )}
           {snapshot.limited && !snapshot.error && (
             <p className={styles.threadNote}>Thread history limit reached.</p>
           )}
-          {(historyError || (targetUnavailable && snapshot.root)) && (
+          {targetUnavailable && snapshot.root && (
             <div className={styles.threadNotice}>
-              {targetUnavailable && snapshot.root && (
-                <p role="status">Selected message unavailable.</p>
+              <p role="status">Selected message unavailable.</p>
+              {!historyError && (
+                <Button type="button" onClick={() => void view.refresh()}>
+                  Try again
+                </Button>
               )}
-              {historyError && <p role="alert">{THREAD_FAILED}</p>}
-              <Button type="button" onClick={() => void view.refresh()}>
-                Try again
-              </Button>
             </div>
           )}
-          {selectionNotice && !selectionNotice.unavailable && (
-            <div className={styles.threadHistoryControls}>
-              <Button
-                type="button"
-                loading={selectionNotice.pending}
-                onClick={selectionNotice.retry}
-              >
-                Try again
-              </Button>
+          {(historyError || (snapshot.recovering && !showOlderPageStatus)) && (
+            <div className={styles.threadStatus} {...statusFocusHandlers}>
+              <LoadStatusIndicator
+                key={historyError ? "error" : "reconnecting"}
+                buttonRef={retryButton}
+                state={historyError ? "error" : "reconnecting"}
+                label={historyError ? "Retry thread" : "Refresh thread"}
+                reason={
+                  historyError
+                    ? (snapshot.error as string)
+                    : THREAD_RECONNECTING
+                }
+                onRetry={retryThread}
+              />
             </div>
           )}
           {/* Its resize keeps a reader at the latest reply there, as the
@@ -3040,6 +3284,7 @@ function ThreadMessages({
             onDraftSaved={onDraftSaved}
             onSend={(id) => {
               onSend?.(id);
+              intent.current++;
               restSheet();
               targetAnchor.current = undefined;
               positioned.current = true;
@@ -3063,8 +3308,15 @@ function ThreadMessages({
           />
         </MainComposer>
       )}
+      {arrivalAnnouncement}
     </MessageEditScope>
   );
+}
+/** Within the reach of bottom follow. A mouse-wheel glide is judged where it
+ * will come to rest, as its native notch would have landed in one frame. */
+function nearBottom(element: HTMLElement) {
+  const top = glideTarget(element) ?? element.scrollTop;
+  return element.scrollHeight - element.clientHeight - top < 80;
 }
 /** Holds the thread's area with the Buzz mark until its first page can show. */
 // How far a saved reading row has moved from its saved viewport offset. WebKit

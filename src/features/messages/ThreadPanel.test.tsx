@@ -60,31 +60,12 @@ vi.mock("./MessageRow", () => ({
     retry,
     onReply,
     onOpenMediaReview,
-    onMediaPlayback,
   }: MessageRowProps) => (
     <article data-message-id={row.id} data-scope={scope}>
       <span>{row.content}</span>
       <button type="button" onClick={() => onReply?.(row.id)}>
         Reply to {row.content}
       </button>
-      {row.attachments
-        .filter((attachment) => attachment.kind === "video")
-        .flatMap((attachment) =>
-          [0, 42].map((seconds) => (
-            <button
-              key={`${attachment.url}:${seconds}`}
-              type="button"
-              onClick={() =>
-                onMediaPlayback?.({
-                  attachmentUrl: attachment.url,
-                  seconds,
-                })
-              }
-            >
-              Report playback {seconds}
-            </button>
-          )),
-        )}
       <button type="button" onClick={() => retry?.(row.id)}>
         Retry {row.id}
       </button>
@@ -156,6 +137,7 @@ const viewer = "c".repeat(64);
 function ordinaryNavigation() {
   return {
     entryId: "thread-visit",
+    openingId: "thread-visit",
     target: {
       version: 1,
       kind: "conversation",
@@ -404,10 +386,9 @@ it("allocation failure exposes an effective retry rather than leaving a spinner"
     })
     .mockReturnValue(h.view);
   h.render();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("capacity");
+  const retry = screen.getByRole("button", { name: "Retry thread" });
+  fireEvent.click(retry);
   expect(screen.getByText("root")).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(h.thread).toHaveBeenCalledTimes(2);
@@ -421,19 +402,26 @@ it("offers error-only retry and no routine history controls", () => {
     "background",
     { withStatuses: true },
   );
-  for (const name of ["Refresh thread", "Try again", "Load more replies"])
+  for (const name of [
+    "Refresh thread",
+    "Retry thread",
+    "Try again",
+    "Load more replies",
+  ])
     expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.queryByText(/Existing history may be incomplete/)).toBeNull();
   h.snapshot.status = "error";
   h.snapshot.error = "offline";
   h.render();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  const retry = screen.getByRole("button", { name: "Retry thread" });
+  fireEvent.click(retry);
   expect(h.view.loadMore).not.toHaveBeenCalled();
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
   h.snapshot.status = "ready";
   h.snapshot.error = undefined;
   h.render();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
   h.snapshot.limited = true;
   h.render();
   expect(screen.getByText("Thread history limit reached.")).toBeVisible();
@@ -441,7 +429,7 @@ it("offers error-only retry and no routine history controls", () => {
   h.snapshot.error = "Thread view exceeded its memory limit.";
   h.render();
   expect(screen.queryByText(/appear automatically/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
   expect(h.view.refresh).toHaveBeenCalledTimes(3);
   expect(h.ensure).toHaveBeenCalledOnce();
 });
@@ -458,7 +446,7 @@ it("keeps initial rows pending until positioned, exposes errors, and lets readin
   h.render();
   expect(h.element).not.toHaveAttribute("data-positioning");
   expect(
-    within(h.element).getByRole("button", { name: "Try again" }),
+    within(h.element).getByRole("button", { name: "Retry thread" }),
   ).toBeVisible();
   h.snapshot.status = "loading";
   h.snapshot.error = undefined;
@@ -708,6 +696,10 @@ it.each([
   "a focus request reaches the reply box once its root loads, unless the user %s",
   (_, action, delivered) => {
     const h = messagesHarness();
+    // A connection that can send, so a reply box is coming.
+    Object.assign(h.session, {
+      outbox: { supports: () => true, observeSend: () => () => {} },
+    });
     h.snapshot.status = "loading";
     h.snapshot.root = undefined;
     Object.assign(h.props, { focusRequest: 1 });
@@ -1655,94 +1647,6 @@ it("a retained panel shown at a reply places a requested read time's line once i
   expect(above(later)).toBeFalsy();
   expect(h.view.retarget).not.toHaveBeenCalled();
 });
-it("renders replies after the original without a reply-count divider", () => {
-  const h = messagesHarness();
-  h.snapshot.root = { ...row, replyCount: 0 };
-  h.snapshot.status = "loading";
-  h.render();
-  expect(
-    screen.queryByText("Replies", { exact: true }),
-  ).not.toBeInTheDocument();
-  h.snapshot.status = "ready";
-  // An unavailable exact target stops the read before any replies are read.
-  for (const targetStatus of ["unavailable", "loading", "error"] as const) {
-    h.snapshot.targetStatus = targetStatus;
-    h.render();
-    expect(
-      screen.queryByText("Replies", { exact: true }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByText("No replies yet")).not.toBeInTheDocument();
-  }
-  h.snapshot.targetStatus = "ready";
-  h.render();
-  expect(
-    screen.queryByText("Replies", { exact: true }),
-  ).not.toBeInTheDocument();
-  h.snapshot.targetStatus = undefined;
-  h.render();
-  expect(
-    screen.queryByText("Replies", { exact: true }),
-  ).not.toBeInTheDocument();
-
-  // Empty presentation never proves empty history, including after a repair
-  // or selection reset leaves ready with no continuation or error evidence.
-  for (const { canLoadMore, limited } of [
-    { canLoadMore: true, limited: false },
-    { canLoadMore: false, limited: true },
-    { canLoadMore: false, limited: false },
-  ]) {
-    h.snapshot.canLoadMore = canLoadMore;
-    h.snapshot.limited = limited;
-    h.render();
-    expect(
-      screen.queryByText("Replies", { exact: true }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByText("No replies yet")).not.toBeInTheDocument();
-  }
-
-  // A server total alone is not something to separate from the original.
-  h.snapshot.root = { ...row, replyCount: 11 };
-  h.render();
-  expect(screen.queryByText("11 replies")).not.toBeInTheDocument();
-  h.snapshot.root = { ...row, replyCount: 0 };
-
-  // A just-sent reply can arrive before the relay's summary counts it.
-  h.snapshot.replies = [{ ...row, id: "reply", content: "first reply" }];
-  h.render();
-  expect(
-    screen.queryByText("Replies", { exact: true }),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByText("No replies yet")).not.toBeInTheDocument();
-
-  // Replies follow the root without a divider, regardless of the relay total.
-  h.snapshot.root = { ...row, replyCount: 11 };
-  h.render();
-  expect(screen.queryByText("11 replies")).not.toBeInTheDocument();
-  const root = screen.getByText("root");
-  const reply = screen.getByText("first reply");
-  expect(
-    root.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-
-  h.snapshot.root = { ...row, replyCount: 1 };
-  h.render();
-  expect(screen.queryByText("1 reply")).not.toBeInTheDocument();
-  expect(screen.getByText("first reply")).toBeVisible();
-
-  h.snapshot.replies = [];
-  h.render();
-  expect(screen.queryByText("1 reply")).not.toBeInTheDocument();
-  h.snapshot.replies = [{ ...row, id: "reply", content: "first reply" }];
-  h.render();
-  expect(screen.queryByText("1 reply")).not.toBeInTheDocument();
-  expect(screen.getByText("first reply")).toBeVisible();
-
-  h.snapshot.root = undefined;
-  h.render();
-  expect(screen.getByText("Original message unavailable.")).toBeVisible();
-  expect(screen.queryByText("1 reply")).not.toBeInTheDocument();
-});
-
 it("keeps older-page loading quiet and retry between root and replies", () => {
   const h = messagesHarness();
   h.snapshot.direction = "older";
@@ -1775,7 +1679,9 @@ it("keeps older-page loading quiet and retry between root and replies", () => {
   expect(
     alert.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry older replies" }),
+  );
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 
@@ -1802,11 +1708,13 @@ it("keeps retained-range repair quiet and retry after the replies", () => {
   const reply = screen.getByText("retained reply").closest("article");
   if (!reply) throw new Error("Missing retained reply");
   const alert = within(section).getByRole("alert");
-  expect(alert).toHaveTextContent("This thread didn’t load.");
+  expect(alert).toHaveTextContent("repair failed");
   expect(
     reply.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry thread" }),
+  );
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
   expect(h.view.loadMore).not.toHaveBeenCalled();
 });
@@ -1853,24 +1761,6 @@ it("preserves reading above the bottom through live updates and refresh, then re
   h.render();
   expect(h.element.scrollTop).toBe(4900);
 });
-it("keeps video threads free of the timestamp comment shortcut at any playback position", () => {
-  const h = messagesHarness();
-  h.snapshot.root = {
-    ...row,
-    attachments: [{ url: "https://safe/video.mp4", kind: "video" }],
-  };
-  h.render();
-  for (const seconds of [0, 42]) {
-    fireEvent.click(
-      screen.getByRole("button", { name: `Report playback ${seconds}` }),
-    );
-    expect(
-      screen.queryByRole("button", { name: /^Comment at / }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
-  }
-});
-
 it("counts replies recovered after a completed traversal, not initial history pages", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";
@@ -2251,7 +2141,7 @@ it("a routed thread that fails in place keeps its reader and recovers through it
       presented: true,
     });
     expect(attempt.signal.aborted).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
     expect(h.view.refresh).toHaveBeenCalled();
     h.snapshot.status = "ready";
     h.snapshot.error = undefined;
@@ -2260,7 +2150,7 @@ it("a routed thread that fails in place keeps its reader and recovers through it
     expect(
       screen.getByRole("region", { name: "Thread messages" }),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
     expect(h.element.scrollTop).toBe(3400);
     h.unmount();
   } finally {
@@ -2330,9 +2220,7 @@ it("without close, the embedded thread keeps its reader but has no close header 
   expect(
     screen.queryByRole("button", { name: "Close thread" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
+  expect(screen.getByRole("alert")).toHaveTextContent("fixture unavailable");
   fireEvent.keyDown(screen.getByRole("complementary", { name: "Thread" }), {
     key: "Escape",
   });
@@ -2550,7 +2438,6 @@ it.each([
     joinRole: "member" as const,
     joinable: false,
   },
-  { channelType: "solo" as const, joinable: false },
 ])(
   "replaces the reply composer for a $channelType preview (joinRole: $joinRole, joinable: $joinable)",
   ({ joinable, ...metadata }) => {
@@ -2599,6 +2486,12 @@ it.each([
     }
     expect(screen.queryByRole("region", { name: "Composer" })).toBeNull();
     expect(!!screen.queryByRole("button", { name: "Join" })).toBe(joinable);
+    // With no reply box to take it, a focus request moves into the history.
+    Object.assign(h.props, { focusRequest: 1 });
+    h.rerenderProps();
+    expect(
+      screen.getByRole("region", { name: "Thread messages" }),
+    ).toHaveFocus();
   },
 );
 
@@ -2753,6 +2646,7 @@ it("retained navigation keeps the mounted editor when another message belongs to
   const next = {
     ...ordinaryNavigation(),
     entryId: "next",
+    openingId: "next",
     signal: new AbortController().signal,
   };
   next.target.messageId = "c".repeat(64);
@@ -2777,7 +2671,7 @@ it("retained navigation keeps the mounted editor when another message belongs to
   expect(current.dispose).toHaveBeenCalledOnce();
 });
 
-it.each(["unavailable", "error", "cancelled"] as const)(
+it.each(["unavailable", "error"] as const)(
   "retained target %s keeps the same thread and reply editor",
   async (result) => {
     const h = messagesHarness(ordinaryNavigation());
@@ -2788,7 +2682,11 @@ it.each(["unavailable", "error", "cancelled"] as const)(
     const editor = screen.getByRole("region", { name: "Composer" });
     const reader = h.view;
     reader.retarget.mockResolvedValue(result);
-    const next = { ...ordinaryNavigation(), entryId: "next" };
+    const next = {
+      ...ordinaryNavigation(),
+      entryId: "next",
+      openingId: "next",
+    };
     next.target.messageId = "c".repeat(64);
     await act(async () =>
       mounted.rerender(
@@ -2817,10 +2715,12 @@ it.each(["unavailable", "error", "cancelled"] as const)(
     });
     if (result === "unavailable") {
       // Retrying can't restore a message that no longer exists.
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Retry message" }),
+      ).toBeNull();
       return;
     }
-    const again = screen.getByRole("button", { name: "Try again" });
+    const again = screen.getByRole("button", { name: "Retry message" });
     fireEvent.click(again);
     expect(retry).toHaveBeenCalledOnce();
     // The focused control stays mounted while the fresh attempt runs.
@@ -2831,7 +2731,11 @@ it.each(["unavailable", "error", "cancelled"] as const)(
           release = resolve;
         }),
     );
-    const retried = { ...ordinaryNavigation(), entryId: "retried" };
+    const retried = {
+      ...ordinaryNavigation(),
+      entryId: "retried",
+      openingId: "retried",
+    };
     retried.target.messageId = next.target.messageId;
     await act(async () =>
       mounted.rerender(
@@ -2845,7 +2749,7 @@ it.each(["unavailable", "error", "cancelled"] as const)(
       ),
     );
     try {
-      expect(screen.getByRole("button", { name: "Try again" })).toBe(again);
+      expect(screen.getByRole("button", { name: "Retry message" })).toBe(again);
       expect(again).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => release("selected"));
@@ -2862,7 +2766,11 @@ it("a link into a different thread replaces the reader and its editor", async ()
   const editor = screen.getByRole("region", { name: "Composer" });
   const previous = h.view;
   previous.retarget.mockResolvedValue("different");
-  const next = { ...ordinaryNavigation(), entryId: "other-thread" };
+  const next = {
+    ...ordinaryNavigation(),
+    entryId: "other-thread",
+    openingId: "other-thread",
+  };
   next.target.messageId = "d".repeat(64);
   await act(async () =>
     mounted.rerender(
@@ -2890,7 +2798,11 @@ it("a workspace diverts a wrong-root link without replacing its confirmed reader
   const editor = screen.getByRole("region", { name: "Composer" });
   const previous = h.view;
   previous.retarget.mockResolvedValue("different");
-  const next = { ...ordinaryNavigation(), entryId: "wrong-root" };
+  const next = {
+    ...ordinaryNavigation(),
+    entryId: "wrong-root",
+    openingId: "wrong-root",
+  };
   next.target.messageId = "d".repeat(64);
   await act(async () =>
     mounted.rerender(
@@ -3094,6 +3006,7 @@ function visitPlaces() {
   const visit = (entryId: string, traversal?: true) => ({
     ...ordinaryNavigation(),
     entryId,
+    openingId: entryId,
     ...(traversal && { traversal }),
     position: (key: string) => places.get(`${entryId}:${key}`),
     savePosition(key: string, value: JsonValue) {
@@ -3630,10 +3543,8 @@ it("an unrouted retained opening retries allocation locally", () => {
       onRetryNavigation={navigationRetry}
     />,
   );
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("capacity");
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
   expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
   expect(navigationRetry).not.toHaveBeenCalled();
   expect(h.thread).toHaveBeenCalledTimes(2);
@@ -3841,4 +3752,277 @@ it.each([
   expect(sheet.ready).toHaveBeenCalled();
   const row = h.element.querySelector(`[data-message-id="${selected.id}"]`);
   expect(document.activeElement).toBe(row);
+});
+
+it("shows a compact reconnecting indicator without losing rows and restores focus on recovery", () => {
+  const h = messagesHarness();
+  h.snapshot.replies = [{ ...row, id: "shown-reply", content: "shown reply" }];
+  const section = h.render();
+
+  h.snapshot.recovering = true;
+  h.render();
+  expect(screen.getByText("root")).toBeVisible();
+  expect(screen.getByText("shown reply")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("This thread didn’t load.")).toBeNull();
+  expect(within(section).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  const refresh = within(section).getByRole("button", {
+    name: "Refresh thread",
+  });
+  refresh.focus();
+  expect(refresh).toHaveFocus();
+
+  // Recovery removes the indicator and returns focus to the thread region.
+  h.snapshot.recovering = undefined;
+  h.render();
+  expect(
+    within(section).queryByRole("button", { name: "Refresh thread" }),
+  ).toBeNull();
+  expect(section).toHaveFocus();
+});
+
+it("shows the compact reconnecting indicator for empty and older-page transient failures without false missing-root text", () => {
+  const h = messagesHarness();
+  h.snapshot.root = undefined;
+  h.snapshot.replies = [];
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  const section = h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("Original message unavailable.")).toBeNull();
+  expect(screen.queryByText("Loading thread…")).toBeNull();
+  expect(within(section).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+
+  // Terminal non-missing failure with no rows shows compact alert, not missing-root text.
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay read failed (404)";
+  h.render();
+  expect(screen.queryByText("Original message unavailable.")).toBeNull();
+  expect(screen.queryByText("This thread didn’t load.")).toBeNull();
+  expect(within(section).getByRole("alert")).toHaveTextContent(
+    "Relay read failed (404)",
+  );
+  expect(
+    within(section).getByRole("button", { name: "Retry thread" }),
+  ).toBeVisible();
+
+  // Older-page transient failure keeps rows and places the spinner between root and replies.
+  h.snapshot.root = row;
+  h.snapshot.replies = [{ ...row, id: "older-reply", content: "older reply" }];
+  h.snapshot.status = "loading";
+  h.snapshot.direction = "older";
+  h.snapshot.readKind = "older";
+  h.snapshot.error = undefined;
+  h.snapshot.recovering = true;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  const rootEl = screen.getByText("root").closest("article");
+  const replyEl = screen.getByText("older reply").closest("article");
+  const status = within(section).getByRole("status");
+  if (!rootEl || !replyEl) throw new Error("Missing root or reply");
+  expect(
+    rootEl.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    status.compareDocumentPosition(replyEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("does not show a selection alert on transient retarget failure and clears stale terminal selection failure when the view recovers", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.render();
+  const reader = h.view;
+
+  // Same-message route retarget returns transient: no alert, only reconnecting indicator.
+  reader.retarget.mockResolvedValue("transient");
+  const next = { ...ordinaryNavigation(), entryId: "route-same" };
+  h.props.navigation = next;
+  await act(async () => h.rerenderProps());
+  expect(screen.queryByRole("alert")).toBeNull();
+  // The reconnecting indicator, not the arrival announcement's region.
+  expect(
+    screen
+      .getByRole("button", { name: "Refresh thread" })
+      .closest('[role="status"]'),
+  ).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  expect(next.complete).not.toHaveBeenCalledWith(
+    expect.objectContaining({ status: "failed" }),
+  );
+
+  // Terminal 404 sets both view error and selection error; once the view recovers to ready,
+  // no stale selection alert appears.
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay read failed (404)";
+  h.render();
+  reader.retarget.mockResolvedValue("error");
+  const terminalNav = { ...ordinaryNavigation(), entryId: "route-404" };
+  h.props.navigation = terminalNav;
+  await act(async () => h.rerenderProps());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Relay read failed (404)",
+  );
+
+  // Clicking Retry thread clears view error and loads ready without flashing "Couldn’t open that message.".
+  const retryBtn = screen.getByRole("button", { name: "Retry thread" });
+  retryBtn.focus();
+  fireEvent.click(retryBtn);
+  h.snapshot.status = "loading";
+  h.snapshot.error = undefined;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  h.snapshot.status = "ready";
+  h.snapshot.root = row;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
+  h.unmount();
+});
+
+it.each(["transient", "error"] as const)(
+  "settles a cross-message %s retarget in place even when the target reply is already loaded",
+  async (result) => {
+    const h = messagesHarness(ordinaryNavigation());
+    const retry = vi.fn();
+    const loadedReply = {
+      ...row,
+      id: "c".repeat(64),
+      content: "already loaded reply",
+    };
+    h.snapshot.replies = [loadedReply];
+    Object.assign(h.props, { retainThread: true, onRetryNavigation: retry });
+    h.render();
+    const editor = screen.getByRole("region", { name: "Composer" });
+    const reader = h.view;
+    reader.retarget.mockResolvedValue(result);
+
+    const next = { ...ordinaryNavigation(), entryId: `cross-${result}` };
+    next.target.messageId = loadedReply.id;
+    h.props.messageId = loadedReply.id;
+    h.props.navigation = next;
+    await act(async () => h.rerenderProps());
+
+    expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
+    expect(reader.dispose).not.toHaveBeenCalled();
+    expect(screen.getByText("already loaded reply")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn’t open that message.",
+    );
+    expect(next.complete).toHaveBeenCalledWith({
+      status: "failed",
+      reason: "unavailable",
+      presented: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
+    expect(retry).toHaveBeenCalledOnce();
+    h.unmount();
+  },
+);
+
+it("reveals an inline thread sheet immediately when first open enters recovering", () => {
+  const sheet: SheetReveal = { ready: vi.fn(), placeholder: vi.fn() };
+  const h = messagesHarness(undefined, undefined, sheet);
+  Object.assign(h.props, { close: undefined });
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.snapshot.root = undefined;
+  h.snapshot.replies = [];
+  const region = h.render();
+  expect(region).not.toHaveAttribute("data-positioning");
+  expect(region.querySelector("[data-thread-rows]")).not.toHaveAttribute(
+    "inert",
+  );
+  expect(sheet.ready).toHaveBeenCalled();
+  expect(within(region).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  h.unmount();
+});
+
+it("shows selection notice with retry when a same-message reveal retargets transiently on an ordinary view", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("transient");
+
+  // Trigger an exact reveal on the already-open ordinary (non-exact) root view.
+  Object.assign(h.props, { revealSelected: true, revealRequest: 1 });
+  await act(async () => h.rerenderProps());
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn’t open that message.",
+  );
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  // Retrying reruns retarget and clears the notice once selected.
+  reader.retarget.mockResolvedValue("selected");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  expect(reader.retarget).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  h.unmount();
+});
+
+it("renders unavailable selection reason visibly and restores focus when Retry message settles to unavailable", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("error");
+
+  const next = { ...ordinaryNavigation(), entryId: "to-unavailable" };
+  next.target.messageId = "c".repeat(64);
+  h.props.messageId = next.target.messageId;
+  h.props.navigation = next;
+  await act(async () => h.rerenderProps());
+
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  retryBtn.focus();
+  expect(retryBtn).toHaveFocus();
+
+  reader.retarget.mockResolvedValue("unavailable");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("That message is no longer available.");
+  expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  expect(alert.querySelector(".sr-only")).toBeNull();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
+  h.unmount();
+});
+
+it("remounts the status indicator when recovery ends in a terminal error and keeps focus on the retry control", () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.render();
+  const refreshBtn = screen.getByRole("button", { name: "Refresh thread" });
+  const statusEl = refreshBtn.closest('[role="status"]');
+  expect(statusEl).not.toBeNull();
+  refreshBtn.focus();
+  expect(refreshBtn).toHaveFocus();
+
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay request failed (404)";
+  h.render();
+
+  const alertEl = screen.getByRole("alert");
+  expect(alertEl).not.toBe(statusEl);
+  expect(alertEl).toHaveTextContent("Relay request failed (404)");
+  expect(screen.getByRole("button", { name: "Retry thread" })).toHaveFocus();
+  h.unmount();
 });

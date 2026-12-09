@@ -1,6 +1,8 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
   ArtifactFrameTooLarge,
   signArtifactWithinFrame,
 } from "./artifact-event-limits";
@@ -43,6 +45,7 @@ import {
   readSnapshotText,
 } from "./read-state-snapshot";
 import type { AgentLibraryReader } from "../agents/library";
+import type { CancelTurn } from "../agents/agent-control";
 import {
   projectSidebarPreferences,
   projectWorkspaceGroups,
@@ -61,7 +64,7 @@ import {
   type SidebarGroups,
 } from "./sidebar-preferences";
 import { createHostAdmission } from "./host-admission";
-import { relayOrigin } from "../communities/destination";
+import { communityDestination, relayOrigin } from "../communities/destination";
 import {
   admittedApiRequest,
   ApiPaused,
@@ -114,12 +117,14 @@ export interface RelayWriter {
  * its agents left behind. `"ask"` lets
  * the relay decide: agents join, and people joining a DM of two or more
  * people are refused with `NEEDS_HISTORY_CHOICE` so the adder chooses.
+ * `"agents"` adds agents alone to this DM, and the relay refuses an add
+ * naming anyone else with `ONLY_AGENTS_JOIN`, changing nothing.
  * Without `channelId`, it opens a DM: with `includeHistory`, the DM of these
  * people, adding any named agents to it; otherwise the DM of exactly these
  * members. */
 export type DirectMessageHistory =
   | { readonly channelId?: string; readonly includeHistory: boolean }
-  | { readonly channelId: string; readonly includeHistory: "ask" };
+  | { readonly channelId: string; readonly includeHistory: "ask" | "agents" };
 
 export interface ReadTransport {
   /** Hear the relay refuse this account for the whole community, on any
@@ -166,6 +171,15 @@ export interface ReadTransport {
   readonly identityArchive?: RelayWriter;
   /** Purpose-bound observer decoding on the shared host live stream. */
   readonly agentActivity?: boolean;
+  /** Purpose-bound NIP-AO stop frame, `cancel_turn` or `cancel_thread_turn`:
+   * encrypted to one of the viewer's agents with the viewer's key, signed for
+   * the session to send on its live socket. Never a general encrypting
+   * signer. */
+  readonly signAgentControl?: (
+    agent: string,
+    payload: CancelTurn,
+    signal: AbortSignal,
+  ) => Promise<RelayEvent>;
   /** Explicit relay-advertised session command support. */
   /** Host-projected local library; display only, never relay authority. */
   readonly readAgentLibrary?: AgentLibraryReader;
@@ -184,6 +198,11 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
+  /** The relay advertises `buzz-dm-agents`: kind:41011 with
+   * `["history","agents"]` adds agents to this DM in place or changes
+   * nothing. Older relays ignore the tag and may start another DM, so
+   * without it the tag is never sent. */
+  readonly directMessageAgents?: true;
   /** The relay advertises `buzz-search-from`: bridge search accepts
    * `search_from: "people" | "agents"`. Older relays silently ignore it. */
   readonly searchFrom?: true;
@@ -333,6 +352,14 @@ export function relayHttpBase(
   return candidate && /^https?:\/\/[^\s/?#@]+\/?$/i.test(candidate)
     ? candidate.replace(/\/$/, "")
     : undefined;
+}
+
+function parseJsonResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ReadError("invalid-response", "Relay response is not valid JSON");
+  }
 }
 
 export async function parseEvents(
@@ -644,6 +671,7 @@ export async function connectBrokerTransport(
     channelIdentity?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
+    directMessageAgents?: boolean;
     searchFrom?: boolean;
     artifactSync?: boolean;
     artifactSummaries?: boolean;
@@ -709,7 +737,21 @@ export async function connectBrokerTransport(
       signal,
     });
     if (!result.ok) {
-      if (template.kind === ARTIFACT_KIND && result.status === 413)
+      if (
+        template.kind === ARTIFACT_KIND &&
+        (result.status === 413 ||
+          (result.status === 400 &&
+            (
+              await readApiFailure(result, (body) =>
+                body &&
+                typeof body === "object" &&
+                "error" in body &&
+                body.error === ARTIFACT_SAVE_LIMIT_ERROR
+                  ? ARTIFACT_SAVE_LIMIT_ERROR
+                  : undefined,
+              )
+            ).error === ARTIFACT_SAVE_LIMIT_ERROR))
+      )
         throw new ArtifactFrameTooLarge();
       throw new Error(`Signing failed (${result.status})`);
     }
@@ -1023,6 +1065,9 @@ export async function connectBrokerTransport(
       ? { workspaceMigration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
+    ...(session.directMessageAgents === true
+      ? { directMessageAgents: true as const }
+      : {}),
     ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
     ...(session.artifactSummaries === true
@@ -1472,8 +1517,7 @@ export async function connectBrokerTransport(
       : {}),
     // Artifact saves are the viewer's own kind 45010 events, signed and
     // published through the ordinary routes, which admit that kind and leave
-    // write permission to the relay. Unlike the desktop host, which allows
-    // nearly 512 KiB, the broker body and socket frame cap them at 64 KiB.
+    // write permission to the relay. The broker checks the signed frame.
     ...(session.writeKinds?.includes(ARTIFACT_KIND)
       ? {
           configArtifacts: {
@@ -1482,11 +1526,8 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              // Leave space for the frame wrapper under the browser host cap.
-              const limit = Math.min(
-                session.artifactFrameBytes ?? 65536,
-                65536,
-              );
+              const limit =
+                session.artifactFrameBytes ?? ARTIFACT_MAX_FRAME_BYTES;
               const event = await signArtifactWithinFrame(
                 template,
                 limit,
@@ -1532,7 +1573,7 @@ export async function connectBrokerTransport(
               });
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
-                JSON.parse(sized(await result.text())),
+                parseJsonResponse(sized(await result.text())),
                 verify,
                 signal,
               );
@@ -1554,7 +1595,7 @@ export async function connectBrokerTransport(
         });
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1582,7 +1623,11 @@ export async function connectBrokerTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };
@@ -1624,8 +1669,8 @@ export async function connectSignedTransport(
   relayAuthor: string,
   socketFactory?: (url: string) => LiveSocket,
 ): Promise<ReadTransport> {
+  httpOrigin = communityDestination(httpOrigin).url;
   const viewer = await signer.getPublicKey();
-  httpOrigin = relayOrigin(httpOrigin);
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
   const verify = createEventVerifier(signer.verifySignatures);
@@ -1756,7 +1801,7 @@ export async function connectSignedTransport(
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
-          JSON.parse(sized(await result.text())),
+          parseJsonResponse(sized(await result.text())),
           verify,
           signal,
         );
@@ -1776,7 +1821,11 @@ export async function connectSignedTransport(
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(JSON.parse(sized(await result.text())), verify, signal),
+          parseEvents(
+            parseJsonResponse(sized(await result.text())),
+            verify,
+            signal,
+          ),
         );
       }),
   };

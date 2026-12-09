@@ -81,7 +81,7 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
-import { observerFrame } from "../agents/observer";
+import { OBSERVER_KIND, observerFrame } from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
   acceptPublish,
@@ -512,6 +512,9 @@ export async function connectNativeTransport(
   const searchSort =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-sort");
+  const directMessageAgents =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-dm-agents");
   const searchFrom =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-from");
@@ -731,11 +734,9 @@ export async function connectNativeTransport(
           ? {
               channel: history.channelId,
               history:
-                history.includeHistory === "ask"
-                  ? "ask"
-                  : history.includeHistory
-                    ? "include"
-                    : undefined,
+                history.includeHistory === true
+                  ? "include"
+                  : history.includeHistory || undefined,
             }
           : {}),
       }).catch((error: unknown) => {
@@ -805,6 +806,29 @@ export async function connectNativeTransport(
     },
 
     agentActivity: true,
+    async signAgentControl(agent, payload, signal) {
+      signal.throwIfAborted();
+      const event = eventDto(
+        await invoke("relay_agent_control", {
+          community: origin,
+          agent,
+          payload,
+        }),
+      );
+      signal.throwIfAborted();
+      if (
+        event.kind !== OBSERVER_KIND ||
+        event.pubkey !== transport.viewer ||
+        JSON.stringify(event.tags) !==
+          JSON.stringify([
+            ["p", agent],
+            ["agent", agent],
+            ["frame", "control"],
+          ])
+      )
+        throw new Error("Invalid agent control");
+      return event;
+    },
     subscribe(callbacks) {
       let active = true;
       let observerGeneration: number | null = null;
@@ -820,7 +844,7 @@ export async function connectNativeTransport(
           listening = next;
           callbacks.state(snapshot);
         },
-        telemetry(event, generation) {
+        telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
           void invoke("relay_agent_observer", { community: origin, event })
@@ -831,7 +855,7 @@ export async function connectNativeTransport(
                 observerEpoch === epoch &&
                 observerGeneration === generation
               )
-                callbacks.observer?.(observerFrame(value), generation);
+                callbacks.observer?.(observerFrame(value), generation, stale);
             })
             .catch(() => {
               /* Invalid encrypted telemetry is not chat traffic. */
@@ -1106,6 +1130,7 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
+    ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),

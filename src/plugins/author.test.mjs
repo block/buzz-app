@@ -33,7 +33,7 @@ test("generated author package exposes shared messages, captured-read Undo, host
       join(dir, "consumer.ts"),
       `
 import { createElement } from "react";
-import type { Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostSavedBytes, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRows, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, Seen, Notices, NotificationDockBadge } from "@buzz/author";
+import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
@@ -42,6 +42,8 @@ export const manifest: PluginManifest = {
     managedFiles: true,
     publicImages: true,
     publicPages: true,
+    webhookGateway: true,
+    deviceSettingWrites: true,
   },
 };
 const ExampleSidebar = ({ target, children }: PageSidebarProps) => {
@@ -52,6 +54,9 @@ const ExamplePreview = ({ close }: PagePreviewProps) =>
   createElement("button", { type: "button", onClick: close }, "Open");
 export const inject = ["agents", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
 export function apply(ctx: Context) {
+  const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
+  const mode: SettingState | undefined = settings?.get("appearance.mode");
+  void mode?.schema.type;
   const seen: Seen | undefined = ctx.reflect.get("seen");
   const key = "example.plugin/welcome";
   if (seen?.has(key) === false) seen.mark(key);
@@ -68,6 +73,12 @@ export function apply(ctx: Context) {
     void relaySession.channelCreation.create({ name: "Imported", visibility: "private", migration: "example-import" });
     void relaySession.memberAdditions.add("channel", "person", { migration: "example-import" });
   }
+  if (relaySession.channelCreation.supportsSectionAndTemplate === true) {
+    const [first]: readonly Readonly<{ id: string; name: string }>[] = relaySession.channelCreation.templates();
+    const stopTemplates: () => void = relaySession.channelCreation.subscribeTemplates(() => {});
+    const names: ChannelCreationNames = { section: "Review", template: first?.id };
+    void relaySession.channelCreation.create({ name: "review", visibility: "open", ...names }).catch((error: { code?: ChannelCreationErrorCode }) => error.code === "section_not_found");
+  }
   const sharingPolicy: GeneralAccessPolicy = { subject: "record", allowPublic: false, visibilityDescription: () => "Record access changes." };
   const general: ChannelGeneralAccessProps = { capability: ctx.relay.snapshot().session.channelDetails, channelId: "record", policy: sharingPolicy };
   const picker: ChannelMembersDialogProps = { session: ctx.relay.snapshot().session, channelId: "record", trigger: { current: null }, close() {},
@@ -77,6 +88,8 @@ export function apply(ctx: Context) {
   createElement(ctx.conversation.ui.MembersDialog, picker);
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
+  const detailsPolicy: DetailsPolicy = { id: "solo", title: "Solo", opensByDefault: (_message, context: DetailsPolicyContext) => { const kind: ConversationKind | undefined = context.conversationKind; return kind === "solo" && !context.isLatest ? true : undefined; } };
+  ctx.conversation.registerDetailsPolicy(detailsPolicy);
   const held: OutgoingMessage = { channelId: "record", text: "Later", recipients: [], references: [], attachments: [], picks: {} };
   const sent: Promise<string> = ctx.conversation.publish(ctx.relay.snapshot().session, held);
   void sent;
@@ -106,6 +119,16 @@ export function apply(ctx: Context) {
     if (ui.Menu)
       void createElement(ui.Menu, { "aria-label": "More", align: "end",
         items: [{ label: "Dismiss", tone: "destructive", onSelect: () => {} }] });
+    if (ui.Menu && ui.menuItemKinds === true)
+      void createElement(ui.Menu, { "aria-label": "View", items: [
+        { kind: "submenu", label: "Order", items: [{ kind: "radio", label: "Order", value: "plan",
+          onValueChange: (value: string) => void value, options: [{ value: "plan", label: "Plan order" }] }] },
+        { kind: "separator" },
+        { kind: "checkbox", label: "Show second line", checked: true, onCheckedChange: (checked: boolean) => void checked },
+        { kind: "note", text: "Applies to every task." },
+        // @ts-expect-error A checkbox reports its changes; it has no onSelect.
+        { kind: "checkbox", label: "Compact", checked: false, onSelect: () => {} },
+      ] });
   }
   const dockBadge: NotificationDockBadge = {
     id: "attention",
@@ -213,8 +236,23 @@ export function apply(ctx: Context) {
       void [saved.path, saved.size, saved.sha256, saved.expiresAt, acknowledged];
     });
   });
+  void host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }).catch((error: WebhookGatewayError) => {
+    void [error.status, error.code];
+  });
+  void host.webhookGateway?.putIntegrationSecret("https://example.com", "id", { operation_id: "op", revision: 2, secret: "x" });
+  // @ts-expect-error The plugin never supplies a path or method.
+  host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }, "PUT /v1/x");
   // @ts-expect-error Byte GET has no caller headers.
   host.requestBytes?.({ ...bytes, headers: {} });
+  const postBytes: HostBytePostRequest = {
+    url: "https://api.example.com/ingest",
+    headers: { "Content-Type": "application/x-protobuf" },
+    timeoutMs: 10_000,
+  };
+  void host.postBytes?.(new Uint8Array([1, 2, 3]), postBytes).then((response: HostBytePostResponse) => {
+    const body: Uint8Array = response.body;
+    void [response.status, response.headers, body];
+  });
   // @ts-expect-error Release policy must be a boolean, not a callback.
   host.saveBytes?.(new Uint8Array([1]), { sha256: "0".repeat(64), releaseAfterSend: () => true });
   // @ts-expect-error Managed save has no caller account.
@@ -288,6 +326,26 @@ export function apply(ctx: Context) {
       createElement("div", null, createElement(Row, { label: "Open", trailing: "2", destination: { version: 1, kind: "home" } }), target.kind === "home" ? null : createElement("button", { type: "button", onClick: () => open({ version: 1, kind: "home" }) })),
   };
   sidebar?.registerCard?.(card);
+  const soloNav: SoloNavigation | undefined = ctx.reflect.get("soloNavigation");
+  if (soloNav && sidebar?.soloRegionCards) {
+    const handle = soloNav.registerSource({
+      id: "board",
+      title: "Board",
+      icon: createElement("span"),
+      bind: () => {},
+      subscribe: () => () => {},
+      read: (binding: SoloRegionBinding) => ({ status: "ready", binding, revision: 1 }),
+      component: () => null,
+    });
+    const soloCard: SidebarCardContribution = {
+      id: "board",
+      title: "Board",
+      soloRegion: handle,
+    };
+    sidebar.registerCard?.(soloCard);
+    // @ts-expect-error A Solo region card cannot also set component.
+    sidebar.registerCard?.({ id: "bad-solo", title: "Bad", soloRegion: handle, component: () => null });
+  }
   // @ts-expect-error A card's body is a component.
   sidebar?.registerCard?.({ id: "bad", title: "Bad", icon: null });
   // @ts-expect-error Sidebar contribution versions are explicit.

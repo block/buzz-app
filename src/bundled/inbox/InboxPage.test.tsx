@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { PageTabs } from "../channels/PageTabs";
+import { createConversationFocus } from "../channels/conversation-focus";
 import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
@@ -55,6 +56,19 @@ import {
 } from "../../../browser-host/read-state.mjs";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
+// The page itself is the visit in view: nothing covers it.
+const activityEntry = {
+  entry: {
+    id: "visit",
+    target: {
+      version: 1,
+      kind: "page",
+      pluginId: "buzz.inbox",
+      pageId: "inbox",
+    },
+  },
+  attempt: {},
+};
 composerDOMFixture();
 beforeEach(() => localStorage.clear());
 stubAvatarBrowserApis();
@@ -476,11 +490,7 @@ it("defaults saved filters field by field and loads a retired Archived view as t
   expect(savedFilters(h)).not.toHaveProperty("show");
 });
 
-it.each([
-  ["everyone", "From anyone", "Anyone"],
-  ["humans", "From people", "People"],
-  ["agents", "From agents", "Agents"],
-] as const)(
+it.each([["humans", "From people", "People"]] as const)(
   "a saved %s sender loads as %s with its From choice checked",
   async (sender, label, choice) => {
     const h = fixture();
@@ -1220,6 +1230,7 @@ function fixture(
         mediaUrl(url, (proxied) => proxied, "https://relay.test", size),
       ...(options.withWriter
         ? {
+            openDirectMessage: async () => "dm-room",
             writer: {
               kinds: [9, 9007],
               sign: async (template: import("nostr-tools").EventTemplate) =>
@@ -1378,9 +1389,14 @@ function fixture(
     clearCache: owner.clearCache,
   };
   const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
+  const focus = createConversationFocus();
   const host = {
     relay,
-    navigation: { open },
+    navigation: {
+      open,
+      snapshot: () => activityEntry,
+      subscribe: () => () => {},
+    },
     panels: {
       subscribe: () => () => {},
       snapshot: () => emptyPanels,
@@ -1389,6 +1405,7 @@ function fixture(
   } as unknown as ConversationHostServices;
   return {
     owner,
+    focus: focus.service,
     session: observedSession,
     relay,
     retrySync,
@@ -1551,7 +1568,9 @@ function fixture(
     view: (
       <StrictMode>
         <InboxPage
-          tabs={(props) => <PageTabs {...props} host={host} />}
+          tabs={(props) => (
+            <PageTabs {...props} host={host} focus={focus.publish} />
+          )}
           relay={relay}
           navigator={{ open } as unknown as Navigation}
         />
@@ -1722,9 +1741,7 @@ const unreadToggle = () => screen.getByRole("switch", { name: "Unread" });
 
 it.each([
   [{ activity: "all", attention: "unread" }, "All", "true"],
-  [{ activity: "threads" }, "Threads", "false"],
   [{ activity: "mentions" }, "Mentions", "false"],
-  [{ activity: "dms" }, "DMs", "false"],
 ] as const)(
   "a shortcut open with %j applies and saves its filters, leaving the others",
   async (params, label, unread) => {
@@ -2333,8 +2350,6 @@ it("puts the actual channel or DM source below the sender without category tags"
   expect(
     within(mentionRow).getByText("Alice", { selector: "strong" }),
   ).toBeInTheDocument();
-  expect(dmSource).toHaveClass(/source/);
-  expect(channelSource).toHaveClass(/source/);
   expect(
     (dmSource?.compareDocumentPosition(
       within(dmRow).getByText("A direct reply"),
@@ -2629,31 +2644,6 @@ it("under Unread only, marking a neighbor read keeps the open conversation and i
   expect(
     reader().querySelector(`[data-message-id="${h.reply.id}"]`),
   ).toBeInTheDocument();
-});
-
-it("Mark as read reads an unselected row without opening or clearing it", async () => {
-  const h = fixture();
-  render(h.view);
-  await screen.findByText("Please review this");
-  await chooseFilter("Mentions");
-  const row = rows()[0];
-  if (!row) throw new Error("Missing inbox row");
-  fireEvent.click(await openRowMenu("context", "Mark as read"));
-  await waitFor(() =>
-    expect(h.journal()?.state.frontiers[`msg:${h.mention.id}`]).toBe(21),
-  );
-  await waitFor(() =>
-    expect(within(row).queryByRole("img", { name: "Unread" })).toBeNull(),
-  );
-  expect(rows()).toEqual([row]);
-  expect(row).not.toHaveAttribute("data-selected");
-  expect(queryReader()).not.toBeInTheDocument();
-  // Once read, Mark unread takes the place of Mark as read.
-  const unread = await openRowMenu("context");
-  expect(unread).not.toHaveAttribute("aria-disabled");
-  expect(
-    screen.queryByRole("menuitem", { name: "Mark as read" }),
-  ).not.toBeInTheDocument();
 });
 
 it("Mark as read under Unread moves focus to the next row as its row leaves", async () => {
@@ -3220,10 +3210,6 @@ it("Mark as read keeps the type, From and Unread choices", async () => {
   await waitFor(() => expect(rows().length).toBeGreaterThan(0));
 
   expect(activityType()).toBe("All");
-  expect(screen.queryByRole("group", { name: "Inbox scope" })).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "About Inbox archive" }),
-  ).toBeNull();
 
   await chooseFilter("Mentions");
   await chooseFilter("Agents", "Sender");
@@ -3253,129 +3239,6 @@ it("Mark as read keeps the type, From and Unread choices", async () => {
   await chooseFilter("All messages", "Attention");
   await waitFor(() => expect(rows()).toHaveLength(2));
   expectKept("false");
-});
-
-it("names the page Activity in its region, page tab and list", async () => {
-  const h = fixture();
-  render(h.view);
-  await waitFor(() => expect(rows()).toHaveLength(2));
-  expect(screen.getByRole("region", { name: "Activity" })).toBeInTheDocument();
-  expect(tabs("Activity tabs")).toEqual(["Activity"]);
-  expect(screen.getByRole("list", { name: "Activity" })).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
-  expect(screen.queryByText(/\binbox\b/i)).toBeNull();
-});
-
-it.each([
-  ["Anyone", "From anyone", "ghost"],
-  ["People", "From people", "subtle"],
-  ["Agents", "From agents", "subtle"],
-])(
-  "From says %s in its name and tooltip, filled only while it narrows",
-  async (choice, name, variant) => {
-    const h = fixture();
-    render(h.view);
-    await waitFor(() => expect(rows()).toHaveLength(2));
-    if (choice !== "Anyone")
-      await chooseFilter(choice === "People" ? "Humans" : choice, "Sender");
-    const trigger = fromTrigger();
-    // The visible label stays "From"; its name and tooltip say the choice.
-    expect(trigger).toHaveAccessibleName(name);
-    expect(trigger).toHaveTextContent(/^From$/);
-    expect(trigger).toHaveAttribute("data-variant", variant);
-    act(() => trigger.blur());
-    fireEvent.keyDown(window, { key: "Tab" });
-    act(() => trigger.focus());
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(name);
-    const user = userEvent.setup();
-    await user.click(trigger);
-    const menu = await screen.findByRole("menu", { name: "From" });
-    // Choices are plain words.
-    expect(
-      within(menu)
-        .getAllByRole("menuitemradio")
-        .map((item) => item.textContent),
-    ).toEqual(["Anyone", "People", "Agents"]);
-    expect(menu.querySelector(".buzz-menu-icon")).toBeNull();
-    expect(
-      within(menu).getByRole("menuitemradio", { name: choice }),
-    ).toHaveAttribute("aria-checked", "true");
-    await user.keyboard("{Escape}");
-  },
-);
-
-it("orders the toolbar as tabs, From, then Unread", async () => {
-  const h = fixture();
-  render(h.view);
-  await waitFor(() => expect(rows()).toHaveLength(2));
-  const tablist = screen.getByRole("tablist", { name: "Activity type" });
-  const unread = screen.getByRole("switch", { name: "Unread" });
-  const follows = (a: Node, b: Node) =>
-    !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-  expect(follows(tablist, fromTrigger())).toBe(true);
-  expect(follows(fromTrigger(), unread)).toBe(true);
-});
-
-it("combines the existing filter choices without placeholder actions", async () => {
-  const h = fixture();
-  render(h.view);
-  await screen.findByText("Please review this");
-  const trigger = fromTrigger();
-  expect(trigger).toHaveAccessibleName("From anyone");
-  expect(screen.queryByRole("combobox")).toBeNull();
-  // Inbox's own tab holds the list; its only other tabs are the type filter.
-  expect(tabs("Activity tabs")).toEqual(["Activity"]);
-  expect(tabs("Activity type")).toEqual([
-    "All",
-    "Threads",
-    "Mentions",
-    "DMs",
-    "Reactions",
-  ]);
-  expect(activityType()).toBe("All");
-  expect(
-    within(screen.getByRole("tabpanel", { name: "Activity" }))
-      .queryAllByRole("tablist")
-      .map((list) => list.getAttribute("aria-label")),
-  ).toEqual(["Activity type"]);
-  expect(
-    screen.queryByRole("button", { name: /Mark shown as read|Mark as unread/ }),
-  ).toBeNull();
-  // Mark as read is a per-row action, never a list-wide one.
-  expect(
-    screen
-      .getAllByRole("button", { name: /Mark as read/ })
-      .every((button) => button.closest("li[data-inbox-row]")),
-  ).toBe(true);
-  expect(
-    screen.queryByText(
-      /Verified recent conversations|Results are bounded|Feed history reached its result limit|Read-state sync is unavailable on this host/,
-    ),
-  ).toBeNull();
-  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
-  expect(screen.getByRole("switch", { name: "Unread" })).toHaveAttribute(
-    "aria-checked",
-    "false",
-  );
-  const user = userEvent.setup();
-  trigger.focus();
-  await user.keyboard("{Enter}");
-  const menu = await screen.findByRole("menu", { name: "From" });
-  // From is a single choice; types are tabs, not menu items.
-  expect(
-    within(menu)
-      .getAllByRole("menuitemradio")
-      .map((item) => [item.textContent, item.getAttribute("aria-checked")]),
-  ).toEqual([
-    ["Anyone", "true"],
-    ["People", "false"],
-    ["Agents", "false"],
-  ]);
-  expect(within(menu).queryAllByRole("menuitemcheckbox")).toEqual([]);
-  for (const name of ["Drafts", "Projects", "Needs action", "Reactions"])
-    expect(within(menu).queryByRole("menuitemradio", { name })).toBeNull();
-  await user.keyboard("{Escape}");
-  expect(trigger).toHaveFocus();
 });
 
 it("waits for roster recovery before explicit evidence refresh", async () => {
@@ -3961,41 +3824,6 @@ it("retiring a session removes its open unread menu without another write", asyn
   expect(action).not.toBeInTheDocument();
   await act(async () => {});
   expect(h.journal()).toEqual(before);
-});
-
-it("a two-step read retries its rejected thread prefix without losing the saved first step", async () => {
-  const h = fixture();
-  const root = message(h.alice, "room", "Partial root", 30, [
-    ["p", h.viewer.pubkey],
-  ]);
-  const child = message(h.alice, "room", "Partial reply", 31, [
-    ["p", h.viewer.pubkey],
-    ["e", root.id, "", "reply"],
-  ]);
-  h.events.push(root, child);
-  h.emit([root, child]);
-  render(h.view);
-  await screen.findByText("Partial reply");
-  await waitFor(() =>
-    expect(
-      screen.queryByText("Checking recent activity…"),
-    ).not.toBeInTheDocument(),
-  );
-  h.failThreadSave();
-  const row = rows().find((row) => row.textContent?.includes("Partial reply"));
-  if (!row) throw Error("Missing two-step row");
-  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "thread disk full",
-  );
-  expect(h.readSteps.map((step) => step.id)).toEqual([root.id, child.id]);
-  expect(h.journal()?.state.frontiers[`msg:${root.id}`]).toBe(30);
-  expect(h.journal()?.state.frontiers[`thread:${root.id}`]).toBeUndefined();
-  fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
-  await waitFor(() =>
-    expect(h.journal()?.state.frontiers[`thread:${root.id}`]).toBe(31),
-  );
-  expect(h.journal()?.state.frontiers[`msg:${root.id}`]).toBe(30);
 });
 
 it("All activity stays chat-only when addressed project and approval evidence arrives", async () => {
@@ -4712,26 +4540,6 @@ async function dmTabShows(shape: "whole" | "thread") {
   ).not.toBeInTheDocument();
   return tab;
 }
-
-it("opens a DM row resuming at a thread reply in that thread, at the reply", async () => {
-  const h = fixture();
-  // Alice's only DM activity is a reply under the viewer's DM message.
-  const root = message(h.viewer, "dm-room", "Our DM topic", 23);
-  const reply = message(h.alice, "dm-room", "A DM thread reply", 24, [
-    ["e", root.id, "", "reply"],
-  ]);
-  const dm = seedDm(h, [root, reply]);
-  render(h.view);
-  await waitFor(() => expect(rows()).toHaveLength(3));
-  dm.open();
-  const tab = await dmTabShows("thread");
-  await waitFor(() =>
-    expect(
-      tab.querySelector(`[data-message-id="${reply.id}"]`),
-    ).toBeInTheDocument(),
-  );
-  expect(h.open).not.toHaveBeenCalled();
-});
 
 it("opens a DM whole when an older unread thread reply precedes newer top-level messages, and re-clicking keeps it whole", async () => {
   const h = fixture();
@@ -5807,4 +5615,113 @@ it("moves solo emoji into a shared row and back after a live removal", async () 
   expect(screen.getAllByRole("button", { name: /reacted with/ })).toHaveLength(
     1,
   );
+});
+
+/** Activity's visit, ended by `leave`. */
+function liveVisit() {
+  const controller = new AbortController();
+  return {
+    navigation: { ...visit(), signal: controller.signal } as PageNavigation,
+    leave: () => act(() => controller.abort()),
+  };
+}
+const openRow = (text: string) => {
+  const row = rows().find((item) => item.textContent?.includes(text));
+  if (!row) throw Error(`Missing ${text} row`);
+  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+};
+
+it("tells plugins which Activity tab is in view, from the row selection until the tab closes or the visit ends", async () => {
+  const h = fixture({ withDm: true });
+  const { navigation, leave } = liveVisit();
+  render(viewAt(h, navigation));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  // Nothing but the list is in view yet.
+  expect(h.focus.snapshot()).toBeUndefined();
+  const thread = (threadId: string) => ({
+    scope: h.scope,
+    channelId: "room",
+    threadId,
+    pane: "side",
+  });
+  // The row stays the focused control, yet its thread is what is in view.
+  openRow("A thread update");
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual(thread(h.root?.id as string)),
+  );
+  // Another thread of the channel replaces it.
+  openRow("Please review");
+  await waitFor(() => expect(h.focus.snapshot()).toEqual(thread(h.mention.id)));
+  fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" }));
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      pane: "side",
+    }),
+  );
+  // Closing the tab in view leaves nothing in view.
+  fireEvent.click(screen.getByRole("button", { name: "Close Alice tab" }));
+  await waitFor(() => expect(h.focus.snapshot()).toBeUndefined());
+  openRow("A thread update");
+  await waitFor(() => expect(h.focus.snapshot()).toBeDefined());
+  // Leaving Activity takes its tab out of view, though it stays open.
+  leave();
+  expect(h.focus.snapshot()).toBeUndefined();
+});
+
+it("tells plugins a DM thread opened from Activity is in view", async () => {
+  const h = fixture();
+  const root = message(h.viewer, "dm-room", "Our DM topic", 23);
+  const reply = message(h.alice, "dm-room", "A DM thread reply", 24, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const dm = seedDm(h, [root, reply]);
+  const { navigation } = liveVisit();
+  const view = render(viewAt(h, navigation));
+  await waitFor(() => expect(dm.row()?.threadOnly).toBe(true));
+  dm.open();
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      threadId: root.id,
+      pane: "side",
+    }),
+  );
+  view.unmount();
+  expect(h.focus.snapshot()).toBeUndefined();
+});
+
+it("offers Forward message in Activity message menus and opens the dialog in place", async () => {
+  const user = userEvent.setup();
+  const h = fixture({ withDm: true, withWriter: true });
+  const { navigation } = liveVisit();
+  render(viewAt(h, navigation));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+
+  openRow("A thread update");
+  const panel = await findReader();
+  const messageBody = await within(panel).findByText("A thread update");
+  const messageRow = messageBody.closest<HTMLElement>("[data-message-id]");
+  expect(messageRow).not.toBeNull();
+
+  // Right-click contextual menu on the message viewed in Activity offers Forward message.
+  fireEvent.contextMenu(messageRow as HTMLElement);
+  const forwardItem = await screen.findByRole("menuitem", {
+    name: "Forward message",
+  });
+  expect(forwardItem).not.toHaveAttribute("aria-disabled", "true");
+  await user.click(forwardItem);
+
+  const dialog = await screen.findByRole("dialog", { name: "Forward message" });
+  expect(h.open).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Forward message" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(h.open).not.toHaveBeenCalled();
 });

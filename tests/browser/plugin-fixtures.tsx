@@ -1,4 +1,5 @@
 // Installed fixture code only; app composition, manager, contributions and UI remain production.
+import { newChatFixture } from "./new-chat-fixture";
 import { soloRegionFixture } from "./solo-region-fixture";
 import { companionPlugins } from "./companion-fixture";
 import { trailingBrief, trailingCard } from "./trailing-fixture";
@@ -171,11 +172,6 @@ function SidebarWorkIcon() {
   return <FolderOpenIcon aria-hidden="true" />;
 }
 
-// Full-window paint, so any pixel the shell leaves uncovered shows which wins.
-const fill = (background: string, zIndex?: number) => () => (
-  <div style={{ position: "absolute", inset: 0, background, zIndex }} />
-);
-
 function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   const [note, setNote] = useState("");
   return (
@@ -242,6 +238,34 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
   },
   soloRegionFixture,
+  newChatFixture,
+  {
+    manifest: {
+      id: "fixture.details-policy",
+      name: "Details policy fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // Opens only messages written for it, so other journeys are unchanged:
+        // each kind of conversation opens its own prefix.
+        const prefixes = {
+          channel: "Policy brief",
+          solo: "Solo policy brief",
+          dm: "DM policy brief",
+        };
+        ctx.conversation.registerDetailsPolicy({
+          id: "policy-brief",
+          title: "Policy briefs",
+          opensByDefault: (message, { conversationKind }) =>
+            message.content.startsWith(prefixes[conversationKind])
+              ? true
+              : undefined,
+        });
+      },
+    },
+  },
   {
     manifest: {
       id: "fixture.notices",
@@ -264,25 +288,6 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             notices.show({ title: `Answered ${answer ?? "nothing"}` }),
           );
         void notices?.show({ title: "Fixture is waiting" });
-      },
-    },
-  },
-  {
-    manifest: {
-      id: "fixture.backdrops",
-      name: "Backdrop fixture",
-      apiVersion: 1,
-    },
-    enabledByDefault: false,
-    module: {
-      apply(ctx) {
-        const backdrops = ctx.reflect.get("backdrops");
-        // The earlier layer raises its content; the later one must still win.
-        backdrops?.register({
-          id: "under",
-          component: fill("rgb(255 0 0)", 1),
-        });
-        backdrops?.register({ id: "over", component: fill("rgb(0 0 255)") });
       },
     },
   },
@@ -919,6 +924,22 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                 </button>
               ) : null}
             </p>
+          ),
+        });
+        // A web-card stand-in the composer draws for a draft, as tall as one.
+        ctx.conversation.registerLinkPreview({
+          id: "pages",
+          title: "Pages",
+          matches: (url) => new URL(url).host === "pages.example",
+          drafts: true,
+          component: ({ url }) => (
+            <a
+              data-page-card
+              href={url}
+              style={{ display: "block", width: "24rem", height: "98px" }}
+            >
+              Page {new URL(url).pathname}
+            </a>
           ),
         });
         function TrackerSetup() {

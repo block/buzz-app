@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { MemberChange } from "../../features/channel-members/administration-protocol";
+import { ChannelMembersDialog } from "../channels/ChannelMembersDialog";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import { useProfileGeneration } from "../../features/relay/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
@@ -16,7 +17,13 @@ import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
 import { useDocsUi } from "./ui";
 import { DocImageNotice, useDocImages } from "./doc-images";
-import { DOC_PAGE, docUrl, type Doc, type DocCard } from "./model";
+import {
+  DOC_BODY_PAGE,
+  MAX_DOC_BYTES,
+  docUrl,
+  type Doc,
+  type DocCard,
+} from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -41,16 +48,15 @@ export function DocSharing({
   workspace,
   onClose,
   trigger,
+  visit,
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
   onClose(): void;
   trigger: RefObject<HTMLElement | null>;
+  visit?: boolean;
 }) {
-  const {
-    MembersDialog: ChannelMembersDialog,
-    GeneralAccess: ChannelGeneralAccess,
-  } = useDocsUi().conversation;
+  const { GeneralAccess: ChannelGeneralAccess } = useDocsUi().conversation;
   const [error, setError] = useState("");
   const [accessChannel, setAccessChannel] = useState<ChannelSummary>();
   const [busy, setBusy] = useState(false);
@@ -127,6 +133,7 @@ export function DocSharing({
       session={session}
       channelId={doc.channel}
       trigger={trigger}
+      visit={visit ?? false}
       close={onClose}
       title="Share access"
       nonMemberLabel="Not in this doc"
@@ -289,6 +296,7 @@ export function DocRevisionPreview({
         {revision.markdown ? (
           <Markdown
             content={revision.markdown}
+            maxLength={MAX_DOC_BYTES}
             scale="document"
             images={images}
             session={workspace.session}
@@ -310,7 +318,7 @@ export function DocHistoryMenu({
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
-  onSelect(revision: string, offset: number): void;
+  onSelect(revision: string): void;
 }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -319,7 +327,7 @@ export function DocHistoryMenu({
     doc,
     workspace,
     offset,
-    cursors[offset / DOC_PAGE - 1],
+    cursors[offset / DOC_BODY_PAGE - 1],
     open,
   );
   const authors = useMemo(
@@ -377,7 +385,7 @@ export function DocHistoryMenu({
           <MenuItem
             key={revision.revision}
             disabled={busy || !!error}
-            onClick={() => onSelect(revision.revision, offset)}
+            onClick={() => onSelect(revision.revision)}
           >
             <span aria-hidden="true" className="shrink-0">
               <DocAuthor
@@ -423,8 +431,8 @@ export function DocHistoryMenu({
             onClick={() => {
               const next = page.nextCursor;
               if (next)
-                setCursors([...cursors.slice(0, offset / DOC_PAGE), next]);
-              setOffset(offset + DOC_PAGE);
+                setCursors([...cursors.slice(0, offset / DOC_BODY_PAGE), next]);
+              setOffset(offset + DOC_BODY_PAGE);
             }}
           >
             Load older revisions
@@ -440,7 +448,7 @@ export function DocHistoryMenu({
             disabled={busy}
             closeOnClick={false}
             onClick={() => {
-              setOffset(Math.max(0, offset - DOC_PAGE));
+              setOffset(Math.max(0, offset - DOC_BODY_PAGE));
             }}
           >
             Newer revisions
@@ -463,6 +471,7 @@ export function DocHistory({
   onClose,
   selection,
   trigger,
+  visit,
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
@@ -473,8 +482,9 @@ export function DocHistory({
   error: string;
   onRestore(revision: Doc): void;
   onClose(): void;
-  selection: { revision?: string; offset?: number };
+  selection: { revision?: string };
   trigger: RefObject<HTMLElement | null>;
+  visit?: boolean;
 }) {
   const revision = selection.revision;
   const { id, channel } = doc;
@@ -510,6 +520,7 @@ export function DocHistory({
   return (
     <Dialog
       open
+      visit={visit ?? false}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

@@ -834,6 +834,10 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
         ),
         (
+            "relay_agent_control",
+            serde_json::json!({"community": "https://relay.test", "agent": public, "payload": {"type": "cancel_turn", "channelId": "c", "requestId": "bad"}}),
+        ),
+        (
             "relay_agent_log_proof",
             serde_json::json!({"community": "https://relay.test", "target": {"id": "bad", "pubkey": public, "relayUrl": "wss://relay.test", "nonce": "bad"}}),
         ),
@@ -3899,31 +3903,6 @@ fn general_signing_never_accepts_read_state_kind() {
     assert!(validate_event("https://relay.test", &event).is_err());
 }
 
-#[tokio::test]
-#[ignore = "local performance measurement; run with --ignored --nocapture"]
-async fn measure_preference_batch_decode() {
-    let host = IdentityHost::fixture();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let blob = serde_json::json!({"v":1,"client_id":"fixture","contexts":{"channel":now}});
-    let event = host
-        .sign_read_state("a".repeat(32), now, blob)
-        .await
-        .unwrap();
-    let events = vec![event; 16];
-    host.decode_read_state(events.clone()).await.unwrap();
-    let started = Instant::now();
-    for _ in 0..100 {
-        std::hint::black_box(host.decode_read_state(events.clone()).await.unwrap());
-    }
-    eprintln!(
-        "read-state batch: 16 slots, 100 iterations: {:?}",
-        started.elapsed()
-    );
-}
-
 #[test]
 fn upload_hash_reads_exact_bytes_from_disk() {
     let directory = tempfile::tempdir().unwrap();
@@ -4566,6 +4545,18 @@ async fn snapshot_media_read_preserves_auth_and_enforces_the_tighter_file_cap() 
     }
 }
 
+#[test]
+fn artifact_limits_mirror_the_shared_policy() {
+    let policy = include_str!("../../../src/features/relay/artifact-event-limits.ts");
+    assert_eq!(ARTIFACT_CONTENT_BYTES, 256 * 1024);
+    assert!(policy.contains("export const ARTIFACT_RELAY_CONTENT_BYTES = 256 * 1024;"));
+    assert_eq!(ARTIFACT_MAX_EVENT_BYTES, 512 * 1024 - 16);
+    assert!(policy.contains("export const ARTIFACT_MAX_FRAME_BYTES = 512 * 1024;"));
+    assert!(
+        policy.contains("export const ARTIFACT_MAX_EVENT_BYTES = ARTIFACT_MAX_FRAME_BYTES - 16;")
+    );
+}
+
 #[tokio::test]
 async fn artifact_signing_through_ipc_admits_a_maximum_config_event_and_bounds_the_full_event() {
     use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
@@ -4619,6 +4610,12 @@ async fn artifact_signing_through_ipc_admits_a_maximum_config_event_and_bounds_t
         tags: tags.clone(),
         content: content.clone(),
     };
+    let mut doc = event(45010, &vec![]);
+    doc.content = "x".repeat(ARTIFACT_CONTENT_BYTES);
+    assert!(sign(&doc).is_ok());
+    doc.content.push('x');
+    assert!(sign(&doc).is_err());
+
     let largest = event(45010, &tags);
     let signed = sign(&largest).unwrap();
     verify(&signed);
@@ -5291,5 +5288,28 @@ async fn a_rejected_assertion_is_dropped_so_the_next_try_gets_a_fresh_one() {
             kept,
             "{body:?}"
         );
+    }
+}
+
+#[test]
+fn event_kind_refuses_aliases_the_relay_would_narrow_to_a_leave() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+    let leave = EventBuilder::new(Kind::Custom(28936), "")
+        .tags([Tag::parse(["-"]).unwrap()])
+        .finalize(&Keys::generate())
+        .unwrap();
+    let leave = serde_json::to_string(&leave).unwrap();
+    let kind = |json: &str| event_kind(&serde_json::from_str(json).unwrap());
+    assert_eq!(kind(&leave), Ok(28936));
+    for alias in ["94472", "4294996232"] {
+        let aliased = leave.replace(r#""kind":28936"#, &format!(r#""kind":{alias}"#));
+        // A parser that truncates the kind to 16 bits, as nostr 0.44 did, reads
+        // it back as this validly signed leave.
+        assert_eq!(alias.parse::<u64>().unwrap() as u16, 28936);
+        assert!(kind(&aliased).is_err());
+    }
+    for event in [r#"{"kind":-1}"#, r#"{"kind":1.0}"#, r#"{"kind":"1"}"#, "{}"] {
+        assert!(kind(event).is_err(), "{event}");
     }
 }

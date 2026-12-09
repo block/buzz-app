@@ -270,22 +270,6 @@ it("shows the viewer's agents typing in the channel or its threads as working", 
   expect(screen.queryByRole("img", { name: /typing/ })).toBeNull();
 });
 
-it("layers the working indicator above unread at the same position", () => {
-  const state = owner();
-  render(<ChannelSidebarItem {...itemProps(state.session, true)} />);
-  act(() => state.inbox([{ unreadCount: 1 }]));
-  const stack = document.querySelector("[data-channel-indicators]");
-  const unread = stack?.querySelector("[data-channel-needs-you]");
-  const working = stack?.querySelector("[data-channel-working]");
-  expect(stack).toBeInTheDocument();
-  expect(unread).toBeInTheDocument();
-  expect(unread?.closest("[data-channel-working]")).toBeNull();
-  expect(working).toHaveAttribute("data-indicator-layer", "working");
-  expect(working?.compareDocumentPosition(unread as Node)).toBe(
-    Node.DOCUMENT_POSITION_PRECEDING,
-  );
-});
-
 it("keeps live unread updates and uses replacement session callbacks across row updates", async () => {
   const user = userEvent.setup(),
     first = owner(),
@@ -446,13 +430,16 @@ it("badges one-to-one DM avatars with live presence and sanitizes their media", 
       />,
     );
     expect(row.querySelector(".buzz-avatar")).toBeNull();
-    expect(row).not.toHaveAccessibleDescription();
     expect(row).toHaveAccessibleName("Alice");
     if (participants.length) {
+      expect(row).toHaveAccessibleDescription("2 other participants");
       expect(
         row.querySelector("[title='2 other participants']"),
       ).toHaveTextContent("2");
-    } else expect(row.querySelector("svg")).toBeInTheDocument();
+    } else {
+      expect(row).not.toHaveAccessibleDescription();
+      expect(row.querySelector("svg")).toBeInTheDocument();
+    }
   }
 });
 

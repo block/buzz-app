@@ -24,12 +24,17 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
-import { SidebarSection } from "./SidebarSection";
 import { DroppableSidebarSection } from "../../features/channel-navigation/ChannelSidebarDnd";
+import {
+  soloRegionCardToken,
+  type RegisteredSidebarCard,
+} from "../../features/channel-navigation/sidebar-sections-service";
+import { SidebarSection } from "./SidebarSection";
 import { SidebarCardOrder } from "./TeamSidebarSource";
 import styles from "./Channels.module.css";
 import rowStyles from "./SoloWorkspaces.module.css";
@@ -67,13 +72,21 @@ import type {
   SoloRegionProps,
 } from "../../features/channel-navigation/solo-navigation-contract";
 
+const noSubscription = () => () => {};
+
 export function visibleSoloRegions(
   regions: readonly SoloRegion[],
   order: readonly string[],
+  isHostedCard?: (identity: object | undefined) => boolean,
 ) {
   return orderContributedSidebarSections(
     regions
-      .filter((region) => !region.hidden && region.reason !== "disabled")
+      .filter(
+        (region) =>
+          !region.hidden &&
+          region.reason !== "disabled" &&
+          !isHostedCard?.(region.source?.identity),
+      )
       .map((region) => ({ key: `solo-region:${region.key}`, region })),
     order,
   ).map(({ region }) => region);
@@ -108,13 +121,25 @@ export function SoloRegions({
   const pendingClick = sharedPendingClick ?? localPendingClick;
   const snapshot = useSoloNavigation(session);
   const service = soloNavigationFor(session);
+  useSyncExternalStore(
+    service?.subscribeCards ?? noSubscription,
+    () =>
+      snapshot.regions
+        .map((region) =>
+          service?.hostedCardKey(region.source?.identity) ? "1" : "0",
+        )
+        .join(""),
+    () => "",
+  );
   const regions = visibleSoloRegions(
     snapshot.regions,
     sidebar.contributionOrder,
+    (identity) => !!service?.hostedCardKey(identity),
   );
   const primaryRegion = visibleSoloRegions(
     snapshot.regions,
     sidebar.soloRegionOrder ?? sidebar.contributionOrder,
+    (identity) => !!service?.hostedCardKey(identity),
   ).find((region) => region.source);
   if (!service) return fallback ?? null;
   return (
@@ -163,6 +188,64 @@ export function SoloRegions({
   );
 }
 
+/** Host-owned sidebar card frame for a plugin's own Solo region. */
+export function SoloRegionCard({
+  entry,
+  session,
+  scope,
+  navigator,
+  target,
+  sidebar,
+  pendingClick,
+  groupIndex,
+  reorderable,
+  move,
+}: {
+  entry: RegisteredSidebarCard;
+  session: RelaySession;
+  scope: string;
+  navigator: Navigation;
+  target: OpenTarget;
+  sidebar: ReturnType<typeof useSidebarView>;
+  pendingClick: RefObject<ReturnType<typeof setTimeout> | undefined>;
+  groupIndex: number;
+  reorderable: boolean;
+  move: { up?: () => void; down?: () => void } | undefined;
+}) {
+  const snapshot = useSoloNavigation(session);
+  const service = soloNavigationFor(session);
+  const token = soloRegionCardToken(entry);
+  if (!service || !token) return null;
+  const region = snapshot.regions.find(
+    (item) => item.source?.identity === token.identity,
+  );
+  if (!region || region.hidden || region.reason === "disabled") return null;
+  return (
+    <RegionFrame
+      key={`${entry.key}:${snapshot.binding?.incarnation ?? "recovery"}`}
+      region={region}
+      service={service}
+      session={session}
+      scope={scope}
+      navigator={navigator}
+      pendingClick={pendingClick}
+      target={target}
+      sidebar={sidebar}
+      move={() => {}}
+      first
+      last
+      card={{
+        sectionKey: `plugin:${entry.key}`,
+        title: entry.title,
+        icon: entry.icon,
+        groupIndex,
+        reorderable,
+        move,
+      }}
+    />
+  );
+}
+
 function RegionFrame({
   scope,
   region,
@@ -177,6 +260,7 @@ function RegionFrame({
   ordinary,
   composeOrdinary,
   pendingClick,
+  card,
 }: {
   scope: string;
   region: SoloRegion;
@@ -191,6 +275,14 @@ function RegionFrame({
   last: boolean;
   ordinary?: ReactNode;
   composeOrdinary?: ((compose: ComposeWorkspaces) => ReactNode) | undefined;
+  card?: Readonly<{
+    sectionKey: string;
+    title: string;
+    icon?: ReactNode;
+    groupIndex: number;
+    reorderable: boolean;
+    move: { up?: () => void; down?: () => void } | undefined;
+  }>;
 }) {
   const cardOrder = useContext(SidebarCardOrder);
   const binding = service.snapshot().binding;
@@ -202,7 +294,8 @@ function RegionFrame({
     relayPartition(target.scope.communityOrigin, target.scope.viewer) === scope
       ? target.channelId
       : undefined;
-  const sectionKey = `solo-region:${region.key}`;
+  const legacySectionKey = `solo-region:${region.key}`;
+  const sectionKey = card?.sectionKey ?? legacySectionKey;
   useLayoutEffect(() => {
     // The card itself, so focus inside it can recover when the region leaves.
     const node = document.querySelector(
@@ -220,8 +313,21 @@ function RegionFrame({
             `[data-sidebar-section="${CSS.escape(sectionKey)}"] summary`,
           ),
           document.querySelector<HTMLElement>("[data-solo-heading]"),
-          ...document.querySelectorAll<HTMLElement>(
-            '[data-sidebar-section^="solo-region:"] summary',
+          ...service
+            .snapshot()
+            .regions.filter(
+              (item) => !item.hidden && item.reason !== "disabled",
+            )
+            .map((item) => {
+              const key =
+                service.hostedCardKey(item.source?.identity) ??
+                `solo-region:${item.key}`;
+              return document.querySelector<HTMLElement>(
+                `[data-sidebar-section="${CSS.escape(key)}"] summary`,
+              );
+            }),
+          document.querySelector<HTMLElement>(
+            '[data-sidebar-section="solo"] summary',
           ),
         ];
         for (const candidate of candidates) {
@@ -231,14 +337,21 @@ function RegionFrame({
         }
       });
     };
-  }, [sectionKey]);
+  }, [sectionKey, service]);
   const presentation = useMemo(
     () =>
       source && binding ? service.presentation(source, binding) : undefined,
     [service, source, binding],
   );
   const { retryReveal, revealAgain } = sidebar;
-  const open = !sidebar.collapsed.includes(sectionKey);
+  const open =
+    !sidebar.collapsed.includes(sectionKey) &&
+    (!card || !sidebar.collapsed.includes(legacySectionKey));
+  const toggleSection = (nextOpen: boolean) => {
+    if (card && sidebar.collapsed.includes(legacySectionKey))
+      sidebar.toggle(legacySectionKey, true);
+    sidebar.toggle(sectionKey, nextOpen);
+  };
   const { channels, live } = region;
   const destination = useMemo(() => {
     const active = () =>
@@ -388,10 +501,11 @@ function RegionFrame({
   const workspaceHost = useMemo(
     () => ({
       sectionKey,
+      ...(card ? { legacySectionKey } : {}),
       collapsed: sidebar.collapsed,
       toggle: sidebar.toggle,
     }),
-    [sectionKey, sidebar.collapsed, sidebar.toggle],
+    [sectionKey, card, legacySectionKey, sidebar.collapsed, sidebar.toggle],
   );
   const body =
     source &&
@@ -439,44 +553,46 @@ function RegionFrame({
         </WorkspaceCompositionContext>
       ))
     : body;
-  const Frame = cardOrder ? DroppableSidebarSection : SidebarSection;
+  const bodyContainer = (
+    /* Source-owned rows outside a host destination read the sidebar
+        row measurements from the region, as destinations do. */
+    <div className={rowStyles.sidebarContents}>
+      <RegionChannelGroups session={session}>
+        <RegionWorkspaceHostContext
+          value={source?.composeWorkspaces ? undefined : workspaceHost}
+        >
+          {contents}
+        </RegionWorkspaceHostContext>
+      </RegionChannelGroups>
+    </div>
+  );
+  const Frame = card || cardOrder ? DroppableSidebarSection : SidebarSection;
   const nativeMove = cardOrder?.move(sectionKey);
+  const frameMove = card
+    ? card.move
+    : cardOrder
+      ? nativeMove
+      : {
+          ...(!first ? { up: () => move(-1) } : {}),
+          ...(!last ? { down: () => move(1) } : {}),
+        };
   return (
     <RegionDestinationContext.Provider value={destination}>
       <Frame
         accepts={[]}
-        reorderable={!!cardOrder}
-        groupIndex={cardOrder?.index(sectionKey) ?? 0}
+        reorderable={card ? card.reorderable : !!cardOrder}
+        groupIndex={card?.groupIndex ?? cardOrder?.index(sectionKey) ?? 0}
         sectionKey={sectionKey}
-        title={region.title}
-        icon={source?.icon}
+        title={card?.title ?? region.title}
+        icon={card?.icon ?? source?.icon}
         open={open}
-        onToggle={(open) => sidebar.toggle(sectionKey, open)}
-        move={
-          cardOrder
-            ? nativeMove
-            : {
-                ...(!first ? { up: () => move(-1) } : {}),
-                ...(!last ? { down: () => move(1) } : {}),
-              }
-        }
-        hideMoreActions={
-          cardOrder ? !nativeMove?.up && !nativeMove?.down : first && last
-        }
+        onToggle={toggleSection}
+        move={frameMove}
+        hideMoreActions={!frameMove?.up && !frameMove?.down}
         headerActions={headerActions}
         headerNotice={headerNotice}
       >
-        {/* Source-owned rows outside a host destination read the sidebar
-            row measurements from the region, as destinations do. */}
-        <div className={rowStyles.sidebarContents}>
-          <RegionChannelGroups session={session}>
-            <RegionWorkspaceHostContext
-              value={source?.composeWorkspaces ? undefined : workspaceHost}
-            >
-              {contents}
-            </RegionWorkspaceHostContext>
-          </RegionChannelGroups>
-        </div>
+        {bodyContainer}
       </Frame>
       {composing ? null : ordinary}
     </RegionDestinationContext.Provider>

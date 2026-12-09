@@ -3,8 +3,8 @@
 // started on the generation's URL, never the shared one, and one session in
 // it. Nothing is retried once a generation opens (`GatewayForwarding.open`
 // may reopen at a route that moved on before that): a turn that can't open,
-// start or load fails. Every
-// exit retires it in order (seal, interrupt, close, stop), and the generation
+// start or load fails. Every exit retires it in order (seal, interrupt,
+// close, stop), and the generation
 // is closed only once its process has exited, so nothing of the turn runs on
 // after it, and no other turn's runs on its generation.
 import {

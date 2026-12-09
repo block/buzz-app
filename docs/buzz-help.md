@@ -132,6 +132,16 @@ if that desktop app is up and running.
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.
+    Builderlab's **Connections** lists the apps your agents use for you, tells
+    you when one expires and reconnects it in your browser.
+- **Time zone**: **Settings → Profile** shows your local time on your profile
+  in a time zone you choose. When this computer is in another time zone,
+  Buzz updates the zone in the community you have open and tells you.
+  **When this computer’s time zone differs from my profile** there chooses
+  what happens on this computer: **Always update**, **Ask** or **Never**.
+  With **Ask**, Buzz asks once: **Update** saves the computer’s zone, and
+  **Not now** keeps yours until the computer moves again. Choosing a zone in
+  Settings also settles it.
 
 ## Getting started
 
@@ -155,6 +165,21 @@ if that desktop app is up and running.
   computer, Buzz asks whether to keep this computer's identity or switch to
   your account's. Switching restarts Buzz, and communities tied to this
   computer's identity stop showing until you bring its private key back.
+- **Invited before signing in.** An invite link opened before you have an
+  identity opens Buzz on that community when your Builderlab hosts it, and on
+  **Connect to your community** when it doesn't. The invite asks **I’m new to
+  Buzz** or **I’ve used Buzz before**, or **Sign in** or **Create account** when
+  Buzz still has your Builderlab sign-in saved; **Not now** leaves it. The link
+  never joins by itself; you join after signing in. **Use a different account**
+  and **Back** after a sign-in that didn't work keep the invite. If a sign-in
+  saved a key here before setup stopped, **Continue without signing in** opens
+  Buzz and the invite's join dialog.
+- **While the browser is open.** Buzz shows **Continue in your browser** and
+  carries on by itself when you finish there; **Let’s find your account** waits
+  on its own page instead. **Open browser** opens the page again, and the back
+  arrow returns to where you started. If Buzz stops waiting it shows **Finish
+  in your browser**: finish there, then choose **Continue**. Pages that lead to
+  the join name the community you were invited to.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost
@@ -243,7 +268,9 @@ if that desktop app is up and running.
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
 - **Workspaces.** Drag conversations in, or use **Move to…**. A workspace can
-  set the folders and default agents for new chats started in it.
+  set the folders and default agents for new chats started in it. Your own
+  agents running on this computer can create, rename and remove workspaces,
+  move conversations into them and reorder the sidebar's sections for you.
 - **Sidebar actions.** Hover over a workspace or channel heading, or press Tab
   to reach its actions. On touch, tap **⋯**. In workspaces and Solo channels
   that support tasks, **⋯ → New task** works even when the pencil is hidden.
@@ -400,8 +427,16 @@ if that desktop app is up and running.
   picks a model and thinking level for that message, and the turn's activity
   says which and why. A message sent while the agent is working keeps its
   model, and a model chosen beside Send still wins.
-- **While it works**, the agent shows typing dots, and you can stop it. If it
-  can't finish, it says why and offers **Retry**.
+- **While it works**, the agent shows typing dots, and you can stop it. When
+  one agent you can stop is working, hover or focus its dots to show **Stop**
+  (always shown on touch screens), or click them to open its activity. When
+  several work, hover the dots to stop each one. If it can't finish, it says
+  why and offers **Retry**.
+- **Stop from another device.** Stop also works for your agent running on
+  another of your devices, while that device's desktop app is open. When only
+  its typing dots reach this device, Stop shows in threads, not in Solo chats
+  or DMs. If it doesn't answer within a few seconds, Buzz says so; the device
+  may be offline, or it or the community may need an update.
 - **If the model provider refuses a Codex agent's request**, for example with
   `invalid_request_error`, the next mention starts a fresh Codex session. The
   agent still gets the Buzz conversation but loses Codex's memory of earlier
@@ -412,7 +447,8 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
-  for them.
+  for them. Its owner's watches hear their messages the same whether or not
+  they mention it, and treat them only as the Interest says.
 
 ## Huddles
 
@@ -420,10 +456,16 @@ Huddles need the desktop app. The headphone button in a channel or DM header
 starts or joins one. Codex agents have voice, and Goose agents can too. Your
 running agent joins when it's a member of the huddle: starting a huddle in its
 DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
+in the huddle's room. An agent answers a typed mention in the huddle's chat in
+that message's thread: select the reply count under the message to read it in
+the chat panel. Each Codex agent's **Huddle voice** setting picks its
 voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
+
+On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
+the huddle like the mute button, and both play the system's mute sounds. The
+stem works when the huddle uses the system's default microphone.
 
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the
@@ -473,7 +515,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -490,12 +532,22 @@ You can keep editing while a save is in progress. If a save fails, use Retry sav
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
 
-The collection shows a page preview for each doc you can read. Each preview
+Docs supports up to 256 KiB of Markdown per save, subject to the community's
+relay limit. The Doc's top bar warns at 90% and autosave continues. Open the
+warning to see how much of the limit is in use. If the draft exceeds the
+limit, **Save paused** explains how to get back under it.
+Buzz keeps the unsaved draft for the session. Use
+**Doc actions → Markdown source** to edit the raw Markdown.
+
+The main collection shows a page preview for each doc you own. Each preview
 shows the title, the last editor’s avatar, and the relative save time. Hover
-over the avatar for the editor’s name. Search by title or content.
+over the avatar for the editor’s name. Search from the main index for Doc titles and contents across your Docs and
+Shared. Results also include matching folder names. Search inside **Trash** to find retained titles.
+Search inside a folder to limit results to that folder. Open
+**Shared** to see direct shares first and community shares below.
 Loaded collections follow saved revisions and access changes. Revoked docs are
-removed. Use **Filter docs → Show Trash** to browse or search only
-trashed docs. Select the **Trash** chip in the search bar to return to the main list.
+removed. Open the **Trash** folder below search to browse or search
+trashed docs. Choose **Docs** in the header breadcrumb to return to the main list.
 The list and open docs check for edits automatically. If **Refresh docs** or
 **Refresh doc** appears, use it to check again.
 
@@ -610,6 +662,12 @@ computer running Buzz, then select **Retry upload**.
   check a saved sign-in, it keeps it and tries again, and the notice says when
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
+- **Asked to sign in again on macOS**: some organization builds tie sign-in to
+  a device key. If that key is missing, or the organization keeps refusing it,
+  sign in again. A request for a recent sign-in before a sensitive action does
+  not end the session. Not available with device-bound sign-in: the hosted
+  browser, Decisions, voice transcription, Communities management, Known
+  Communities, Remote Agents and the Apps control plane.
 
 ### A conversation change didn't send
 
@@ -631,10 +689,12 @@ Keyring.
 
 ### Notifications aren't appearing (macOS)
 
-An enabled plugin can supply a number for the Dock badge. The plugin's
-description explains what the number counts. When no plugin supplies a positive
-count, the Dock shows a dot if you have unread activity. Buzz still owns badge
-permission.
+For the selected community, the Dock badge counts unread conversations in
+Activity: mentions, direct messages and replies in threads you follow. It
+hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
+**Settings → Notifications → Show a dot for other unread messages**. An enabled
+plugin can replace the badge with its own number, and its description explains
+what the number counts. Buzz still owns badge permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a
@@ -643,8 +703,10 @@ minute. If that prompt is declined, or left unanswered for a minute, those
 alerts are dropped, macOS reports notifications as off and Buzz cannot ask
 again: in **Settings → Notifications**, choose **Open System Settings** and
 turn on Buzz's notifications there. Buzz rechecks when you return to it.
-**Allow notifications** works only while macOS has never been asked. Windows and Linux have no permission prompt, and a
-browser asks only from Settings.
+**Allow notifications** works only while macOS has never been asked. When an
+alert can't be shown because notifications are off, Buzz reminds you, at most
+once a week, with a link to the settings that turn them back on. Windows and
+Linux have no permission prompt, and a browser asks only from Settings.
 
 ### Huddle voice isn't working
 

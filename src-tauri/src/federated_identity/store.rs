@@ -543,8 +543,22 @@ pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
             bundled: BUNDLED,
         };
         let _transaction = store.lock()?;
+        // A bound session's device key is named only by its record, which the
+        // delete below removes, so retire the key first. This is best effort:
+        // a Keychain that refuses the delete must not stop Sign out of Buzz,
+        // and leaves an unused key. An unreadable slot still wipes; it needs
+        // neither its schema nor read permission.
+        let session = store
+            .bundle()
+            .ok()
+            .and_then(|(_, mut bundle)| bundle.session.take())
+            .map(Zeroizing::new);
+        if let Some(session) = session {
+            if let Err(error) = super::retire_stored_key(session.as_bytes()) {
+                eprintln!("A wiped sign-in's device key was not removed: {error}");
+            }
+        }
         // The boot owner's durable pending sign-out fences all app activity.
-        // Wiping an indexed slot needs neither its schema nor read permission.
         items::delete(&root, account)?;
         fs::remove_file(path).map_err(|_| "Federated session index removal failed")?;
     }
@@ -650,6 +664,36 @@ mod tests {
         remove_all(root.path().into()).unwrap();
         assert!(item(&store, &store.account).is_none());
         assert!(!store.index().exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_wipe_retires_the_device_key_its_record_names() {
+        let root = tempfile::tempdir().unwrap();
+        let store = secure(&root);
+        let key = super::super::dpop::DeviceKey::create(super::super::config::DpopMode::Software)
+            .unwrap();
+        key.retain();
+        let handle = key.handle().to_owned();
+        let record = super::super::Record {
+            version: 2,
+            device_key: Some(handle.clone()),
+            dpop_mode: Some(super::super::config::DpopMode::Software),
+            fingerprint: "fingerprint".into(),
+            revision: uuid::Uuid::new_v4().to_string(),
+            session_token: "fixture-session-token".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            email: None,
+        };
+        let raw = serde_json::to_vec(&record).unwrap();
+        store.compare(None, Some(&raw)).unwrap();
+        remove_all(root.path().into()).unwrap();
+        assert!(item(&store, &store.account).is_none());
+        assert!(super::super::dpop::DeviceKey::load(
+            &handle,
+            super::super::config::DpopMode::Software
+        )
+        .is_err());
     }
 
     #[test]

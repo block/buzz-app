@@ -4075,6 +4075,95 @@ it.each([
   },
 );
 
+it("stacks a plugin sort modifier with built-in and plugin primary sorts and persists it across disable and re-enable", async () => {
+  const muted = new Set<string>(["beta"]);
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    sortModes: [
+      {
+        id: "reverse",
+        label: "Reverse name",
+        compare: (a, b) => b.label.localeCompare(a.label),
+      },
+    ],
+    sortModifiers: [
+      {
+        id: "unmuted-first",
+        label: "Unmuted first",
+        compare: (a, b) => Number(muted.has(a.id)) - Number(muted.has(b.id)),
+      },
+    ],
+  });
+  let sort: Record<string, SidebarSortMode> = {};
+  const prefs = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: { alpha: "work", beta: "work", gamma: "work" },
+      starred: [],
+      muted: [...muted],
+      sort,
+    }),
+    writeSort: async (key: string, mode: SidebarSortMode) => {
+      sort = { ...sort, [key]: mode };
+      return sort;
+    },
+  });
+  const h = fixture(prefs.queries, "ready", undefined, undefined, registry);
+  const user = userEvent.setup();
+  try {
+    const mounted = render(h.view("alpha"));
+    await screen.findByRole("button", { name: "gamma" });
+    const order = () =>
+      [
+        ...document.querySelectorAll(
+          `[data-sidebar-section="group:work"] [data-channel-id]`,
+        ),
+      ].map((el) => el.getAttribute("data-channel-id"));
+    expect(order()).toEqual(["alpha", "beta", "gamma"]);
+
+    // Enable the stacked modifier on top of A-Z: unmuted (alpha, gamma) lead,
+    // muted (beta) moves to the bottom.
+    const menu = await sortMenu(user, "Work");
+    const toggle = within(menu).getByRole("menuitemcheckbox", {
+      name: "Unmuted first",
+    });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(order()).toEqual(["alpha", "gamma", "beta"]));
+
+    // Switching primary sort to Reverse name keeps Unmuted first stacked:
+    // unmuted in reverse order (gamma, alpha), then muted (beta).
+    fireEvent.click(
+      within(menu).getByRole("menuitemradio", { name: "Reverse name" }),
+    );
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+
+    // Persists across remount, clears while disabled, restores on re-enable.
+    mounted.unmount();
+    render(h.view("alpha"));
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+
+    act(() => registry.disable());
+    await waitFor(() => expect(order()).toEqual(["alpha", "beta", "gamma"]));
+
+    act(() => registry.enable());
+    await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+
+    // Unchecking restores pure Reverse name order (gamma, beta, alpha).
+    const reopened = await sortMenu(user, "Work");
+    fireEvent.click(
+      within(reopened).getByRole("menuitemcheckbox", { name: "Unmuted first" }),
+    );
+    await waitFor(() => expect(order()).toEqual(["gamma", "beta", "alpha"]));
+  } finally {
+    prefs.dispose();
+  }
+});
+
 it.each(["throw", "non-finite"] as const)(
   "retains the section roster and host order when a comparator returns %s",
   async (failure) => {

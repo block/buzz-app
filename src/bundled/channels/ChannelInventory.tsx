@@ -73,9 +73,11 @@ import {
   type SidebarSections,
 } from "../../features/channel-navigation/sidebar-sections-service";
 import {
+  applySidebarRowSortModifiers,
   pluginRowSectionKey,
   sidebarRow,
   sidebarRowMenuItems,
+  sidebarRowSortModifiers,
   sidebarRowSortModes,
   sortSidebarRows,
   type SidebarRows,
@@ -172,6 +174,10 @@ import {
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
 import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  setSidebarSortModifier,
+  useSidebarSortModifiers,
+} from "./SidebarSortModifiers";
 import {
   unreadsFirst,
   useSidebarUnreadsFirst,
@@ -364,6 +370,18 @@ export function ChannelInventory({
     () => sidebarRowSortModes(rowContributions),
     [rowContributions],
   );
+  const rowSortModifiers = useMemo(
+    () => sidebarRowSortModifiers(rowContributions),
+    [rowContributions],
+  );
+  const savedSortModifiers = useSidebarSortModifiers(scope);
+  const sectionSortModifiers = useCallback(
+    (key: string) =>
+      rowSortModifiers.filter((modifier) =>
+        savedSortModifiers.isEnabled(key, modifier.id, modifier.defaultEnabled),
+      ),
+    [rowSortModifiers, savedSortModifiers],
+  );
   const pluginsSettled = useSyncExternalStore(
     contributedRows?.subscribe ?? noSubscription,
     contributedRows?.settled ?? noPendingPlugins,
@@ -388,9 +406,14 @@ export function ChannelInventory({
   const appliedSorts = Object.keys(preferences.data?.sort ?? {}).map((key) =>
     sectionSort(key.startsWith("section:") ? `group:${key.slice(8)}` : key),
   );
-  const pluginSorted = appliedSorts.some(
-    (mode) => mode !== "alpha" && mode !== "recent",
-  );
+  const anySortModifierActive =
+    rowSortModifiers.some((modifier) => modifier.defaultEnabled) ||
+    savedSortModifiers
+      .savedEnabledIds()
+      .some((id) => rowSortModifiers.some((available) => available.id === id));
+  const pluginSorted =
+    appliedSorts.some((mode) => mode !== "alpha" && mode !== "recent") ||
+    anySortModifierActive;
   // An Active filter reads each row's own activity time, so a message that
   // leaves the order unchanged can still bring an expired row back.
   const activeFiltered = Object.values(
@@ -433,11 +456,16 @@ export function ChannelInventory({
   );
   const sortModesReady =
     pluginsSettled ||
-    Object.values(preferences.data?.sort ?? {}).every(
+    (Object.values(preferences.data?.sort ?? {}).every(
       (mode) =>
         !mode.startsWith("plugin:") ||
         rowSortModes.some((available) => available.id === mode),
-    );
+    ) &&
+      savedSortModifiers
+        .savedEnabledIds()
+        .every((id) =>
+          rowSortModifiers.some((available) => available.id === id),
+        ));
   const [activityErrorDismissed, setActivityErrorDismissed] = useState(false);
   useEffect(() => {
     if (list.activityStatus !== "error") setActivityErrorDismissed(false);
@@ -725,6 +753,7 @@ export function ChannelInventory({
     cards.some(
       ({ key }) =>
         sidebarSortNeedsActivity(sectionSort(key)) ||
+        sectionSortModifiers(key).length > 0 ||
         preferences.data?.filters?.[preferenceGroup(key)] === "active",
     );
   useEffect(() => {
@@ -1138,7 +1167,8 @@ export function ChannelInventory({
     queries.unread,
     JSON.stringify(
       sections.flatMap((section) =>
-        rowSortModes.some((mode) => mode.id === sectionSort(section.key))
+        rowSortModes.some((mode) => mode.id === sectionSort(section.key)) ||
+        sectionSortModifiers(section.key).length > 0
           ? section.rows.map((channel) => channel.id)
           : [],
       ),
@@ -1146,12 +1176,13 @@ export function ChannelInventory({
   );
   const sortedSections = useMemo(
     () =>
-      rowSortModes.length
+      rowSortModes.length || rowSortModifiers.length
         ? sections.map((section) => {
             const mode = rowSortModes.find(
-              (mode) => mode.id === sectionSort(section.key),
+              (candidate) => candidate.id === sectionSort(section.key),
             );
-            if (!mode) return section;
+            const activeModifiers = sectionSortModifiers(section.key);
+            if (!mode && !activeModifiers.length) return section;
             const candidates = section.rows.map((channel) => ({
               channel,
               data: sidebarRow(
@@ -1165,9 +1196,12 @@ export function ChannelInventory({
                 channel.id === shownSelected,
               ),
             }));
-            const sorted = sortSidebarRows(
-              candidates,
-              mode,
+            const primary = mode
+              ? sortSidebarRows(candidates, mode, ({ data }) => data)
+              : candidates;
+            const sorted = applySidebarRowSortModifiers(
+              primary,
+              activeModifiers,
               ({ data }) => data,
             );
             return sorted === candidates
@@ -1178,7 +1212,9 @@ export function ChannelInventory({
     [
       sections,
       rowSortModes,
+      rowSortModifiers.length,
       sectionSort,
+      sectionSortModifiers,
       rowUnread,
       queries.unread,
       shownSelected,
@@ -2685,6 +2721,26 @@ export function ChannelInventory({
                                 change: (mode) =>
                                   setSectionSort(section.key, mode),
                               }
+                            : undefined
+                        }
+                        sortModifiers={
+                          rowSortModifiers.length
+                            ? rowSortModifiers.map((modifier) => ({
+                                id: modifier.id,
+                                label: modifier.label,
+                                on: savedSortModifiers.isEnabled(
+                                  section.key,
+                                  modifier.id,
+                                  modifier.defaultEnabled,
+                                ),
+                                set: (on) =>
+                                  setSidebarSortModifier(
+                                    scope,
+                                    section.key,
+                                    modifier.id,
+                                    on,
+                                  ),
+                              }))
                             : undefined
                         }
                       >

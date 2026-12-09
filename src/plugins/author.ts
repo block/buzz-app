@@ -108,6 +108,7 @@ export type {
 export type {
   SidebarRow,
   SidebarRowSortMode,
+  SidebarRowSortModifier,
   SidebarRowContribution,
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";

@@ -122,7 +122,9 @@ export interface BuzzClient {
    * its home community, which is the only one a standalone client has. */
   readonly key: string;
   /** Owner-reviewed creation requests, bound by the app to the caller's owner/community. */
-  agentTypes?(): Promise<readonly Readonly<{ key: string; title: string }>[]>;
+  agentTypes?(): Promise<
+    readonly Readonly<{ key: string; title: string; hosted?: true }>[]
+  >;
   createAgent?(
     input: Readonly<{
       type: string;

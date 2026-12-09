@@ -41,6 +41,15 @@ function fixture(change: Partial<AgentCreationRequest> = {}) {
         reply: carry.instructions ?? saved.reply,
       }),
     },
+    {
+      key: "test/cloud",
+      title: "Cloud",
+      defaults: () => ({ config: {} }),
+      adopt: (carry: { instructions?: string }) => ({
+        instructions: carry.instructions,
+      }),
+      remote: {},
+    },
   ] as unknown as readonly RegisteredAgentType[];
   const agents = {
     subscribe: (listener: () => void) => {
@@ -120,5 +129,28 @@ it("dismisses an unsaved request when the owner closes its review", async () => 
     expect(agents.dismissCreation).toHaveBeenCalledWith("draft"),
   );
   expect(agents.approveCreation).not.toHaveBeenCalled();
+  expect(agents.create).not.toHaveBeenCalled();
+});
+
+it("reviews a requested hosted agent and creates it with its instructions", async () => {
+  const user = userEvent.setup();
+  const agents = fixture({ type: "test/cloud", instructions: "Triage." });
+  await screen.findByDisplayValue("Child");
+  expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
+    "Cloud",
+  );
+  await user.click(screen.getByRole("button", { name: /^Create agent$/ }));
+  // The usual introduction to remote agents comes first.
+  expect(agents.approveCreation).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Let’s go" }));
+  await waitFor(() =>
+    expect(agents.approveCreation).toHaveBeenCalledWith(
+      "draft",
+      expect.objectContaining({
+        type: "test/cloud",
+        config: { instructions: "Triage." },
+      }),
+    ),
+  );
   expect(agents.create).not.toHaveBeenCalled();
 });

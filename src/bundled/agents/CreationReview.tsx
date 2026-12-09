@@ -15,7 +15,7 @@ export function CreationReview({ agents }: { agents: Agents }) {
     <AgentCreateDialog
       key={request.id}
       agents={agents}
-      types={types.filter((type) => !type.remote)}
+      types={types}
       community={request.community}
       request={request}
       onCreate={(input) => agents.approveCreation(request.id, input)}

@@ -816,8 +816,13 @@ export type AgentHandle = Readonly<{
    * any reconnect. With `gateway`, for a gateway turn, it then waits for
    * the gateway access check a reload started. Says whether it waited. */
   settle?(signal: AbortSignal, gateway?: boolean): Promise<boolean>;
-  /** Installed local types and owner-reviewed creation requests. */
-  agentTypes?(): readonly Readonly<{ key: string; title: string }>[];
+  /** Installed types, `hosted` where a provider runs its agents, and
+   * owner-reviewed creation requests. */
+  agentTypes?(): readonly Readonly<{
+    key: string;
+    title: string;
+    hosted?: true;
+  }>[];
   createAgent?(
     input: AgentCreationInput,
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
@@ -3527,9 +3532,11 @@ export class AgentsService extends Service implements Agents {
       },
       protection: (agent) => this.protection.bind(agent),
       agentTypes: () =>
-        this.types()
-          .filter((type) => !type.remote)
-          .map(({ key, title }) => ({ key, title })),
+        this.types().map(({ key, title, remote }) => ({
+          key,
+          title,
+          ...(remote && { hosted: true as const }),
+        })),
       createAgent: async (agent, { picture: upload, ...input }) => {
         const request = (picture?: string): AgentCreationRequest => {
           const binding = this.bindingOf(agent);
@@ -3538,8 +3545,6 @@ export class AgentsService extends Service implements Agents {
           if (!input.name.trim()) throw new Error("Name the agent");
           const kind = this.types().find((entry) => entry.key === input.type);
           if (!kind) throw new Error("That agent type is not available");
-          if (kind.remote)
-            throw new Error("A hosted agent's key stays with its provider");
           if (input.instructions && !kind.adopt)
             throw new Error(`${kind.title} agents have no instructions to set`);
           if (this.pendingRequests() >= 16)
@@ -6157,19 +6162,31 @@ export class AgentsService extends Service implements Agents {
     if (!input.name.trim()) throw new Error("Name the agent");
     this.approving.add(id);
     try {
-      const agent = await this.add(
-        input.type,
-        async (native, destination, owner) => ({
-          agent: await native.create(
-            destination,
-            owner,
-            input.type,
-            input.name.trim(),
-          ),
-        }),
-        input,
-        binding,
+      // A provider's sign-in and setup follow the selected community, so a
+      // hosted agent is made as New agent makes it, only while that is the
+      // requesting community.
+      const hosted = this.types().some(
+        (entry) => entry.key === input.type && entry.remote,
       );
+      if (hosted && this.selectedOrigin() !== request.community)
+        throw new Error(
+          "Open the community that asked for this agent to create it there",
+        );
+      const agent = hosted
+        ? await this.create({ ...input, community: request.community })
+        : await this.add(
+            input.type,
+            async (native, destination, owner) => ({
+              agent: await native.create(
+                destination,
+                owner,
+                input.type,
+                input.name.trim(),
+              ),
+            }),
+            input,
+            binding,
+          );
       this.requests = this.requests.filter((item) => item.id !== id);
       this.notify();
       return agent;

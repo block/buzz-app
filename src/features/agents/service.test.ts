@@ -22658,6 +22658,64 @@ it("submits an unsaved creation draft and creates only after owner review", asyn
   expect(service.find(sibling)?.config).toEqual({ reply: "reviewed" });
 });
 
+it("lets an agent request a hosted agent, which the owner's review provisions only in the requesting community", async () => {
+  const { service, native, plugin, select, second } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register({
+    ...type,
+    adopt: (carry: { instructions?: string }) => ({
+      instructions: carry.instructions,
+    }),
+  });
+  await service.create({ type: "example/echo", name: "Parent" });
+  await vi.waitFor(() => expect(plugin.agents.handle(bot)).toBeDefined());
+  const handle = plugin.agents.handle(bot);
+  if (!handle?.createAgent) throw new Error("Missing creation handle");
+  expect(handle.agentTypes?.()).toContainEqual({
+    key: "example/cloud",
+    title: "Cloud",
+    hosted: true,
+  });
+  expect(handle.agentTypes?.()).toContainEqual({
+    key: "example/echo",
+    title: "Echo",
+  });
+  const { requestId } = await handle.createAgent({
+    type: "example/cloud",
+    name: "Sky",
+    instructions: "Triage.",
+  });
+  expect(remote.provision).not.toHaveBeenCalled();
+  const reviewed = {
+    type: "example/cloud",
+    name: "Sky",
+    config: { instructions: "Triage." },
+  };
+  // Its provider's sign-in and setup follow the selected community.
+  select(second.origin);
+  await expect(service.approveCreation(requestId, reviewed)).rejects.toThrow(
+    "Open the community that asked for this agent",
+  );
+  expect(remote.provision).not.toHaveBeenCalled();
+  expect(service.creationRequests()).toHaveLength(1);
+  select("https://relay.example.test");
+  await service.approveCreation(requestId, reviewed);
+  expect(remote.provision).toHaveBeenCalledExactlyOnceWith({
+    name: "Sky",
+    community: "wss://relay.example.test",
+    config: { instructions: "Triage." },
+    signal: expect.any(AbortSignal),
+  });
+  expect(remote.activate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pubkey: hostedKey,
+      community: "wss://relay.example.test",
+    }),
+  );
+  expect(native.create).toHaveBeenCalledTimes(1);
+  expect(service.creationRequests()).toEqual([]);
+});
+
 it("dismisses a creation draft without creating an identity", async () => {
   const { service, native, plugin } = await setup();
   await service.create({ type: "example/echo", name: "Parent" });

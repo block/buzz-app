@@ -193,7 +193,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "agent_types",
-    "List installed local agent types available for agent_create.",
+    "List installed agent types for agent_create. A hosted type's provider runs its agents; agent_update cannot move an existing agent to one.",
     {},
   ),
   tool(

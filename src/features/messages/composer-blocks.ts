@@ -246,11 +246,20 @@ function wrapJoining(tr: Transaction, type: NodeType): boolean {
     return apply(tr, quote ? wrapIn(type) : wrapInList(type));
   const bookmark = tr.selection.getBookmark(),
     steps = tr.steps.length;
+  // The joined list is loose when any list it absorbs was, so joining never
+  // collapses a loose list's blank lines between items.
+  const spread =
+    !quote &&
+    children.some(
+      ({ node }) => kinds.includes(node.type) && node.attrs.spread === true,
+    );
   // Last child first, so earlier children keep their positions.
   for (const { node, pos } of children.reverse()) {
     if (kinds.includes(node.type)) {
       if (node.type !== type)
-        tr.setNodeMarkup(pos, type, { spread: node.attrs.spread });
+        tr.setNodeMarkup(pos, type, { spread: node.attrs.spread || spread });
+      else if (!quote && node.attrs.spread !== spread)
+        tr.setNodeMarkup(pos, type, { ...node.attrs, spread });
     } else if (quote || node.type === schema.nodes.paragraph)
       // Wrapping keeps the positions inside, and so the selection, in place.
       tr.wrap(
@@ -259,7 +268,9 @@ function wrapJoining(tr: Transaction, type: NodeType): boolean {
           tr.doc.resolve(pos + node.nodeSize),
           range.depth,
         ),
-        quote ? [{ type }] : [{ type }, { type: schema.nodes.list_item }],
+        quote
+          ? [{ type }]
+          : [{ type, attrs: { spread } }, { type: schema.nodes.list_item }],
       );
   }
   // Adjacent blocks of the requested kind join into one.

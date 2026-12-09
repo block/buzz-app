@@ -508,3 +508,49 @@ it.each([
     });
   },
 );
+
+// Joining plain lines onto a loose list keeps it loose, whichever side the
+// plain lines are on, so the document keeps its blank lines between items.
+it.each(["before", "after"] as const)(
+  "keeps a loose list loose when joining a paragraph %s it",
+  (side) => {
+    const loose = bullet_list.create({ spread: true }, [
+      list_item.create(null, prose("one")),
+      list_item.create(null, prose("two")),
+    ]);
+    const node = doc.create(
+      null,
+      side === "before" ? [prose("zero"), loose] : [loose, prose("three")],
+    );
+    const state = at(node, node.content.size - 1, 1);
+    const on = toggleComposerBlock(state, "bullet_list");
+    const next = state.apply(on as NonNullable<typeof on>);
+    expect(next.doc.childCount).toBe(1);
+    expect(next.doc.firstChild?.type).toBe(bullet_list);
+    expect(next.doc.firstChild?.childCount).toBe(3);
+    expect(next.doc.firstChild?.attrs.spread).toBe(true);
+    expect(
+      composerMarkdown(projectComposerDocument(next.doc).draft, {
+        mode: "document",
+      }),
+    ).toBe(
+      side === "before"
+        ? "- zero\n\n- one\n\n- two"
+        : "- one\n\n- two\n\n- three",
+    );
+  },
+);
+
+// Retyping a loose list to the other kind keeps it loose too.
+it("keeps a loose list loose when a paragraph joins it as the other kind", () => {
+  const loose = bullet_list.create({ spread: true }, [
+    list_item.create(null, prose("one")),
+  ]);
+  const node = doc.create(null, [prose("zero"), loose]);
+  const state = at(node, node.content.size - 1, 1);
+  const on = toggleComposerBlock(state, "ordered_list");
+  const next = state.apply(on as NonNullable<typeof on>);
+  expect(next.doc.childCount).toBe(1);
+  expect(next.doc.firstChild?.type).toBe(schema.nodes.ordered_list);
+  expect(next.doc.firstChild?.attrs.spread).toBe(true);
+});

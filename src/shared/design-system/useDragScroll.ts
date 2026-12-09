@@ -1,7 +1,10 @@
 import {
+  type FocusEvent,
+  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
   type SyntheticEvent,
+  type WheelEvent,
   useRef,
 } from "react";
 
@@ -84,6 +87,11 @@ function settle(row: HTMLElement, speed: number) {
   glides.set(row, requestAnimationFrame(step));
 }
 
+/** Snapping starts with the first input that could scroll the row. */
+function moved(row: HTMLElement) {
+  row.dataset.moved = "";
+}
+
 /** Handlers for a `ScrollRow` so a mouse can drag it sideways, as touch
  * and trackpads scroll it natively. A press that barely moves stays a click;
  * one that drags never opens or selects the tile under it. */
@@ -118,6 +126,7 @@ export function useDragScroll() {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       dragged.current = false;
       const row = event.currentTarget;
+      moved(row);
       if (event.pointerType !== "mouse" || event.button !== 0) return;
       if (row.scrollWidth <= row.clientWidth) return;
       if (
@@ -151,6 +160,16 @@ export function useDragScroll() {
       row.scrollLeft = current.left - moved;
       current.samples.push({ at: event.timeStamp, x: event.clientX });
       if (current.samples.length > 8) current.samples.shift();
+    },
+    // A vertical wheel over the row scrolls the page, not the row.
+    onWheel(event: WheelEvent<HTMLElement>) {
+      if (event.deltaX || event.shiftKey) moved(event.currentTarget);
+    },
+    onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      moved(event.currentTarget);
+    },
+    onFocus(event: FocusEvent<HTMLElement>) {
+      moved(event.currentTarget);
     },
     onPointerUp: release,
     onPointerCancel: release,

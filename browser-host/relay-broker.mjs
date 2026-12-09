@@ -141,9 +141,20 @@ import {
 import {
   liveChannels,
   liveJoined,
+  liveReplayLag,
   subscribeRelayTraffic,
   livePresenceAuthors,
 } from "../src/features/relay/live.ts";
+import {
+  SCHEDULE_KIND,
+  SCHEDULE_MAX_EVENT_BYTES,
+  SCHEDULE_MAX_QUERY_LIMIT,
+  SCHEDULE_QUERY_MAX_BYTES,
+  isScheduledSendQuery,
+  mentionsScheduledSendKind,
+  scheduledSendLimits,
+  validScheduleInstructionTemplate,
+} from "../src/features/relay/scheduled-sends-protocol.ts";
 import {
   communityDestination,
   parseRelayPolicy,
@@ -197,7 +208,30 @@ const MAX_FILTERS = 4,
   MAX_VERIFY_CLAIMS = 4096,
   MAX_VERIFY_BYTES = 2 * 1024 * 1024,
   UPSTREAM_TIMEOUT_MS = 20000,
-  KEEPALIVE_MS = 60000;
+  KEEPALIVE_MS = 60000,
+  AUTHORITY_TTL_MS = 30000,
+  MAX_NIP11_BYTES = 1024 * 1024;
+
+async function readBoundedText(response, maxBytes, label) {
+  if (!response.body) throw new Error(`${label} response missing`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0,
+    text = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBytes)
+        throw new Error(`${label} response exceeds capacity`);
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 async function handleVerifySignatures(req, res, cancel, verifier) {
   let raw = "";
@@ -378,19 +412,29 @@ function loadIdentity(authorizedViewer) {
   }
   return decoded.data;
 }
-async function relayAuthority(fetch, relay) {
+async function relayAuthority(fetch, relay, signal) {
   const response = await fetch(relay, {
     headers: { Accept: "application/nostr+json" },
     redirect: "error",
-    signal: AbortSignal.timeout(10000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+      : AbortSignal.timeout(10000),
   });
-  if (!response.ok) throw new Error("Relay identity discovery failed");
-  const nip11 = await response.json();
+  if (!response.ok) {
+    const error = new Error("Relay identity discovery failed");
+    error.status = response.status;
+    throw error;
+  }
+  const nip11 = JSON.parse(
+    await readBoundedText(response, MAX_NIP11_BYTES, "Relay identity"),
+  );
   if (!nip11 || typeof nip11 !== "object" || Array.isArray(nip11))
     throw new Error("Relay did not advertise its identity");
   const author = nip11.self ?? nip11.pubkey;
   if (typeof author !== "string" || !/^[0-9a-f]{64}$/.test(author))
     throw new Error("Relay did not advertise its identity");
+  const liveLag = liveReplayLag(nip11);
+  const scheduledSends = scheduledSendLimits(nip11);
   return {
     relayAuthor: author,
     channelCreation:
@@ -431,6 +475,10 @@ async function relayAuthority(fetch, relay) {
     // NIP-IA snapshots require the explicit relay signing identity. The NIP-11
     // contact-key fallback used by older channel reads cannot grant this authority.
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
+    // A scheduled-send release window widens the live replay overlap.
+    ...(liveLag !== undefined ? { liveLag } : {}),
+    // NIP-SL send later capability, only when NIP-11 advertises a complete v1 descriptor.
+    ...(scheduledSends ? { scheduledSends } : {}),
   };
 }
 /**
@@ -906,6 +954,13 @@ const NETWORK_FAILURES = new Set([
   "UND_ERR_HEADERS_TIMEOUT",
   "UND_ERR_BODY_TIMEOUT",
 ]);
+const isTransientAuthorityError = (error) =>
+  error instanceof ApiPaused ||
+  error instanceof ApiCapacity ||
+  error?.status === 429 ||
+  error?.name === "TimeoutError" ||
+  NETWORK_FAILURES.has(error?.code) ||
+  NETWORK_FAILURES.has(error?.cause?.code);
 // Exception messages and stacks can contain response bodies or credentialed URLs.
 // Keep diagnostic categories/codes without turning errors into payload dumps.
 function failureSummary(error) {
@@ -1051,42 +1106,98 @@ export function relayBrokerPlugin({
         }
         return response;
       };
-      const readSidebarHead = async (response, label = "preference") => {
-        if (!response.body)
-          throw new Error(`Sidebar ${label} response missing`);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder("utf-8", { fatal: true });
-        let bytes = 0,
-          text = "";
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) return JSON.parse(text + decoder.decode());
-            bytes += value.byteLength;
-            if (bytes > SIDEBAR_HEAD_BYTES)
-              throw new Error(`Sidebar ${label} response exceeds capacity`);
-            text += decoder.decode(value, { stream: true });
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-      };
+      const readSidebarHead = async (response, label = "preference") =>
+        JSON.parse(
+          await readBoundedText(
+            response,
+            SIDEBAR_HEAD_BYTES,
+            `Sidebar ${label}`,
+          ),
+        );
 
       // Discovery is lazy and independent for each community; unavailable relays never block startup.
       const registered = new Map(Object.entries(aliases));
       const authorities = new Map();
+      const authorityRefreshes = new Map();
       const gifSearchPaths = new Map();
-      const getAuthority = (relay) => {
-        if (!authorities.has(relay))
-          authorities.set(
-            relay,
-            authority(fetchUpstream, relay).catch((error) => {
-              authorities.delete(relay);
-              throw error;
-            }),
+      const refreshAuthority = (relay, requestSignal) => {
+        requestSignal?.throwIfAborted();
+        let flight = authorityRefreshes.get(relay);
+        if (!flight || flight.controller.signal.aborted) {
+          if ((inflight.get(relay) ?? 0) >= MAX_INFLIGHT)
+            return Promise.reject(new ApiCapacity());
+          const controller = new AbortController();
+          const flightSignal = AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(10000),
+          ]);
+          const admittedFetch = (input, init) =>
+            admittedRelayRequest(
+              admissions(relay, viewer).api,
+              () => fetchUpstream(input, init),
+              flightSignal,
+              "foreground",
+            );
+          inflight.set(relay, (inflight.get(relay) ?? 0) + 1);
+          const promise = Promise.resolve()
+            .then(() => authority(admittedFetch, relay, flightSignal))
+            .then((fresh) => {
+              authorities.set(relay, { value: fresh, at: Date.now() });
+              return fresh;
+            })
+            .finally(() => {
+              if (authorityRefreshes.get(relay)?.promise === promise)
+                authorityRefreshes.delete(relay);
+              const left = (inflight.get(relay) ?? 1) - 1;
+              if (left > 0) inflight.set(relay, left);
+              else inflight.delete(relay);
+            });
+          // Avoid unhandled rejection if every waiter disconnects before settlement.
+          promise.catch(() => {});
+          flight = { promise, controller, waiters: 0 };
+          authorityRefreshes.set(relay, flight);
+        }
+        flight.waiters++;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          flight.waiters--;
+          if (flight.waiters === 0) {
+            if (authorityRefreshes.get(relay) === flight)
+              authorityRefreshes.delete(relay);
+            flight.controller.abort();
+          }
+        };
+        if (!requestSignal) return flight.promise.finally(release);
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            release();
+            reject(
+              requestSignal.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          };
+          if (requestSignal.aborted) return onAbort();
+          requestSignal.addEventListener("abort", onAbort, { once: true });
+          flight.promise.then(
+            (value) => {
+              requestSignal.removeEventListener("abort", onAbort);
+              release();
+              resolve(value);
+            },
+            (error) => {
+              requestSignal.removeEventListener("abort", onAbort);
+              release();
+              reject(error);
+            },
           );
-        return authorities.get(relay);
+        });
+      };
+      const getAuthority = (relay, requestSignal) => {
+        const cached = authorities.get(relay);
+        if (cached && Date.now() - cached.at < AUTHORITY_TTL_MS)
+          return Promise.resolve(cached.value);
+        return refreshAuthority(relay, requestSignal);
       };
       const getGifSearchPath = (relay) => {
         if (!gifSearchPaths.has(relay))
@@ -1404,6 +1515,24 @@ export function relayBrokerPlugin({
           const route = scoped ? `/api/relay/${parts[3]}` : url.pathname;
           if (route === "/api/relay/identity" && req.method === "GET")
             return json(res, 200, { viewer });
+          if (route === "/api/relay/send-later-info" && req.method === "GET") {
+            try {
+              const fresh = await refreshAuthority(relay, cancel.signal);
+              return json(res, 200, {
+                limits: fresh.scheduledSends ?? null,
+              });
+            } catch (error) {
+              if (
+                cancel.signal.aborted ||
+                error instanceof ApiPaused ||
+                error instanceof ApiCapacity
+              )
+                throw error;
+              return json(res, 502, {
+                error: "Send later discovery failed",
+              });
+            }
+          }
           if (route === "/api/relay/gif-info" && req.method === "GET") {
             const gifSearchPath = await getGifSearchPath(relay);
             return json(res, 200, {
@@ -1829,9 +1958,27 @@ export function relayBrokerPlugin({
             }
           }
           if (route === "/api/relay/session" && req.method === "GET") {
+            let currentAuthority;
+            try {
+              currentAuthority = await refreshAuthority(relay, cancel.signal);
+            } catch (error) {
+              if (cancel.signal.aborted || !isTransientAuthorityError(error))
+                throw error;
+              const cached = authorities.get(relay)?.value;
+              if (!cached) throw error;
+              currentAuthority = cached.scheduledSends
+                ? {
+                    ...cached,
+                    scheduledSends: {
+                      ...cached.scheduledSends,
+                      accepting: false,
+                    },
+                  }
+                : cached;
+            }
             return json(res, 200, {
               viewer,
-              ...(await getAuthority(relay)),
+              ...currentAuthority,
               relayUrl: relay,
               // Display base for relay HTTP routes such as /hooks/{workflow_id}.
               relayHttpUrl: relay,
@@ -1851,10 +1998,10 @@ export function relayBrokerPlugin({
                 30178,
                 40100,
                 1984,
-                ...((await getAuthority(relay)).artifactSupport ? [45010] : []),
+                ...(currentAuthority.artifactSupport ? [45010] : []),
                 ...WORKFLOW_KINDS,
-                ...((await getAuthority(relay)).channelCreation ? [9007] : []),
-                ...((await getAuthority(relay)).pins ? [40010, 40011] : []),
+                ...(currentAuthority.channelCreation ? [9007] : []),
+                ...(currentAuthority.pins ? [40010, 40011] : []),
               ],
               channelLifecycle: true,
               channelDetails: true,
@@ -1870,9 +2017,8 @@ export function relayBrokerPlugin({
               channelActivity: true,
               sidebarMuteWrites: true,
               channelKit: true,
-              channelIdentity: (await getAuthority(relay)).channelIdentity,
-              directMessageAgents: (await getAuthority(relay))
-                .directMessageAgents,
+              channelIdentity: currentAuthority.channelIdentity,
+              directMessageAgents: currentAuthority.directMessageAgents,
               readState: true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
@@ -1952,6 +2098,100 @@ export function relayBrokerPlugin({
                 eose: () => frame({ type: "eose" }),
                 closed: (reason) => {
                   stream.syncs.delete(id);
+                  frame({ type: "closed", reason });
+                },
+              }),
+            );
+            return json(res, 200, { accepted: true });
+          }
+          if (
+            (route === "/api/relay/stream-own-sync" ||
+              route === "/api/relay/stream-own-sync-close") &&
+            req.method === "POST"
+          ) {
+            const opening = route === "/api/relay/stream-own-sync";
+            let raw = "";
+            req.setEncoding("utf8");
+            for await (const part of req) {
+              raw += part;
+              if (Buffer.byteLength(raw) > 16384)
+                return json(res, 413, { error: "Own sync too large" });
+            }
+            let streamId, id, ownFilters;
+            try {
+              const body = JSON.parse(raw);
+              streamId = body.streamId;
+              id = body.id;
+              if (typeof id !== "string" || !/^[0-9a-z-]{1,32}$/.test(id))
+                throw new Error("Invalid own sync id");
+              if (opening) {
+                const ownKey = (value) =>
+                  value === undefined ||
+                  (Array.isArray(value) &&
+                    value.length === 1 &&
+                    value[0] === viewer);
+                if (
+                  !Array.isArray(body.filters) ||
+                  !body.filters.length ||
+                  body.filters.length > 4 ||
+                  body.filters.some(
+                    (f) =>
+                      !f ||
+                      typeof f !== "object" ||
+                      Array.isArray(f) ||
+                      f.limit !== 0 ||
+                      !Array.isArray(f.kinds) ||
+                      !f.kinds.length ||
+                      f.kinds.length > 8 ||
+                      f.kinds.some(
+                        (k) => !Number.isInteger(k) || k < 0 || k > 65535,
+                      ) ||
+                      !(f.authors || f["#p"]) ||
+                      !ownKey(f.authors) ||
+                      !ownKey(f["#p"]) ||
+                      Object.keys(f).some(
+                        (k) => !["kinds", "authors", "#p", "limit"].includes(k),
+                      ),
+                  )
+                )
+                  throw new Error("Invalid own sync filters");
+                ownFilters = body.filters;
+              }
+            } catch {
+              return json(res, 400, { error: "Invalid own sync" });
+            }
+            if (
+              typeof streamId !== "string" ||
+              !/^[0-9a-f]{32}$/.test(streamId)
+            )
+              return json(res, 400, { error: "Invalid own sync" });
+            const stream = streams.get(streamId);
+            if (!stream || stream.relay !== relay)
+              return json(res, 404, {
+                error: "Live stream no longer available",
+              });
+            const existing = stream.ownSyncs.get(id);
+            if (!opening) {
+              stream.ownSyncs.delete(id);
+              existing?.();
+              if (!existing) {
+                if (stream.closedOwnSyncs.size >= 64) stream.close();
+                else stream.closedOwnSyncs.add(id);
+              }
+              return json(res, 200, { accepted: true });
+            }
+            if (stream.closedOwnSyncs.delete(id))
+              return json(res, 409, { error: "Own sync already closed" });
+            if (existing || stream.ownSyncs.size >= 4)
+              return json(res, 429, { error: "Own sync capacity reached" });
+            const frame = (value) => stream.write("own-sync", { id, ...value });
+            stream.ownSyncs.set(
+              id,
+              stream.traffic.followOwn(ownFilters, {
+                event: (event) => frame({ type: "event", event }),
+                eose: () => frame({ type: "eose" }),
+                closed: (reason) => {
+                  stream.ownSyncs.delete(id);
                   frame({ type: "closed", reason });
                 },
               }),
@@ -2342,7 +2582,11 @@ export function relayBrokerPlugin({
               write,
               syncs: new Map(),
               closedSyncs: new Set(),
+              ownSyncs: new Map(),
+              closedOwnSyncs: new Set(),
             };
+            // Discovery that fails here leaves the default overlap.
+            const { liveLag } = await getAuthority(relay).catch(() => ({}));
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
               async (event) => finalizeEvent(event, key),
@@ -2413,6 +2657,7 @@ export function relayBrokerPlugin({
               liveSetupTimeoutMs,
               undefined,
               liveRandom,
+              liveLag,
             );
             principal.streams++;
             traffic.observe(observer);
@@ -2677,6 +2922,7 @@ export function relayBrokerPlugin({
                   CATALOG_EVENT_BYTES,
                   CANVAS_MAX_EVENT_BYTES,
                   ARTIFACT_MAX_FRAME_BYTES,
+                  SCHEDULE_MAX_EVENT_BYTES,
                 )
               : 65536;
           const uploadDeadline = memory
@@ -2718,7 +2964,9 @@ export function relayBrokerPlugin({
                     ? CANVAS_MAX_EVENT_BYTES
                     : filters?.kind === 45010
                       ? ARTIFACT_MAX_FRAME_BYTES
-                      : 0)
+                      : filters?.kind === SCHEDULE_KIND
+                        ? SCHEDULE_MAX_EVENT_BYTES
+                        : 0)
             )
           )
             return json(res, 413, { error: "Filter body too large" });
@@ -3168,6 +3416,19 @@ export function relayBrokerPlugin({
               error: "Complete read-state snapshots unsupported",
               sent: false,
             });
+          const scheduledQuery =
+            route === "/api/relay/query" && mentionsScheduledSendKind(filters);
+          if (scheduledQuery) {
+            if (
+              !isScheduledSendQuery(filters, viewer, {
+                maxLimit: SCHEDULE_MAX_QUERY_LIMIT,
+              })
+            )
+              return json(res, 400, { error: "Read filter rejected" });
+            const { scheduledSends } = await getAuthority(relay, cancel.signal);
+            if (!isScheduledSendQuery(filters, viewer, scheduledSends))
+              return json(res, 400, { error: "Read filter rejected" });
+          }
           const timings = [];
           const details =
             route === "/api/relay/channel-details-sign" ||
@@ -3344,6 +3605,34 @@ export function relayBrokerPlugin({
                   error: "Invalid pin command",
                   sent: false,
                 });
+            } else if (filters?.kind === SCHEDULE_KIND) {
+              let currentAuthority;
+              try {
+                currentAuthority = await refreshAuthority(relay, cancel.signal);
+              } catch (error) {
+                if (
+                  cancel.signal.aborted ||
+                  error instanceof ApiPaused ||
+                  error instanceof ApiCapacity
+                )
+                  throw error;
+                return json(res, 502, {
+                  error: "Send later discovery failed",
+                  sent: false,
+                });
+              }
+              if (
+                !currentAuthority.scheduledSends ||
+                !validScheduleInstructionTemplate(
+                  filters,
+                  viewer,
+                  currentAuthority.scheduledSends,
+                )
+              )
+                return json(res, 400, {
+                  error: "Invalid scheduled send",
+                  sent: false,
+                });
             } else if (filters?.kind === 20002) {
               if (!validTypingTemplate(filters))
                 return json(res, 400, {
@@ -3398,7 +3687,12 @@ export function relayBrokerPlugin({
                   error: ARTIFACT_SAVE_LIMIT_ERROR,
                   sent: false,
                 });
-              if (event.kind === 40100 && !canvasEventFits(event))
+              if (
+                (event.kind === 40100 && !canvasEventFits(event)) ||
+                (event.kind === SCHEDULE_KIND &&
+                  Buffer.byteLength(JSON.stringify(event)) >
+                    SCHEDULE_MAX_EVENT_BYTES)
+              )
                 return json(res, 400, {
                   error: "Relay event is too large",
                   sent: false,
@@ -3426,6 +3720,7 @@ export function relayBrokerPlugin({
             !workflowPath &&
             !readPublishing &&
             !snapshot &&
+            !scheduledQuery &&
             !channelActivity &&
             !validFilters(filters) &&
             !(
@@ -3483,7 +3778,7 @@ export function relayBrokerPlugin({
               if (
                 failure?.sent === false &&
                 (failure.reason?.startsWith("invalid:") ||
-                  ([40010, 40011].includes(filters.kind) &&
+                  ([SCHEDULE_KIND, 40010, 40011].includes(filters.kind) &&
                     failure.reason?.startsWith("restricted:")) ||
                   // A policy refusal of read state is not a lost send, so
                   // the client must not resend it on its own.
@@ -3634,9 +3929,15 @@ export function relayBrokerPlugin({
                 ? await presenceText(response)
                 : snapshot && response.ok
                   ? await readSnapshotText(response)
-                  : workflowPath && response.ok
-                    ? await workflowReadText(response)
-                    : await response.text();
+                  : scheduledQuery
+                    ? await readBoundedText(
+                        response,
+                        SCHEDULE_QUERY_MAX_BYTES,
+                        "Scheduled send query",
+                      )
+                    : workflowPath && response.ok
+                      ? await workflowReadText(response)
+                      : await response.text();
             // The relay's own service time separates server work from network time.
             const relayMs = Number(
               response.headers.get("x-envoy-upstream-service-time"),

@@ -93,6 +93,8 @@ import {
   type Signer,
 } from "./transport";
 import { nativeSidebar } from "./native-sidebar";
+import { liveReplayLag } from "./live";
+import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
 async function nativeReadInvoke<T>(
@@ -523,11 +525,13 @@ export async function connectNativeTransport(
     | undefined;
   const artifactSync = artifacts?.sync?.version === 1;
   const artifactFrameBytes = artifactFrameLimit(info);
+  const scheduledSendLimits = readScheduledSendLimits(info);
   const transport = await connectSignedTransport(
     nativeRelaySigner(origin),
     origin,
     author,
     nativeSocket,
+    liveReplayLag(info),
   );
   signal?.throwIfAborted();
   const writer = transport.writer;
@@ -964,6 +968,18 @@ export async function connectNativeTransport(
       return { repository, token };
     },
     ...nativeSidebar(transport),
+    ...(scheduledSendLimits
+      ? {
+          scheduledSends: {
+            limits: scheduledSendLimits,
+            async readLimits(readSignal: AbortSignal) {
+              return readScheduledSendLimits(
+                await nativeRelayInfo(origin, readSignal),
+              );
+            },
+          },
+        }
+      : {}),
     reminders: {
       async decode(events, signal) {
         signal.throwIfAborted();

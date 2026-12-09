@@ -89,6 +89,8 @@ mod mouse_nav;
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
+#[cfg(target_os = "macos")]
+mod writing_tools_affordance;
 
 mod notifications;
 mod os_idle;
@@ -1117,7 +1119,10 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(app_navigation::init())
+        .plugin(app_navigation::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(writing_tools_affordance::init());
+    let builder = builder
         .manage(federated_identity.clone())
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())

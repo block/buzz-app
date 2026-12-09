@@ -125,7 +125,7 @@ import {
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelSidebarItem } from "./ChannelSidebarItem";
-import { TeamRowLeadMenuItem } from "../../features/channel-navigation/RegionChannelGroup";
+import { TeamRowControlMenuItems } from "../../features/channel-navigation/RegionChannelGroup";
 import { ChannelSidebarRows } from "../../features/channel-navigation/ChannelSidebarRows";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
 import { type UnreadDmPreview, unreadPreviews } from "./SidebarUnread";
@@ -1529,8 +1529,8 @@ export function ChannelInventory({
       (channel.channelType === "stream" || channel.channelType === "forum")
     )
       actions.push(
-        <TeamRowLeadMenuItem
-          key="team-row-lead"
+        <TeamRowControlMenuItems
+          key="team-row-controls"
           session={queries}
           channelId={channel.id}
         />,

@@ -63,6 +63,7 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import type { MessageLinkOrigin } from "./MessageRow";
+import { useComposerScope } from "./composer-overlay";
 import styles from "./TypingIndicator.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
@@ -362,6 +363,7 @@ export const TypingIndicator = memo(function TypingIndicator({
     | ((target: string, origin?: MessageLinkOrigin) => boolean)
     | undefined;
 }) {
+  const view = useComposerScope();
   const named = useNamedLatestMessage(
     session,
     channelId,
@@ -751,6 +753,21 @@ export const TypingIndicator = memo(function TypingIndicator({
             <AgentResponsePreview
               stackPrevious={previousAuthor === firstAgent}
               name={name(firstAgent)}
+              pubkey={firstAgent}
+              canOpenProfile={canOpenActivity}
+              openProfile={
+                openActivity &&
+                ((target) =>
+                  openActivity(
+                    target,
+                    threadRootId || view
+                      ? {
+                          ...(threadRootId && { rootId: threadRootId }),
+                          ...(view && { view: { rootId: view.rootId } }),
+                        }
+                      : undefined,
+                  ))
+              }
               bylineHint={
                 <>
                   <RemoteAgentHint

@@ -1328,6 +1328,10 @@ test("opening another message in the same thread keeps the reply editor mounted"
   const replyRow = thread(page).locator(
     `[data-message-id="${app.exact.replies.at(-2).id}"]`,
   );
+  // The thread scrolls to its target after its first paint. Hovering before
+  // that leaves the pointer on another row, so the reply's closed bar lets
+  // the click through to the row above.
+  await settle(page, thread(page));
   await hoverMessage(replyRow);
   await replyRow.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(

@@ -352,6 +352,19 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
+.agentProfileButton {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
 .authorAgentIcon {
   display: inline-block;
   width: 1em;

@@ -11,6 +11,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import fileIconStyles from "./FileTypeIcon.module.css";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import {
   AnimatePresence,
   motion,
@@ -112,8 +113,9 @@ export function ComposerAttachments({
               ease: [0.23, 1, 0.32, 1],
             }}
           >
-            <ul
-              className={`${styles.list} buzz-thin-scrollbar`}
+            <ScrollRow
+              as="ul"
+              className={styles.list}
               data-compact-media={mixed || undefined}
             >
               <AnimatePresence initial={!instant && !restored} propagate>
@@ -142,7 +144,7 @@ export function ComposerAttachments({
                   />
                 ))}
               </AnimatePresence>
-            </ul>
+            </ScrollRow>
           </motion.section>
         )}
       </AnimatePresence>

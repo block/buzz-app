@@ -97,6 +97,7 @@ import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
 import type {
   ConversationExtensions,
+  ConversationKind,
   MessageAction,
   MessageActionGroup,
   MessageRenderer,
@@ -155,7 +156,7 @@ import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
 export type MessageLinkOrigin = Readonly<{
-  rootId: string;
+  rootId?: string;
   /** The view the row reads in, when it reads in one: the conversation, or
    * the thread with this root. An opening can become a dialog on it. */
   view?: Readonly<{ rootId?: string | undefined }> | undefined;
@@ -198,8 +199,11 @@ export type MessageRowProps = {
    * expanded. */
   detailsState?: Map<string, DetailsState> | undefined;
   /** The conversation's latest public message, which opens whole when it is a
-   * details message from one of the viewer's agents. */
+   * details message from one of the viewer's agents. Details policies get it
+   * as `isLatest`. */
   latest?: boolean | undefined;
+  /** Unset outside a conversation, where no details policy is asked. */
+  conversationKind?: ConversationKind | undefined;
   onOpenThread?:
     | ((messageId: string, threadRootId: string, intent?: "reply") => void)
     | undefined;
@@ -341,6 +345,7 @@ function MessageRowContent({
   onAutoOpenDetails,
   detailsState,
   latest = false,
+  conversationKind,
   onOpenThread,
   onReply,
   startsThreads = true,
@@ -1017,6 +1022,10 @@ function MessageRowContent({
         onAutoOpen={onAutoOpenDetails}
         kept={detailsState}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
+        message={row}
+        policies={extensions?.detailsPolicies}
+        conversationKind={conversationKind}
+        latest={latest}
         preview={
           <MessageMarkdown
             directory={directory}
@@ -1606,7 +1615,7 @@ function MessageRowContent({
                   />
                 ) : (
                   <span className={styles.authorWithStatus}>
-                    <strong className={styles.author}>
+                    <strong className={styles.author} data-row-author="">
                       {clickable && !stackPrevious ? (
                         // The avatar is the group's keyboard stop and preview;
                         // the name only answers a click. Text, not a button, so
@@ -1916,6 +1925,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
     agentPubkeys,
     failure = false,
   } = props;
+  const view = useComposerScope();
   const flat = useMessageDensity() === "compact";
   const references = props.references ?? session;
   const [open, setOpen] = useState(false);
@@ -2180,6 +2190,14 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       {props.day && <DayDivider createdAt={row.createdAt} />}
       <AgentResponsePreview
         name={author.name}
+        pubkey={author.pubkey}
+        canOpenProfile={props.canOpenLink}
+        openProfile={(target) =>
+          props.onOpenLink(target, {
+            rootId: row.threadRootId ?? row.id,
+            ...(view && { view: { rootId: view.rootId } }),
+          })
+        }
         bylineHint={
           <>
             <RemoteAgentHint

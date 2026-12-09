@@ -21,6 +21,8 @@ test("read broker accepts non-channel finite reads without relaxing filter budge
     [],
     Array(5).fill({ kinds: [0], limit: 1 }),
     [{ kinds: [0], limit: 501 }],
+    [{ kinds: [30360], authors: ["a".repeat(64)], limit: 1000 }],
+    [{ kinds: [30361], "#p": ["a".repeat(64)], limit: 1000 }],
     [{ kinds: [0], limit: 0 }],
     [{ kinds: [-1], limit: 1 }],
     [{ kinds: [65536], limit: 1 }],

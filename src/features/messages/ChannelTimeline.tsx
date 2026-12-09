@@ -26,6 +26,7 @@ import {
 import { DayDivider } from "./MessageTimestamp";
 import type {
   ConversationExtensions,
+  ConversationKind,
   ConversationWorkspaceProps,
 } from "../conversation/contracts";
 import type { RelaySession } from "../relay/session";
@@ -74,6 +75,8 @@ import {
 } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
+import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
+import { useComposerWrites } from "./composer-writes";
 import { useMessageLinkOffer } from "./use-message-link-offer";
 import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
 import type { PageNavigation } from "../navigation/service";
@@ -302,6 +305,8 @@ export type ChannelTimelineProps = {
   chatPresentation?: boolean | undefined;
   /** False: rows open existing threads but offer none to start; see MessageRow. */
   startsThreads?: boolean | undefined;
+  /** For details policies; see MessageRow. */
+  conversationKind?: ConversationKind | undefined;
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   revealMessageId?: string | undefined;
@@ -370,6 +375,7 @@ function Timeline({
   onOpenMediaReview,
   chatPresentation = false,
   startsThreads = true,
+  conversationKind,
 }: ChannelTimelineProps) {
   // Links outside a message row, such as profiles in a membership notice or an
   // activity preview, open over this conversation's view, as a row's do.
@@ -1168,8 +1174,10 @@ function Timeline({
   latestPublicId.current = lastPublicMessage?.id;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  // Only the latest message is placed: an older row that opens on its own,
+  // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
-    autoOpened.current = id;
+    if (id === latestPublicId.current) autoOpened.current = id;
   }, []);
   // Rows the list unmounts come back expanded or folded as they were left.
   const [detailsState] = useState(() => new Map<string, DetailsState>());
@@ -1485,6 +1493,31 @@ function Timeline({
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members"
   );
+  // A composer-focused opening leaves its own reveal's focus to the composer,
+  // when the conversation has one to take it, and reads the message out instead.
+  const { readingOnly } = useComposerWrites(
+    queries,
+    channelId,
+    chatPresentation,
+  );
+  const composerTakesFocus =
+    navigation?.focus === "composer" &&
+    targetSignal === navigation.signal &&
+    !composerless &&
+    !readingOnly;
+  const [announce, arrivalAnnouncement] = useArrivalAnnouncement(
+    useCallback(
+      (id: string) => rows.find((row) => row.id === id)?.content,
+      [rows],
+    ),
+  );
+  // Once the person moved focus themselves, the message is theirs to find.
+  const announceArrival = useCallback(
+    (row: HTMLElement) => {
+      if (!navigation?.interrupted) announce(row);
+    },
+    [navigation, announce],
+  );
   const linkMessage =
     navigation?.target.kind === "conversation"
       ? navigation.target.messageId
@@ -1516,8 +1549,10 @@ function Timeline({
   }, [navigation, offerMessageLinks, offeringLink, verifiedRoot]);
   useMessageReveal({
     scroller,
-    focus: focusesTarget && inlineTarget?.focus !== false,
+    focus:
+      focusesTarget && inlineTarget?.focus !== false && !composerTakesFocus,
     mark: focusesTarget,
+    arrived: composerTakesFocus ? announceArrival : undefined,
     settled,
     messageId: targetId,
     signal: targetSignal,
@@ -2882,6 +2917,7 @@ function Timeline({
                   onAutoOpenDetails={openedDetails}
                   detailsState={detailsState}
                   latest={!inside && row.id === lastPublicMessage?.id}
+                  conversationKind={conversationKind}
                   day={!inside && day && !disclosure}
                 />
               );
@@ -3020,6 +3056,7 @@ function Timeline({
         />
         <div className={styles.timelineEnd} aria-hidden="true" />
       </div>
+      {arrivalAnnouncement}
       {restSpace}
     </section>
   );

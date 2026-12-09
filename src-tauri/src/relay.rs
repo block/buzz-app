@@ -39,6 +39,7 @@ pub(crate) mod media_preparation;
 mod media_spool;
 mod reminders;
 pub(crate) use reminders::{relay_decode_reminders, relay_sign_reminder};
+mod scheduled;
 mod upload_spool;
 pub(crate) use upload_spool::Spools;
 mod media_stream;
@@ -295,6 +296,8 @@ fn signing_limit(kind: u16) -> Option<usize> {
         Some(ARTIFACT_MAX_EVENT_BYTES)
     } else if kind == 40100 {
         Some(CANVAS_MAX_EVENT_BYTES)
+    } else if kind == scheduled::INSTRUCTION_KIND {
+        Some(scheduled::MAX_EVENT_BYTES)
     } else {
         None
     }
@@ -313,6 +316,9 @@ pub(crate) async fn relay_sign(
     if event.kind == 30078 {
         return Err("Channel recipe or Canvas rejected".into());
     }
+    if event.kind == scheduled::INSTRUCTION_KIND {
+        scheduled::validate_signing(host.inner(), &community, &event).await?;
+    }
     let coordinate_delete = if event.kind == 5 {
         event
             .tags
@@ -325,6 +331,7 @@ pub(crate) async fn relay_sign(
     let complete_limit = match event.kind {
         45010 => Some(ARTIFACT_MAX_EVENT_BYTES),
         40100 => Some(CANVAS_MAX_EVENT_BYTES),
+        scheduled::INSTRUCTION_KIND => Some(scheduled::MAX_EVENT_BYTES),
         _ => None,
     };
     let signed = match signing_limit(event.kind) {
@@ -400,6 +407,8 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         if event.content.len() > ARTIFACT_CONTENT_BYTES {
             return Err("Relay event is too large".into());
         }
+    } else if event.kind == scheduled::INSTRUCTION_KIND {
+        scheduled::valid_template(event)?;
     } else if event.kind == 28936 {
         crate::relay_policy::removable(community)?;
         // A NIP-43 leave request revokes the signer's own membership: empty
@@ -1064,6 +1073,9 @@ pub(crate) async fn relay_http(
         }
         if kind == Some(30300) {
             reminders::admit_reminder(host.inner(), &event).await?;
+        }
+        if kind == Some(u64::from(scheduled::INSTRUCTION_KIND)) {
+            scheduled::admit_schedule(host.inner(), &community, &event).await?;
         }
         if kind == Some(9007) {
             verify_owned_event(host.inner(), &event).await?;

@@ -212,7 +212,11 @@ if that desktop app is up and running.
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link
   written as `<https://…>` gets no preview. **Link previews** draws a card for
-  each linked web page; your Buzz reads the page, so the site sees your IP.
+  each linked web page, not links straight to files; your Buzz reads the
+  page, so the site sees your IP. A message previews its first five such
+  links; the rest stay plain links.
+  A page with no description or image, such as a sign-in wall, gets a card
+  only when no other link in the message has a fuller one.
   Turn it off in **Settings → Plugins**. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
@@ -236,6 +240,16 @@ if that desktop app is up and running.
   pasting or dragging them in. Markdown formats as you type.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
+  An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
+  emoji when you press Space or Enter. ⌘Z brings back what you typed.
+  Emoticons in code and links stay as typed. Turn this off in
+  **Settings → Appearance → Convert emoticons to emoji**.
+- **Schedule send.** Where the community supports it, the clock beside the
+  formatting button posts the message later, even if your devices are off then.
+  A count on the clock means that conversation has scheduled messages:
+  **Scheduled messages** in its menu lists them by day to edit, reschedule,
+  send now or cancel, and shows ones that didn't send. **Scheduled** in the
+  sidebar lists them from every conversation.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
@@ -283,6 +297,9 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
+- **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
+  opens the message with the cursor in its composer, or in the thread's reply
+  box for a thread reply.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
@@ -411,6 +428,17 @@ if that desktop app is up and running.
   copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
+- **Settings → Agent setup → Agent behavior → Allow Goose subagents** is off
+  by default on this device (shown on desktop while the Goose plugin is
+  enabled). Turning it on lets Goose agents spawn delegated subagents over a
+  shared local Buzz session. While on (and until the agent's current work
+  finishes, including messages that arrive meanwhile), other apps on this device
+  that can read Goose's session files could reuse the saved Buzz token to act as
+  the agent during its turns. Protected Goose agents always keep subagents off.
+  Changing the setting closes idle Goose sessions immediately and starts fresh
+  sessions once current work finishes, including messages that arrive meanwhile.
+  On gateway-forwarded turns, new delegates in a follow-up turn work normally,
+  while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -590,7 +618,13 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. Every wake-up costs model tokens.
+pause or delete each item there. Every wake-up costs model tokens. Agents see
+how often each watch woke them in the last 7 days, and, while **Usage** is on,
+the cost of the turns it ran on its own.
+An agent can list the wake-ups its watches and timers have running, queued or
+held in this copy of the app with `wake_list`. It can cancel a waiting event or
+timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
+app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
@@ -662,6 +696,26 @@ computer running Buzz, then select **Retry upload**.
   check a saved sign-in, it keeps it and tries again, and the notice says when
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
+- **Asked to sign in again often**: **Recent sign-in events** in **Settings →
+  Identity** lists recent sign-ins that expired, were ended by the server or
+  were signed out on this device, and sign-in checks that couldn't finish,
+  with why when Buzz knows. A failed check less than a day after the last
+  one listed is merged into that entry, which keeps its time and reason,
+  unless a sign-in ended in between. Each ending is listed once, however many
+  Buzz windows saw it, after Buzz removes that sign-in from this device; while
+  a sign-out couldn't finish, the list stays beside **Try again**. It holds
+  times and reasons only, and removing your key from this device clears it.
+- **Sign-in check couldn't finish**: **Check again** tries once more. After a
+  network or clock problem, your sign-in is still saved on this device; for a
+  clock problem, check your device's date and time settings first. After a
+  secure storage problem, Buzz couldn't check for a saved sign-in: check your
+  system's credential permissions, or close another Buzz instance, first.
+- **Asked to sign in again on macOS**: some organization builds tie sign-in to
+  a device key. If that key is missing, or the organization keeps refusing it,
+  sign in again. A request for a recent sign-in before a sensitive action does
+  not end the session. Not available with device-bound sign-in: the hosted
+  browser, Decisions, voice transcription, Communities management, Known
+  Communities, Remote Agents and the Apps control plane.
 
 ### A conversation change didn't send
 

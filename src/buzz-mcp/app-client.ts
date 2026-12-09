@@ -7,6 +7,7 @@ import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
 import { imageType } from "../features/relay/attachment-limits";
 import type {
+  AgentAttention,
   AgentHandle,
   AgentHandoff,
   WorkspaceAudience,
@@ -271,6 +272,14 @@ export function appClient(
         check();
         return agent.attention.watches(filter);
       },
+      wakes: (filter) => {
+        check();
+        return agent.attention.wakes(filter);
+      },
+      cancelWake: (id, interest) => {
+        check();
+        return agent.attention.cancelWake(id, interest);
+      },
       show: async (slug, interest) => {
         check();
         const result = await agent.attention.show(slug, interest);
@@ -283,6 +292,16 @@ export function appClient(
         check();
         return result;
       },
+      ...(agent.attention.spend && {
+        spend: async () => {
+          check();
+          const result = await (
+            agent.attention.spend as NonNullable<AgentAttention["spend"]>
+          )();
+          check();
+          return result;
+        },
+      }),
     },
     ...(readArtifactSummaries
       ? {

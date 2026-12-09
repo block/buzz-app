@@ -110,6 +110,8 @@ import {
   MarkdownTable,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
+import { composerEmoticon } from "./composer-emoticons";
+import { useEmoticonPreference } from "./emoticon-preference";
 import {
   MARKDOWN_IMAGE_LIMIT,
   type MarkdownImageOptions,
@@ -503,6 +505,7 @@ export function EditableInput({
   const view = useRef<EditorView | null>(null);
   const { enabled: autocorrect } = useMessageAutocorrectPreference();
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
+  const { enabled: emoticons } = useEmoticonPreference();
   const current = useRef({
     draft,
     decorationsFor,
@@ -525,6 +528,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   });
   current.current = {
     draft,
@@ -548,6 +552,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   };
   const tokenClassName = styles.token ?? "";
   const tokenClass = useRef(tokenClassName);
@@ -1294,6 +1299,28 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    /** Without formatting, this app's copy pastes as its Markdown source. Its
+     * identity links stay source, so they become recipients as typed ones do. */
+    const flattenedSource = (copy: EditorNode) => {
+      const markdown = composerMarkdown(projectComposerDocument(copy).draft, {
+        authored: true,
+      });
+      const single =
+        copy.childCount === 1 &&
+        copy.firstChild?.type === composerSchema.nodes.paragraph;
+      if (single || !markdown) return markdown;
+      // A blank line keeps neighbouring text out of the block: a lazy line
+      // would join a quote or list, and some lists cannot interrupt prose.
+      const source = projection();
+      const { from, to } = editor.state.selection;
+      const before = source.draft.text.slice(0, source.source(from));
+      const after = source.draft.text.slice(source.source(to));
+      const gap = (text: string, edge: RegExp) =>
+        /[^\n]/.test(text)
+          ? "\n".repeat(Math.max(0, 2 - (edge.exec(text)?.[0].length ?? 0)))
+          : "";
+      return `${gap(before, /\n*$/)}${markdown}${gap(after, /^\n*/)}`;
+    };
     /** Paste this app's own copied blocks and marks as the nodes they are. One
      * paragraph joins the caret's line; anything else lands as sibling blocks,
      * splitting the caret's paragraph rather than merging into its text. The
@@ -2711,7 +2738,8 @@ export function EditableInput({
           // A typed delimiter converts in a second transaction: the third
           // character of a lone ``` or ~~~ line opens a code block at once, the
           // space after a lone block marker opens that block, and a
-          // closing delimiter converts its inline span. One undo restores the
+          // closing delimiter converts its inline span, and a space after an
+          // emoticon such as :D types its emoji. One undo restores the
           // typed source, that character included, and the next keystroke never
           // merges into the conversion. Near maxLength the typed character
           // itself can be filtered out; then nothing converts. Completions
@@ -2734,7 +2762,10 @@ export function EditableInput({
                 editor.state,
                 text,
                 current.current.markdownMode,
-              );
+              ) ??
+              (current.current.emoticons
+                ? composerEmoticon(editor.state, text)
+                : null);
             const conversion = block ?? editor.state.tr;
             if (
               block ||
@@ -3106,7 +3137,9 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : undefined;
+                : copy && markdownAsTyped()
+                  ? flattenedSource(copy)
+                  : undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3155,7 +3188,7 @@ export function EditableInput({
             // Like the Link dialog, a selection inside a longer link re-targets
             // the whole link, while one crossing its edge splits it.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
-            if (!code && !editor.state.selection.empty) {
+            if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
                 let whole = false;
                 messageLinkParts(value, undefined, (start, end, href) => {
@@ -3399,6 +3432,24 @@ export function EditableInput({
           const inserted = !!tr || insert("\n");
           editor.focus();
           return inserted;
+        },
+      },
+      convertEmoticon: {
+        configurable: true,
+        value: () => {
+          if (
+            !current.current.emoticons ||
+            !editable() ||
+            composing.current ||
+            editor.composing
+          )
+            return false;
+          const tr = composerEmoticon(editor.state, "");
+          if (!tr) return false;
+          editor.dispatch(closeHistory(tr).scrollIntoView());
+          // Typing after an unsent Enter is its own step, as after Space.
+          separateHistory = true;
+          return true;
         },
       },
       editLink: { configurable: true, value: editLink },

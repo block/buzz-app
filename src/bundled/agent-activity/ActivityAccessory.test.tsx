@@ -661,7 +661,10 @@ it("dismisses only that agent's error on this message, without changing other wo
     expect(mixed).toHaveTextContent("Couldn’t finish");
     const workingBadge = mixed.querySelector("[data-thread-working]");
     expect(
-      screen.getByRole("img", { name: "Blossom, Bubbles" }),
+      screen.getByRole("button", { name: "View Blossom profile" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "View Bubbles profile" }),
     ).toBeInTheDocument();
     expect(workingBadge).toHaveTextContent("Reading notes.txt");
     fireEvent.click(

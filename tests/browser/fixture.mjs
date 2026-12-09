@@ -36,6 +36,40 @@ const OPEN_CHANNEL = "6f70656e-0000-4000-8000-000000000001";
 export const channels = ["alpha", "beta"];
 export const historySize = 640;
 
+// Worker-scoped ephemeral keys and signed history prefix cache.
+// Each worker still generates fresh random keys (never hardcoded), while each
+// test keeps its own server, browser context, storage and mutable arrays.
+const workerEphemeralKeys = new Map();
+const signedHistoryCache = new Map();
+
+function workerEphemeralKey(seed) {
+  let secret = workerEphemeralKeys.get(seed);
+  if (!secret) {
+    secret = generateSecretKey();
+    workerEphemeralKeys.set(seed, secret);
+  }
+  return secret;
+}
+
+function freezeEvent(event) {
+  for (const tag of event.tags) Object.freeze(tag);
+  Object.freeze(event.tags);
+  return Object.freeze(event);
+}
+
+function cachedHistory(cacheKey, count, buildEvent) {
+  if (!count) return [];
+  let cached = signedHistoryCache.get(cacheKey);
+  if (!cached) {
+    cached = [];
+    signedHistoryCache.set(cacheKey, cached);
+  }
+  for (let i = cached.length; i < count; i++) {
+    cached.push(freezeEvent(buildEvent(i)));
+  }
+  return cached.slice(0, count);
+}
+
 // The built app, React, services, verification, IndexedDB and Virtua stay real.
 // Layout journeys use synthetic broker HTTP; live journeys retain the production
 // broker/subscriber and model only the upstream relay policy with ephemeral keys.
@@ -69,6 +103,8 @@ export const test = base.extend({
   // browser's zone into it; null leaves the key out so launch shares one.
   profileTimeZone: ["", { option: true }],
   readState: [false, { option: true }],
+  // Pending NIP-SL scheduled messages the viewer has in channels[0].
+  scheduledSends: [0, { option: true }],
   threadUnread: [false, { option: true }],
   presenceThreadAuthors: [0, { option: true }],
   threadUnreadMentions: [false, { option: true }],
@@ -185,6 +221,7 @@ export const test = base.extend({
       profilePicture,
       profileTimeZone,
       readState,
+      scheduledSends,
       threadUnread,
       presenceThreadAuthors,
       threadUnreadMentions,
@@ -254,7 +291,7 @@ export const test = base.extend({
     const key = (seed) =>
       actionProfile || fixedKeys
         ? Uint8Array.from({ length: 32 }, (_, i) => (i === 31 ? seed : 0))
-        : generateSecretKey();
+        : workerEphemeralKey(seed);
     const relayKey = key(1);
     const typingKeys = [key(2), key(3)];
     const userKey = key(4);
@@ -310,6 +347,37 @@ export const test = base.extend({
       time = 1700000000,
     ) => finalizeEvent({ kind, tags, content, created_at: time }, key);
     let identityArchives = sign(13535, [["-"]]);
+    const scheduleTime = Math.floor(Date.now() / 1000);
+    const scheduledInstructions = Array.from(
+      { length: scheduledSends },
+      (_, index) => {
+        const notBefore = scheduleTime + 3600 * (index + 1);
+        const inner = sign(
+          9,
+          [["h", channels[0]]],
+          [
+            `Scheduled fixture message ${index + 1}`,
+            // Formatting and a channel link render as they will once sent.
+            `**Bold**, \`code\` and [#Beta](buzz://channel/${channels[1]})`,
+            // A long message collapses until opened.
+            `Long scheduled message\n\n\`\`\`js\n${Array.from({ length: 30 }, (_, line) => `const line${line} = ${line};`).join("\n")}\n\`\`\``,
+          ][index % 3],
+          userKey,
+          notBefore,
+        );
+        return sign(
+          30360,
+          [
+            ["d", (index + 1).toString(16).padStart(32, "0")],
+            ["generation", "1"],
+            ["not_before", String(notBefore)],
+          ],
+          JSON.stringify(inner),
+          userKey,
+          scheduleTime,
+        );
+      },
+    );
     const profiles = new Map(
       ["primary", "secondary"].map((community) => [
         community,
@@ -589,20 +657,32 @@ export const test = base.extend({
       () =>
         "> Can we ship _this_ today?\n\n**Yes**, after ~~one more~~ review.",
     ];
+    const historyAuthorKey = readState ? peerKey : userKey;
+    const historyAuthorPubkey = getPublicKey(historyAuthorKey);
+    const mentionPubkey = markdownMessages ? getPublicKey(peerKey) : "";
     for (const community of ["primary", "secondary"])
-      for (const channel of channels)
+      for (const channel of channels) {
+        const count = historyCounts[channel] ?? 0;
+        const cacheKey = JSON.stringify([
+          community,
+          channel,
+          historyAuthorPubkey,
+          mentionPubkey,
+          historyRowsPerSecond,
+          markdownMessages,
+          shortMessages,
+          tallMessages,
+        ]);
         histories.set(
           `${community}/${channel}`,
-          Array.from({ length: historyCounts[channel] }, (_, i) => {
+          cachedHistory(cacheKey, count, (i) => {
             const syntax = markdownMessages ? markdown[i % 8](i) : "";
             return sign(
               9,
               [
                 ["h", channel],
                 // Mentions bind a known profile name through a p tag.
-                ...(syntax.startsWith("@")
-                  ? [["p", getPublicKey(peerKey)]]
-                  : []),
+                ...(syntax.startsWith("@") ? [["p", mentionPubkey]] : []),
                 // Shared seconds keep the send order real messages carry.
                 ...(historyRowsPerSecond > 1
                   ? [
@@ -617,16 +697,17 @@ export const test = base.extend({
                   : []),
               ],
               `${community} ${channel} message ${i}\n${"Mixed height message content. ".repeat(shortMessages ? Number(i % 5 === 0) : (1 + (i % 7) * 3) * (tallMessages ? 5 : 1))}${syntax ? `\n${syntax}` : ""}`,
-              readState ? peerKey : userKey,
+              historyAuthorKey,
               1700000100 + Math.floor(i / historyRowsPerSecond),
             );
           }),
         );
+      }
     // The app's unread read takes the newest 500 events across joined channels.
     if (firstSeenHistory)
       histories.set(
         "primary/busy",
-        Array.from({ length: 500 }, (_, i) =>
+        cachedHistory(JSON.stringify(["primary/busy", viewer]), 500, (i) =>
           sign(
             9,
             [["h", "busy"]],
@@ -1169,6 +1250,9 @@ export const test = base.extend({
         .map((entry) => entry.event);
     };
     const answer = (community, filter) => {
+      if (filter.kinds?.includes(30360))
+        return filter.authors?.includes(viewer) ? scheduledInstructions : [];
+      if (filter.kinds?.includes(30361)) return [];
       if (
         (openingAdminSetup || newChatCreation) &&
         (filter.ids || filter.kinds?.includes(9007))
@@ -2030,6 +2114,19 @@ export const test = base.extend({
         relay?.publish(community, event, { requireSubscriber: false });
         return;
       }
+      if (scheduledSends && event.kind === 30360) {
+        // A changed instruction replaces the one with its address.
+        const d = event.tags.find(([key]) => key === "d")?.[1];
+        const index = scheduledInstructions.findIndex((item) =>
+          item.tags.some(([key, value]) => key === "d" && value === d),
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        scheduledInstructions[index] = event;
+        report.scheduledPublications ??= [];
+        report.scheduledPublications.push(event);
+        relay?.publish(community, event, { requireSubscriber: false });
+        return;
+      }
       if (openSearch && event.kind === 9021) {
         // NIP-29 join: the relay adds an open channel's requester to its roster.
         expect(event.tags).toEqual([["h", OPEN_CHANNEL]]);
@@ -2369,17 +2466,39 @@ export const test = base.extend({
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
+            ...(scheduledSends
+              ? {
+                  send_later: {
+                    v: 1,
+                    accepting: true,
+                    kinds: [9],
+                    limitation: {
+                      max_not_before_delta: 10_368_000,
+                      max_pending: 100,
+                      release_window: 900,
+                      text_retention: 604_800,
+                      status_retention: 2_592_000,
+                      max_content_len: 524_288,
+                    },
+                  },
+                  limitation: { max_limit: 500 },
+                }
+              : {}),
             ...(openingAdminSetup || newChatCreation
               ? { supported_nips: [29] }
               : {}),
             // Solo details publications below retain label changes as well as names.
-            ...(ownSoloChannels.length || memberRoleChanges || newChatCreation
+            ...(ownSoloChannels.length ||
+            memberRoleChanges ||
+            newChatCreation ||
+            scheduledSends
               ? {
                   supported_extensions: [
                     ...(ownSoloChannels.length || newChatCreation
                       ? ["nip-cl"]
                       : []),
                     ...(memberRoleChanges ? ["buzz-solo-member-role"] : []),
+                    ...(scheduledSends ? ["nip-sl"] : []),
                   ],
                 }
               : {}),
@@ -2732,7 +2851,10 @@ export const test = base.extend({
                   communityAliases: fixtureAliases,
                   identity: () => userKey.slice(),
                   agentLibrary: () => ({ definitions: [], identities: [] }),
-                  ...(readState || channelLifecycle || memberRoleChanges
+                  ...(readState ||
+                  channelLifecycle ||
+                  memberRoleChanges ||
+                  scheduledSends
                     ? {}
                     : {
                         authority: async () => ({

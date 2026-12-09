@@ -226,6 +226,7 @@ export function IdentitySettings({
   landing?: string | undefined;
 }) {
   const land = useLanding(landing, "#community-sign-ins-title");
+  const reauthenticator = federatedIdentity ?? builderlabIdentity;
   const [signingOut, setSigningOut] = useState(false);
   const [offered, setOffered] = useState(false);
   useEffect(() => {
@@ -485,6 +486,10 @@ export function IdentitySettings({
                           accountError={accountBackup.failed}
                           accountPending={accountBackup.pending}
                           onStatusError={setPolicyError}
+                          signIn={
+                            reauthenticator &&
+                            (() => reauthenticator.signIn({ forceLogin: true }))
+                          }
                           finalFocus={() => badgeAction.current}
                           onRetry={() => {
                             badgeAction.current?.focus({ preventScroll: true });
@@ -1378,6 +1383,7 @@ function BackupRecovery({
   accountPending,
   onStatusError,
   onRetry,
+  signIn,
   finalFocus,
 }: {
   viewer: string;
@@ -1395,6 +1401,9 @@ function BackupRecovery({
   accountPending: boolean;
   onStatusError(failed: boolean): void;
   onRetry(): void;
+  /** Signs in again, asking for credentials, where the session needs a fresh
+   * authentication; undefined when this build can't. */
+  signIn: (() => Promise<unknown>) | undefined;
   finalFocus(): HTMLButtonElement | null;
 }) {
   const { backup } = identity;
@@ -1448,6 +1457,12 @@ function BackupRecovery({
     openBuilderlab && onBuilderlab
       ? (feedback?.indexOf("Builderlab") ?? -1)
       : -1;
+  // The session is still live but the issuer wants a fresh sign-in, which
+  // retrying the same session can't give: signing in again here does, then retries.
+  const reauthenticates =
+    status?.status === "failed" &&
+    status.kind === "reauthentication_required" &&
+    !!signIn;
   // Retry backup is offered only where another attempt can change the answer:
   // after the fix on Builderlab's page, or for a failure that may clear. With
   // no session, a sign-in on this page hands native one, which starts its own
@@ -1488,6 +1503,22 @@ function BackupRecovery({
       pending.current = false;
       if (current.current) setStarting(false);
     }
+  }
+  async function signInAgain() {
+    if (!signIn || pending.current || running) return;
+    pending.current = true;
+    setStarting(true);
+    let signedIn = false;
+    try {
+      await signIn();
+      signedIn = true;
+    } catch {
+      // A sign-in that didn't finish leaves this failure, and its button, showing.
+    } finally {
+      pending.current = false;
+      if (current.current) setStarting(false);
+    }
+    if (signedIn && current.current) await retry();
   }
   // A confirmed backup needs no recovery: a failed re-check leaves it backed up.
   const recovery =
@@ -1548,6 +1579,15 @@ function BackupRecovery({
           onClick={() => setAsking(true)}
         >
           Back up key
+        </Button>
+      ) : reauthenticates ? (
+        <Button
+          loading={busy}
+          loadingAppearance="disabled"
+          disabled={busy}
+          onClick={() => void signInAgain()}
+        >
+          Sign in again
         </Button>
       ) : (
         (busy || retryable) && (

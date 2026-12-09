@@ -97,6 +97,7 @@ function backupHost(initial: BackupStatus, automatic: boolean | null = null) {
     automatic,
   }));
   return {
+    send,
     identity: {
       exportKey: vi.fn(),
       backup: store,
@@ -159,6 +160,33 @@ function accountFixture(initial: BackupStatus) {
       ),
   };
 }
+
+// The session is live, so a retry would send it again: signing in again asks
+// for credentials, then retries.
+it("offers Sign in again for a backup that needs a fresh authentication, then retries", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const signIn = vi.fn(async () => ({}) as never);
+  const host = backupHost(
+    at(1, { status: "failed", kind: "reauthentication_required" }),
+  );
+  const fi = federatedFixture();
+  fi.service.signIn = signIn;
+  render(
+    <IdentitySettings
+      viewer={viewer}
+      identity={host.identity}
+      federatedIdentity={fi.service}
+    />,
+  );
+  await host.settled();
+  await showKeyDetails();
+  expect(screen.queryByRole("button", { name: "Retry backup" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+  expect(signIn).toHaveBeenCalledExactlyOnceWith({ forceLogin: true });
+  await waitFor(() =>
+    expect(host.send).toHaveBeenCalledWith("nsec_backup_retry"),
+  );
+});
 
 const backupRow = () => screen.queryByText("Key backup");
 const description = () => screen.getByText("Back up this key to Builderlab");

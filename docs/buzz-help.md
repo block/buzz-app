@@ -676,6 +676,12 @@ computer running Buzz, then select **Retry upload**.
   clock problem, check your device's date and time settings first. After a
   secure storage problem, Buzz couldn't check for a saved sign-in: check your
   system's credential permissions, or close another Buzz instance, first.
+- **Asked to sign in again on macOS**: some organization builds tie sign-in to
+  a device key. If that key is missing, or the organization keeps refusing it,
+  sign in again. A request for a recent sign-in before a sensitive action does
+  not end the session. Not available with device-bound sign-in: the hosted
+  browser, Decisions, voice transcription, Communities management, Known
+  Communities, Remote Agents and the Apps control plane.
 
 ### A conversation change didn't send
 

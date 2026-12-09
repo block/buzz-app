@@ -25,7 +25,9 @@ import {
   MessageManagementStatus,
 } from "../messages/MessageManagement";
 import { MediaReviewViewer } from "../messages/MediaReviewViewer";
+import { ForwardMessageProvider } from "../messages/ForwardMessage";
 import { ThreadPanel, type ThreadPanelProps } from "../messages/ThreadPanel";
+import type { Navigation } from "../navigation/controller";
 import { ComposerScopeProvider } from "../messages/composer-overlay";
 import { useListedChannel } from "../relay/listed-channel";
 import { ownSolo } from "../solo/labels";
@@ -127,6 +129,10 @@ type ChannelProps = Pick<Conversation, "session" | "scope" | "extensions"> & {
 } & (
     | {
         interactions: ConversationInteractions;
+        /** Enables conversation-level message actions such as forwarding. */
+        navigation?: Navigation | undefined;
+        /** True for the page-level workspace that renders action dialogs. */
+        renderDialogs?: boolean | undefined;
         /** The page owns when a review opens and retires. */
         mediaReview?: MediaReview | undefined;
         host?: undefined;
@@ -136,14 +142,43 @@ type ChannelProps = Pick<Conversation, "session" | "scope" | "extensions"> & {
         host: ConversationHostServices;
         /** Overlays belong to one thread; recovery spans the channel. */
         threadId?: string | undefined;
+        navigation?: undefined;
+        renderDialogs?: undefined;
         interactions?: undefined;
         mediaReview?: undefined;
       }
   );
 
+/** Shared message-action providers for every conversation surface. Add new
+ * conversation-scoped menu action providers here so Channels, Activity, Bestie
+ * and embedded conversations stay in parity. */
+export function ConversationActionProviders({
+  session,
+  scope,
+  navigation,
+  renderDialogs = false,
+  children,
+}: Pick<Conversation, "session" | "scope"> & {
+  navigation?: Navigation | undefined;
+  renderDialogs?: boolean | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <ForwardMessageProvider
+      session={session}
+      scope={scope}
+      navigation={navigation}
+      renderDialog={renderDialogs}
+    >
+      {children}
+    </ForwardMessageProvider>
+  );
+}
+
 /** One channel's editing recovery, visit and interactions for every reader in it. */
 export function ConversationChannel(props: ChannelProps) {
   const { session, scope, extensions, channel, active, children } = props;
+  const navigation = props.host ? props.host.navigation : props.navigation;
   const channelName = props.channelName ?? channel?.name ?? "";
   // While the channel is open the profile cache keeps room for its whole roster
   // on top of its base; leaving gives the room back after a short hold. A
@@ -176,7 +211,14 @@ export function ConversationChannel(props: ChannelProps) {
       interactions={interactions}
       shown={active !== false}
     >
-      {children}
+      <ConversationActionProviders
+        session={session}
+        scope={scope}
+        navigation={navigation}
+        renderDialogs={props.renderDialogs}
+      >
+        {children}
+      </ConversationActionProviders>
       {review && <ConversationMediaReview {...review} />}
     </Provider>
   );

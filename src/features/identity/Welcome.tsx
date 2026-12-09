@@ -1090,11 +1090,18 @@ export function Welcome({
     const original = login.credential().account;
     let currentAccount = initial;
     let expired = false;
+    // The session is live, but the issuer wants a fresh authentication.
+    let fresh = false;
     return backUp(identity, {
       ...initial,
       backUp: async (pubkey) => {
         if (expired) {
-          await login.signIn();
+          switching.current = fresh;
+          try {
+            await login.signIn();
+          } finally {
+            switching.current = false;
+          }
           if (login.snapshot().status !== "signed-in")
             throw new Error("Sign in again to finish backing up your key.");
           const credential = login.credential();
@@ -1106,7 +1113,7 @@ export function Welcome({
           }
           currentAccount = account(credential, identity);
           reads.current = currentAccount;
-          expired = false;
+          expired = fresh = false;
         }
         try {
           await currentAccount.backUp(pubkey);
@@ -1115,6 +1122,14 @@ export function Welcome({
             expired = true;
             // Try again signs in first, so it can help here.
             throw new BackupError("signed_out", true);
+          }
+          if (
+            error instanceof BackupError &&
+            error.kind === "reauthentication_required"
+          ) {
+            expired = fresh = true;
+            // Try again asks for credentials, so it can help here.
+            throw new BackupError("reauthentication_required", true);
           }
           throw error;
         }

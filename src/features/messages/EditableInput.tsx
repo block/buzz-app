@@ -1294,6 +1294,28 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    /** Without formatting, this app's copy pastes as its Markdown source. Its
+     * identity links stay source, so they become recipients as typed ones do. */
+    const flattenedSource = (copy: EditorNode) => {
+      const markdown = composerMarkdown(projectComposerDocument(copy).draft, {
+        authored: true,
+      });
+      const single =
+        copy.childCount === 1 &&
+        copy.firstChild?.type === composerSchema.nodes.paragraph;
+      if (single || !markdown) return markdown;
+      // A blank line keeps neighbouring text out of the block: a lazy line
+      // would join a quote or list, and some lists cannot interrupt prose.
+      const source = projection();
+      const { from, to } = editor.state.selection;
+      const before = source.draft.text.slice(0, source.source(from));
+      const after = source.draft.text.slice(source.source(to));
+      const gap = (text: string, edge: RegExp) =>
+        /[^\n]/.test(text)
+          ? "\n".repeat(Math.max(0, 2 - (edge.exec(text)?.[0].length ?? 0)))
+          : "";
+      return `${gap(before, /\n*$/)}${markdown}${gap(after, /^\n*/)}`;
+    };
     /** Paste this app's own copied blocks and marks as the nodes they are. One
      * paragraph joins the caret's line; anything else lands as sibling blocks,
      * splitting the caret's paragraph rather than merging into its text. The
@@ -3106,7 +3128,9 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : undefined;
+                : copy && markdownAsTyped()
+                  ? flattenedSource(copy)
+                  : undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3155,7 +3179,7 @@ export function EditableInput({
             // Like the Link dialog, a selection inside a longer link re-targets
             // the whole link, while one crossing its edge splits it.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
-            if (!code && !editor.state.selection.empty) {
+            if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
                 let whole = false;
                 messageLinkParts(value, undefined, (start, end, href) => {

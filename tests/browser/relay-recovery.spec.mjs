@@ -87,7 +87,7 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(30_000);
   await expect(notice).toBeVisible();
-  // The open conversation says so above its composer.
+  // The open conversation says so under its composer.
   await expect(
     page
       .getByRole("region", { name: "Alpha" })

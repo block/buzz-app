@@ -676,7 +676,7 @@ computer running Buzz, then select **Retry upload**.
   Safari 17.4. Install every update in Software Update, including Safari on
   macOS 12 or 13, then reopen Buzz.
 - **Having trouble connecting**: a warning icon appears in the top bar, and
-  the conversation you have open says so above its message box. Buzz keeps
+  the conversation you have open says so under its message box. Buzz keeps
   retrying on its own, and saved conversations stay readable meanwhile. Point
   at or select the icon to see which communities are affected. Both go away
   once Buzz reconnects. The icon covers the community you have open and the

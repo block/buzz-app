@@ -4594,7 +4594,6 @@ function Composer({
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
-        {active && <ComposerRecoveryNotice recovery={session.recovery} />}
         <form
           ref={form}
           className={styles.composer}
@@ -5373,6 +5372,7 @@ function Composer({
               Retry message preparation
             </Button>
           )}
+          {active && <ComposerRecoveryNotice recovery={session.recovery} />}
         </form>
       </ComposerDockSlot>
       {active && linkEdit && (

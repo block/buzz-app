@@ -94,7 +94,7 @@ const notice = (page) =>
     name: "Buzz is having trouble connecting",
     exact: true,
   });
-/** The same trouble, said above the open conversation's composer. */
+/** The same trouble, said under the open conversation's composer. */
 const line = (page) =>
   page
     .getByText("Buzz is having trouble connecting. Retrying automatically.", {
@@ -182,7 +182,7 @@ for (const target of ["alpha", "profiles"]) {
       }
     }
     // The notice keeps showing while the retried REQ waits for EOSE, and its
-    // line sits above the composer without covering Send.
+    // line sits under the composer, inside the window.
     for (const width of [390, 800, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page
@@ -208,7 +208,7 @@ for (const target of ["alpha", "profiles"]) {
         .poll(async () => {
           const box = await line(page).boundingBox();
           const form = await composer.boundingBox();
-          return box && form ? box.y + box.height <= form.y : false;
+          return box && form ? box.y >= form.y + form.height : false;
         })
         .toBe(true);
       await composer
@@ -240,8 +240,8 @@ for (const target of ["alpha", "profiles"]) {
 }
 
 // Browser layout: a long, unbroken relay reason stays out of the notice,
-// which floats above the composer at enlarged text size without covering Send.
-test("long recovery stays above the composer at enlarged text size", async ({
+// which fits under the composer at enlarged text size and moves nothing.
+test("long recovery stays under the composer at enlarged text size", async ({
   page,
   app,
 }, testInfo) => {
@@ -273,10 +273,12 @@ test("long recovery stays above the composer at enlarged text size", async ({
   // Jump the quiet delay only once recovery has started: its retry REQ shows
   // the app received the failure.
   await expect.poll(requests).toBeGreaterThan(before);
+  const form = input.locator("xpath=ancestor::form");
+  const quiet = await form.boundingBox();
   await page.clock.fastForward(30_000);
   await expect(warning).toBeVisible();
+  expect(await form.boundingBox()).toEqual(quiet);
   await input.fill("Unsent recovery draft");
-  const form = input.locator("xpath=ancestor::form");
   await expect
     .poll(async () => {
       const box = await warning.boundingBox();
@@ -284,9 +286,8 @@ test("long recovery stays above the composer at enlarged text size", async ({
       return (
         !!box &&
         !!composer &&
-        box.y >= 0 &&
-        box.y + box.height <= composer.y &&
-        composer.y + composer.height <= 600
+        box.y >= composer.y + composer.height &&
+        box.y + box.height <= 600
       );
     })
     .toBe(true);

@@ -928,6 +928,37 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composer[data-editing] {
   overflow: hidden;
 }
+/* Trouble connecting, in the gap under the composer: out of the flow, so it
+   moves nothing. One line, as tall as that gap. */
+.composerRecovery {
+  position: absolute;
+  /* Past the composer's border. */
+  inset: calc(100% + 1px) 0 auto;
+  box-sizing: border-box;
+  height: var(--space-4);
+  margin: 0;
+  padding-inline: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.composerRecovery > svg {
+  flex: none;
+}
+.composerRecovery > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 40.625rem) {
+  .composerRecovery {
+    height: var(--space-3);
+  }
+}
 .composerStatus {
   margin: 0;
   padding-inline: var(--space-2);

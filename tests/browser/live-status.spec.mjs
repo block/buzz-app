@@ -351,6 +351,13 @@ test("a dismissed recovery toast leaves an icon that names every failing communi
   await expect(icon).toHaveCount(0);
   // Dismiss shows on hover; the paused clock holds the toast mid-entrance.
   await page.clock.runFor(1000);
+  // Another notice may carry the same title; dismissal leaves it alone.
+  await page.evaluate(() => {
+    const other = document.createElement("div");
+    other.className = "buzz-toast";
+    other.textContent = "Buzz is having trouble connecting to a plugin";
+    document.body.prepend(other);
+  });
   await notice(page).hover();
   await page.clock.runFor(1000);
   await notice(page)
@@ -360,6 +367,7 @@ test("a dismissed recovery toast leaves an icon that names every failing communi
   await expect(notice(page)).toHaveCount(0);
   // The copy of the toast that shrinks into the icon is gone too.
   await expect(page.getByText("Retrying automatically.")).toHaveCount(0);
+  await expect(page.getByText("trouble connecting to a plugin")).toBeVisible();
   await icon.click();
   await page.clock.runFor(1000);
   const popover = notice(page);

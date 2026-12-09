@@ -241,6 +241,8 @@ type ToastCardProps = {
   closeLabel?: string;
   onClose?: (() => void) | undefined;
   navigation?: { label: string; open(): void } | undefined;
+  /** Where the owning notice reads this card's element. */
+  host?: RefObject<HTMLDivElement | null>;
 };
 
 function ToastCard({
@@ -254,15 +256,17 @@ function ToastCard({
   closeLabel = "Dismiss notification",
   onClose,
   navigation,
+  host,
 }: ToastCardProps) {
   const titleId = useId();
   const descriptionId = useId();
-  const card = useRef<HTMLDivElement>(null);
+  const own = useRef<HTMLDivElement>(null);
+  const card = host ?? own;
   useEffect(() => {
     const item = card.current?.closest<HTMLElement>("[data-sonner-toast]");
     if (exiting && reachableOverModal && item === document.activeElement)
       item?.blur();
-  }, [exiting, reachableOverModal]);
+  }, [exiting, reachableOverModal, card]);
   return (
     <div
       ref={card}
@@ -341,11 +345,13 @@ function noticeContent(initial: ToastCardProps) {
 
 function NoticeContent({
   source,
+  card,
 }: {
   source: ReturnType<typeof noticeContent>;
+  card: RefObject<HTMLDivElement | null>;
 }) {
   const content = useSyncExternalStore(source.subscribe, source.getSnapshot);
-  return <ToastCard {...content} />;
+  return <ToastCard {...content} host={card} />;
 }
 
 /** A notice lives with its source; removing it clears its floating presentation. */
@@ -365,7 +371,8 @@ export function ToastNotice({
   description?: string;
   details?: ReactNode;
   children?: ReactNode;
-  onDismiss?: () => void;
+  /** Receives the notice's card while it is still on screen. */
+  onDismiss?: (card?: HTMLElement) => void;
   closeLabel?: string;
   /** Zero keeps recovery visible until its source resolves or explicitly dismisses. */
   timeout?: number;
@@ -378,7 +385,10 @@ export function ToastNotice({
   const [source] = useState(() =>
     noticeContent({ title, description, details, tone, children }),
   );
-  const dismissed = useEffectEvent(() => onDismiss?.());
+  const card = useRef<HTMLDivElement>(null);
+  const dismissed = useEffectEvent(() =>
+    onDismiss?.(card.current ?? undefined),
+  );
   const dismissible = timeout > 0 || !!onDismiss;
   const closeNotice = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
@@ -391,7 +401,7 @@ export function ToastNotice({
       dismissed();
     };
     closeNotice.current = onClose;
-    toast.custom(() => <NoticeContent source={source} />, {
+    toast.custom(() => <NoticeContent source={source} card={card} />, {
       id,
       toasterId,
       duration: Infinity,
@@ -406,7 +416,7 @@ export function ToastNotice({
     };
   }, [id, toasterId, source]);
   useEffect(() => {
-    toast.custom(() => <NoticeContent source={source} />, {
+    toast.custom(() => <NoticeContent source={source} card={card} />, {
       id,
       toasterId,
       duration: timeout > 0 ? timeout : Infinity,

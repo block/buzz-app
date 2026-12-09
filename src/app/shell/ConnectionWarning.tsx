@@ -38,13 +38,11 @@ const RETRYING = "Retrying automatically.";
 export const RECOVERY_TOAST_QUIET_MS = 15 * 60_000;
 
 /** A copy of the toast card as it stands, to move after Sonner drops the card. */
-function copyOfToast() {
-  const card = [...document.querySelectorAll<HTMLElement>(".buzz-toast")].find(
-    (toast) => toast.textContent?.startsWith(RECOVERY_TITLE),
-  );
+function copyOf(card: HTMLElement | undefined) {
   if (!card?.animate || matchMedia("(prefers-reduced-motion: reduce)").matches)
     return undefined;
   const { left, top, width, height } = card.getBoundingClientRect();
+  if (width <= 0 || height <= 0) return undefined;
   const copy = card.cloneNode(true) as HTMLElement;
   for (const named of copy.querySelectorAll("[id]"))
     named.removeAttribute("id");
@@ -72,6 +70,7 @@ function shrinkInto(icon: Element, copy: HTMLElement) {
   const dx = to.left + to.width / 2 - from.left - from.width / 2;
   const dy = to.top + to.height / 2 - from.top - from.height / 2;
   const done = () => copy.remove();
+  const tokens = getComputedStyle(copy);
   copy
     .animate(
       [
@@ -82,7 +81,12 @@ function shrinkInto(icon: Element, copy: HTMLElement) {
           opacity: 0,
         },
       ],
-      { duration: 280, easing: "cubic-bezier(0.645, 0.045, 0.355, 1)" },
+      {
+        duration:
+          Number.parseFloat(tokens.getPropertyValue("--duration-settle")) ||
+          220,
+        easing: tokens.getPropertyValue("--easing-settle").trim() || "ease",
+      },
     )
     .finished.then(done, done);
 }
@@ -179,8 +183,8 @@ export function ConnectionWarning({
           title={RECOVERY_TITLE}
           description={detail ? `${detail} ${RETRYING}` : RETRYING}
           tone="info"
-          onDismiss={() => {
-            dismissed.current = copyOfToast();
+          onDismiss={(card) => {
+            dismissed.current = copyOf(card);
             setNotice((now) => ({ ...now, toast: false }));
           }}
         />

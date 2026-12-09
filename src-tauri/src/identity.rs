@@ -762,6 +762,50 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
             }
         }
 
+        "thread-bookmarks" => {
+            let hex64 = |v: &str| {
+                v.len() == 64
+                    && v.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            };
+            let time = |v: Option<&serde_json::Value>| {
+                v.and_then(|v| v.as_f64())
+                    .is_some_and(|v| v.is_finite() && v >= 0.0)
+            };
+            let bookmarks = data
+                .get("bookmarks")
+                .and_then(|v| v.as_object())
+                .ok_or_else(invalid)?;
+            if data.len() != 2 || bookmarks.len() > 500 {
+                return Err(invalid());
+            }
+            for (root, entry) in bookmarks {
+                let entry = entry.as_object().ok_or_else(invalid)?;
+                if !hex64(root)
+                    || entry.keys().any(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "channel"
+                                | "title"
+                                | "createdAt"
+                                | "updatedAt"
+                                | "workspace"
+                                | "thread"
+                        )
+                    })
+                    || !entry.get("channel").is_some_and(|v| text(v, 256))
+                    || !entry.get("title").is_some_and(|v| text(v, 256))
+                    || !time(entry.get("createdAt"))
+                    || !time(entry.get("updatedAt"))
+                    || entry.get("workspace").is_some_and(|v| !text(v, 256))
+                    || entry
+                        .get("thread")
+                        .is_some_and(|v| !v.as_str().is_some_and(hex64))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         "main-agent" => {
             let agent = data.get("agent").ok_or_else(invalid)?;
             if data.len() != 2
@@ -970,6 +1014,7 @@ pub(crate) fn sidebar_coordinate(value: &str) -> bool {
             | "channel-workspace-sort"
             | "channel-workspace-filter"
             | "main-agent"
+            | "thread-bookmarks"
     )
 }
 

@@ -230,6 +230,16 @@ if that desktop app is up and running.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
+- **Bookmarks.** **Bookmark thread** in a message's More menu keeps that
+  message's thread in your sidebar under a title you choose (it starts as the
+  message's text). Bookmarking also follows the thread. A bookmark shows among
+  your channel rows with a bookmark icon, in Team for a channel thread and in
+  Direct messages for a DM thread, and its dot shows unread replies in that
+  thread only. Drag it, or use its **⋯ → Move to…**, to file it in any
+  workspace; **⋯** also has **Rename…** and **Remove bookmark**. Removing
+  leaves the follow alone. **Forward** lists your bookmarks first and posts
+  into the thread. Bookmarks are private, sync to your other devices and stay
+  in their community. Solo chats and their messages can't be bookmarked.
 - **Composer.** **#** links a channel. On desktop, **!** gives your agents a
   folder and **/** a skill. Right-click a link to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**. Attach files by

@@ -109,13 +109,17 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelRowMenu } from "./useChannelRowMenu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import {
+  ToastNotice,
+  useToastNotification,
+} from "../../shared/design-system/ui/Toast";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
 import {
   BellIcon,
   BellSlashIcon,
+  BookmarkIcon,
   ChatCircleIcon,
   FolderSimpleIcon,
   MinusIcon,
@@ -135,6 +139,13 @@ import {
 } from "../../features/channel-navigation/ChannelSidebarDnd";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
+import { BookmarkSidebarItem } from "./BookmarkSidebarItem";
+import {
+  BOOKMARK_DRAG_PREFIX,
+  mixBookmarkRows,
+  type BookmarkSidebarRow,
+} from "./thread-bookmark-rows";
+import { filterBookmarkRows, useBookmarkRows } from "./useBookmarkRows";
 import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import { useSidebarStartup } from "./useSidebarStartup";
 import { useChannelLabels } from "./useChannelLabels";
@@ -738,6 +749,14 @@ export function ChannelInventory({
     needsActivity,
   );
   const sections = startup.ready ? cards : noSections;
+  // Bookmarked threads mix into these sections at render: channel placement,
+  // sorting and filtering below stay channel-only.
+  const bookmarkRows = useBookmarkRows(
+    queries,
+    channels,
+    preferences.data,
+    startup.ready && !chatsOnly,
+  );
   // Projection rejects duplicate ids; optimistic creates skip existing ids.
   const slotsMounted =
     slotsReady?.([
@@ -789,6 +808,9 @@ export function ChannelInventory({
         return workspace && channel.channelType !== "solo" ? [workspace] : [];
       }),
     );
+    // A bookmarked thread is no chat, so its workspace is mixed too.
+    for (const key of bookmarkRows.keys())
+      if (key.startsWith("group:")) mixed.add(key.slice(6));
     for (const { key } of sections)
       if (key.startsWith("group:") && !mixed.has(key.slice(6)))
         composedChatSections.add(key);
@@ -1514,6 +1536,52 @@ export function ChannelInventory({
         preferences.data?.sections.map((section) => section.id) ?? [],
       )
       .catch(() => {});
+  };
+  const bookmarkSelected = (row: BookmarkSidebarRow) =>
+    !preserveSidebar &&
+    !composingMessage &&
+    target.kind === "conversation" &&
+    target.channelId === row.channel.id &&
+    target.threadRootId === row.threadRootId &&
+    (row.threadRootId === row.bookmark.rootId ||
+      target.messageId === row.bookmark.rootId);
+  const sectionBookmarks = (key: string) => {
+    const group = preferenceGroup(key);
+    return filterBookmarkRows(
+      bookmarkRows.get(key) ?? [],
+      preferences.data?.filters?.[group],
+      preferences.data?.activeWindowSeconds?.[group] ??
+        DEFAULT_ACTIVE_WINDOW_SECONDS,
+      bookmarkSelected,
+      Date.now(),
+    );
+  };
+  // Opens the thread view as Activity does; a bookmarked reply opens at it
+  // inside its thread.
+  const openBookmark = useCallback(
+    ({ channel, bookmark, threadRootId }: BookmarkSidebarRow) =>
+      openActivityMessage(channel.id, bookmark.rootId, threadRootId),
+    [openActivityMessage],
+  );
+  const notifyBookmark = useToastNotification();
+  // Bookmarks file in their own record, never in channel assignments: older
+  // builds must not meet unknown keys there (docs/adr/0001).
+  const fileBookmark = (rootId: string, sectionKey: string) => {
+    void queries.threadBookmarks
+      ?.setWorkspace(
+        rootId,
+        sectionKey.startsWith("group:")
+          ? sectionKey.slice("group:".length)
+          : null,
+      )
+      .catch((cause: unknown) =>
+        notifyBookmark(
+          cause instanceof Error
+            ? cause.message
+            : "Could not move the bookmark. Try again.",
+          "error",
+        ),
+      );
   };
   // Compose actual items here; menu availability is their count, not the policy
   // of any one action. Sibling actions keep their own eligibility checks.
@@ -2363,6 +2431,13 @@ export function ChannelInventory({
       <ChannelSidebarDnd
         writable={placementWritable}
         onMove={(channelId, sectionKey) => {
+          if (channelId.startsWith(BOOKMARK_DRAG_PREFIX)) {
+            fileBookmark(
+              channelId.slice(BOOKMARK_DRAG_PREFIX.length),
+              sectionKey,
+            );
+            return;
+          }
           if (prepareSoloMove(queries, channelId)) return;
           if (sectionKey === "starred") setChannelStar(channelId, true);
           else
@@ -2419,6 +2494,18 @@ export function ChannelInventory({
                 <span className={styles.sectionTitle}>{title}</span>
               </>
             );
+          }
+          if (id.startsWith(BOOKMARK_DRAG_PREFIX)) {
+            const rootId = id.slice(BOOKMARK_DRAG_PREFIX.length);
+            const row = [...bookmarkRows.values()]
+              .flat()
+              .find(({ bookmark }) => bookmark.rootId === rootId);
+            return row ? (
+              <div className={styles.channelDragOverlay}>
+                <BookmarkIcon size={16} />
+                <span>{row.bookmark.title}</span>
+              </div>
+            ) : null;
           }
           const channel = sidebarChannels.find((channel) => channel.id === id);
           if (!channel) return null;
@@ -2528,7 +2615,10 @@ export function ChannelInventory({
                               : open,
                           )
                         }
-                        channelCount={section.allRows.length}
+                        channelCount={
+                          section.allRows.length +
+                          (bookmarkRows.get(section.key)?.length ?? 0)
+                        }
                         onRemove={
                           preferences.removeSectionWritable &&
                           section.key.startsWith("group:")
@@ -2714,7 +2804,38 @@ export function ChannelInventory({
                               ...(composedChatSections.has(section.key)
                                 ? []
                                 : sectionDrafts(section.key)),
-                              ...section.rows.map((channel) => {
+                              ...mixBookmarkRows(
+                                section.rows,
+                                composedChatSections.has(section.key)
+                                  ? []
+                                  : sectionBookmarks(section.key),
+                                sectionSort(section.key),
+                              ).map((item) => {
+                                if (item.kind === "bookmark")
+                                  return (
+                                    <BookmarkSidebarItem
+                                      key={`bookmark:${item.bookmark.rootId}`}
+                                      row={item}
+                                      session={queries}
+                                      sectionKey={section.key}
+                                      selected={bookmarkSelected(item)}
+                                      workspaces={
+                                        preferences.data?.sections ?? []
+                                      }
+                                      homeTitle={
+                                        sections.find(
+                                          ({ key }) =>
+                                            key ===
+                                            (item.channel.channelType === "dm"
+                                              ? "dms"
+                                              : "channels"),
+                                        )?.title ?? "Unfiled"
+                                      }
+                                      writable={!!preferences.data}
+                                      onOpen={openBookmark}
+                                    />
+                                  );
+                                const channel = item.channel;
                                 if (channel.id === renamingChat)
                                   return (
                                     <SoloChatName

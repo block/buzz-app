@@ -25,6 +25,7 @@ import { forwardBody } from "../relay/forwarded-message";
 import type { ChannelSummary, ChannelMessage } from "../relay/contracts";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
+import type { ThreadBookmark } from "../relay/thread-bookmarks";
 import { ForwardMessageProvider, useForwardMessage } from "./ForwardMessage";
 import { MessageActionBar } from "./MessageActionBar";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -147,7 +148,10 @@ function setup({
   nested = false,
   content = <Trigger />,
   unavailable = false,
+  bookmarks,
 }: {
+  /** The viewer's thread bookmarks, when the host keeps them. */
+  bookmarks?: ThreadBookmark[];
   saved?: OutgoingEvent[];
   nested?: boolean;
   content?: ReactNode;
@@ -247,6 +251,7 @@ function setup({
       },
     ),
   };
+  const bookmarkState = { status: "ready", bookmarks: bookmarks ?? [] };
   const session = {
     viewer,
     scope,
@@ -266,6 +271,15 @@ function setup({
       }),
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+    ...(bookmarks
+      ? {
+          threadBookmarks: {
+            snapshot: () => bookmarkState,
+            subscribe: () => () => {},
+            ensure: () => {},
+          },
+        }
+      : {}),
     agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
     media: (url: string) => url,
     thread: () => {
@@ -1106,6 +1120,142 @@ it("offers only writable channels and forwards there without opening a DM", asyn
   ).toEqual({ id: destination, name: "design", private: true });
   expect(directMessages.open).not.toHaveBeenCalled();
   await screen.findByText("Message forwarded to #design");
+});
+const bookmarked = "b".repeat(64),
+  bookmarkedReply = "7".repeat(64),
+  bookmarkedThread = "8".repeat(64);
+const bookmark = (
+  rootId: string,
+  channelId: string,
+  title: string,
+  threadRootId?: string,
+): ThreadBookmark => ({
+  rootId,
+  channelId,
+  title,
+  createdAt: 1,
+  updatedAt: 1,
+  ...(threadRootId ? { threadRootId } : {}),
+});
+it("offers bookmarked threads it can post in by title, and forwards a reply into the bookmarked subthread", async () => {
+  const user = userEvent.setup();
+  const { channels, directMessages, messages, navigation } = setup({
+    bookmarks: [
+      bookmark(bookmarked, destination, "Launch checklist"),
+      bookmark(bookmarkedReply, "dm", "Avery follow-up", bookmarkedThread),
+      bookmark("e".repeat(64), "archived", "Old plan"),
+    ],
+  });
+  const channel = {
+    id: destination,
+    name: "design",
+    channelType: "stream",
+  } as ChannelSummary;
+  channels.channels.push(
+    channel,
+    { ...channel, id: "dm", name: "Avery Chen", channelType: "dm" },
+    { ...channel, id: "archived", name: "archived", archived: true },
+  );
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  expect(
+    await screen.findByRole("option", {
+      name: "Launch checklist, bookmarked thread",
+    }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /Old plan/ })).toBeNull();
+  // A DM is not a destination itself, only through a bookmarked thread.
+  expect(
+    screen.queryByRole("option", { name: /Avery Chen, channel/ }),
+  ).toBeNull();
+  await user.click(
+    screen.getByRole("option", { name: "Avery follow-up, bookmarked thread" }),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery follow-up" }),
+  );
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  const [channelId, , , , recovery, options] =
+    messages.forward.mock.calls[0] ?? [];
+  expect(channelId).toBe("dm");
+  // The reply goes under the bookmarked message, in the thread it belongs to.
+  expect(options).toEqual({
+    rootId: bookmarkedThread,
+    parentId: bookmarkedReply,
+  });
+  expect(JSON.parse(recovery?.value ?? "").channel).toEqual({
+    id: "dm",
+    name: "Avery follow-up",
+    private: false,
+    thread: { rootId: bookmarkedReply, threadRootId: bookmarkedThread },
+  });
+  expect(directMessages.open).not.toHaveBeenCalled();
+  await user.click(
+    await screen.findByRole("button", { name: "Open Avery follow-up" }),
+  );
+  await waitFor(() =>
+    expect(navigation.snapshot().entry.target).toMatchObject({
+      channelId: "dm",
+      threadRootId: bookmarkedThread,
+    }),
+  );
+});
+function pendingBookmarkForward(replyTo: string): OutgoingEvent {
+  return {
+    event: {
+      id: "9".repeat(64),
+      kind: 9,
+      tags: [
+        ["h", destination],
+        ["e", replyTo, "", "reply"],
+      ],
+      content: "",
+    } as unknown as OutgoingEvent["event"],
+    recovery: {
+      key: "message:forward",
+      value: JSON.stringify({
+        source: { channelId: "alpha", forward: messageId },
+        people: [],
+        channel: {
+          id: destination,
+          name: "Launch checklist",
+          thread: { rootId: bookmarked },
+        },
+        note: "Saved note",
+      }),
+    },
+    delivery: "unknown",
+  };
+}
+it("restores a saved forward to a bookmarked thread after reload and retries it there", async () => {
+  const user = userEvent.setup();
+  const { directMessages, messages, outbox } = setup({
+    saved: [pendingBookmarkForward(bookmarked)],
+  });
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  const retry = await screen.findByRole("button", { name: "Retry forward" });
+  expect(
+    screen.getByRole("button", { name: "Remove Launch checklist" }),
+  ).toBeInTheDocument();
+  await user.click(retry);
+  await screen.findByText("Message forwarded to Launch checklist");
+  expect(messages.forward).not.toHaveBeenCalled();
+  expect(directMessages.delivered).toHaveBeenCalledWith(
+    "9".repeat(64),
+    destination,
+    expect.any(AbortSignal),
+  );
+  expect(outbox.acknowledge).toHaveBeenCalledWith("9".repeat(64));
+});
+it("does not restore a saved bookmark forward whose event replies elsewhere", async () => {
+  const user = userEvent.setup();
+  setup({ saved: [pendingBookmarkForward("f".repeat(64))] });
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await screen.findByRole("dialog", { name: "Forward message" });
+  expect(screen.queryByRole("button", { name: "Retry forward" })).toBeNull();
 });
 it("retains the source and note when a forward exceeds the payload budget", async () => {
   const user = userEvent.setup();

@@ -45,6 +45,7 @@ import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import type { OutgoingEvent } from "../relay/outbox";
 import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
+import type { ThreadBookmarksState } from "../relay/thread-bookmarks-store";
 import styles from "./ForwardMessage.module.css";
 
 type Source = Extract<OpenTarget, { kind: "conversation" }> & {
@@ -60,6 +61,11 @@ const noSubscribe = () => () => {};
 const noSnapshot = () => undefined;
 const emptyOperations: readonly OutgoingEvent[] = [];
 const noOperations = () => emptyOperations;
+const noBookmarks: ThreadBookmarksState = Object.freeze({
+  status: "idle",
+  bookmarks: [],
+});
+const idleBookmarks = () => noBookmarks;
 
 const writableDestination = (item: ChannelSummary) =>
   (item.channelType === "stream" || item.channelType === "forum") &&
@@ -69,6 +75,35 @@ const writableDestination = (item: ChannelSummary) =>
   !item.cached &&
   !item.readOnly &&
   !item.archived;
+/** A bookmarked thread is a destination when its channel is one, or it is in
+ * a DM the viewer can still post in. */
+const bookmarkDestination = (item: ChannelSummary) =>
+  writableDestination(item) ||
+  (item.channelType === "dm" &&
+    !item.metadataPending &&
+    !item.pending &&
+    !item.cached &&
+    !item.readOnly &&
+    !item.archived);
+/** Whether the channel list still offers `channel` as a destination. */
+const listedDestination = (
+  channels: readonly ChannelSummary[],
+  channel: RecipientChannel,
+) =>
+  channels.some(
+    (item) =>
+      item.id === channel.id &&
+      (channel.thread ? bookmarkDestination(item) : writableDestination(item)),
+  );
+/** A forward to a bookmarked thread replies under the bookmarked message. */
+const threadOptions = (channel: RecipientChannel | undefined) =>
+  channel?.thread && {
+    rootId: channel.thread.threadRootId ?? channel.thread.rootId,
+    parentId: channel.thread.rootId,
+  };
+/** How a notice names a destination: a bookmark by its title. */
+const destinationLabel = (channel: RecipientChannel) =>
+  channel.thread ? channel.name : `#${channel.name}`;
 const recoveryKey = "message:forward";
 const hex64 = /^[0-9a-f]{64}$/;
 type PendingForward = {
@@ -118,7 +153,9 @@ function pendingForward(
           ? !people.length &&
             typeof channel.id === "string" &&
             channel.id === channelId &&
-            typeof channel.name === "string"
+            typeof channel.name === "string" &&
+            (channel.thread === undefined ||
+              recoveredThread(item.event.tags, channel.thread))
           : people.length > 0)
       )
         return {
@@ -133,6 +170,24 @@ function pendingForward(
       /* An unreadable payload stays visible in the outbox for removal. */
     }
   }
+}
+/** A saved bookmark destination must name the thread its event replies in. */
+function recoveredThread(tags: readonly string[][], thread: unknown) {
+  if (!thread || typeof thread !== "object") return false;
+  const { rootId, threadRootId, ...rest } = thread as Record<string, unknown>;
+  if (
+    Object.keys(rest).length ||
+    typeof rootId !== "string" ||
+    !hex64.test(rootId) ||
+    (threadRootId !== undefined &&
+      (typeof threadRootId !== "string" ||
+        !hex64.test(threadRootId) ||
+        threadRootId === rootId))
+  )
+    return false;
+  const reference = (marker: string) =>
+    tags.find(([name, , , mark]) => name === "e" && mark === marker)?.[1];
+  return reference("reply") === rootId && reference("root") === threadRootId;
 }
 const isPendingSource = (
   pending: PendingForward,
@@ -395,9 +450,39 @@ function ForwardMessageDialog({
     session.channels.subscribeList,
     session.channels.list,
   );
-  const destinations = channels.channels.filter(writableDestination);
+  const bookmarkStore = session.threadBookmarks;
+  useEffect(() => {
+    if (open) bookmarkStore?.ensure();
+  }, [open, bookmarkStore]);
+  const bookmarks = useSyncExternalStore(
+    bookmarkStore?.subscribe ?? noSubscribe,
+    bookmarkStore?.snapshot ?? idleBookmarks,
+  );
+  const destinations = useMemo(() => {
+    const listed = new Map(channels.channels.map((item) => [item.id, item]));
+    const threads: RecipientChannel[] = [];
+    for (const bookmark of bookmarks.bookmarks) {
+      const item = listed.get(bookmark.channelId);
+      if (!item || !bookmarkDestination(item)) continue;
+      threads.push({
+        id: item.id,
+        name: bookmark.title,
+        private: !!item.private,
+        thread: {
+          rootId: bookmark.rootId,
+          ...(bookmark.threadRootId
+            ? { threadRootId: bookmark.threadRootId }
+            : {}),
+        },
+      });
+    }
+    // Bookmarks are the viewer's own picks, so they lead.
+    return [...threads, ...channels.channels.filter(writableDestination)];
+  }, [channels, bookmarks]);
+  const destinationChannel =
+    channel && channels.channels.find((item) => item.id === channel.id);
   const destinationName = channel
-    ? `#${channel.name}`
+    ? destinationLabel(channel)
     : named.length > 2
       ? `${named.length} people`
       : named.map((person) => person.name).join(" and ");
@@ -455,14 +540,12 @@ function ForwardMessageDialog({
         const validateRecipient = () => {
           if (
             channel &&
-            !session.channels
-              .list()
-              .channels.some(
-                (item) => item.id === channel.id && writableDestination(item),
-              )
+            !listedDestination(session.channels.list().channels, channel)
           )
             throw new Error(
-              "You can no longer post in this channel. Choose another destination.",
+              channel.thread
+                ? "You can no longer post in this thread. Choose another destination."
+                : "You can no longer post in this channel. Choose another destination.",
             );
           for (const person of people)
             if (
@@ -522,10 +605,12 @@ function ForwardMessageDialog({
                   id: channel.id,
                   name: channel.name,
                   private: channel.private,
+                  thread: channel.thread,
                 },
                 note,
               }),
             },
+            threadOptions(channel),
           ),
           channelId,
           people,
@@ -549,8 +634,9 @@ function ForwardMessageDialog({
       setNote("");
       close();
       const { id, channelId } = sent;
+      const thread = threadOptions(sent.channel);
       const to = sent.channel
-        ? `#${sent.channel.name}`
+        ? destinationLabel(sent.channel)
         : sent.people.map((person) => person.name).join(", ");
       // You stay where you forwarded from; the notice opens what you sent.
       setNotice({
@@ -566,6 +652,7 @@ function ForwardMessageDialog({
               scope: source.scope,
               channelId,
               messageId: id,
+              ...(thread ? { threadRootId: thread.rootId } : {}),
             });
           },
         },
@@ -756,9 +843,13 @@ function ForwardMessageDialog({
             <ForwardDisclosure
               id={privacyId}
               audience={
-                channel
-                  ? `Everyone in #${channel.name}`
-                  : destinationName || "The recipients"
+                !channel
+                  ? destinationName || "The recipients"
+                  : !channel.thread
+                    ? `Everyone in #${channel.name}`
+                    : destinationChannel?.channelType === "dm"
+                      ? "Everyone in that DM"
+                      : `Everyone in #${destinationChannel?.name ?? channel.name}`
               }
             />
           )}

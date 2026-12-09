@@ -41,6 +41,10 @@ import {
 import { EXPIRED_PIN_RECOVERY, UNSUPPORTED_PIN_RECOVERY } from "../relay/pins";
 import { acceptPublish } from "../relay/transport";
 import {
+  editThreadBookmarks,
+  parseThreadBookmarks,
+} from "../relay/thread-bookmarks";
+import {
   keypair,
   message,
   metadata,
@@ -88,6 +92,7 @@ async function fixture(
     viewer = keypair(),
     pins,
     channelTags = [],
+    bookmarks = false,
   }: {
     outboxStorage?: OutboxStorage;
     /** Extra `t` tags on the room's metadata, as for a DM or Solo chat. */
@@ -95,6 +100,8 @@ async function fixture(
     viewer?: Key;
     /** With a relay that supports pins, the ids its list names. */
     pins?: (original: RelayEvent) => string[];
+    /** A host that keeps the viewer's thread bookmarks. */
+    bookmarks?: boolean;
   } = {},
 ) {
   let role = viewerRole,
@@ -176,8 +183,21 @@ async function fixture(
   // Messages the relay holds beyond the original, such as a late-confirmed send.
   const relayed: RelayEvent[] = [];
   let journal: ReadJournal | undefined;
+  let bookmarkRecord: Record<string, unknown> = { version: 1, bookmarks: {} };
   const owner = createRelaySession(
     {
+      ...(bookmarks
+        ? {
+            readThreadBookmarks: async () =>
+              parseThreadBookmarks(bookmarkRecord),
+            writeThreadBookmark: async (
+              edit: Parameters<typeof editThreadBookmarks>[1],
+            ) => {
+              bookmarkRecord = editThreadBookmarks(bookmarkRecord, edit);
+              return parseThreadBookmarks(bookmarkRecord);
+            },
+          }
+        : {}),
       ...(readSync
         ? {
             readState: {
@@ -1002,6 +1022,106 @@ it("offers no pin action when the host cannot send pin commands", async () => {
   await fixture(false);
   await screen.findByRole("menuitem", { name: "Follow thread" });
   expect(screen.queryByRole("menuitem", { name: /pin/i })).toBeNull();
+});
+
+it("bookmarks a message's thread under a title, follows it, and removes the bookmark without unfollowing", async () => {
+  localStorage.clear();
+  const h = await fixture(
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    "member",
+    { bookmarks: true, channelTags: [["t", "stream"]] },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Bookmark thread" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Bookmark thread",
+  });
+  const title = within(dialog).getByRole("textbox", { name: "Title" });
+  expect(title).toHaveValue("Original message");
+  fireEvent.change(title, { target: { value: "  Launch checklist " } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Bookmark" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Bookmark thread" }),
+    ).toBeNull(),
+  );
+  expect(h.owner.session.threadBookmarks?.snapshot().bookmarks).toEqual([
+    expect.objectContaining({
+      rootId: h.original.id,
+      channelId: "room",
+      title: "Launch checklist",
+    }),
+  ]);
+  await waitFor(() =>
+    expect(h.owner.session.unread.following("room", h.original.id)).toBe(true),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Remove bookmark" }),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.threadBookmarks?.snapshot().bookmarks).toEqual([]),
+  );
+  expect(h.owner.session.unread.following("room", h.original.id)).toBe(true);
+  expect(h.publications).toHaveLength(0);
+});
+
+it("offers no bookmark in a Solo chat or without a host that keeps bookmarks", async () => {
+  const h = await fixture(
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    "member",
+    {
+      bookmarks: true,
+      channelTags: [
+        ["t", "stream"],
+        ["t", "buzz.solo"],
+      ],
+    },
+  );
+  await waitFor(() =>
+    expect(
+      h.owner.session.channels
+        .list()
+        .channels.find((channel) => channel.id === "room")?.channelType,
+    ).toBe("solo"),
+  );
+  // Loaded bookmarks would let the item show; a Solo chat still has none.
+  h.owner.session.threadBookmarks?.ensure();
+  await waitFor(() =>
+    expect(h.owner.session.threadBookmarks?.snapshot().status).toBe("ready"),
+  );
+  await screen.findByRole("menuitem", { name: "Follow thread" });
+  expect(screen.queryByRole("menuitem", { name: /bookmark/i })).toBeNull();
+  cleanup();
+  await fixture(
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    "member",
+    { channelTags: [["t", "stream"]] },
+  );
+  await screen.findByRole("menuitem", { name: "Follow thread" });
+  expect(screen.queryByRole("menuitem", { name: /bookmark/i })).toBeNull();
 });
 
 it("follows a thread without replying and keeps the saved choice", async () => {

@@ -6,19 +6,39 @@ import {
 } from "../../features/relay/sidebar-preferences";
 import { defaultSidebarSort } from "../../features/relay/sidebar-sort";
 
-export type SidebarRowKind = "channel" | "dm" | "solo" | "forum";
+/** `thread` and `dm-thread` are bookmarked threads (thread-bookmark-rows). */
+export type SidebarRowKind =
+  | "channel"
+  | "dm"
+  | "solo"
+  | "forum"
+  | "thread"
+  | "dm-thread";
 
-const anyRow: readonly SidebarRowKind[] = ["solo", "channel", "forum", "dm"];
+const conversationRows: readonly SidebarRowKind[] = [
+  "solo",
+  "channel",
+  "forum",
+  "dm",
+];
+const anyRow: readonly SidebarRowKind[] = [
+  ...conversationRows,
+  "thread",
+  "dm-thread",
+];
 const homeRows: Partial<Record<string, readonly SidebarRowKind[]>> = {
   solo: ["solo"],
-  channels: ["channel", "forum"],
-  dms: ["dm"],
+  channels: ["channel", "forum", "thread"],
+  dms: ["dm", "dm-thread"],
 };
 
+/** Favorites holds conversations; workspaces hold bookmarks too. */
 export function sidebarDropRowKinds(key: string): readonly SidebarRowKind[] {
-  return key === "starred" || key.startsWith("group:")
-    ? anyRow
-    : (homeRows[key] ?? []);
+  return key === "starred"
+    ? conversationRows
+    : key.startsWith("group:")
+      ? anyRow
+      : (homeRows[key] ?? []);
 }
 
 export function sidebarRowKind(channel: ChannelSummary): SidebarRowKind {

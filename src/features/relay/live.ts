@@ -40,6 +40,7 @@ import {
   SIDEBAR_COORDINATES,
   WORKSPACE_PREFERENCE_COORDINATES,
 } from "./sidebar-preferences.ts";
+import { THREAD_BOOKMARKS_COORDINATE } from "./thread-bookmarks.ts";
 import { legacyWorkspaceRecipeCoordinate } from "../channel-templates/model.ts";
 import { relayOrigin } from "../communities/destination.ts";
 import {
@@ -1500,6 +1501,7 @@ export function subscribeRelayTraffic(
                       ),
                   ),
                   legacyWorkspaceRecipeCoordinate(relayOrigin(url)),
+                  THREAD_BOOKMARKS_COORDINATE,
                 ],
                 since: route.since,
                 limit: LIVE_REPLAY_LIMIT,

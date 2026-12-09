@@ -28,6 +28,12 @@ import { createIdentityArchives } from "../relay/identity-archives";
 import { ReadError } from "../relay/errors";
 import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
+import {
+  editThreadBookmarks,
+  parseThreadBookmarks,
+  type ThreadBookmarkEdit,
+} from "../relay/thread-bookmarks";
+import { createThreadBookmarks } from "../relay/thread-bookmarks-store";
 import type {
   SidebarGroups,
   SidebarPreferences,
@@ -5394,4 +5400,190 @@ it("retries a workspace's failed All filter under its saved key", async () => {
       await screen.findByRole("menu", { name: "Filter Laptop" }),
     ).getByRole("menuitemradio", { name: "All" }),
   ).toHaveAttribute("aria-checked", "true");
+});
+
+/** A host's bookmark record in memory, behind the session's real store. */
+function threadBookmarksFixture(bookmarks: Record<string, unknown>) {
+  let record: Record<string, unknown> = { version: 1, bookmarks };
+  const write = vi.fn(async (edit: ThreadBookmarkEdit) => {
+    record = editThreadBookmarks(record, edit);
+    return parseThreadBookmarks(record);
+  });
+  const controller = new AbortController();
+  owners.push({ dispose: () => controller.abort() });
+  return {
+    write,
+    store: createThreadBookmarks({
+      read: async () => parseThreadBookmarks(record),
+      write,
+      signal: controller.signal,
+    }),
+  };
+}
+
+const launch = "1".repeat(64);
+const trip = "2".repeat(64);
+const elsewhere = "3".repeat(64);
+
+async function bookmarkedSidebar() {
+  const assign = vi.fn(async () => ({
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: {},
+  }));
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    available: true,
+    write: assign,
+    writeStar: vi.fn(async () => []),
+  });
+  owners.push(preferences);
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries, "ready", [
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "dm", name: "Alice", channelType: "dm" },
+  ]);
+  const bookmarks = threadBookmarksFixture({
+    [launch]: {
+      channel: "alpha",
+      title: "Launch checklist",
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    },
+    [trip]: { channel: "dm", title: "Trip plans", createdAt: 1, updatedAt: 1 },
+    // Another community's channel, or one you can no longer open.
+    [elsewhere]: {
+      channel: "gone",
+      title: "Somewhere else",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  });
+  Object.assign(h.session, { threadBookmarks: bookmarks.store });
+  // Opening a thread reads the attempt it started, as Activity's rows do.
+  const home = { version: 1, kind: "home" };
+  Object.assign(h.navigator, {
+    snapshot: () => ({
+      entry: { target: home },
+      attempt: { id: "visit", entry: { id: "visit", target: home } },
+    }),
+  });
+  return { h, assign, bookmarks };
+}
+
+const section = (key: string) =>
+  document.querySelector<HTMLElement>(
+    `[data-sidebar-section="${CSS.escape(key)}"]`,
+  );
+
+it("shows bookmarks among the rows of their home sections and opens each one's thread", async () => {
+  const { h } = await bookmarkedSidebar();
+  render(h.view("alpha"));
+  const launchRow = await screen.findByRole("button", {
+    name: /^Bookmark:\s*Launch checklist/,
+  });
+  expect(section("channels")).toContainElement(launchRow);
+  expect(section("dms")).toContainElement(
+    screen.getByRole("button", { name: /^Bookmark:\s*Trip plans/ }),
+  );
+  expect(screen.queryByText("Somewhere else")).toBeNull();
+  fireEvent.click(launchRow);
+  expect(h.navigator.open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "conversation",
+      channelId: "alpha",
+      messageId: launch,
+      threadRootId: launch,
+    }),
+  );
+});
+
+it("files, renames and removes a bookmark in its own record, leaving channel placement alone", async () => {
+  const { h, assign, bookmarks } = await bookmarkedSidebar();
+  const user = userEvent.setup();
+  render(h.view("alpha"));
+  await screen.findByRole("button", { name: /^Bookmark:\s*Launch checklist/ });
+  await user.click(
+    screen.getByRole("button", { name: "Launch checklist actions" }),
+  );
+  await user.hover(await screen.findByRole("menuitem", { name: "Move to…" }));
+  expect(
+    await screen.findByRole("menuitemradio", { name: "Team" }),
+  ).toBeChecked();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Work" }));
+  await waitFor(() =>
+    expect(section("group:work")).toContainElement(
+      screen.getByRole("button", { name: /^Bookmark:\s*Launch checklist/ }),
+    ),
+  );
+  expect(bookmarks.write).toHaveBeenCalledWith(
+    { kind: "file", rootId: launch, workspace: "work" },
+    expect.any(AbortSignal),
+  );
+  expect(assign).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  await user.keyboard("{Escape}");
+
+  await user.click(
+    screen.getByRole("button", { name: "Launch checklist actions" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Rename bookmark" });
+  const title = within(dialog).getByRole("textbox", { name: "Title" });
+  expect(title).toHaveValue("Launch checklist");
+  fireEvent.change(title, { target: { value: "Launch day" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  const renamed = await screen.findByRole("button", {
+    name: /^Bookmark:\s*Launch day/,
+  });
+  expect(section("group:work")).toContainElement(renamed);
+
+  await user.click(screen.getByRole("button", { name: "Launch day actions" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Remove bookmark" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: /^Bookmark:\s*Launch day/ }),
+    ).toBeNull(),
+  );
+  expect(bookmarks.store.snapshot().bookmarks.map((b) => b.rootId)).toEqual([
+    trip,
+    elsewhere,
+  ]);
+});
+
+it("marks a bookmark unread for replies in its own thread only", async () => {
+  const { h } = await bookmarkedSidebar();
+  const snapshot = h.session.unread.snapshot;
+  h.session.unread = {
+    ...h.session.unread,
+    snapshot: (target) =>
+      target.kind === "thread" && target.rootId === launch
+        ? {
+            target,
+            observedCount: 2,
+            attentionCount: 0,
+            manual: "none",
+            coverage: "observed",
+            freshness: "observed",
+          }
+        : snapshot(target),
+  };
+  render(h.view("alpha"));
+  const launchRow = await screen.findByRole("button", {
+    name: /^Bookmark:\s*Launch checklist/,
+  });
+  expect(
+    within(launchRow).getByRole("img", { name: "Unread replies" }),
+  ).toBeInTheDocument();
+  expect(
+    within(
+      screen.getByRole("button", { name: /^Bookmark:\s*Trip plans/ }),
+    ).queryByRole("img", { name: "Unread replies" }),
+  ).toBeNull();
 });

@@ -170,6 +170,8 @@ import {
   type RecoveryStatus,
 } from "./recovery";
 import { createReminders } from "./reminders";
+import { THREAD_BOOKMARKS_COORDINATE } from "./thread-bookmarks";
+import { createThreadBookmarks } from "./thread-bookmarks-store";
 import {
   ARTIFACT_REVISION_KIND,
   ARTIFACT_SYNC_MAX_VIEWS,
@@ -2191,6 +2193,13 @@ export function createRelaySession(
         })
       : undefined;
   })();
+  const threadBookmarks = (() => {
+    const read = transport?.readThreadBookmarks;
+    const write = transport?.writeThreadBookmark;
+    return read && write
+      ? createThreadBookmarks({ read, write, signal: lifetime.signal })
+      : undefined;
+  })();
   let legacyWorkspaceEpoch = new AbortController();
   let legacyWorkspaceCache: SidebarGroups | undefined;
   // Workspaces the old Solo sidebar listed; they keep its Show more cap.
@@ -3187,6 +3196,8 @@ export function createRelaySession(
     sidebarPreferences: sidebarPreferences.queries,
     /** The account's saved main agent, shared by every install. */
     mainAgent,
+    /** The account's bookmarked threads. Undefined where the host can't sign them. */
+    threadBookmarks,
     reminders: reminders?.capability,
     live,
     /** Wake, network and focus hint that the live socket, which may still look
@@ -4095,6 +4106,13 @@ export function createRelaySession(
       if (event.kind !== 30078 || event.pubkey !== transport.viewer) continue;
       const coordinates = event.tags.filter(([name]) => name === "d");
       const coordinate = coordinates[0]?.[1];
+      if (
+        coordinates.length === 1 &&
+        coordinate === THREAD_BOOKMARKS_COORDINATE
+      ) {
+        threadBookmarks?.invalidate();
+        continue;
+      }
       const legacy =
         !!coordinate && legacyWorkspaceCoordinates.includes(coordinate);
       if (

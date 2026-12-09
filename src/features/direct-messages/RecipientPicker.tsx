@@ -22,7 +22,7 @@ import { SEARCH_MIN_CHARS } from "../../shared/search-debounce";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { XIcon } from "../../shared/design-system/icons/index";
+import { BookmarkIcon, XIcon } from "../../shared/design-system/icons/index";
 import { usePeople, type Recipient } from "./usePeople";
 import {
   useVerifiedNames,
@@ -40,7 +40,18 @@ export type RecipientChannel = Readonly<{
   id: string;
   name: string;
   private?: boolean;
+  /** A bookmarked thread in channel `id`, named by its bookmark title. */
+  thread?: Readonly<{
+    /** The bookmarked message. */
+    rootId: string;
+    /** When the bookmarked message is a reply: the thread it replies in. */
+    threadRootId?: string;
+  }>;
 }>;
+const channelKey = (channel: RecipientChannel) =>
+  channel.thread
+    ? `bookmark:${channel.thread.rootId}`
+    : `channel:${channel.id}`;
 const noChannels: readonly RecipientChannel[] = [];
 const noExclusions: readonly string[] = [];
 const personKey = (pubkey: string) => `person:${pubkey}`;
@@ -361,13 +372,11 @@ export function RecipientPicker({
             matchPerson(channel.name, query.replace(/^#/, "")) !== undefined,
         );
   const keys = [
-    ...matchingChannels.map((channel) => `channel:${channel.id}`),
+    ...matchingChannels.map(channelKey),
     ...(candidates.length ? peopleKeys : []),
   ];
   const chooseKey = (key: string) => {
-    const channel = matchingChannels.find(
-      (item) => `channel:${item.id}` === key,
-    );
+    const channel = matchingChannels.find((item) => channelKey(item) === key);
     if (channel && !disabled) {
       onChannelChange?.(channel);
       setQuery("");
@@ -546,7 +555,18 @@ export function RecipientPicker({
               >
                 <XIcon size={12} aria-hidden="true" />
               </Button>
-              <span className={styles.chipName}>#{selectedChannel.name}</span>
+              <span className={styles.chipName}>
+                {selectedChannel.thread ? (
+                  <BookmarkIcon
+                    size={12}
+                    className={styles.chipIcon}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  "#"
+                )}
+                {selectedChannel.name}
+              </span>
             </span>
           )}
           {labels.map((person) => (
@@ -721,7 +741,7 @@ export function RecipientPicker({
               {atLimit ? (
                 <p role="status">
                   {selectedChannel
-                    ? "Remove this channel to choose another destination."
+                    ? `Remove this ${selectedChannel.thread ? "bookmark" : "channel"} to choose another destination.`
                     : maxRecipients === 1
                       ? "One person at a time. Remove them to choose someone else."
                       : `You can message up to ${maxRecipients} people at once.`}
@@ -774,7 +794,7 @@ export function RecipientPicker({
                   >
                     {(key, index) => {
                       const channel = matchingChannels.find(
-                        (item) => `channel:${item.id}` === key,
+                        (item) => channelKey(item) === key,
                       );
                       if (!channel) {
                         const person = byPubkey.get(key);
@@ -791,10 +811,21 @@ export function RecipientPicker({
                           selected={highlight.active === key}
                           aria-selected={highlight.active === key}
                           aria-current={false}
-                          aria-label={`${channel.name}, ${channel.private ? "private channel" : "channel"}`}
-                          label={`#${channel.name}`}
+                          aria-label={`${channel.name}, ${channel.thread ? "bookmarked thread" : channel.private ? "private channel" : "channel"}`}
+                          icon={
+                            channel.thread && (
+                              <BookmarkIcon size={14} aria-hidden="true" />
+                            )
+                          }
+                          label={
+                            channel.thread ? channel.name : `#${channel.name}`
+                          }
                           trailing={
-                            channel.private ? "Private channel" : "Channel"
+                            channel.thread
+                              ? "Bookmark"
+                              : channel.private
+                                ? "Private channel"
+                                : "Channel"
                           }
                           onMouseDown={(event) => event.preventDefault()}
                         />

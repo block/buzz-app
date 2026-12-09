@@ -1434,6 +1434,64 @@ async fn discovery_body_is_bounded_for_length_and_chunked_transfer() {
 }
 
 #[tokio::test]
+async fn thread_bookmarks_sign_round_trip_and_reject_malformed_entries() {
+    let host = IdentityHost::fixture();
+    let root = "a".repeat(64);
+    let entry = |extra: serde_json::Value| {
+        let mut value = serde_json::json!({"channel":"general","title":"Release plan","createdAt":1,"updatedAt":2});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::json!({"version":1,"bookmarks":{root.clone(): value}})
+    };
+    let payload = entry(serde_json::json!({"workspace":"w1","thread":"b".repeat(64)}));
+    let event = host
+        .sign_sidebar("thread-bookmarks".into(), payload.clone(), 1)
+        .await
+        .unwrap();
+    verify(&event);
+    assert_eq!(
+        host.decode_sidebar(vec![event.clone()]).await.unwrap()["thread-bookmarks"],
+        payload
+    );
+    host.admit_sidebar(event).await.unwrap();
+    for bad in [
+        entry(serde_json::json!({"title":" "})),
+        entry(serde_json::json!({"title":"x".repeat(257)})),
+        entry(serde_json::json!({"channel":""})),
+        entry(serde_json::json!({"workspace":""})),
+        entry(serde_json::json!({"updatedAt":-1})),
+        entry(serde_json::json!({"pinned":true})),
+        entry(serde_json::json!({"thread":"not-a-root"})),
+        serde_json::json!({"version":1,"bookmarks":{"not-a-root":{"channel":"c","title":"t","createdAt":1,"updatedAt":1}}}),
+        serde_json::json!({"version":1,"bookmarks":{},"extra":1}),
+        serde_json::json!({"version":2,"bookmarks":{}}),
+    ] {
+        assert!(host
+            .sign_sidebar("thread-bookmarks".into(), bad, 1)
+            .await
+            .is_err());
+    }
+    let many: serde_json::Map<_, _> = (0..501)
+        .map(|n| {
+            (
+                format!("{n:064x}"),
+                serde_json::json!({"channel":"c","title":"t","createdAt":1,"updatedAt":1}),
+            )
+        })
+        .collect();
+    assert!(host
+        .sign_sidebar(
+            "thread-bookmarks".into(),
+            serde_json::json!({"version":1,"bookmarks":many}),
+            1
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn sidebar_ipc_only_decodes_verified_self_coordinates_and_signs_valid_payloads() {
     let host = IdentityHost::fixture();
     let payload =

@@ -78,6 +78,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chipIcon {
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.125em;
+}
 .remove {
   position: relative;
   display: grid;

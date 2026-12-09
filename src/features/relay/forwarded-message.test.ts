@@ -5,6 +5,7 @@ import { createOutbox } from "./outbox";
 import { foldMessages } from "./fold";
 import { eventDto, type EventData, type RelayEvent } from "./events";
 import { keypair, message, signed } from "./testing";
+import { threadReference } from "./thread-reference";
 import {
   forwardBody,
   forwardTag,
@@ -521,4 +522,23 @@ it("rejects an unsafe destination media target before publishing a forward", asy
   ).toThrow("A valid media target is required");
   expect(h.outbox.snapshot()).toEqual([]);
   expect(h.writer.publish).not.toHaveBeenCalled();
+});
+
+it("forwards into a bookmarked subthread as a reply under its message, in its thread", async () => {
+  const h = setup();
+  await h.outbox.ready();
+  const thread = "b".repeat(64),
+    bookmarked = "c".repeat(64);
+  h.messages.forward("destination", h.row, "Author", "", undefined, {
+    rootId: thread,
+    parentId: bookmarked,
+  });
+  await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledOnce());
+  const event = eventDto(h.writer.publish.mock.calls[0]?.[0]);
+  expect(event.tags).toContainEqual(["e", thread, "", "root"]);
+  expect(event.tags).toContainEqual(["e", bookmarked, "", "reply"]);
+  expect(threadReference(event)).toEqual({
+    rootId: thread,
+    parentId: bookmarked,
+  });
 });

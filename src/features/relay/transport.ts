@@ -1,4 +1,5 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
+import type { ThreadBookmark, ThreadBookmarkEdit } from "./thread-bookmarks";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
   ARTIFACT_MAX_FRAME_BYTES,
@@ -241,6 +242,13 @@ export interface ReadTransport {
   readMainAgent?(signal: AbortSignal): Promise<string | null | undefined>;
   /** Null saves that this account has no main agent. */
   writeMainAgent?(agent: string | null, signal: AbortSignal): Promise<void>;
+  /** Host-only private record of the viewer's thread bookmarks. */
+  readThreadBookmarks?(signal: AbortSignal): Promise<ThreadBookmark[]>;
+  /** Applies one edit and returns the confirmed bookmarks. */
+  writeThreadBookmark?(
+    edit: ThreadBookmarkEdit,
+    signal: AbortSignal,
+  ): Promise<ThreadBookmark[]>;
   /** Clears only the expected choice and returns the resulting choice. */
   clearMainAgent?(
     expected: string,

@@ -38,6 +38,14 @@ import {
   type SidebarFilterMode,
 } from "./sidebar-preferences";
 import type { ReadTransport } from "./transport";
+import {
+  THREAD_BOOKMARKS_COORDINATE,
+  confirmsThreadBookmarkEdit,
+  editThreadBookmarks,
+  parseThreadBookmarks,
+  validThreadBookmarkEdit,
+  type ThreadBookmarkEdit,
+} from "./thread-bookmarks";
 
 const coordinates = [
   "channel-sections",
@@ -49,17 +57,20 @@ const coordinates = [
   WORKSPACE_SORT_COORDINATE,
   WORKSPACE_FILTER_COORDINATE,
   "main-agent",
+  THREAD_BOOKMARKS_COORDINATE,
 ] as const;
 type Coordinate = (typeof coordinates)[number];
 type Head = { payload: Record<string, unknown>; createdAt: number };
 const empty = (coordinate: Coordinate): Record<string, unknown> =>
   coordinate === "main-agent"
     ? { version: 1, agent: null }
-    : coordinate === "channel-sections"
-      ? { version: 1, sections: [], assignments: {} }
-      : coordinate.endsWith("-sort") || coordinate.endsWith("-filter")
-        ? { version: 1, groups: {} }
-        : { version: 1, channels: {} };
+    : coordinate === THREAD_BOOKMARKS_COORDINATE
+      ? { version: 1, bookmarks: {} }
+      : coordinate === "channel-sections"
+        ? { version: 1, sections: [], assignments: {} }
+        : coordinate.endsWith("-sort") || coordinate.endsWith("-filter")
+          ? { version: 1, groups: {} }
+          : { version: 1, channels: {} };
 const agentKey = /^[0-9a-f]{64}$/;
 /** The main agent the viewer chose. A null one, written by development
  * builds that cleared it, is read as none. */
@@ -150,8 +161,7 @@ export function nativeSidebar(transport: ReadTransport) {
       throw new Error("Invalid sidebar record");
     // The Rust decoder checks signature, author, coordinate and plaintext budget.
     const value = payload as Record<string, unknown>;
-    if (coordinate === "main-agent") mainAgent(value);
-    else project(coordinate, value);
+    check(coordinate, value);
     return {
       payload:
         coordinate === WORKSPACE_COORDINATE
@@ -168,8 +178,15 @@ export function nativeSidebar(transport: ReadTransport) {
       createdAt: events[0]?.created_at ?? 0,
     };
   }
+  /** Reject a record or draft the host signer would refuse. */
+  function check(coordinate: Coordinate, value: Record<string, unknown>) {
+    if (coordinate === "main-agent") mainAgent(value);
+    else if (coordinate === THREAD_BOOKMARKS_COORDINATE)
+      parseThreadBookmarks(value);
+    else project(coordinate, value);
+  }
   function project(
-    coordinate: Coordinate,
+    coordinate: Exclude<Coordinate, typeof THREAD_BOOKMARKS_COORDINATE>,
     value: unknown,
     sectionIds?: readonly string[],
   ) {
@@ -230,8 +247,7 @@ export function nativeSidebar(transport: ReadTransport) {
       same(payload, draft.next) && (current.createdAt > 0 || !draft.record);
     if (unchanged) return draft.result;
     // Reject unsupported/over-budget writes at the existing projection boundary.
-    if (coordinate === "main-agent") mainAgent(draft.next);
-    else project(coordinate, draft.next);
+    check(coordinate, draft.next);
     const next =
       coordinate === WORKSPACE_COORDINATE
         ? workspacePayloadForSigning(draft.next, legacy, payload)
@@ -278,6 +294,25 @@ export function nativeSidebar(transport: ReadTransport) {
         }),
         (value) => value.agent === agent,
         "The main agent changed on another device; reload and try again",
+      );
+    },
+    async readThreadBookmarks(signal: AbortSignal) {
+      return parseThreadBookmarks(
+        (await head(THREAD_BOOKMARKS_COORDINATE, signal)).payload,
+      );
+    },
+    async writeThreadBookmark(edit: ThreadBookmarkEdit, signal: AbortSignal) {
+      if (!validThreadBookmarkEdit(edit))
+        throw new Error("Invalid thread bookmark intent");
+      return mutate(
+        THREAD_BOOKMARKS_COORDINATE,
+        signal,
+        (current) => {
+          const next = editThreadBookmarks(current, edit);
+          return { next, result: parseThreadBookmarks(next) };
+        },
+        (value) => confirmsThreadBookmarkEdit(value, edit),
+        "Bookmarks changed on another device; reload and try again",
       );
     },
     async clearMainAgent(expected: string, signal: AbortSignal) {

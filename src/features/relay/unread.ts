@@ -41,7 +41,9 @@ import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type UnreadSnapshot = Readonly<{
   target: ReadTarget;
-  /** Latest verified content evidence, including read and self-authored messages. */
+  /** Latest verified content evidence, including read and self-authored
+   * messages. Channel targets: any message in the channel. Thread targets:
+   * the latest retained reply, absent until one is known. */
   latestMessage?: Readonly<{ id: string; createdAt: number }>;
   /** Channel targets: the id of the oldest unread message the channel's
    * timeline shows (a top-level post or broadcast reply), in rendered order.
@@ -1351,7 +1353,8 @@ export function createUnread({
     for (const entry of byChannel.get(target.channelId) ?? []) {
       const event = entry.event;
       if (
-        target.kind === "channel" &&
+        (target.kind === "channel" ||
+          (target.kind === "thread" && inTarget(entry, target))) &&
         (!latest ||
           event.created_at > latest.created_at ||
           (event.created_at === latest.created_at && event.id < latest.id))

@@ -171,13 +171,13 @@ const row = (
   id: string,
   extra: Partial<ChannelSummary> = {},
 ): ChannelSummary => ({ id, name: id, ...extra });
-it("allows every kind in Starred and workspaces, and each kind in its home section", () => {
+it("allows every conversation in Starred, every row in workspaces, and each kind in its home section", () => {
   for (const [key, kinds] of [
     ["starred", ["solo", "channel", "forum", "dm"]],
-    ["group:work", ["solo", "channel", "forum", "dm"]],
+    ["group:work", ["solo", "channel", "forum", "dm", "thread", "dm-thread"]],
     ["solo", ["solo"]],
-    ["channels", ["channel", "forum"]],
-    ["dms", ["dm"]],
+    ["channels", ["channel", "forum", "thread"]],
+    ["dms", ["dm", "dm-thread"]],
     ["forums", []],
   ] as const)
     expect(sidebarDropRowKinds(key)).toEqual(kinds);

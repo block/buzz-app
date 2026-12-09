@@ -53,7 +53,10 @@ import { parseEvents, type RelayWriter } from "./transport";
 import type { ChannelMedia } from "./store";
 import { communityGitRepository } from "../repos/git";
 import { validateLifecycleTemplate } from "./channel-lifecycle-protocol";
-import { validateMemberAdministrationTemplate } from "../channel-members/administration-protocol";
+import {
+  isAdminAddition,
+  validateMemberAdministrationTemplate,
+} from "../channel-members/administration-protocol";
 import { validateDetailsTemplate } from "./channel-details-protocol";
 import { validateArchiveRequestTemplate } from "./identity-archive-protocol";
 import { workflowHost, workflowRunsPath } from "../workflows/http";
@@ -581,6 +584,13 @@ export async function connectNativeTransport(
       );
     },
   });
+  const memberAdministrationWriter = commandWriter(
+    "member-administration",
+    (event) => {
+      if (!isAdminAddition(event, transport.viewer ?? ""))
+        validateMemberAdministrationTemplate(event, transport.viewer ?? "");
+    },
+  );
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
@@ -676,9 +686,7 @@ export async function connectNativeTransport(
     ),
     channelDetails: commandWriter("channel-details", validateDetailsTemplate),
     memberAdministration: {
-      ...commandWriter("member-administration", (event) =>
-        validateMemberAdministrationTemplate(event, transport.viewer ?? ""),
-      ),
+      ...memberAdministrationWriter,
       ...(soloMemberRoleUpdates
         ? { soloMemberRoleUpdates: true as const }
         : {}),
@@ -1156,6 +1164,11 @@ export async function connectNativeTransport(
     writer: {
       ...writer,
       kinds: [...nativeWriteKinds, ...(creation ? [9007] : [])],
+      async sign(event, signal) {
+        if (isAdminAddition(event, transport.viewer ?? ""))
+          return memberAdministrationWriter.sign(event, signal);
+        return writer.sign(event, signal);
+      },
       async publish(event, signal) {
         // The relay rejects old events before deduplication. An explicit retry
         // can confirm the original ID, but must never silently re-date it.
@@ -1175,6 +1188,10 @@ export async function connectNativeTransport(
           if (found.some((value) => value.id === event.id)) return "";
           throw new PublishRejected(OLD_EVENT_NOT_FOUND);
         }
+        if (isAdminAddition(event, transport.viewer ?? ""))
+          return (
+            (await memberAdministrationWriter.publish(event, signal)) ?? ""
+          );
         return (await writer.publish(event, signal)) ?? "";
       },
     },

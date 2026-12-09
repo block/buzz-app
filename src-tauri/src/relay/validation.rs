@@ -830,7 +830,10 @@ fn percent_decode(input: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
                 return None;
             }
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
@@ -1248,6 +1251,18 @@ mod tests {
                 ],
             ),
             ev(
+                9000,
+                NOW,
+                "",
+                vec![
+                    tag(&["h", CHAN]),
+                    tag(&["p", &a]),
+                    tag(&["role", "bot"]),
+                    tag(&["migration", "slack"]),
+                    tag(&["client-id", CLIENT]),
+                ],
+            ),
+            ev(
                 9001,
                 NOW,
                 "",
@@ -1266,6 +1281,34 @@ mod tests {
                 NOW,
                 "",
                 vec![tag(&["h", CHAN]), tag(&["p", &a]), tag(&["role", "admin"])],
+            ),
+            ev(
+                9000,
+                NOW,
+                "",
+                vec![
+                    tag(&["h", CHAN]),
+                    tag(&["p", &a]),
+                    tag(&["role", "admin"]),
+                    tag(&["client-id", CLIENT]),
+                ],
+            ),
+            ev(
+                9000,
+                NOW,
+                "",
+                vec![tag(&["h", CHAN]), tag(&["p", &a]), tag(&["role", "bot"])],
+            ),
+            ev(
+                9000,
+                NOW,
+                "",
+                vec![
+                    tag(&["h", CHAN]),
+                    tag(&["p", &a]),
+                    tag(&["role", "bot"]),
+                    tag(&["migration", "slack"]),
+                ],
             ),
             ev(
                 9000,
@@ -1341,6 +1384,15 @@ mod tests {
                 0,
                 NOW,
                 r#"{"name":"Ada","picture":"data:image/svg+xml,%3Csvg%3E%3Cscript%3E%3C%2Fscript%3E%3C%2Fsvg%3E"}"#,
+                vec![],
+            ),
+            ev(
+                0,
+                NOW,
+                &format!(
+                    r#"{{"name":"Ada","picture":"{}"}}"#,
+                    legacy_svg.replace("%F0%9F%90%9D", "%+f")
+                ),
                 vec![],
             ),
             ev(0, NOW, r#"{"name":"Ada"}"#, vec![tag(&["p", &a])]),
@@ -1440,8 +1492,141 @@ mod tests {
             ev(42000, NOW, "Bad extension", vec![wrong_ext]),
             ev(42000, NOW, "Wrong origin", vec![foreign_origin]),
             ev(42000, NOW, "Bad cat", vec![tag(&["category", "feature"])]),
+            ev(
+                42000,
+                NOW,
+                "Duplicate imeta key",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "m image/png".to_string(),
+                    "size 1234".to_string(),
+                    format!("x {b}"),
+                    "filename screenshot.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Zero size",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "size 0".to_string(),
+                    format!("x {b}"),
+                    "filename screenshot.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Leading zero size",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "size 0123".to_string(),
+                    format!("x {b}"),
+                    "filename screenshot.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Oversized gif",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.gif"),
+                    "m image/gif".to_string(),
+                    format!("size {}", 10 * MIB + 1),
+                    format!("x {b}"),
+                    "filename clip.gif".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Oversized png",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    format!("size {}", 50 * MIB + 1),
+                    format!("x {b}"),
+                    "filename huge.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Path separator filename",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "size 1234".to_string(),
+                    format!("x {b}"),
+                    "filename dir/shot.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Control char filename",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "size 1234".to_string(),
+                    format!("x {b}"),
+                    "filename bad\x01.png".to_string(),
+                ]],
+            ),
+            ev(
+                42000,
+                NOW,
+                "Overlong filename",
+                vec![vec![
+                    "imeta".to_string(),
+                    format!("url https://relay.example/media/{b}.png"),
+                    "m image/png".to_string(),
+                    "size 1234".to_string(),
+                    format!("x {b}"),
+                    format!("filename {}.png", "a".repeat(252)),
+                ]],
+            ),
         ] {
             assert!(validate_event_at(COMMUNITY, &invalid, NOW).is_err());
         }
+    }
+
+    #[test]
+    fn channel_creation_and_artifacts_enforce_safe_integer_timestamps() {
+        let mut creation = ev(
+            9007,
+            MAX_SAFE_INTEGER,
+            "",
+            vec![
+                tag(&["h", CHAN]),
+                tag(&["name", "engineering"]),
+                tag(&["visibility", "open"]),
+                tag(&["channel_type", "stream"]),
+            ],
+        );
+        assert!(validate_event_at(COMMUNITY, &creation, NOW).is_ok());
+        creation.created_at = MAX_SAFE_INTEGER + 1;
+        assert!(validate_event_at(COMMUNITY, &creation, NOW).is_err());
+
+        let mut artifact = ev(
+            45010,
+            MAX_SAFE_INTEGER,
+            r#"{"version":1}"#,
+            vec![tag(&["ar", "1"]), tag(&["d", CHAN])],
+        );
+        assert!(validate_event_at(COMMUNITY, &artifact, NOW).is_ok());
+        artifact.created_at = MAX_SAFE_INTEGER + 1;
+        assert!(validate_event_at(COMMUNITY, &artifact, NOW).is_err());
     }
 }

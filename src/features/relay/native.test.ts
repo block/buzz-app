@@ -2367,3 +2367,62 @@ it("a refused unsigned GET reports no community refusal", async () => {
   expect(refusals).toEqual([]);
   stop?.();
 });
+
+it("routes 4-tag kind 9000 admin additions through member-administration instead of relay_sign", async () => {
+  const transport = await connectNativeTransport(community);
+  const writer = transport.writer;
+  assert.exists(writer);
+  const signal = new AbortController().signal;
+  const now = Math.floor(Date.now() / 1000);
+  const target = "e".repeat(64);
+  const adminAddition = {
+    kind: 9000,
+    created_at: now,
+    content: "",
+    tags: [
+      ["h", "11111111-1111-4111-8111-111111111111"],
+      ["p", target],
+      ["role", "admin"],
+      ["client-id", "22222222-2222-4222-8222-222222222222"],
+    ],
+  };
+  const signedAddition = signed(viewer, adminAddition);
+  vi.mocked(invoke).mockResolvedValueOnce(signedAddition);
+  expect(await writer.sign(adminAddition, signal)).toEqual(signedAddition);
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_channel_sign",
+    { community, route: "member-administration", event: adminAddition },
+  ]);
+  vi.mocked(invoke).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    body: JSON.stringify({
+      accepted: true,
+      event_id: signedAddition.id,
+      message: "confirmed",
+    }),
+  });
+  await writer.publish(signedAddition, signal);
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_channel_publish",
+    { community, route: "member-administration", event: signedAddition },
+  ]);
+
+  // Ordinary member invitations remain on the general relay_sign path.
+  const memberInvite = {
+    kind: 9000,
+    created_at: now,
+    content: "",
+    tags: [
+      ["h", "11111111-1111-4111-8111-111111111111"],
+      ["p", target],
+      ["role", "member"],
+      ["client-id", "33333333-3333-4333-8333-333333333333"],
+    ],
+  };
+  await writer.sign(memberInvite, signal);
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_sign",
+    { community, event: memberInvite },
+  ]);
+});

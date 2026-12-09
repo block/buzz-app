@@ -307,6 +307,7 @@ it("recovers a failed first history read through Retry, then notifies", async ()
     const submit = vi.fn(() => Promise.resolve());
     let Page: () => ReactNode = () => null;
     apply({
+      agents: { addTool() {} },
       relay: { snapshot: () => connection, subscribe: () => () => {} },
       notifications: { register: () => ({ submit }) },
       pages: {
@@ -374,6 +375,7 @@ it("ages due labels while open, with no reminder or live events", async () => {
     };
     let Page: () => ReactNode = () => null;
     apply({
+      agents: { addTool() {} },
       relay: { snapshot: () => connection, subscribe: () => () => {} },
       notifications: { register: () => ({ submit: () => Promise.resolve() }) },
       pages: {

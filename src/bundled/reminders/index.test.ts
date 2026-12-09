@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { RelayEvent } from "../../features/relay/events";
+import {
+  eventDto,
+  type ReadFilter,
+  type RelayEvent,
+} from "../../features/relay/events";
 import type { LiveCallbacks } from "../../features/relay/live";
 import { createReminders } from "../../features/relay/reminders";
 import { Context } from "@deepseek-ai/cordis";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import type { BuzzClient } from "../../buzz-mcp/client";
+import type { AddedTool } from "../../buzz-mcp/session-tools";
 import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginModule } from "../../plugins/api";
 import type { PluginInfo } from "../../plugins/types";
@@ -82,6 +89,7 @@ function mount(notifications?: unknown) {
   let snapshot: unknown = { status: "connecting" };
   const submit = vi.fn(() => Promise.resolve(true));
   const stop: (() => void)[] = [];
+  const tools: AddedTool[] = [];
   const ctx = {
     relay: {
       snapshot: () => snapshot,
@@ -92,24 +100,28 @@ function mount(notifications?: unknown) {
     },
     notifications: notifications ?? { register: () => ({ submit }) },
     pages: { register: vi.fn() },
+    agents: {
+      addTool: (tool: AddedTool) => tools.push(tool),
+      relay: () => ctx.relay,
+    },
     navigation: {},
     conversation: { registerMessageAction: vi.fn() },
     effect: (body: () => () => void) => void stop.push(body()),
   };
   apply(ctx as unknown as Parameters<typeof apply>[0]);
-  const connect = (scope: string, reminders: unknown) => {
+  const connect = (scope: string, reminders: unknown, extra?: object) => {
     snapshot = {
       status: "ready",
       scope,
       viewer,
-      session: { reminders, channels, live },
+      session: { reminders, channels, live, ...extra },
     };
     for (const listener of listeners) listener();
   };
   const dispose = () => {
     for (const body of stop.splice(0)) body();
   };
-  return { submit, connect, dispose };
+  return { submit, connect, dispose, tools };
 }
 
 const at = (seconds: number) => vi.setSystemTime(seconds * 1000);
@@ -130,6 +142,157 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+it("saves an agent's note and linked message to the owner's list and notifies at their due times", async () => {
+  const model = session(Promise.resolve([]));
+  const app = mount();
+  try {
+    const { client, message, snapshotRead, relayAuthor } = reminderAgent();
+    app.connect(`origin:${viewer}`, model.capability, {
+      snapshotRead,
+      relayAuthor,
+    });
+    await flush();
+    const tool = app.tools.find(({ name }) => name === "reminder_create");
+    expect(tool).toBeDefined();
+    const result = await tool?.call(
+      client,
+      { channel: "chat" },
+      { due_at: 110, note: "Send the update" },
+    );
+    await tool?.call(
+      client,
+      { channel: "chat" },
+      {
+        due_at: 120,
+        message_url: `buzz://message?channel=c&id=${message.id}`,
+      },
+    );
+    expect(model.capability.snapshot().reminders).toMatchObject([
+      {
+        id: JSON.parse(String(result)).id,
+        notBefore: 110,
+        note: "Send the update",
+        status: "pending",
+      },
+      {
+        notBefore: 120,
+        target: {
+          channelId: "c",
+          eventId: message.id,
+          preview: message.content,
+        },
+        status: "pending",
+      },
+    ]);
+    expect(app.submit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(app.submit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: "Send the update" }),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(app.submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: message.content }),
+    );
+  } finally {
+    app.dispose();
+  }
+});
+
+it("keeps shared conversations and owner-inaccessible links out of the owner's reminders", async () => {
+  const model = session(Promise.resolve([]));
+  const app = mount();
+  try {
+    const { client, snapshotRead, relayAuthor, message } = reminderAgent();
+    app.connect(`origin:${viewer}`, model.capability, {
+      snapshotRead,
+      relayAuthor,
+    });
+    const tool = app.tools.find(({ name }) => name === "reminder_create");
+    expect(tool).toBeDefined();
+    await expect(
+      tool?.call(
+        client,
+        { channel: "c" },
+        { due_at: 110, note: "Send the update" },
+      ),
+    ).rejects.toThrow(/private conversation/);
+    await expect(
+      tool?.call(
+        client,
+        { channel: "chat" },
+        {
+          due_at: 120,
+          message_url: `buzz://message?channel=agent-only&id=${message.id}`,
+        },
+      ),
+    ).rejects.toThrow(/cannot access/);
+    expect(model.capability.snapshot().reminders).toEqual([]);
+  } finally {
+    app.dispose();
+  }
+});
+
+function reminderAgent() {
+  const authority = generateSecretKey();
+  const agent = generateSecretKey();
+  const pubkey = getPublicKey(agent);
+  const relayAuthor = getPublicKey(authority);
+  const record = (kind: number, tags: string[][]) =>
+    eventDto(
+      finalizeEvent({ kind, tags, created_at: 100, content: "" }, authority),
+    );
+  const records = [
+    record(39000, [["d", "chat"], ["private"]]),
+    record(39000, [["d", "c"], ["private"]]),
+    record(39002, [
+      ["d", "chat"],
+      ["p", viewer],
+      ["p", pubkey],
+    ]),
+    record(39002, [
+      ["d", "c"],
+      ["p", viewer],
+      ["p", pubkey],
+      ["p", "b".repeat(64)],
+    ]),
+    record(39002, [
+      ["d", "agent-only"],
+      ["p", pubkey],
+    ]),
+  ];
+  const message = eventDto(
+    finalizeEvent(
+      {
+        kind: 9,
+        tags: [["h", "c"]],
+        created_at: 90,
+        content: "Review the draft",
+      },
+      agent,
+    ),
+  );
+  const client = {
+    owner: viewer,
+    pubkey,
+    key: pubkey,
+    relayAuthor,
+    query: async () => [message],
+  } as unknown as BuzzClient;
+  return {
+    client,
+    message,
+    relayAuthor,
+    snapshotRead: async ([filter]: [ReadFilter]) =>
+      records.filter(
+        (event) =>
+          filter.kinds?.includes(event.kind) &&
+          event.tags.some(
+            ([tag, id]) => tag === "d" && filter["#d"]?.includes(id ?? ""),
+          ),
+      ),
+  };
+}
 
 it("notifies a reminder from slow history even after a live update moved the clock", async () => {
   let resolveHistory: (events: RelayEvent[]) => void = () => {};
@@ -693,6 +856,7 @@ async function launch(options: Launch) {
     categories: { "buzz.reminders/reminders": options.category ?? true },
   });
   ctx.provide("relay", connection as never);
+  ctx.provide("agents", { addTool() {} } as never);
   ctx.provide("pages", { register() {} } as never);
   ctx.provide("conversation", { registerMessageAction() {} } as never);
   owner.session.channels.ensureList();

@@ -202,11 +202,11 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
 }>;
-/** What a renderer that sets `drafts` gets: `messageId` is absent while the
- * card previews a link in the composer's draft, which no message holds yet. */
 /** What a link preview has to show: `empty` when it adds nothing the link
  * doesn't already say, `loading` until it knows. */
 export type LinkPreviewContent = "loading" | "found" | "empty";
+/** What a renderer that sets `drafts` gets: `messageId` is absent while the
+ * card previews a link in the composer's draft, which no message holds yet. */
 export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
   Readonly<{ messageId?: string | undefined }>;
 /** Whether a link preview renderer can draw its cards. */

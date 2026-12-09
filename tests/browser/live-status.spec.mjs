@@ -185,6 +185,12 @@ for (const target of ["alpha", "profiles"]) {
       await expect(notice(page)).toHaveCount(1); // Diagnostics must not duplicate it.
       await expect(warning).toHaveCount(0);
       await expect(notice(page)).toBeInViewport({ ratio: 1 });
+      // Announced once, also at 390 px where the sidebar is closed and inert.
+      await expect(
+        page.getByRole("status").filter({
+          hasText: "Buzz is having trouble connecting. Retrying automatically.",
+        }),
+      ).toHaveCount(1);
       const composer = page
         .getByRole("textbox", {
           name: "Message #Alpha",

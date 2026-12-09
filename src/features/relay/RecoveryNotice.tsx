@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { isSignInRefusal, type RelayRecovery } from "./recovery";
 import type { RelaySession } from "./session";
 import { headReadPending } from "./live-recovery";
@@ -104,16 +105,18 @@ export const RECOVERY_NOTICE =
   "Buzz is having trouble connecting. Retrying automatically.";
 
 /** Says the recovery notice once to assistive technology, however many
- * places show its line. Mounted before the trouble so that it is announced. */
+ * places show its line. Mounted before the trouble so that it is announced,
+ * and in the body, so a closed sidebar that hides its owner does not hide it. */
 export function RecoveryAnnouncement({
   recovery,
 }: {
   recovery: RelayRecovery | undefined;
 }) {
   const { shown } = useRecovery(recovery);
-  return (
+  return createPortal(
     <span role="status" className="sr-only">
       {shown && RECOVERY_NOTICE}
-    </span>
+    </span>,
+    document.body,
   );
 }

@@ -1,6 +1,8 @@
 // Finds shared agents by name, then by who shared them, then by model, then
 // by what their instructions say. Instructions are long prompts, so a typed
-// word there must start a word ("pr" finds "PR reviews", not "prompt").
+// word there must start a word ("pr" finds "PR reviews", not "prompt"), and a
+// plural also finds its singular ("expenses" finds "expense reports"). Names
+// and creators match only as typed.
 import { MatchRank, matchName } from "../search/match";
 import type { SharedAgent } from "./shared-agents";
 
@@ -18,6 +20,17 @@ const words = (text: string) => text.split(/\s+/).filter(Boolean);
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const startsAWord = (text: string, word: string) =>
   new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${literal(word)}`, "u").test(text);
+// The singulars a typed plural may stand for: "summaries" for "summary",
+// "boxes" for "box", "expenses" for "expense". "es" goes only where English
+// adds it, so "notes" isn't "not". Short words ("is", "us") stay as typed.
+const singulars = (word: string) =>
+  word.length < 4 || !word.endsWith("s")
+    ? []
+    : [
+        ...(word.endsWith("ies") ? [`${word.slice(0, -3)}y`] : []),
+        ...(/(s|x|z|ch|sh)es$/.test(word) ? [word.slice(0, -2)] : []),
+        word.slice(0, -1),
+      ];
 
 /** The agents matching `query`, best first; every agent, as given, when it is
  * blank. `sharer` names an agent's publisher, when known. */
@@ -57,7 +70,12 @@ export function searchSharedAgents(
         .filter(Boolean)
         .join("\n")
         .toLowerCase();
-      return typed.every((word) => startsAWord(text, word))
+      const instructions = agent.instructions.toLowerCase();
+      return typed.every(
+        (word) =>
+          startsAWord(text, word) ||
+          singulars(word).some((one) => startsAWord(instructions, one)),
+      )
         ? [{ agent, score: Field.anywhere * 10, positions: [] }]
         : [];
     })

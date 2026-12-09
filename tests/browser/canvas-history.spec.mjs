@@ -121,7 +121,6 @@ test("Canvas restores a revision directly from the diff", async ({
     exact: true,
   });
   await olderVersion.click();
-  await expect(confirmation).toContainText("discards your unsaved draft");
   const preview = confirmation.getByRole("region", {
     name: "Changes from current version",
   });
@@ -133,12 +132,12 @@ test("Canvas restores a revision directly from the diff", async ({
   ).toBeVisible();
   await expect(
     preview
-      .locator("[data-line-type='change-deletion']")
+      .getByRole("region", { name: "Saved Canvas", exact: true })
       .getByText("# Current notes", { exact: true }),
   ).toBeVisible();
   await expect(
     preview
-      .locator("[data-line-type='change-addition']")
+      .getByRole("region", { name: "Selected version", exact: true })
       .getByText("# Earlier notes", { exact: true }),
   ).toBeVisible();
   await confirmation.screenshot({

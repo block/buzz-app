@@ -12,6 +12,7 @@ import styles from "./Canvas.module.css";
 
 const wideScreen = "(min-width: 48rem)";
 const filePath = "Canvas.md";
+const splitLabels = { old: "Saved Canvas", new: "Selected version" };
 
 function subscribe(notify: () => void) {
   const query = window.matchMedia?.(wideScreen);
@@ -68,11 +69,16 @@ export function CanvasRevisionDiff({
   return (
     <section aria-label="Changes from current version">
       <div className={`${styles.diffColumns} text-label`} aria-hidden="true">
-        <span>Saved Canvas</span>
-        <span>Selected version</span>
+        <span>{splitLabels.old}</span>
+        <span>{splitLabels.new}</span>
       </div>
       <div className={styles.revisionDiff}>
-        <DiffViewer {...patch} filePath={filePath} viewType="split" />
+        <DiffViewer
+          {...patch}
+          filePath={filePath}
+          viewType="split"
+          splitLabels={splitLabels}
+        />
       </div>
     </section>
   );

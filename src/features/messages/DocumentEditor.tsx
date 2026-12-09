@@ -193,6 +193,12 @@ function documentContent(value: string, field: boolean, renderImages: boolean) {
   };
 }
 
+/** Host navigation visits stay outside the plugin contract. */
+export type HostDocumentEditorProps = DocumentEditorProps & {
+  /** The link dialog is its own navigation visit, so Back closes it. */
+  linkVisit?: boolean;
+};
+
 /** A document body using the composer's editing engine, without chat behavior. */
 export function DocumentEditor({
   ref,
@@ -216,7 +222,8 @@ export function DocumentEditor({
   toolbarTarget = null,
   source: sourceMode = false,
   onSourceChange,
-}: DocumentEditorProps) {
+  linkVisit = false,
+}: HostDocumentEditorProps) {
   const field = variant === "field";
   const [content, setContent] = useState(() =>
     documentContent(value, field, !!images),
@@ -548,6 +555,7 @@ export function DocumentEditor({
           disabled={disabled || !editing}
           destinations={destinations}
           limitLabel="document"
+          visit={linkVisit}
           close={() => onLinkOpenChange(false)}
         />
       )}

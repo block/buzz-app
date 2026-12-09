@@ -43,6 +43,7 @@ import type {
   LinkPreviewSettings,
   MessageRenderer,
   IdentityMark,
+  DetailsPolicy,
   MessageAction,
   ContributionReader,
   PageTabsProps,
@@ -132,6 +133,9 @@ export type Conversation = {
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
+  detailsPolicies: ContributionReader<DetailsPolicy>;
+  /** Opens details messages in full where they first show; see `DetailsPolicy`. */
+  registerDetailsPolicy(policy: DetailsPolicy): void;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
@@ -265,6 +269,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly identityMarkEntries;
   readonly sendGates;
   private readonly sendGateEntries;
+  readonly detailsPolicies;
+  private readonly detailsPolicyEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
   readonly chatMenus;
@@ -366,6 +372,12 @@ export class ConversationService extends Service implements Conversation {
     this.sendGates = {
       snapshot: sendGates.snapshot,
       subscribe: sendGates.subscribe,
+    };
+    const detailsPolicies = createContributions<DetailsPolicy>(ctx);
+    this.detailsPolicyEntries = detailsPolicies;
+    this.detailsPolicies = {
+      snapshot: detailsPolicies.snapshot,
+      subscribe: detailsPolicies.subscribe,
     };
     const tabs = createContributions<{
       id: string;
@@ -502,6 +514,17 @@ export class ConversationService extends Service implements Conversation {
     )
       throw new Error("A send gate needs an id and hold function");
     this.sendGateEntries.register(this.ctx, value);
+  }
+  registerDetailsPolicy(value: DetailsPolicy) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.opensByDefault !== "function"
+    )
+      throw new Error("A details policy needs an id, title and opensByDefault");
+    this.detailsPolicyEntries.register(this.ctx, value);
   }
   publish(session: RelaySession, message: OutgoingMessage) {
     return publishOutgoing(session, message);

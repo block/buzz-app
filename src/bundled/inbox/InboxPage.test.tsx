@@ -1230,6 +1230,7 @@ function fixture(
         mediaUrl(url, (proxied) => proxied, "https://relay.test", size),
       ...(options.withWriter
         ? {
+            openDirectMessage: async () => "dm-room",
             writer: {
               kinds: [9, 9007],
               sign: async (template: import("nostr-tools").EventTemplate) =>
@@ -5690,4 +5691,37 @@ it("tells plugins a DM thread opened from Activity is in view", async () => {
   );
   view.unmount();
   expect(h.focus.snapshot()).toBeUndefined();
+});
+
+it("offers Forward message in Activity message menus and opens the dialog in place", async () => {
+  const user = userEvent.setup();
+  const h = fixture({ withDm: true, withWriter: true });
+  const { navigation } = liveVisit();
+  render(viewAt(h, navigation));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+
+  openRow("A thread update");
+  const panel = await findReader();
+  const messageBody = await within(panel).findByText("A thread update");
+  const messageRow = messageBody.closest<HTMLElement>("[data-message-id]");
+  expect(messageRow).not.toBeNull();
+
+  // Right-click contextual menu on the message viewed in Activity offers Forward message.
+  fireEvent.contextMenu(messageRow as HTMLElement);
+  const forwardItem = await screen.findByRole("menuitem", {
+    name: "Forward message",
+  });
+  expect(forwardItem).not.toHaveAttribute("aria-disabled", "true");
+  await user.click(forwardItem);
+
+  const dialog = await screen.findByRole("dialog", { name: "Forward message" });
+  expect(h.open).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Forward message" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(h.open).not.toHaveBeenCalled();
 });

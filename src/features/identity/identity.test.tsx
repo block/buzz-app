@@ -8419,6 +8419,52 @@ it.each(["same", "different", "canceled"])(
   },
 );
 
+it("a backup that needs a fresh authentication offers Try again, which signs in asking for credentials", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "identity_restore") return null;
+    if (command === "identity_legacy_available") return false;
+    if (command === "identity_create") return viewer;
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const staleBackup = vi.fn(async () => {
+    throw new BackupError("reauthentication_required");
+  });
+  const freshBackup = vi.fn(async () => {});
+  const fresh = { ...credential, revision: "fresh-token" };
+  const connect = vi
+    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
+    .mockResolvedValueOnce(credential)
+    .mockResolvedValueOnce(fresh);
+  const account = vi.fn((value: Credential) =>
+    unlinkedWith(async () => {}, {
+      backUp: value.revision === "fresh-token" ? freshBackup : staleBackup,
+    })(value, identity),
+  );
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  render(
+    <Welcome
+      identity={identity}
+      communities={noJoin}
+      invites={invites}
+      connect={connect}
+      account={account}
+    >
+      <p>Signed in</p>
+    </Welcome>,
+  );
+  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+  await screen.findByRole("alert");
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("heading", { name: "Connect to a community" });
+  expect(connect.mock.calls.map(([, options]) => options)).toEqual([
+    createAccount,
+    switchedSignIn,
+  ]);
+  expect(freshBackup).toHaveBeenCalledExactlyOnceWith(viewer);
+  identity.dispose();
+});
+
 it("a backup that fails twice after the key is imported offers Try again each time, and a successful retry lists the owned communities on Connect to a community", async () => {
   vi.mocked(invoke).mockImplementation((command) => {
     if (command === "nsec_backup_choice")

@@ -33,7 +33,11 @@ import {
   InfoIcon,
 } from "../../shared/design-system/icons";
 import { useProfileOwner } from "../profiles/useProfileOwner";
-import { RemoteAgentHint, RemoteWorkIcon } from "./RemoteAgentHint";
+import {
+  AgentOwnerHint,
+  RemoteAgentHint,
+  RemoteWorkIcon,
+} from "./RemoteAgentHint";
 import { messagePreviewText } from "../conversation/message-preview-text";
 import { profileMentionParts } from "./profile-mentions";
 import { addressedMessage } from "./audience-address";
@@ -93,6 +97,7 @@ import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
 import type {
   ConversationExtensions,
+  ConversationKind,
   MessageAction,
   MessageActionGroup,
   MessageRenderer,
@@ -194,8 +199,11 @@ export type MessageRowProps = {
    * expanded. */
   detailsState?: Map<string, DetailsState> | undefined;
   /** The conversation's latest public message, which opens whole when it is a
-   * details message from one of the viewer's agents. */
+   * details message from one of the viewer's agents. Details policies get it
+   * as `isLatest`. */
   latest?: boolean | undefined;
+  /** Unset outside a conversation, where no details policy is asked. */
+  conversationKind?: ConversationKind | undefined;
   onOpenThread?:
     | ((messageId: string, threadRootId: string, intent?: "reply") => void)
     | undefined;
@@ -337,6 +345,7 @@ function MessageRowContent({
   onAutoOpenDetails,
   detailsState,
   latest = false,
+  conversationKind,
   onOpenThread,
   onReply,
   startsThreads = true,
@@ -1013,6 +1022,10 @@ function MessageRowContent({
         onAutoOpen={onAutoOpenDetails}
         kept={detailsState}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
+        message={row}
+        policies={extensions?.detailsPolicies}
+        conversationKind={conversationKind}
+        latest={latest}
         preview={
           <MessageMarkdown
             directory={directory}
@@ -2177,11 +2190,19 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       <AgentResponsePreview
         name={author.name}
         bylineHint={
-          <RemoteAgentHint
-            session={session}
-            viewer={props.viewer ?? session?.viewer}
-            pubkey={author.pubkey}
-          />
+          <>
+            <RemoteAgentHint
+              session={session}
+              viewer={props.viewer ?? session?.viewer}
+              pubkey={author.pubkey}
+            />
+            <AgentOwnerHint
+              session={session}
+              viewer={props.viewer ?? session?.viewer}
+              pubkey={author.pubkey}
+              resolveName={resolveName}
+            />
+          </>
         }
         participants={[
           {

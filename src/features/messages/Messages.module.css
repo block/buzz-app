@@ -2316,7 +2316,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
    A link preview or attachment under the bubble can be narrower than the
    payload, which media stretches to the row's width. The last of each takes
    the same name, and the last name in tree order wins, so the hook meets the
-   box that ends the row, at the avatar's height.
+   box that ends the row, at the avatar's height. A preview card's wrapper
+   draws no box, so the name goes to what it holds.
    Several files, and a grid of images, fill their box from the start and can
    leave its end empty. A reply on the start side meets its hook at that end,
    so there the last file or tile takes the name too. A reply on the end side
@@ -2340,6 +2341,17 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     .relayedRow *
   )
   > :is([data-link-previews], .messageAttachments)
+  > :last-child:not([data-link-preview-card]),
+:where(.replyItem)
+  .messageContent
+  > .messagePayload:not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audienceRow *,
+    .relayedRow *
+  )
+  > [data-link-previews]
+  > [data-link-preview-card]:last-child
   > :last-child,
 :where(.replyItem)
   .messageContent

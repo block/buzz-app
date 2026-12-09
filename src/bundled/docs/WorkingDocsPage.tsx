@@ -324,15 +324,52 @@ export function WorkingDocsCommunity({
         navigator.snapshot().entry.id !== request.entryId
       )
         return;
+      const current = requestedDestination;
+      const sameDoc =
+        current?.view === "doc" &&
+        next.view === "doc" &&
+        current.id === next.id &&
+        current.channel === next.channel;
+      if (sameDoc) {
+        // A dialog is a visit on top of the exact document route. Keep its
+        // opener intact so explicit close can return there without a new stop.
+        if (!current.dialog && next.dialog) {
+          const { dialog, revision } = next;
+          void navigator.open(
+            workingTarget(request.target, {
+              ...current,
+              dialog,
+              ...(revision ? { revision } : {}),
+            }),
+            { focus: "preserve" },
+          );
+          return;
+        }
+        if (current.dialog && !next.dialog) {
+          const {
+            dialog: _dialog,
+            revision: _revision,
+            offset: _offset,
+            ...document
+          } = current;
+          navigator.dismiss(
+            [request.entryId],
+            workingTarget(request.target, document),
+          );
+          return;
+        }
+      }
       const target = workingTarget(request.target, next);
       if (targetKey(target) === targetKey(navigator.snapshot().entry.target))
         return;
       void navigator.open(target, {
         focus: "preserve",
-        replace,
+        // A change made while a dialog stays open updates its visit, leaving
+        // Close a single stop to retire.
+        replace: replace || (sameDoc && !!current.dialog && !!next.dialog),
       });
     },
-    [navigator, request],
+    [navigator, request, requestedDestination],
   );
   const open = (address: DocAddress, replace = false) => {
     reveal(address);

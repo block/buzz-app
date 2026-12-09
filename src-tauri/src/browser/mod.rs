@@ -572,7 +572,14 @@ fn build_contents(
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
     let guest = platform::build_guest(builder, &host.window())?;
     let _ = handoff.location.set(platform::location(&guest));
-    let permissions = platform::deny_permissions(&guest)?;
+    let window_policy = policy.clone();
+    let window_handoff = handoff.clone();
+    // A link for a new tab or window opens in the system browser.
+    let permissions = platform::deny_permissions(&guest, move |target| {
+        if let Ok(url) = window_policy.validate(target) {
+            (window_handoff.open)(url.as_str());
+        }
+    })?;
     let navigation = platform::observe_navigation(&guest)?;
     let instance = uuid::Uuid::new_v4().to_string();
     let exited = instance.clone();

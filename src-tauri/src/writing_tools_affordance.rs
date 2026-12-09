@@ -170,8 +170,9 @@ mod tests {
         define_class,
         rc::Retained,
         runtime::{NSObject, NSObjectProtocol},
-        AnyThread,
+        AnyThread, ClassType,
     };
+    use objc2_foundation::ns_string;
 
     use super::*;
 
@@ -196,6 +197,14 @@ mod tests {
         struct AffordanceSub;
 
         unsafe impl NSObjectProtocol for AffordanceSub {}
+    );
+
+    define_class!(
+        #[unsafe(super(AffordanceBase))]
+        #[name = "BuzzTestKvoAffordanceSub"]
+        struct KvoAffordanceSub;
+
+        unsafe impl NSObjectProtocol for KvoAffordanceSub {}
     );
 
     define_class!(
@@ -230,12 +239,20 @@ mod tests {
     );
 
     static TEST_INHERITED: OnceLock<Imp> = OnceLock::new();
+    static KVO_INHERITED: OnceLock<Imp> = OnceLock::new();
 
     unsafe extern "C-unwind" fn test_allows_override(
         object: &AffordanceSub,
         selector: Sel,
     ) -> Bool {
         dispatch_allows(object, selector, &TEST_INHERITED)
+    }
+
+    unsafe extern "C-unwind" fn kvo_allows_override(
+        object: &KvoAffordanceSub,
+        selector: Sel,
+    ) -> Bool {
+        dispatch_allows(object, selector, &KVO_INHERITED)
     }
 
     #[test]
@@ -316,5 +333,81 @@ mod tests {
         assert!(wrong_slot.get().is_none());
         let still_42: isize = unsafe { msg_send![&*wrong, allowsWritingToolsAffordance] };
         assert_eq!(still_42, 42);
+    }
+
+    #[test]
+    fn wkwebview_selector_matches_bool_signature_when_present() {
+        let class = WKWebView::class();
+        let selector = sel!(allowsWritingToolsAffordance);
+        if class.instance_method(selector).is_some() {
+            assert!(
+                class.verify_sel::<(), Bool>(selector).is_ok(),
+                "WKWebView's -allowsWritingToolsAffordance signature no longer matches () -> Bool"
+            );
+        }
+    }
+
+    #[test]
+    fn hooks_real_class_behind_kvo_notifying_subclass() {
+        struct KvoGuard<'a> {
+            observed: &'a KvoAffordanceSub,
+            observer: &'a NSObject,
+            key_path: &'a objc2_foundation::NSString,
+        }
+
+        impl Drop for KvoGuard<'_> {
+            fn drop(&mut self) {
+                let _: () = unsafe {
+                    msg_send![
+                        self.observed,
+                        removeObserver: self.observer,
+                        forKeyPath: self.key_path
+                    ]
+                };
+            }
+        }
+
+        let observed: Retained<KvoAffordanceSub> =
+            unsafe { msg_send![KvoAffordanceSub::alloc(), init] };
+        let guest: Retained<KvoAffordanceSub> =
+            unsafe { msg_send![KvoAffordanceSub::alloc(), init] };
+        let observer = NSObject::new();
+        let key_path = ns_string!("description");
+
+        let _: () = unsafe {
+            msg_send![
+                &*observed,
+                addObserver: &*observer,
+                forKeyPath: key_path,
+                options: 0usize,
+                context: std::ptr::null_mut::<c_void>()
+            ]
+        };
+        let _guard = KvoGuard {
+            observed: &observed,
+            observer: &observer,
+            key_path,
+        };
+
+        // Confirm KVO swizzled `isa` to a dynamic `NSKVONotifying_*` subclass
+        // while `class_of` still resolves the real class.
+        let runtime_isa =
+            unsafe { objc2::ffi::object_getClass((&*observed as *const KvoAffordanceSub).cast()) };
+        assert_ne!(runtime_isa, KvoAffordanceSub::class() as *const AnyClass);
+        assert_eq!(class_of(&*observed), KvoAffordanceSub::class());
+
+        assert!(add_override(
+            class_of(&*observed),
+            sel!(allowsWritingToolsAffordance),
+            kvo_allows_override,
+            &KVO_INHERITED,
+        ));
+
+        mark_suppressed(&*observed);
+
+        let observed_allows: Bool = unsafe { msg_send![&*observed, allowsWritingToolsAffordance] };
+        let guest_allows: Bool = unsafe { msg_send![&*guest, allowsWritingToolsAffordance] };
+        assert_eq!(observed_allows, Bool::NO);
+        assert_eq!(guest_allows, Bool::YES);
     }
 }

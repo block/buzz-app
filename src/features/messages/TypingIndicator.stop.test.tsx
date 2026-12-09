@@ -106,6 +106,12 @@ it("keeps each agent's Stop in the chooser while several work, keeping keyboard 
     />,
   );
   await user.tab();
+  expect(
+    screen.getByRole("button", { name: "View Agent profile" }),
+  ).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Agent" })).toHaveFocus();
+  await user.tab();
   await user.tab();
   expect(screen.getByRole("button", { name: "Stop Agent" })).toHaveFocus();
   f.update([], two);

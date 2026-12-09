@@ -577,7 +577,10 @@ export class AgentSessions<S = unknown> {
             };
           }
           held.session.observeExternalRuns(false);
-          if (this.live.get(key) === held) this.touch(key, held);
+          if (this.live.get(key) === held) {
+            this.touch(key, held);
+            if (this.stale(held, key)) this.dropWhenIdle(key, held);
+          }
         },
       };
     }
@@ -1318,12 +1321,27 @@ export class AgentSessions<S = unknown> {
       if (!all) return;
     }
     for (const [key, live] of this.live)
+      if (!live.retained && (all || this.stale(live, key)))
+        this.dropWhenIdle(key, live, all);
+  }
+
+  /** Drops `live` now if it is quiet, or once its current work finishes
+   * (including any post-final-send tail) if it is still live, unretained, and
+   * stale. */
+  private dropWhenIdle(key: string, live: Live, all = false) {
+    if (!live.session.working) {
+      this.drop(key, live);
+      return;
+    }
+    void live.session.idle().then(() => {
       if (
+        this.live.get(key) === live &&
         !live.retained &&
         !live.session.working &&
         (all || this.stale(live, key))
       )
         this.drop(key, live);
+    });
   }
 
   /** Like `dispose()`, then resolves once every session it opened, or was

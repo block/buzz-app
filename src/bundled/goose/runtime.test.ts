@@ -1064,21 +1064,22 @@ describe("GooseRuntime", () => {
   });
 
   it("closes idle shared sessions immediately when Goose subagents is turned off", async () => {
+    vi.stubGlobal("window", new EventTarget());
     const f = setup({ scope: "channel" });
+    vi.stubGlobal("localStorage", f.storage);
     const place = { channelId: channel };
     const agent = {
       ...f.agent,
       config: { ...DEFAULT_CONFIG, scope: "channel" },
     } as unknown as Agent;
-    setGooseSubagentsPreference(true, f.storage);
+    setGooseSubagentsPreference(true);
     try {
       await f.deliver(message("1", "@Gander first"));
       await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
       expect(f.fake.servers[0]?.sharedSession).toBe(true);
       expect(f.fake.servers[0]?.closed).toBe(false);
 
-      setGooseSubagentsPreference(false, f.storage);
-      f.runtime.subagentsChanged();
+      setGooseSubagentsPreference(false);
 
       await vi.waitFor(() => {
         expect(f.fake.servers[0]?.closed).toBe(true);
@@ -1090,6 +1091,53 @@ describe("GooseRuntime", () => {
       expect(f.goose()?.turns).toHaveLength(1);
     } finally {
       f.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("closes a shared session once its post-final-send tail finishes after Goose subagents is turned off", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const f = setup({ scope: "channel", hold: true });
+    vi.stubGlobal("localStorage", f.storage);
+    const place = { channelId: channel };
+    const agent = {
+      ...f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "channel" },
+    } as unknown as Agent;
+    setGooseSubagentsPreference(true);
+    try {
+      const delivered = f.deliver(message("1", "@Gander first"));
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+      const process = f.goose();
+      const id = process?.turns[0]?.sessionId;
+      if (!process || !id) throw new Error("Missing turn");
+      expect(f.fake.servers[0]?.sharedSession).toBe(true);
+
+      // Final send settles the turn while `session/prompt` is still running.
+      expect(
+        await process.mcp(id, "tools/call", {
+          name: "send",
+          arguments: { text: "Done", audience: "everyone", final: true },
+          _meta: { "agent-tool-call-request-id": "final-call" },
+        }),
+      ).not.toMatchObject({ result: { isError: true } });
+      await delivered;
+
+      setGooseSubagentsPreference(false);
+      await flush(30);
+      expect(process.closed).not.toContain(id);
+
+      process.turns[0]?.finish();
+      await vi.waitFor(() => {
+        expect(f.fake.servers[0]?.closed).toBe(true);
+        expect(process.closed).toContain(id);
+      });
+      await f.runtime.session(agent, place, "compact");
+      expect(process.turns).toHaveLength(1);
+    } finally {
+      f.goose()?.turns[0]?.finish();
+      f.runtime.dispose();
+      vi.unstubAllGlobals();
     }
   });
 

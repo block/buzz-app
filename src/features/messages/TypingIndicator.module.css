@@ -76,11 +76,16 @@
   );
 }
 /* Out of flow, so a hidden Stop takes no room from a bubble that hugs its
-   content. */
+   content. It sits where the grown bubble ends from the start, so it never
+   covers the dots while the bubble grows under it. */
 .inlineStop {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: 0;
+  inset-inline-start: calc(
+    max(100%, var(--inline-stop-room)) -
+    var(--space-16) -
+    var(--space-8)
+  );
   z-index: 1;
   pointer-events: none;
   display: flex;

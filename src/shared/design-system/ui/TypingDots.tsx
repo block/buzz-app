@@ -46,8 +46,10 @@ export function TypingDots({
   );
 
   useLayoutEffect(() => {
-    const dots = root.current?.children;
-    if (reduced || !dots || typeof dots[0]?.animate !== "function") return;
+    const element = root.current;
+    const dots = element?.children;
+    if (reduced || !element || !dots || typeof dots[0]?.animate !== "function")
+      return;
     const { duration, stagger, fill } = timing[state];
     const animations = Array.from(dots, (dot, index) =>
       dot.animate(pulse, {
@@ -57,7 +59,21 @@ export function TypingDots({
         iterations: Number.POSITIVE_INFINITY,
       }),
     );
+    // A running animation asks for a rendering update every frame, even when
+    // its dots are scrolled away or sit in a retained tab detached from the
+    // page. Pause it there; it resumes from the same frame when seen again.
+    const observer =
+      typeof IntersectionObserver === "function"
+        ? new IntersectionObserver((entries) => {
+            const seen = entries.at(-1)?.isIntersecting;
+            for (const animation of animations)
+              if (seen) animation.play();
+              else animation.pause();
+          })
+        : undefined;
+    observer?.observe(element);
     return () => {
+      observer?.disconnect();
       for (const animation of animations) releaseAnimation(animation);
     };
   }, [reduced, state]);

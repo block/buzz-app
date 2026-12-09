@@ -7,12 +7,45 @@ type Listener = () => void;
 
 let reduced = false;
 let listeners: Set<Listener>;
-let running: { options: KeyframeAnimationOptions; cancel: () => void }[];
+type FakeAnimation = {
+  options: KeyframeAnimationOptions;
+  playState: AnimationPlayState;
+  cancel: () => void;
+  pause: () => void;
+  play: () => void;
+};
+let running: FakeAnimation[];
+let observers: {
+  callback: IntersectionObserverCallback;
+  targets: Element[];
+  disconnected: boolean;
+}[];
 
 beforeEach(() => {
   reduced = false;
   listeners = new Set();
   running = [];
+  observers = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      entry;
+      constructor(callback: IntersectionObserverCallback) {
+        this.entry = {
+          callback,
+          targets: [] as Element[],
+          disconnected: false,
+        };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      disconnect() {
+        this.entry.disconnected = true;
+      }
+    },
+  );
   vi.stubGlobal("matchMedia", () => ({
     get matches() {
       return reduced;
@@ -24,7 +57,19 @@ beforeEach(() => {
   }));
   Element.prototype.animate = vi.fn(
     (_: Keyframe[], options: KeyframeAnimationOptions) => {
-      const animation = { options, cancel: vi.fn() };
+      const animation: FakeAnimation = {
+        options,
+        playState: "running",
+        cancel: vi.fn(() => {
+          animation.playState = "idle";
+        }),
+        pause: () => {
+          animation.playState = "paused";
+        },
+        play: () => {
+          animation.playState = "running";
+        },
+      };
       running.push(animation);
       return animation;
     },
@@ -83,4 +128,30 @@ it("stays still under reduced motion, including when the preference changes", ()
   expect(
     running.every(({ cancel }) => vi.mocked(cancel).mock.calls.length),
   ).toBe(true);
+});
+
+it("pauses while its dots are out of view and resumes when they are seen", () => {
+  const view = render(<TypingDots />);
+  const [observer] = observers;
+  if (!observer) throw new Error("No intersection observer");
+  const report = (isIntersecting: boolean) =>
+    observer.callback(
+      [{ isIntersecting } as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    );
+  expect(observer.targets).toEqual([view.container.firstElementChild]);
+  report(false);
+  expect(running.map(({ playState }) => playState)).toEqual([
+    "paused",
+    "paused",
+    "paused",
+  ]);
+  report(true);
+  expect(running.map(({ playState }) => playState)).toEqual([
+    "running",
+    "running",
+    "running",
+  ]);
+  view.unmount();
+  expect(observer.disconnected).toBe(true);
 });

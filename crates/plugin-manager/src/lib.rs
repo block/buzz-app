@@ -820,6 +820,8 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         .expect("drafts-sent manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/reminders/manifest.json"))
             .expect("reminders manifest"),
+        serde_json::from_str(include_str!("../../../src/bundled/scheduled/manifest.json"))
+            .expect("scheduled manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/bestie/manifest.json"))
             .expect("bestie manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/usage/manifest.json"))
@@ -913,6 +915,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.watching"
             | "buzz.pairing"
             | "buzz.inbox"
+            | "buzz.scheduled"
             | "buzz.repos"
             | "buzz.agents"
             | "buzz.claude-code"

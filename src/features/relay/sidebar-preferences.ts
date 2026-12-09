@@ -1,14 +1,10 @@
 import {
   isSidebarSortMode,
   SIDEBAR_PAGES_SECTION,
-  SIDEBAR_SCHEDULED_SECTION,
   type SidebarSortMode,
 } from "./sidebar-sort.ts";
 export type { SidebarSortMode } from "./sidebar-sort.ts";
-export {
-  SIDEBAR_PAGES_SECTION,
-  SIDEBAR_SCHEDULED_SECTION,
-} from "./sidebar-sort.ts";
+export { SIDEBAR_PAGES_SECTION } from "./sidebar-sort.ts";
 import {
   MAX_WORKSPACES,
   MAX_WORKSPACE_ASSIGNMENTS,
@@ -402,7 +398,6 @@ export function workspaceSectionOrder(
   const home = [solo, ...otherHomes];
   const defaults = [
     SIDEBAR_PAGES_SECTION,
-    SIDEBAR_SCHEDULED_SECTION,
     solo,
     starred,
     ...(groups?.sections ?? []).map(({ id }) => `group:${id}`),
@@ -414,13 +409,6 @@ export function workspaceSectionOrder(
   if (available.delete(starred)) order.unshift(starred);
   if (available.delete(SIDEBAR_PAGES_SECTION))
     order.unshift(SIDEBAR_PAGES_SECTION);
-  // Orders saved before Scheduled existed place it after Plugins.
-  if (available.delete(SIDEBAR_SCHEDULED_SECTION))
-    order.splice(
-      order.indexOf(SIDEBAR_PAGES_SECTION) + 1,
-      0,
-      SIDEBAR_SCHEDULED_SECTION,
-    );
   // Workspaces added since the last reorder follow the existing workspaces.
   const newWorkspaces = defaults.filter(
     (key) => key.startsWith("group:") && available.has(key),
@@ -436,13 +424,12 @@ export function workspaceSectionOrder(
 export function validWorkspaceSectionOrder(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
-    value.length <= MAX_WORKSPACES + HOME_SIDEBAR_SECTIONS.length + 2 &&
+    value.length <= MAX_WORKSPACES + HOME_SIDEBAR_SECTIONS.length + 1 &&
     new Set(value).size === value.length &&
     value.every(
       (key) =>
         typeof key === "string" &&
         (key === SIDEBAR_PAGES_SECTION ||
-          key === SIDEBAR_SCHEDULED_SECTION ||
           HOME_SIDEBAR_SECTIONS.some((home) => home === key) ||
           (key.startsWith("group:") &&
             !!key.slice(6).trim() &&

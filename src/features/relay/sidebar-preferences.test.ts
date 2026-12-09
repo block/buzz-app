@@ -59,7 +59,6 @@ it.each([
     ];
     expect(workspaceSectionOrder({ sections, sectionOrder })).toEqual([
       "pages",
-      "scheduled",
       "channels",
       "starred",
       ...workspaces,
@@ -202,7 +201,6 @@ it("reads legacy preferences through the production session, transport, and boun
     });
     expect(workspaceSectionOrder(legacy)).toEqual([
       "pages",
-      "scheduled",
       "solo",
       "starred",
       "group:work",

@@ -15,9 +15,6 @@ export function isSidebarSortMode(value: unknown): value is SidebarSortMode {
 /** Sidebar-placed pages, such as Activity, ordered among the sections. */
 export const SIDEBAR_PAGES_SECTION = "pages";
 
-/** Scheduled messages, shown only while there are some. */
-export const SIDEBAR_SCHEDULED_SECTION = "scheduled";
-
 /** An unsaved card reads as A–Z, as every app version has always read it, so
  * an older A–Z choice (stored as absence) never turns into Recent. Solo is the
  * one exception: it reads as Recent and always saves its choice explicitly. */

@@ -1,9 +1,11 @@
 import type { Communities } from "../communities/service";
 import { communityDestination } from "../communities/destination";
 import type { RelayData } from "../relay/service";
+import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
 import { rowUnread } from "../relay/unread";
+import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 
 /** Notification gates: only conversations they allow count as unread. */
@@ -34,9 +36,13 @@ export function observeCommunityUnread(
   known = false,
 ) {
   let closed = false;
-  const channels = new Map<string, () => void>();
+  type Watch = { id: string; stop: () => void; target: ReadTarget };
+  const channels = new Map<string, Watch>();
+  let watches: Watch[] = [];
   const dms = new Set<string>();
   const scope = { viewer, communityOrigin };
+  let mutedList: readonly string[] | undefined;
+  let muted: ReadonlySet<string> = new Set();
   const changed = () => {
     if (closed) return;
     const preferences = session.sidebarPreferences.snapshot();
@@ -44,13 +50,17 @@ export function observeCommunityUnread(
       return publish(undefined);
     if (known && session.live.snapshot().status !== "connected")
       return publish(undefined);
-    const muted = new Set(preferences.data?.muted ?? []);
+    if (preferences.data?.muted !== mutedList) {
+      mutedList = preferences.data?.muted;
+      muted = new Set(mutedList ?? []);
+    }
     let unread = false;
     let attention = 0;
     let observed = 0;
     let sampled = true;
-    for (const channelId of channels.keys()) {
-      const snapshot = session.unread.snapshot({ kind: "channel", channelId });
+    for (let i = 0; i < watches.length; i++) {
+      const { id: channelId, target } = watches[i] as Watch;
+      const snapshot = session.unread.snapshot(target);
       if (known) {
         if (snapshot.freshness === "stale") return publish(undefined);
         if (snapshot.coverage !== "observed") continue;
@@ -65,48 +75,65 @@ export function observeCommunityUnread(
     if (known && !observed) return publish(undefined);
     publish({ unread, attention }, known && sampled);
   };
+  // A roster publishes on every message, but only the changed row is a new
+  // object, so the rest keep their answer.
+  let eligibility = new WeakMap<ChannelSummary, boolean>();
+  const eligible = (channel: ChannelSummary) => {
+    let answer = eligibility.get(channel);
+    if (answer === undefined) {
+      answer =
+        !channel.huddle &&
+        !channel.metadataPending &&
+        !channel.archived &&
+        (channel.channelType === "dm" || !channel.hidden) &&
+        viewerMember(channel, viewer) &&
+        (!gates ||
+          gates.allows({
+            version: 1,
+            kind: "conversation",
+            scope,
+            channelId: channel.id,
+          }));
+      eligibility.set(channel, answer);
+    }
+    return answer;
+  };
   const roster = () => {
     if (closed) return;
-    const ids = new Set(
-      session.channels
-        .list()
-        .channels.filter(
-          (channel) =>
-            !channel.huddle &&
-            !channel.metadataPending &&
-            !channel.archived &&
-            (channel.channelType === "dm" || !channel.hidden) &&
-            viewerMember(channel, viewer) &&
-            (!gates ||
-              gates.allows({
-                version: 1,
-                kind: "conversation",
-                scope,
-                channelId: channel.id,
-              })),
-        )
-        .map((channel) => {
-          if (channel.channelType === "dm") dms.add(channel.id);
-          else dms.delete(channel.id);
-          return channel.id;
-        }),
-    );
-    for (const [id, stop] of channels) {
+    const ids = new Set<string>();
+    for (const channel of session.channels.list().channels) {
+      if (!eligible(channel)) continue;
+      if (channel.channelType === "dm") dms.add(channel.id);
+      else dms.delete(channel.id);
+      ids.add(channel.id);
+    }
+    let membership = false;
+    for (const [id, { stop }] of channels) {
       if (ids.has(id)) continue;
       stop();
       channels.delete(id);
+      membership = true;
     }
     for (const channelId of ids)
-      if (!channels.has(channelId))
-        channels.set(
-          channelId,
-          session.unread.subscribe({ kind: "channel", channelId }, changed),
-        );
+      if (!channels.has(channelId)) {
+        const target: ReadTarget = { kind: "channel", channelId };
+        channels.set(channelId, {
+          id: channelId,
+          stop: session.unread.subscribe(target, changed),
+          target,
+        });
+        membership = true;
+      }
+    if (membership) watches = [...channels.values()];
     changed();
   };
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster);
-  const stopGates = gates?.subscribe(roster) ?? (() => {});
+  const stopGates =
+    gates?.subscribe(() => {
+      eligibility = new WeakMap();
+      roster();
+    }) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
   roster();
   return () => {
@@ -116,8 +143,9 @@ export function observeCommunityUnread(
     stopRoster();
     stopGates();
     stopLive();
-    for (const stop of channels.values()) stop();
+    for (const { stop } of channels.values()) stop();
     channels.clear();
+    watches = [];
   };
 }
 

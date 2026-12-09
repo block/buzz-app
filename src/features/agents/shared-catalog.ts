@@ -54,15 +54,17 @@ export class SharedCatalog {
   snapshot = () => this.#state;
 
   /** Reads the catalog again from its first page; with `all`, to its end.
-   * What was read stays shown until that page replaces it. */
+   * What was read stays shown until that page replaces it. A read it cuts
+   * short keeps its demand, so a search reading to the end still does. */
   refresh(all = false) {
+    const demand = this.#running ? this.#remaining : 0;
     this.#controller?.abort();
     this.#controller = undefined;
     this.#running = undefined;
     this.#remaining = 0;
     this.#restart = true;
     this.#set({ complete: false, readAt: undefined });
-    return this.#read(all ? Number.POSITIVE_INFINITY : 1);
+    return this.#read(Math.max(demand, all ? Number.POSITIVE_INFINITY : 1));
   }
 
   /** Reads the next page. */
@@ -94,8 +96,10 @@ export class SharedCatalog {
     this.#set({ loading: true, failed: false });
     const running = this.#pages(controller.signal).then(
       () => undefined,
-      // A read cut short by a newer one is not a failure.
-      (problem: unknown) => (controller.signal.aborted ? undefined : problem),
+      // A read cut short by a newer one is not a failure: its caller waits
+      // for the newer read instead.
+      (problem: unknown) =>
+        controller.signal.aborted ? this.#running : problem,
     );
     this.#running = running;
     void running.then((problem) => {

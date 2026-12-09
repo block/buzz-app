@@ -36,6 +36,7 @@ import {
   useSharedCatalog,
 } from "../../features/agents/shared-catalog";
 import { sharedAgents } from "../../features/agents/shared-agents";
+import { useSharerNames } from "../../features/agents/use-sharer-names";
 import { searchSharedAgents } from "../../features/agents/shared-agent-search";
 import {
   agentUnavailable,
@@ -256,23 +257,25 @@ function useSearchAnnouncement(
   channels: boolean,
   people: boolean,
   messages: boolean,
+  agents = false,
 ) {
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
     const sources = [
       channels && "channels",
       people && "people",
+      agents && "agents",
       messages && "messages",
     ].filter(Boolean);
     setAnnouncement((previous) => {
       if (!sources.length) return "";
       const names =
-        sources.length === 3
-          ? `${sources.slice(0, 2).join(", ")}, and ${sources[2]}`
+        sources.length > 2
+          ? `${sources.slice(0, -1).join(", ")}, and ${sources.at(-1)}`
           : sources.join(" and ");
       return previous || `Searching ${names}…`;
     });
-  }, [channels, people, messages]);
+  }, [channels, people, messages, agents]);
   return announcement;
 }
 
@@ -1044,13 +1047,16 @@ export function SearchResults({
     () => (listingSearch ? sharedAgents(catalogRead.events) : []),
     [listingSearch, catalogRead.events],
   );
-  const listingOwners = [...new Set(listings.map(({ owner }) => owner))]
-    .sort()
-    .join(",");
-  useEffect(() => {
-    if (listingOwners)
-      void session.profiles.ensure(listingOwners.split(",")).catch(() => {});
-  }, [session, listingOwners]);
+  const listingSharers = useSharerNames(
+    session,
+    listings.map(({ owner }) => owner),
+    listingSearch,
+  );
+  // Until the catalog and its creators are read, a listing may yet match. A
+  // failed read settles: Agents shows what it has.
+  const listingPending =
+    listingSearch &&
+    ((!catalogRead.complete && !catalogRead.failed) || !listingSharers.settled);
   const ownAgents = useAgentChoices(session, sessionSearch, sessionSearch);
   const sessionAgents = new Map(
     (sessionSearch ? ownAgents.selectable : []).map((agent) => [
@@ -1316,6 +1322,7 @@ export function SearchResults({
   // Scoped search passes no text, so the lookup is idle there.
   const slowChannels = useDelayedSearch(publicChannels.loading);
   const slowPeople = useDelayedSearch(peopleActive && personDirectory.loading);
+  const slowListings = useDelayedSearch(listingPending);
 
   const profileKey = withMentionedIds(
     [
@@ -2079,21 +2086,17 @@ export function SearchResults({
       dmAgent(channel),
   );
   const bestieKey = personKey(bestieDm?.participants?.[0] ?? "");
-  const sharerName = (pubkey: string) => {
-    const profile = profiles.get(pubkey);
-    return profile && !profile.nameIsFallback ? profile.name : undefined;
-  };
   // A listing ranks with agents by its match: its name's as people rank
   // theirs, then by who shared it, its model, and its instructions last.
   const listingRows = searchSharedAgents(listings, peopleNeedle, (pubkey) => {
-    const profile = profiles.get(pubkey);
-    return profile && !profile.nameIsFallback
-      ? [profile.name, profile.username].filter(Boolean).join(" ")
-      : undefined;
+    const profile = listingSharers.profile(pubkey);
+    return (
+      profile && [profile.name, profile.username].filter(Boolean).join(" ")
+    );
   }).map(({ agent, score, positions }) => {
     const key = `listing:${agent.id}`;
     const rank = score < 10 ? score : 6 + Math.floor(score / 10);
-    const sharer = sharerName(agent.owner);
+    const sharer = listingSharers.profile(agent.owner)?.name;
     return {
       rank,
       row: {
@@ -2664,7 +2667,8 @@ export function SearchResults({
       </span>
     </div>
   ) : undefined;
-  const directoryPending = publicChannels.loading || personDirectory.loading;
+  const directoryPending =
+    publicChannels.loading || personDirectory.loading || listingPending;
   const messagesPending = operatorLookupPending || search.loading;
   const slowMessages = useDelayedSearch(messagesPending);
   // An author or date picker replaces the result groups, so it announces
@@ -2677,6 +2681,7 @@ export function SearchResults({
     resultsShown && slowChannels,
     slowPeople,
     resultsShown && slowMessages,
+    resultsShown && slowListings,
   );
   const operatorChannelProblem =
     scopedChannelId ||
@@ -2865,6 +2870,7 @@ export function SearchResults({
       tone: "agent" as const,
       icon: RobotIcon,
       destinations: agentResults,
+      headingStatus: slowListings ? "Searching…" : undefined,
       best: Math.min(...agentResults.map(({ score }) => score)),
     },
     {

@@ -21,6 +21,7 @@ import {
   useSharedCatalog,
 } from "../../features/agents/shared-catalog";
 import { searchSharedAgents } from "../../features/agents/shared-agent-search";
+import { useSharerNames } from "../../features/agents/use-sharer-names";
 import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { ModelIcon } from "../../features/agents/ModelPicker";
 import type {
@@ -148,12 +149,12 @@ function SharedAgentList({
     );
   }, [catalog, searching, attempt]);
   const agents = sharedAgents(events);
-  const sharer = useSharerNames(
+  const sharers = useSharerNames(
     session,
     agents.map((agent) => agent.owner),
   );
   const results = searchSharedAgents(agents, query, (pubkey) => {
-    const profile = sharer(pubkey);
+    const profile = sharers.profile(pubkey);
     return (
       profile && [profile.name, profile.username].filter(Boolean).join(" ")
     );
@@ -170,27 +171,35 @@ function SharedAgentList({
       ?.querySelector<HTMLElement>("[data-selected]")
       ?.scrollIntoView({ block: "center" });
   }, [present, selectedId]);
-  // "No match" waits for the whole catalog, so it is never said of listings
-  // not read yet.
-  const noMatch = searching && complete && !results.length;
+  // "No match" waits for the whole catalog and for who shared it, so it is
+  // never said of listings or creators not read yet.
+  const answered = complete && sharers.settled && !sharers.failed;
+  const noMatch = searching && answered && !results.length;
+  const problem = failed
+    ? events.length
+      ? "Some shared agents didn’t load."
+      : "Couldn’t load shared agents."
+    : searching && sharers.failed
+      ? "Couldn’t check who shared these agents."
+      : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
       {loading && !events.length && <p role="status">Loading shared agents…</p>}
       {searching && (
         <p role="status" className="sr-only">
-          {complete || failed
+          {answered || problem
             ? `${results.length} ${results.length === 1 ? "agent" : "agents"}`
             : ""}
         </p>
       )}
-      {failed && (
+      {problem && (
         <div role="alert">
-          <p>
-            {events.length
-              ? "Some shared agents didn’t load."
-              : "Couldn’t load shared agents."}
-          </p>
-          <Button onClick={() => setAttempt((value) => value + 1)}>
+          <p>{problem}</p>
+          <Button
+            onClick={() =>
+              failed ? setAttempt((value) => value + 1) : sharers.retry()
+            }
+          >
             Try again
           </Button>
         </div>
@@ -222,7 +231,7 @@ function SharedAgentList({
               agent={agent}
               community={community}
               name={<MatchedLabel label={agent.name} positions={positions} />}
-              sharer={sharer(agent.owner)?.name}
+              sharer={sharers.profile(agent.owner)?.name}
             />
           </SurfaceButton>
         ))}
@@ -234,24 +243,6 @@ function SharedAgentList({
       )}
     </div>
   );
-}
-
-/** Publishers' profiles, read as their listings arrive. */
-function useSharerNames(session: RelaySession, owners: readonly string[]) {
-  const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
-  );
-  const profileGeneration = useProfileGeneration(session.profiles);
-  const wanted = [...new Set(owners)].sort().join(",");
-  useEffect(() => {
-    void profileGeneration;
-    if (wanted) void session.profiles.ensure(wanted.split(",")).catch(() => {});
-  }, [session, wanted, profileGeneration]);
-  return (pubkey: string) => {
-    const profile = profiles.get(pubkey);
-    return profile && !profile.nameIsFallback ? profile : undefined;
-  };
 }
 
 export function SharedAgentPanel({

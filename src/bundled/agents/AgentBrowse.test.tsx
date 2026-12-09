@@ -122,7 +122,7 @@ const directory = (known: Record<string, Profile> = {}) => {
 };
 
 /** A ready community whose session reads through `read`. */
-const community = (read: unknown, profiles = directory()) => {
+const community = (read: unknown, profiles: object = directory()) => {
   const snapshot = {
     status: "ready",
     generation: 1,
@@ -830,4 +830,52 @@ it("waits for the whole catalog before saying nothing matches", async () => {
   expect(
     screen.getByRole("heading", { name: "No agents match" }),
   ).toBeVisible();
+});
+
+it("waits for who shared them before saying nothing matches", async () => {
+  const morgan = "ef".repeat(32);
+  const scribe = {
+    ...shared,
+    pubkey: morgan,
+    content: JSON.stringify({ display_name: "Scribe" }),
+  };
+  const known = new Map<string, Profile>();
+  const listeners = new Set<() => void>();
+  const lookups: Array<{ resolve: () => void; reject: () => void }> = [];
+  const profiles = {
+    snapshot: () => known,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    ensure: vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          lookups.push({ resolve, reject });
+        }),
+    ),
+  };
+  const relay = community(vi.fn().mockResolvedValue([scribe]), profiles);
+  render(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  // The whole catalog is read; only the creator's name is still coming.
+  await act(async () => {});
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+
+  // A failed lookup says so, rather than that nothing matched.
+  await act(async () => lookups[0]?.reject());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn’t check who shared these agents.",
+  );
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  await act(async () => {
+    known.set(morgan, { name: "Morgan" } as Profile);
+    for (const listener of listeners) listener();
+    lookups[1]?.resolve();
+  });
+  expect(screen.getByRole("button", { name: "Scribe" })).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

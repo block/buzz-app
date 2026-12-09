@@ -13952,3 +13952,68 @@ it("lists Marketplace listings among Agents, and opens one's preview", async () 
     owner.dispose();
   }
 });
+
+it("holds an early Enter until the Marketplace has answered", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    morgan = keypair();
+  const listing = signed(morgan, {
+    kind: 30175,
+    tags: [
+      ["d", "reviewer"],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: "Reviewer" }),
+  });
+  let answer: () => void = () => {};
+  const catalog = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.kinds?.includes(30175))) {
+        await catalog;
+        return [listing];
+      }
+      return filters.some((filter) => filter.kinds?.includes(0))
+        ? [profile(morgan, { display_name: "Morgan" })]
+        : [];
+    },
+  });
+  const t = peopleSession(owner.session);
+  const openListing = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={t.session}
+        query="review"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+        openListing={openListing}
+      />,
+    );
+    // Messages and people have answered; only the Marketplace hasn't.
+    await act(
+      async () =>
+        new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 50)),
+    );
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openListing).not.toHaveBeenCalled();
+    await act(async () => answer());
+    await waitFor(() =>
+      expect(openListing).toHaveBeenCalledExactlyOnceWith(
+        `${morgan.pubkey}:reviewer`,
+        "review",
+      ),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

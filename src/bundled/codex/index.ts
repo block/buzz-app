@@ -16,7 +16,13 @@ import { CodexSetup, explainTurn, managedReleases } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
-import { usageCache } from "../../features/agents/session-usage";
+import { usageCache, withRevision } from "../../features/agents/session-usage";
+import {
+  STANDALONE_DAYS,
+  standaloneEnds,
+  standaloneSessions,
+  usageOn,
+} from "../../features/agents/standalone-sessions";
 import { reviewModel } from "./security-review";
 import {
   candidatesFor,
@@ -29,7 +35,7 @@ import { AppServer, listModels } from "./rpc";
 import { CODEX_ROUTES, HARNESS } from "./gateway";
 /** How often Buzz's copy of Codex looks for a new release. */
 const UPDATE_MS = 6 * 60 * 60_000;
-export const inject = ["agents", "host", "agentProtection"];
+export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 /** A host file read, which only the desktop app has. */
 const unavailable = <T>(read: Promise<T> | undefined) =>
   read ?? Promise.reject(new Error("Codex transcripts are desktop only"));
@@ -119,6 +125,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     CODEX_ROUTES,
     launcher,
   );
+  runtime.usageOn = usageOn(ctx.settingsCards);
   // Failed turns' notices link to where Codex signs in.
   runtime.explain = (notice) =>
     explainTurn(
@@ -405,18 +412,50 @@ export const apply: PluginModule["apply"] = (ctx) => {
     recommends: (candidate) => providerController.recommends(candidate),
     ...(spawn &&
       readFile && {
+        // A one-off turn's usage is kept only as long as its record, so
+        // older totals may lack timer and watch spend. The record keeps
+        // 32 × 24 hours, which after a clock change ends within the 32nd
+        // calendar day: only 31 whole days are certain.
+        usageDays: STANDALONE_DAYS - 1,
         usage: async (agent, { since, signal }) => {
           if (await ctx.agents.inspectExecution(agent.key))
             throw new Error("Usage is unavailable for remote Codex agents.");
-          return runtime.withLauncherSessionIds(
+          // A watch's or timer's turn runs outside any conversation, on a
+          // temporary thread: its record holds the usage Codex reported, and
+          // which watch or timer it was. An entry with no record it can read
+          // has nothing to count.
+          const starts = standaloneSessions(
+            ctx.agents.storage,
+            "codex",
             agent.key,
-            await readUsage(
+          ).list();
+          const recorded = await Promise.all(
+            starts.flatMap(({ id, at, wake, usage }) =>
+              usage && usage.lastAt >= since
+                ? [
+                    withRevision({
+                      id,
+                      gaps: usage.gaps,
+                      ...(wake ? { wake } : {}),
+                      startedAt: at,
+                      lastAt: usage.lastAt,
+                      observations: usage.observations,
+                      // It counts only while its record lasts.
+                      expiresAt: standaloneEnds(at),
+                    }),
+                  ]
+                : [],
+            ),
+          );
+          return runtime.withLauncherSessionIds(agent.key, [
+            ...(await readUsage(
               { spawn, readFile, usage: usageCache(agent) },
               agent,
               since,
               signal,
-            ),
-          );
+            )),
+            ...recorded,
+          ]);
         },
       }),
     provider: {

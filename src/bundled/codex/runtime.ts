@@ -53,6 +53,7 @@ import {
   EACH_TURN,
   sessionPrompts,
 } from "../../features/agents/session-prompts";
+import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
   localStore,
   storeMemo,
@@ -129,6 +130,7 @@ import {
 } from "../../features/agents/agent-config";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
+import { onceUsage } from "./once-usage";
 import {
   contextText,
   developerInstructions,
@@ -676,6 +678,9 @@ export const HANDOVER_MS = 2 * 60_000;
  * Each conversation carries its agent's workspace, instructions and tools.
  * Tool calls find their agent by thread and turn. */
 export class CodexRuntime {
+  /** Whether the Usage plugin is on, asked as each one-off turn starts: only
+   * then is the turn's usage recorded for Usage. */
+  usageOn: () => boolean = () => false;
   private remote = new Map<
     string,
     {
@@ -3465,6 +3470,9 @@ export class CodexRuntime {
       }),
     };
     const followed = follow(server.rpc, signal, once);
+    /** The turn's usage as Codex reports it, followed while Usage is on. */
+    let usage: ReturnType<typeof onceUsage> | undefined;
+    let startedAt = 0;
     entry.onces.add(once);
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     try {
@@ -3503,15 +3511,22 @@ export class CodexRuntime {
       if (text === undefined) return { ok: true };
       const memory = await this.core(agent.key, signal);
       signal.throwIfAborted();
-      const started = await rpc.request<{ thread: { id: string } }>(
-        "thread/start",
-        {
-          ...params,
-          ephemeral: true,
-          dynamicTools: dynamicTools(this.added()),
-        },
-      );
+      startedAt = Date.now();
+      const started = await rpc.request<{
+        thread: { id: string };
+        model?: string;
+      }>("thread/start", {
+        ...params,
+        ephemeral: true,
+        dynamicTools: dynamicTools(this.added()),
+      });
       once.threadId = started.thread.id;
+      // Only this device's turns are counted, and only while Usage is on:
+      // the thread is temporary, so what Codex reports as the turn runs is
+      // all Usage will have of it.
+      const local = !this.target;
+      if (local && this.usageOn())
+        usage = onceUsage(rpc, once.threadId, started.model || model || "");
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
       bindStartup(rpc, once.threadId, agent.pubkey, prepared.mcp);
@@ -3539,6 +3554,8 @@ export class CodexRuntime {
         },
       );
       once.turnId ??= turnStarted.turn.id;
+      usage?.turn(once.turnId);
+      if (local) this.expireOnces();
       this.status(agent.key, key, "Working", notice);
       const status = await followed.completed;
       if (status === "interrupted") {
@@ -3565,6 +3582,21 @@ export class CodexRuntime {
       once.finished = true;
       followed.stop();
       const { threadId } = once;
+      // Recorded once its spawned agents finish too, without holding up the
+      // turn's end. A turn that used nothing leaves no record.
+      if (usage && threadId)
+        void usage
+          .finish()
+          .then((found) =>
+            found.observations.length || found.gaps.length
+              ? standaloneSessions(this.storage, "codex", agent.key).record(
+                  threadId,
+                  startedAt,
+                  found,
+                  key,
+                )
+              : undefined,
+          );
       // Nothing resumes the thread, so the shells it left are ended now.
       if (threadId && server.threads.get(threadId) === agent.key) {
         await this.terminals(server.rpc, threadId).catch(() => undefined);
@@ -3578,6 +3610,13 @@ export class CodexRuntime {
       entry.onces.delete(once);
       release();
     }
+  }
+
+  /** Removes one-off turns' records past keeping, of every Codex agent
+   * here, by their keys alone, Usage on or off, and never awaited. */
+  private expireOnces() {
+    if (this.disposed) return;
+    void standaloneSessions(this.storage, "codex", "").expire();
   }
 
   /** Drops a queued community request or stops the turn that took it in.

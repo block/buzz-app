@@ -32,6 +32,7 @@ import {
 } from "../../features/agents/local-activity";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { ReadError } from "../../features/relay/errors";
+import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
   localStore,
   fileStore,
@@ -578,6 +579,9 @@ function fixture(
     routes,
     launcher,
   );
+  /** Whether the Usage plugin is on, as the runtime asks at each one-off turn. */
+  const usage = { on: false };
+  runtime.usageOn = () => usage.on;
   runtimes.push(runtime);
   const events: EventData[] = [];
   const query = vi.fn(async (filters: readonly Record<string, unknown>[]) =>
@@ -853,6 +857,7 @@ function fixture(
     failures,
     mcpStartup,
     delayedInterruptCompletions,
+    usage,
     held,
     emit,
     emitBatch,
@@ -7113,6 +7118,117 @@ it("runs a watch or timer as a one-off ephemeral turn with the attention tools, 
   await expect(f.workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
     ok: true,
   });
+});
+
+/** A timer whose turns the test wakes, one per call. */
+function timerTurns(f: ReturnType<typeof fixture>) {
+  const timer = {
+    type: "timer",
+    enabled: true,
+    interest_id: "ops",
+    prompt: "Check the deploys",
+  };
+  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
+  f.objects.set("watch/daily", timer);
+  const base = f.delivery("tick");
+  return () =>
+    f.wake({
+      ...base,
+      trigger: {
+        type: "timer",
+        slug: "watch/daily",
+        timer,
+        spent: false,
+      } as unknown as Delivery["trigger"],
+    });
+}
+/** Codex's token breakdown, as `thread/tokenUsage/updated` reports it. */
+const tokenBreakdown = (input: number, output: number) => ({
+  totalTokens: input + output,
+  inputTokens: input,
+  cachedInputTokens: 0,
+  cacheWriteInputTokens: 0,
+  outputTokens: output,
+  reasoningOutputTokens: 0,
+});
+
+it("records a one-off turn's usage from Codex's live updates while Usage is on, and nothing while it is off", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  f.usage.on = true;
+  const wake = timerTurns(f);
+  const turn = async (index: number) => {
+    wake();
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(index + 1));
+    const threadId = `thread-${index + 1}`;
+    // Two responses: Codex reports the thread's running total each time.
+    for (const [total, last] of [
+      [tokenBreakdown(1000, 20), tokenBreakdown(1000, 20)],
+      [tokenBreakdown(2100, 50), tokenBreakdown(1100, 30)],
+    ])
+      f.emit({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId,
+          turnId: `turn-${index + 1}`,
+          tokenUsage: { total, last },
+        },
+      });
+    await f.complete(index, "");
+    await expect(f.workingUntil.mock.calls[index]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+  };
+  await turn(0);
+  f.usage.on = false;
+  await turn(1);
+  for (const wire of f.sent.filter(({ method }) => method === "thread/start"))
+    expect((wire.params as { ephemeral?: boolean }).ephemeral).toBe(true);
+  await vi.waitFor(() =>
+    expect(standaloneSessions(f.store, "codex", pubkey).list()).toHaveLength(1),
+  );
+  const [recorded] = standaloneSessions(f.store, "codex", pubkey).list();
+  expect(recorded).toMatchObject({ id: "thread-1", wake: "timer/daily" });
+  expect(
+    recorded?.usage?.observations.map(({ model, tokens }) => [model, tokens]),
+  ).toEqual([
+    ["test-model", { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 }],
+    ["test-model", { input: 1100, output: 30, cacheRead: 0, cacheWrite: 0 }],
+  ]);
+  // Temporary threads are never named or deleted.
+  expect(
+    f.sent.some(({ method }) =>
+      ["thread/name/set", "thread/delete"].includes(method ?? ""),
+    ),
+  ).toBe(false);
+});
+
+it("expires past days at a one-off turn, Usage off, without asking Codex for anything", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  // On one day long past keeping: an entry with no record, as `add` saves,
+  // and a temporary turn's recorded usage.
+  const past = standaloneSessions(f.store, "codex", pubkey, () => 0);
+  await past.add("kept", "timer/daily");
+  await past.record(
+    "temporary",
+    0,
+    { lastAt: 1, gaps: [], observations: [] },
+    "timer/daily",
+  );
+  const days = () =>
+    [...f.storage.keys()].filter((key) =>
+      key.startsWith("buzz.standalone-sessions.v1:codex:"),
+    );
+  expect(days()).toHaveLength(1);
+  timerTurns(f)();
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await vi.waitFor(() => expect(days()).toEqual([]));
+  await f.complete(0, "");
+  await expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+    ok: true,
+  });
+  expect(f.sent.some(({ method }) => method === "thread/delete")).toBe(false);
 });
 
 it("drops a wake that is no longer current", async () => {

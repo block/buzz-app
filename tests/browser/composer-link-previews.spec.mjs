@@ -28,7 +28,8 @@ test("a draft's link previews share one row and never push the input or Send out
     .locator("[data-link-previews]")
     .filter({ has: page.locator("[data-page-card]") });
   const cards = previews.locator("[data-page-card]");
-  await expect(cards).toHaveCount(6);
+  // A draft, like a message, previews only its first five links.
+  await expect(cards).toHaveCount(5);
   expect(await inView(composer)).toBe(true);
   expect(await inView(send)).toBe(true);
 

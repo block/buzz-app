@@ -153,6 +153,83 @@ it("keeps keyboard focus in the previews when a focused card goes away", () => {
   );
 });
 
+it("previews at most the first five links, in message order", () => {
+  const Card = ({ url, report }: LinkPreviewProps) => {
+    // An empty card is still one of the five, so the row never grows after load.
+    useLayoutEffect(
+      () => report?.(url.includes("/1") ? "empty" : "found"),
+      [report, url],
+    );
+    return <button type="button">{url}</button>;
+  };
+  const urls = (count: number) =>
+    Array.from({ length: count }, (_, n) => `https://a.example/${n + 1}`);
+  const registry = reader([entry("web", () => true, 100, Card)]);
+  const draw = (links: readonly string[]) => (
+    <LinkPreviews
+      links={links.map((url) => ({ url }))}
+      messageId="m"
+      registry={registry}
+      onOpenLink={() => true}
+    />
+  );
+  // Hidden cards count too: their buttons stay in the document.
+  const drawn = () =>
+    [...document.querySelectorAll("button")].map(
+      (button) => button.textContent,
+    );
+  const { rerender } = render(draw(urls(5)));
+  expect(drawn()).toEqual(urls(5));
+  rerender(draw(urls(7)));
+  expect(drawn()).toEqual(urls(5));
+});
+
+it("leaves links that get no card out of the five", () => {
+  const Card = ({ url }: LinkPreviewProps) => (
+    <button type="button">{url}</button>
+  );
+  const page = (n: number) => `https://a.example/page-${n}`;
+  const file = (n: number) => `https://a.example/file-${n}.pdf`;
+  const links = [file(1), page(1), file(2), page(2), page(3), file(3)].concat(
+    [4, 5, 6].map(page),
+  );
+  render(
+    <LinkPreviews
+      links={links.map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([
+        entry("web", (url) => !url.endsWith(".pdf"), 100, Card),
+      ])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    screen.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual([1, 2, 3, 4, 5].map(page));
+});
+
+it("counts a draft's links toward the five as the sent message will", () => {
+  const Card = ({ url }: LinkPreviewProps) => (
+    <button type="button">{url}</button>
+  );
+  const sentOnly = entry("sent", (url) => url.endsWith("/1"), 10, Card);
+  const drafts = {
+    ...entry("web", () => true, 100, Card),
+    drafts: true,
+  } as Contribution<LinkPreviewRenderer>;
+  const urls = [1, 2, 3, 4, 5, 6].map((n) => `https://a.example/${n}`);
+  render(
+    <LinkPreviews
+      links={urls.map((url) => ({ url }))}
+      registry={reader([sentOnly, drafts])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    screen.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual(urls.slice(1, 5));
+});
+
 it("hides empty cards beside a card that found something, and keeps the first when all are empty", () => {
   const set = new Map<string, (content: LinkPreviewContent) => void>();
   const Card = ({ url, report }: LinkPreviewProps) => {

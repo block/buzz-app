@@ -26,6 +26,9 @@ import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
 
+/** A message previews this many of its links; the rest stay plain links. */
+const MAX_PREVIEWS = 5;
+
 const none: readonly Contribution<LinkPreviewRenderer>[] = [];
 const noSubscribe = () => () => {};
 const noSnapshot = () => none;
@@ -161,14 +164,17 @@ export function LinkPreviews({
     };
   }, []);
   const dismissLink = useContext(LinkDismissContext);
-  const matched = links.flatMap(({ url, at }) => {
+  const matched = links
+    .flatMap(({ url, at }) => {
+      const renderer = resolveMatch(renderers, url);
+      return renderer ? [{ url, at, renderer }] : [];
+    })
+    // Links, not drawn cards, fill the places, so an empty card never pulls
+    // in a later link and the row stays as it first drew.
+    .slice(0, MAX_PREVIEWS)
     // The draft shows the card the sent message will, or none: a renderer
     // that skips drafts must not hand its link to a catch-all behind it.
-    const renderer = resolveMatch(renderers, url);
-    return renderer && (messageId !== undefined || renderer.drafts)
-      ? [{ url, at, renderer }]
-      : [];
-  });
+    .filter(({ renderer }) => messageId !== undefined || renderer.drafts);
   const distinct = [...new Set(matched.map(({ renderer }) => renderer))];
   const identity = distinct.map(contributionKey).join(",");
   // biome-ignore lint/correctness/useExhaustiveDependencies: identity names exactly the registrations in distinct.

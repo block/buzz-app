@@ -1738,8 +1738,10 @@ function MessageRowContent({
   };
   // An accessory may decorate the thread summary; without accessories the
   // summary shows alone. A one-line row places the bare summary in its line.
+  // Accessories ignore presentation: a covered conversation keeps its rows,
+  // and a remount per pane switch would rerun every row's accessory.
   const summaryContent = (line = true) =>
-    active && session && scope && extensions?.accessories ? (
+    session && scope && extensions?.accessories ? (
       <ComposerAccessories
         registry={extensions.accessories}
         renderMessageSummary={
@@ -1766,7 +1768,7 @@ function MessageRowContent({
     );
   // Work the message started, such as an agent's activity and its controls.
   const responseContent = () =>
-    active && session && scope && extensions?.accessories ? (
+    session && scope && extensions?.accessories ? (
       <MessageGroupContext value={messageGroup}>
         <ComposerAccessories
           registry={extensions.accessories}

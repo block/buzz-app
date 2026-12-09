@@ -2137,7 +2137,6 @@
       --sidebar-action-hover-duration: var(--duration-fast);
       --sidebar-action-hover-timing: var(--sidebar-action-hover-duration)
         var(--easing-state);
-      --sidebar-action-hover-enter-delay: 100ms;
     }
   }
 
@@ -2157,16 +2156,11 @@
           [data-context-menu-present] > *
         )
       ) {
-      --navigation-heading-enter-delay: var(
-        --sidebar-action-hover-enter-delay,
-        0s
-      );
       --navigation-heading-exit-hold: var(--sidebar-action-hover-duration, 0s);
 
       & [data-navigation-reveal] {
         --navigation-heading-hover-transition: opacity
-          var(--sidebar-action-hover-timing, 0s)
-          var(--sidebar-action-hover-delay, 0s);
+          var(--sidebar-action-hover-timing, 0s);
         transition: var(--navigation-heading-hover-transition);
       }
     }
@@ -2286,15 +2280,14 @@
           > [data-has-metadata]
       ) {
       > [data-navigation-reveal] {
-        --sidebar-action-hover-delay: var(--navigation-heading-enter-delay, 0s);
-        --navigation-heading-layout-hold: var(--sidebar-action-hover-delay);
+        --navigation-heading-layout-hold: 0s;
         clip-path: none;
         opacity: 1;
         pointer-events: auto;
       }
       > [data-navigation-reveal-rest] {
         visibility: hidden;
-        transition: visibility 0s var(--navigation-heading-enter-delay, 0s);
+        transition: none;
       }
     }
 
@@ -2326,14 +2319,13 @@
       [data-navigation-reveal]:not(
           [data-has-metadata] > .navigation-section-heading-buttons
         ) {
-        --sidebar-action-hover-delay: var(--navigation-heading-enter-delay, 0s);
         opacity: 1;
 
         &:is(
             .navigation-section-heading-actions,
             .navigation-section-heading-buttons
           ) {
-          --navigation-heading-layout-hold: var(--sidebar-action-hover-delay);
+          --navigation-heading-layout-hold: 0s;
           clip-path: none;
         }
 

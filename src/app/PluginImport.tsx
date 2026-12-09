@@ -1592,6 +1592,9 @@ export function PluginImport({
                         disabled={blocked}
                         readOnly={!!bound || linkConstrained}
                         placeholder="https://github.com/owner/repository"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
                         onChange={(event) => setRepository(event.target.value)}
                       />
                     </Field>
@@ -1608,6 +1611,9 @@ export function PluginImport({
                         disabled={blocked}
                         readOnly={!!bound || linkConstrained}
                         placeholder="Repository default"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
                         onChange={(event) => setReference(event.target.value)}
                       />
                     </Field>
@@ -1621,6 +1627,9 @@ export function PluginImport({
                         disabled={blocked}
                         readOnly={!!bound || linkConstrained}
                         placeholder="Whole repository"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
                         onChange={(event) => setFolder(event.target.value)}
                       />
                     </Field>

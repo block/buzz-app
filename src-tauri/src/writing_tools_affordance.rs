@@ -7,9 +7,15 @@
 //! `NSTextField`), which AppKit's `NSTextInputContext` queries whenever text is
 //! selected — even in read-only message text, and even when
 //! `WKWebViewConfiguration.writingToolsBehavior` is
-//! `NSWritingToolsBehaviorNone`. Returning `NO` suppresses the floating
-//! affordance while leaving Buzz Browser guest webviews and the right-click
-//! context menu unchanged.
+//! `NSWritingToolsBehaviorNone`.
+//!
+//! Because `-allowsWritingToolsAffordance` is queried synchronously at the
+//! webview level with no DOM editability context, returning `NO` intentionally
+//! suppresses the floating affordance across all selections in Tauri-owned Buzz
+//! webviews (`main`, `huddle`, `compute-widget`, etc.) — including editable
+//! surfaces such as the composer, `<textarea>`, and `<input>` fields. Buzz
+//! Browser guest webviews and the right-click context menu (including Writing
+//! Tools) remain unchanged.
 //!
 //! This `class_addMethod` hook is a workaround to be replaced once a public
 //! WebKit/AppKit or upstream Wry option can disable the affordance. On macOS

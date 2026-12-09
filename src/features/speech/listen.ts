@@ -4,6 +4,8 @@
 // A listen reports the transcript as it changes, a short pause while
 // listening goes on, and the end, after a long pause or `stop`.
 
+import { type EarlyAudio, recordEarlyAudio } from "./early-audio";
+
 /**
  * - `unavailable`: no provider can listen, or this device can't.
  * - `denied`: microphone access is off, so the person has to allow it in
@@ -39,6 +41,9 @@ export const SPEECH_FAILURES: readonly SpeechFailure[] = [
 export const isCallSeconds = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
+/** `listening` comes once speech is kept: when the microphone opens, on
+ * devices that keep speech from before the call connects, or else when the
+ * call connects. */
 export type ListenState = "starting" | "listening" | "idle";
 
 /** How long the model may wait for more speech before it writes a word,
@@ -198,6 +203,15 @@ export function listenHosted(
   let stream: MediaStream | undefined;
   let peer: RTCPeerConnection | undefined;
   let channel: RTCDataChannel | undefined;
+  /** The microphone from before the call connected, until it is sent. */
+  let early: EarlyAudio | undefined;
+  /** Attaches the live microphone to the call. */
+  let attach: (() => Promise<void>) | undefined;
+  /** An ending that waits for the early audio to be sent. */
+  let afterEarly: (() => void) | undefined;
+  let listening = false;
+  /** The early audio is being sent. */
+  let sending = false;
   let ended = false;
   let ending = false;
   /** The transcript last reported. */
@@ -211,7 +225,12 @@ export function listenHosted(
   /** Commits the provider has not answered yet. */
   let unanswered = 0;
   const state = (next: ListenState) => {
-    if (!ended) options.onState?.(next);
+    if (ended) return;
+    if (next === "listening") {
+      if (listening) return;
+      listening = true;
+    }
+    options.onState?.(next);
   };
   /** Waits `ms`, then runs `then`, replacing any earlier wait. */
   const wait = (ms: number, then: () => void) => {
@@ -235,6 +254,8 @@ export function listenHosted(
     clearTimeout(timer);
     clearTimeout(pause);
     abort.abort();
+    early?.stop();
+    early = undefined;
     channel?.close();
     peer?.close();
     stopMicrophone();
@@ -251,9 +272,15 @@ export function listenHosted(
     if (ended || ending) return;
     ending = true;
     stopMicrophone();
-    commit(stopped);
-    wait(FINAL_MS, () => close(true));
-    settle();
+    const done = () => {
+      commit(stopped);
+      wait(FINAL_MS, () => close(true));
+      settle();
+    };
+    // Speech from before the call connects still counts: end once it is
+    // sent.
+    if (early || sending) afterEarly = done;
+    else done();
   };
   const finish = () => end(false);
   const cancel = () => close(false);
@@ -295,6 +322,29 @@ export function listenHosted(
     }
     settle();
   };
+  /** Once the call connects: sends what the microphone heard before, then
+   * attaches the live microphone, so the provider hears it all in order. */
+  const connected = async () => {
+    const recording = early;
+    early = undefined;
+    // Without early audio the microphone is attached already.
+    if (!recording) return;
+    sending = true;
+    try {
+      const appends = await recording.take();
+      if (ended || channel?.readyState !== "open") return;
+      for (const append of appends) channel.send(append);
+      if (!ending) await attach?.();
+    } catch (error) {
+      return fail(
+        "service_error",
+        error instanceof Error ? error.message : undefined,
+      );
+    } finally {
+      sending = false;
+    }
+    afterEarly?.();
+  };
   state("starting");
   void (async () => {
     try {
@@ -311,6 +361,7 @@ export function listenHosted(
       channel.addEventListener("open", () => {
         state("listening");
         if (!ending && !text) wait(SILENCE_MS, finish);
+        void connected();
       });
       channel.addEventListener("message", (message) => {
         if (ended) return;
@@ -339,8 +390,12 @@ export function listenHosted(
         .then((media) => {
           stream = media;
           // Stopped meanwhile: release the microphone at once.
-          if (ended || ending)
+          if (ended || ending) {
             for (const track of media.getTracks()) track.stop();
+            return media;
+          }
+          early = recordEarlyAudio(media);
+          if (early) state("listening");
           return media;
         });
       const [media, answer] = await Promise.all([
@@ -351,7 +406,10 @@ export function listenHosted(
       if (answer.outcome === "failed") return fail(answer.reason);
       if (answer.maxSeconds !== undefined)
         options.onCallLimit?.(answer.maxSeconds);
-      await sender.replaceTrack(media.getAudioTracks()[0] ?? null);
+      const track = media.getAudioTracks()[0] ?? null;
+      attach = () => sender.replaceTrack(track);
+      // With early audio the microphone is attached once that is sent.
+      if (!early) await attach();
       if (ended) return;
       await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
     } catch (error) {

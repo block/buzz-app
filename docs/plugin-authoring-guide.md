@@ -289,10 +289,13 @@ gets the host's SDP offer and resolves with `{ outcome: "answered", sdp,
 maxSeconds? }`, an OpenAI Realtime transcription session's SDP answer, or
 `{ outcome: "failed", reason }`. The session must send Realtime transcription
 events (`…delta`, `…completed`, `input_audio_buffer.committed`) and leave turn
-detection off: the host commits the audio at each pause and at the end. Use
-`delay` as the session's transcription delay if the model has one; otherwise
-ignore it. `status()` reports `ready`, `checking`, `unconfirmed` or
-`needs-setup`, and `Settings` is its sign-in or setup UI.
+detection off: the host commits the audio at each pause and at the end. Speech
+from before the call connects comes first, as `input_audio_buffer.append`
+events on the data channel (24 kHz mono 16-bit PCM), and the audio track
+follows, so the session must accept both. Use `delay` as the session's
+transcription delay if the model has one; otherwise ignore it. `status()`
+reports `ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is
+its sign-in or setup UI.
 
 ## Add custom emoji without replacing an entry
 

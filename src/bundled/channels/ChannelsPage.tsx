@@ -39,6 +39,7 @@ import {
   linkedInline,
   panelVisit,
   routedInline,
+  sameCommunityScope,
   sameScope,
   threadTabVisit,
 } from "./inline-address";
@@ -2716,7 +2717,8 @@ function ChannelWorkspace({
             target.kind === "conversation" &&
             target.messageId &&
             shown.kind === "conversation" &&
-            shown.channelId === current?.id
+            shown.channelId === current?.id &&
+            sameCommunityScope(shown.scope, target.scope)
           ) {
             const root = target.threadRootId ?? target.messageId;
             const linked = linkThreads.current(

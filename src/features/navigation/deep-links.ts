@@ -7,7 +7,12 @@ import type { createInviteIntent } from "../communities/invite-intent";
 import { parseInviteLink, type InviteLink } from "../communities/invite-link";
 import { communityDestination } from "../communities/destination";
 import type { ClientSnapshot } from "../communities/service";
-import { agentCardTarget, parseBuzzLink, settingsTarget } from "./buzz-links";
+import {
+  agentCardTarget,
+  buzzLinkTarget,
+  parseBuzzLink,
+  settingsTarget,
+} from "./buzz-links";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { entityTarget } from "../repos/routes";
 import type { Navigation, OpenFailure, OpenResult } from "./controller";
@@ -83,6 +88,13 @@ export function deepLinkStep(
         }),
       };
     if (link.format === "settings") return { open: settingsTarget(link) };
+    if (link.format === "message-at" && client.viewer) {
+      const target = buzzLinkTarget(url, {
+        viewer: client.viewer,
+        communityOrigin: link.communityOrigin,
+      });
+      return target ? { open: target } : { fail: "invalid-target" };
+    }
     if (!client.viewer || !client.selected) return { fail: "unavailable" };
     if (link.format === "removed")
       return {
@@ -167,7 +179,8 @@ export function bindDeepLinks(
         /** Read before the client was first ready: it launched the app. */
         launch: boolean;
         viewer: string | undefined;
-        selected: string | null;
+        /** Undefined for links that name their own community; null before selection. */
+        selected: string | null | undefined;
         reported: boolean;
       }
     | undefined;
@@ -178,6 +191,7 @@ export function bindDeepLinks(
   // Whether the client has been ready since binding: the app is running.
   let running = isReady(client);
   let clientEpoch = 0;
+  let viewerEpoch = 0;
   // A malformed link in a running app explains itself over the page the user
   // is on. One that launched the app opens Inbox, or, with Inbox turned off,
   // explains itself over the start page. Until the client and Inbox both settle
@@ -267,7 +281,7 @@ export function bindDeepLinks(
     if (closed || !held) return;
     const client = communities.snapshot();
     held.viewer ??= client.viewer;
-    held.selected ??= client.selected;
+    if (held.selected === null) held.selected = client.selected;
     if (
       !held.invalid &&
       !held.plugin &&
@@ -299,6 +313,7 @@ export function bindDeepLinks(
         requested = false;
         const started = host.navigation.snapshot().attempt;
         const epoch = clientEpoch;
+        const identity = viewerEpoch;
         const launch = !running;
         let urls: readonly string[];
         try {
@@ -332,8 +347,14 @@ export function bindDeepLinks(
           requestSignIn();
           continue;
         }
-        const plugin = parseBuzzLink(url)?.format === "plugin-install";
-        if (epoch !== clientEpoch && !plugin) continue;
+        const link = buzzLink(url);
+        const plugin = link?.format === "plugin-install";
+        const qualified = link?.format === "message-at";
+        if (
+          !plugin &&
+          (qualified ? identity !== viewerEpoch : epoch !== clientEpoch)
+        )
+          continue;
         const client = communities.snapshot();
         const invite = parseInviteLink(url);
         const authorization = parseExternalAuthorization(url);
@@ -342,10 +363,10 @@ export function bindDeepLinks(
           invite,
           authorization,
           plugin,
-          invalid: !invite && !authorization && !buzzLink(url),
+          invalid: !invite && !authorization && !link,
           launch,
           viewer: client.viewer,
-          selected: client.selected,
+          selected: qualified ? undefined : client.selected,
           reported: false,
         };
         if (!held.invalid) host.accepted();
@@ -359,8 +380,10 @@ export function bindDeepLinks(
   };
   const stopClient = communities.subscribe(() => {
     const next = communities.snapshot();
+    const viewerChanged = client.viewer && client.viewer !== next.viewer;
+    if (viewerChanged) viewerEpoch++;
     if (
-      (client.viewer && client.viewer !== next.viewer) ||
+      viewerChanged ||
       (client.selected &&
         client.selected !== next.selected &&
         !held?.invite &&

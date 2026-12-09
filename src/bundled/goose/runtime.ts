@@ -190,6 +190,7 @@ export const DEFAULT_CONFIG: Config = Object.freeze({
   workspace: "~/.buzz",
   scope: "thread",
 });
+const NATIVE_OPERATION_PROVIDER = "openai";
 export const config = (value: unknown): Config => ({
   ...DEFAULT_CONFIG,
   ...(value && typeof value === "object" ? (value as Partial<Config>) : {}),
@@ -245,8 +246,7 @@ type Entry = {
   /** Every replaced provider's worker, which its successor waits out. */
   stopping?: Promise<void>;
   sessions: AgentSessions;
-  /** The Buzz tools its sessions serve, forwarded ones' included. */
-  tools: ToolServer;
+  forwardedTools: ToolServer;
   /** Forwarded turns, each from before it starts until it has retired,
    * which retiring the agent ends and waits for; one whose retirement failed
    * stays. */
@@ -1701,7 +1701,7 @@ export class GooseRuntime {
             mcp: launched.mcp,
           };
         },
-        tools: entry.tools,
+        tools: entry.forwardedTools,
         provider: settings.provider,
         choice: () => choice,
         conversation: key,
@@ -2030,7 +2030,7 @@ export class GooseRuntime {
         () => compactAt(entry.config.compactAt),
         () => this.voiceSettings.enabled,
       ),
-      tools: undefined as unknown as ToolServer,
+      forwardedTools: undefined as unknown as ToolServer,
       retiring: new Set(),
       forwarding: new Map(),
       contexts: new Map(),
@@ -2040,20 +2040,23 @@ export class GooseRuntime {
     };
     // Every session of the agent shares them, so they read the settings, the
     // handle and the conversation's place as they are when called.
-    const tools: ToolServer = async (
-      conversation,
-      message,
-      workSignal,
-      contextTokens,
+    const tools = async (
+      mode: "native" | "forwarded",
+      ...[
+        conversation,
+        message,
+        workSignal,
+        contextTokens,
+      ]: Parameters<ToolServer>
     ) => {
       const handle = entry.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.
       const current =
-        conversation &&
-        !entry.forwarding.has(conversation) &&
-        entry.sessions.current(conversation);
+        mode === "native" && conversation
+          ? entry.sessions.current(conversation)
+          : undefined;
       const turn =
         current &&
         (() => {
@@ -2063,14 +2066,24 @@ export class GooseRuntime {
         entry.lifetime.signal,
         workSignal ?? AbortSignal.abort(new Error("The turn has ended")),
       ]);
+      // The direct OpenAI provider discovers tools during the prompt. Nested
+      // ACP providers can keep the catalog they read at session startup.
+      const nativeCall =
+        handle &&
+        conversation &&
+        current?.() &&
+        !signal.aborted &&
+        entry.sessions.serving(conversation)?.provider ===
+          NATIVE_OPERATION_PROVIDER
+          ? turn
+          : undefined;
       const client = () =>
         handle &&
         appClient(handle, {
           signal,
           callSignal: signal,
-          // Operation-backed tools need a native call. A forwarded turn's
-          // session runs outside `sessions`, so it gets neither.
-          ...(turn && { check: turn, nativeCall: turn }),
+          ...(turn && { check: turn }),
+          ...(nativeCall && { nativeCall }),
           // Each message it posts carries its session's context size.
           contextTokens: () => contextTokens,
           // Its pre-tool check reviews every call, Buzz's extension included.
@@ -2115,9 +2128,11 @@ export class GooseRuntime {
           remembered: () => this.forget(agent),
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
-      return respond(client, context, message, this.added());
+      return respond(client, context, message, this.added(), {
+        nativeOperations: !!nativeCall,
+      });
     };
-    entry.tools = tools;
+    entry.forwardedTools = tools.bind(undefined, "forwarded");
     const get = (
       drained?: (process: GooseProcess) => boolean,
     ): Promise<GooseProcess> => {
@@ -2157,7 +2172,7 @@ export class GooseRuntime {
     };
     entry.sessions = new AgentSessions({
       resolveDirectory: (path) => this.desktop.resolveDirectory(path),
-      tools,
+      tools: tools.bind(undefined, "native"),
       process: { get },
       store: localSessions(this.storage, agent),
       started: (session, text, title, conversation, wake, _resumed, goose) => {
@@ -2198,16 +2213,22 @@ export class GooseRuntime {
       // as its next turn starts. A changed compaction threshold reaches only
       // new sessions, in a goose started with it: open ones keep their
       // history in theirs.
-      fingerprint: () =>
-        JSON.stringify([
-          entry.config.provider.trim() ? 0 : this.defaultsRevision,
+      fingerprint: () => {
+        const provider = entry.config.provider.trim();
+        const added = this.added();
+        return JSON.stringify([
+          provider ? 0 : this.defaultsRevision,
           entry.config.workspace,
           entry.config.scope,
           // A session starts its MCP servers once: a new list needs a new one.
           mcpId(entry),
           mcpGeneration(pubkeyOf(agent)),
-          addedKey(this.added()),
-        ]),
+          addedKey(added),
+          // Goose caches the tool catalog for its session.
+          provider === NATIVE_OPERATION_PROVIDER &&
+            added.some((tool) => tool.operation),
+        ]);
+      },
       launch: (conversation) => this.launch(agent, entry, conversation),
     });
     this.agents.set(agent, entry);

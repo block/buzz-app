@@ -155,7 +155,16 @@ import {
 } from "./reads";
 import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
-import { createToolOperation, type AgentToolProvider } from "./tool-operation";
+import {
+  createToolOperation,
+  type AgentToolProof,
+  type AgentToolProvider,
+} from "./tool-operation";
+import {
+  approvePublicPost,
+  publicPostResult,
+  publicPostTarget,
+} from "./public-post";
 import {
   assignConversationFolder as assignFolder,
   ALREADY_STARTED,
@@ -2061,6 +2070,16 @@ export type Agents = {
   addTool(tool: AddedTool): void;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
+  /** A one-call owner-approved read from a public channel at another joined relay. */
+  createPublicPostReader?(id: string):
+    | Readonly<{
+        operation: AgentToolProvider["operation"];
+        read(
+          proof: AgentToolProof,
+          args: Readonly<Record<string, unknown>>,
+        ): Promise<Readonly<{ link: string; createdAt: number }> | null>;
+      }>
+    | undefined;
   /** The tools active plugins add now. A name is only ever one plugin's. */
   tools(): readonly AddedTool[];
   /** Adds standing instructions to every turn of the agents this copy of the
@@ -5155,6 +5174,105 @@ export class AgentsService extends Service implements Agents {
         release,
       };
     });
+  }
+  createPublicPostReader(id: string):
+    | Readonly<{
+        operation: AgentToolProvider["operation"];
+        read(
+          proof: AgentToolProof,
+          args: Readonly<Record<string, unknown>>,
+        ): Promise<{ link: string; createdAt: number } | null>;
+      }>
+    | undefined {
+    const native = this.native;
+    const notices = this.ctx.notices;
+    if (!native?.latestPublicPost || !notices) return undefined;
+    const { operation, resolve } = this.createToolOperation(id);
+    return {
+      operation,
+      read: async (proof, args) => {
+        const authority = resolve(proof, args);
+        const { client, community, context, viewer } = authority;
+        const { origin, channel } = publicPostTarget(args);
+        const source = this.ready(client.key);
+        const sourceBinding = source && this.bindingOf(source);
+        const member = this.liveRows(client.pubkey).find(
+          (row) =>
+            row.owner === viewer &&
+            !row.deleting &&
+            !row.joining &&
+            originOf(row.relay) === origin,
+        );
+        const binding = member && this.bindingOf(member);
+        if (
+          origin === community ||
+          !source ||
+          !sourceBinding?.communityId ||
+          !context.channel ||
+          !member ||
+          !binding?.communityId ||
+          sourceBinding.communityId === binding.communityId ||
+          binding.origin !== origin ||
+          binding.connection.since === undefined
+        ) {
+          throw new Error("The destination agent or community is unavailable");
+        }
+        const epoch = binding.connection.epoch;
+        const signal = AbortSignal.any([
+          authority.signal,
+          sourceBinding.controller.signal,
+          binding.controller.signal,
+        ]);
+        const check = () => {
+          authority.check();
+          signal.throwIfAborted();
+          if (
+            this.liveMember(member.key) !== member ||
+            this.bindingOf(member) !== binding ||
+            binding.connection.epoch !== epoch ||
+            binding.connection.since === undefined
+          ) {
+            throw new Error("The destination agent or community changed");
+          }
+        };
+        const sourcePlace = context.root
+          ? `channel ${context.channel}, thread ${context.root}`
+          : `channel ${context.channel}`;
+        const approval = await approvePublicPost(
+          notices,
+          `${source.name} (${client.pubkey}) requests the latest public post in channel ${channel} at ${origin}. Its link and timestamp will return to ${sourcePlace} at ${community}.`,
+          AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+        );
+        const guard = {
+          check() {
+            approval.check();
+            check();
+          },
+          release: approval.release,
+        };
+        try {
+          authority.guardResult(guard);
+        } catch (error) {
+          approval.release();
+          throw error;
+        }
+        guard.check();
+        const value = await native.latestPublicPost?.(member, channel);
+        guard.check();
+        const post = publicPostResult(value, {
+          community: binding.communityId,
+          channel,
+          agent: member.pubkey,
+        });
+        if (!post) return null;
+        const link = new URLSearchParams({
+          community: origin,
+          channel,
+          id: post.id,
+        });
+        return { link: `buzz://message-at?${link}`, createdAt: post.createdAt };
+      },
+    };
   }
   addInstructions(instructions: AgentInstructions) {
     // What is checked is what is kept, whatever the object does later.
@@ -10066,16 +10184,22 @@ export class AgentsService extends Service implements Agents {
   }
   /** Each row as a membership, with its key. */
   private withKeys(rows: readonly AgentIdentity[]): readonly Member[] {
-    return rows.map((row) =>
-      Object.freeze({
-        ...row,
-        key: agentKey(
-          row.pubkey,
-          storedOrigin(row.relay) ?? row.relay,
-          homeOf(row),
-        ),
-      }),
+    const previous = new Map(
+      this.identities.map((member) => [member.key, member]),
     );
+    return rows.map((row) => {
+      const key = agentKey(
+        row.pubkey,
+        storedOrigin(row.relay) ?? row.relay,
+        homeOf(row),
+      );
+      const next = { ...row, key };
+      const member = previous.get(key);
+      // In-flight calls hold the membership. An unchanged native row retains it.
+      return member && JSON.stringify(member) === JSON.stringify(next)
+        ? member
+        : Object.freeze(next);
+    });
   }
   /** The agent's home record, which keeps its config: as saved or, without
    * one, its type's defaults, kept in memory until a save stores them.

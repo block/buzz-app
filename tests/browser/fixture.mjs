@@ -1612,6 +1612,20 @@ export const test = base.extend({
         });
         return [...agentRecords.get(community).values()];
       }
+      // The shared agent catalog, which search and the Marketplace read page
+      // by page. No agents are shared here.
+      if (
+        filter.kinds?.length === 1 &&
+        filter.kinds[0] === 30175 &&
+        !filter.authors
+      ) {
+        expect(filter).toEqual({
+          kinds: [30175],
+          limit: expect.any(Number),
+          ...(filter.until === undefined ? {} : { until: expect.any(Number) }),
+        });
+        return [];
+      }
       if (filter.kinds?.includes(30175) || filter.kinds?.includes(30177)) {
         expect(filter).toEqual({
           authors: [viewer],

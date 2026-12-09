@@ -15,13 +15,28 @@ import type {
   ScheduledSends,
   ScheduledSendsState,
 } from "../relay/scheduled-sends";
+import type { RelaySession } from "../relay/session";
 import { ScheduleSend, useScheduledEditRequest } from "./ScheduleSend";
 
 type Props = Partial<Parameters<typeof ScheduleSend>[0]> & {
   scheduled: ScheduledSends;
 };
+const noop = () => () => {};
+const noChannels = { channels: [] };
+// Only what the rendered list reads: no channels, profiles or agents.
+const session = {
+  channels: {
+    ensureList: noop,
+    subscribeList: noop,
+    list: () => noChannels,
+  },
+  media: () => undefined,
+} as unknown as RelaySession;
 const Schedule = (props: Props) => (
   <ScheduleSend
+    session={session}
+    scope="test"
+    onOpenLink={() => false}
     channelId="c1"
     disabled={false}
     onSchedule={() => {}}

@@ -4505,14 +4505,14 @@ function Composer({
     !attachments.items.length;
   // Forum posts, forwards, edits and a Solo chat not yet started are not
   // scheduled.
-  const scheduler =
+  const schedulingSession =
     !editing.target &&
     !replacing &&
     !submission &&
     !value.forward &&
     channels().find((channel) => channel.id === channelId)?.channelType !==
       "forum"
-      ? fullSession(session)?.scheduledSends
+      ? fullSession(session)
       : undefined;
   // The attachments section animates out over 150 ms; the form's gap and
   // padding (data-attachments) collapse when it has, not when the list empties.
@@ -5278,9 +5278,12 @@ function Composer({
                   trailing={
                     !editing.target ? (
                       <>
-                        {scheduler && (
+                        {schedulingSession?.scheduledSends && (
                           <ScheduleSend
-                            scheduled={scheduler}
+                            scheduled={schedulingSession.scheduledSends}
+                            session={schedulingSession}
+                            scope={scope}
+                            onOpenLink={(url) => onOpenLink?.(url) ?? false}
                             channelId={channelId}
                             {...(threadRootId
                               ? { rootId: sourceRootId ?? threadRootId }

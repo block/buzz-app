@@ -36,7 +36,9 @@ import {
   MenuTrailing,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import type { RelaySession } from "../relay/session";
 import { CollapsibleMessage } from "./CollapsibleMessage";
+import { ScheduledMessages } from "./ScheduledMessages";
 import styles from "./ScheduleSend.module.css";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -254,8 +256,15 @@ export function ScheduleSend({
   disabled,
   onSchedule,
   notify,
+  session,
+  scope,
+  onOpenLink,
 }: {
   scheduled: ScheduledSends;
+  /** Renders the list as the Scheduled page does. */
+  session: RelaySession;
+  scope: string;
+  onOpenLink(url: string): boolean;
   channelId: string;
   rootId?: string;
   /** Scheduling the current draft is not possible right now. */
@@ -417,7 +426,14 @@ export function ScheduleSend({
               {state.error}
             </p>
           )}
-          <ScheduledList
+          <ScheduledMessages
+            session={session}
+            scope={scope}
+            onOpenLink={(url) => {
+              const opened = onOpenLink(url);
+              if (opened) setOpen(false);
+              return opened;
+            }}
             items={here}
             scheduled={scheduled}
             unavailable={state.unavailable === true}

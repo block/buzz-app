@@ -577,7 +577,10 @@ fn build_contents(
     // A link for a new tab or window opens in the system browser.
     let permissions = platform::deny_permissions(&guest, move |target| {
         if let Ok(url) = window_policy.validate(target) {
-            (window_handoff.open)(url.as_str());
+            if !(window_handoff.open)(url.as_str()) {
+                window_handoff.snapshot.borrow_mut().error =
+                    Some(format!("Open {url} in your web browser"));
+            }
         }
     })?;
     let navigation = platform::observe_navigation(&guest)?;

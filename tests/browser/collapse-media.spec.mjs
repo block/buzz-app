@@ -1203,16 +1203,16 @@ for (const imagesOnly of [true, false]) {
       await alignForPointer(page, history, gallery);
       await page.mouse.move(10, 65);
       await expect.poll(() => opacity(hide)).toBe(0);
-      if (!imagesOnly) {
-        // At a sidebar width, scroll up to see the wrapped row as well as
-        // the previews. Keep some clearance from the edge of the history.
-        const offset = (await box(hide)).top - (await box(history)).top - 12;
-        if (offset < 0) {
-          await history.evaluate((node, offset) => {
-            node.scrollTop += offset;
-          }, offset);
-          await settle(page, history);
-        }
+      // Keep both controls in view. A resize can leave the image-only
+      // caption above the history edge even when the gallery is visible.
+      const topControl = imagesOnly ? less : hide;
+      const offset =
+        (await box(topControl)).top - (await box(history)).top - 12;
+      if (offset < 0) {
+        await history.evaluate((node, offset) => {
+          node.scrollTop += offset;
+        }, offset);
+        await settle(page, history);
       }
       const before = await galleryGeometry(hide);
       await page.screenshot({

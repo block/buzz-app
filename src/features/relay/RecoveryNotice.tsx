@@ -102,3 +102,18 @@ export function useHeadReadPending(
 
 export const RECOVERY_NOTICE =
   "Buzz is having trouble connecting. Retrying automatically.";
+
+/** Says the recovery notice once to assistive technology, however many
+ * places show its line. Mounted before the trouble so that it is announced. */
+export function RecoveryAnnouncement({
+  recovery,
+}: {
+  recovery: RelayRecovery | undefined;
+}) {
+  const { shown } = useRecovery(recovery);
+  return (
+    <span role="status" className="sr-only">
+      {shown && RECOVERY_NOTICE}
+    </span>
+  );
+}

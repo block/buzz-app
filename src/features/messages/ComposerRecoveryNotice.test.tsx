@@ -10,6 +10,8 @@ import {
 } from "../relay/recovery";
 import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 
+const LINE = "Buzz is having trouble connecting. Retrying automatically.";
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -34,21 +36,19 @@ it("stays quiet for the notice delay, then shows one buttonless line until recov
     });
   const recovery = createRecovery([source]);
   render(<ComposerRecoveryNotice recovery={recovery} />);
-  // The region is there before the line, so the line is announced.
-  const notice = screen.getByRole("status");
   set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
   expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS - 1));
-  expect(notice).toBeEmptyDOMElement();
+  expect(screen.queryByText(LINE)).not.toBeInTheDocument();
   await act(() => vi.advanceTimersByTimeAsync(1));
-  expect(notice).toHaveTextContent(
-    "Buzz is having trouble connecting. Retrying automatically.",
-  );
+  expect(screen.getByText(LINE)).toBeVisible();
+  // The community announces it once; the line is not a live region.
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
   // Recovery retries on its own; there is nothing to press or dismiss.
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   set("settled");
   await act(() => vi.advanceTimersByTimeAsync(1_000));
-  expect(notice).toBeEmptyDOMElement();
+  expect(screen.queryByText(LINE)).not.toBeInTheDocument();
   recovery.dispose();
 });

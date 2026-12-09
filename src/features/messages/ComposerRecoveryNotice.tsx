@@ -6,30 +6,26 @@ import styles from "./Messages.module.css";
 /** The one relay recovery notice: a small line above the composer, where the
  * eyes are while writing, once this community has had trouble connecting for
  * longer than recovery stays quiet. Recovery retries on its own, so it offers
- * no control. The region stays mounted so the line is announced when it
- * arrives. */
+ * no control. A surface with no composer that hides its own failure while
+ * recovery retries shows the same line in that place. It is not a live
+ * region: `RecoveryAnnouncement` says it once for the community. */
 export function ComposerRecoveryNotice({
   recovery,
 }: {
   recovery: RelayRecovery | undefined;
 }) {
-  const { shown } = useRecovery(recovery);
+  if (!useRecovery(recovery).shown) return null;
   return (
     <p
-      role="status"
       data-recovery-notice=""
       className={`${styles.composerRecovery} text-caption`}
     >
-      {shown && (
-        <>
-          <WarningCircleIcon
-            size={12}
-            className="text-warning"
-            aria-hidden="true"
-          />
-          {RECOVERY_NOTICE}
-        </>
-      )}
+      <WarningCircleIcon
+        size={12}
+        className="text-warning"
+        aria-hidden="true"
+      />
+      {RECOVERY_NOTICE}
     </p>
   );
 }

@@ -74,12 +74,10 @@ test("relay reads recover automatically after the network returns", async ({
     "alpha",
     Array.from({ length: 500 }, () => missed),
   );
-  const notice = page.getByText(
-    "Buzz is having trouble connecting. Retrying automatically.",
-    {
-      exact: true,
-    },
-  );
+  // The whole network is down, so the sidebar says it of its roster too.
+  const notice = page
+    .getByRole("region", { name: "Alpha" })
+    .locator("[data-recovery-notice]");
   // Wait for the channel's catch-up read to meet the outage. An earlier
   // failure, such as presence or another community's read, can recover once
   // the broker's own relay socket returns, and jumping the clock on it would
@@ -89,6 +87,14 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(30_000);
   await expect(notice).toBeVisible();
+  await expect(notice).toHaveText(
+    "Buzz is having trouble connecting. Retrying automatically.",
+  );
+  await expect(
+    page.getByRole("status").filter({
+      hasText: "Buzz is having trouble connecting. Retrying automatically.",
+    }),
+  ).toHaveCount(1);
   // It is the one report: no button to retry and no failed read repeated in
   // the timeline or panels.
   await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);

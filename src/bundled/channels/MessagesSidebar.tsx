@@ -38,6 +38,7 @@ import type {
 import styles from "./MessagesSidebar.module.css";
 
 import { useRelayConnection } from "../../features/relay/react";
+import { RecoveryAnnouncement } from "../../features/relay/RecoveryNotice";
 import { targetKey } from "../../features/navigation/targets";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
@@ -282,6 +283,11 @@ function ScopedSidebar({
                             : "required"
                         }
                       >
+                        {!connection.cached && (
+                          <RecoveryAnnouncement
+                            recovery={connection.session.recovery}
+                          />
+                        )}
                         <LiveSignIn
                           session={connection.session}
                           identity={communityIdentity(

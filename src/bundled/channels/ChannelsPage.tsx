@@ -3293,14 +3293,19 @@ function ChannelWorkspace({
             {resolving
               ? "Checking conversation access…"
               : "Select a channel to read it."}
+            <ComposerRecoveryNotice recovery={queries.recovery} />
           </div>
         )}
-        {current && channelNotice && (
-          // No composer here: the recovery line sits on the notice instead,
+        {current && !composing && (
+          // No composer here: the recovery line sits above the join notice,
           // in the gap the history leaves above it.
           <div
             className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
-            style={{ bottom: `calc(${joinNoticeHeight}px - var(--space-3))` }}
+            style={{
+              bottom: channelNotice
+                ? `calc(${joinNoticeHeight}px - var(--space-3))`
+                : 0,
+            }}
           >
             <ComposerRecoveryNotice recovery={queries.recovery} />
           </div>

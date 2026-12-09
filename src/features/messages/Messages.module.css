@@ -937,9 +937,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   gap: var(--space-1);
   color: var(--text-secondary);
 }
-.composerRecovery:empty {
-  display: none;
-}
 .composerRecovery > svg {
   flex: none;
 }

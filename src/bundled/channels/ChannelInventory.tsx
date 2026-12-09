@@ -111,6 +111,7 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import { useChannelRowMenu } from "./useChannelRowMenu";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
 import {
@@ -2915,6 +2916,9 @@ export function ChannelInventory({
           <p role="alert" className={styles.empty}>
             {list.error}
           </p>
+        )}
+        {rosterRecovers && (
+          <ComposerRecoveryNotice recovery={queries.recovery} />
         )}
         {startup.ready && list.status === "ready" && !channels.length && (
           <p className={styles.empty}>No channels yet.</p>

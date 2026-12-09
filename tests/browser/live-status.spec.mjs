@@ -21,7 +21,7 @@ test.describe("held setup", () => {
       window.__bannerSeen = [];
       window.__bannerObserver = new MutationObserver(() => {
         for (const status of document.querySelectorAll(
-          '[role="status"][aria-label="Live updates limited"], [data-recovery-notice]:not(:empty)',
+          '[role="status"][aria-label="Live updates limited"], [data-recovery-notice]',
         )) {
           window.__bannerSeen.push(status.textContent);
         }
@@ -89,10 +89,7 @@ test.describe("held setup", () => {
 });
 
 /** The one notice: a line above the open conversation's composer. */
-const notice = (page) =>
-  page.getByText("Buzz is having trouble connecting. Retrying automatically.", {
-    exact: true,
-  });
+const notice = (page) => page.locator("[data-recovery-notice]");
 
 for (const target of ["alpha", "profiles"]) {
   test(`quota recovery for ${target} stays quiet until attempts exhaust, then keeps retrying automatically until EOSE`, async ({

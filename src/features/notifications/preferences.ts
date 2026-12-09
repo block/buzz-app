@@ -1,3 +1,4 @@
+import { createChannelNotificationModes } from "./channel-modes";
 import {
   DEFAULT_CATEGORY_SOUNDS,
   isSoundName,
@@ -133,7 +134,9 @@ export function createNotificationPreferences(
   };
   restore();
   host?.addEventListener("storage", changed);
+  const channelModes = createChannelNotificationModes(host);
   return {
+    channelModes,
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -196,6 +199,7 @@ export function createNotificationPreferences(
     },
     dispose() {
       disposed = true;
+      channelModes.dispose();
       host?.removeEventListener("storage", changed);
       listeners.clear();
     },

@@ -46,9 +46,11 @@ const excludedTags = ["classic-scrollbars", "local-webkit", "media-recorder"];
 // first, while each flake lane's predicted wall time stays inside the budget.
 // Tests the pull request edited always run, even past it. The budget bounds
 // wall time, and shards grow with the selection, so these caps still bound
-// runner time: about eight shards of journeys, and few Vitest files.
+// runner time: about two shards of journeys, and few Vitest files. At forty
+// journeys, related ones were over half of all repeated journeys and their
+// only failures in 7,660 repetitions were one test already flaky on main.
 export const LANE_BUDGET_MINUTES = 9;
-export const RELATED_JOURNEYS = 40;
+export const RELATED_JOURNEYS = 10;
 export const RELATED_VITEST_FILES = 20;
 
 // Mirrors vitest.config.ts `include` and the Playwright testDir/testMatch.

@@ -457,21 +457,18 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   ).toBeVisible();
   const live = thread.locator("[data-conversation-activity]");
   await expect(live.getByText("Local tester", { exact: true })).toBeVisible();
-  // The live dots offer the same request's Stop on hover, without resizing.
+  // The live dots offer the same request's Stop on hover.
   const dots = live.getByRole("button", { name: /^Activity: .+ working$/ });
   const liveStop = live.getByRole("button", {
     name: "Stop Local tester",
     exact: true,
   });
-  await page.mouse.move(0, 0);
-  const resting = await dots.boundingBox();
   // Stop covers the end of the dots-only bubble once shown; hover its start.
   await dots.hover({ position: { x: 8, y: 8 } });
   await liveStop.click({ trial: true });
   await expect(
     page.getByRole("dialog", { name: "Working now", exact: true }),
   ).toHaveCount(0);
-  expect(await dots.boundingBox()).toEqual(resting);
   // The keyboard reaches the same Stop from the bubble.
   await page.mouse.move(0, 0);
   await dots.focus();
@@ -1030,6 +1027,128 @@ test.describe("Inline threads", () => {
       side.getByRole("textbox", { name: "Reply to thread", exact: true }),
     ).toBeVisible();
     await expect(page.locator("[data-details-sheet-surface]")).toHaveCount(0);
+  });
+});
+
+// Hover and focus geometry, and which focus counts as keyboard focus, need a
+// real browser. A Solo chat keeps the turn's bubble in the main timeline.
+test.describe("A Solo chat turn's inline Stop", () => {
+  test.use({ soloChannels: ["alpha"] });
+  test("shows on hover or keyboard focus, growing the end-of-chat bubble to fit", async ({
+    page,
+    app,
+    browserName,
+  }) => {
+    const tab =
+      browserName === "webkit" && process.platform === "darwin"
+        ? "Alt+Tab"
+        : "Tab";
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page.getByRole("button", { name: /^Alpha\b/ }).click();
+    await expect(page.locator("[data-channel-timeline]")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => !!window.localAgentFixture))
+      .toBe(true);
+    const now = Math.floor(Date.now() / 1000);
+    const request = app.sign({
+      kind: 9,
+      content: "Work on this",
+      created_at: now,
+      tags: [
+        ["h", "alpha"],
+        ["p", localAgentKey],
+      ],
+    });
+    app.relay.publish("primary", request);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.localAgentFixture.pending().length),
+      )
+      .toBe(1);
+    await page.evaluate(
+      (id) => window.localAgentFixture.handover(id, false),
+      request.id,
+    );
+    // A follow-up brings the turn's cue to the end of the chat.
+    app.relay.publish(
+      "primary",
+      app.sign({
+        kind: 9,
+        content: "Also, one more thing",
+        created_at: now + 1,
+        tags: [["h", "alpha"]],
+      }),
+    );
+    const end = page.locator("[data-conversation-activity]");
+    const bubble = end.getByRole("button", {
+      name: "Activity: Local tester working",
+      exact: true,
+    });
+    const stop = end.getByRole("button", { name: /^Stop Local tester\b/ });
+    const controls = bubble.locator("..");
+    const shown = stop.locator("..");
+    await expect(stop).toHaveCount(1);
+    // At rest the bubble hugs its dots and Stop is hidden.
+    await page.mouse.move(0, 0);
+    await expect(shown).toHaveCSS("opacity", "0");
+    await animationsSettled(controls);
+    const resting = await bubble.boundingBox();
+    // Hover grows it to the right, keeping the dots clear of Stop.
+    await bubble.hover({ position: { x: 8, y: 8 } });
+    await expect(shown).toHaveCSS("opacity", "1");
+    await animationsSettled(controls);
+    const [grown, dots, stopBox] = await Promise.all([
+      bubble.boundingBox(),
+      bubble.locator("[data-state]").boundingBox(),
+      stop.boundingBox(),
+    ]);
+    expect(grown.x).toBe(resting.x);
+    expect(grown.width).toBeGreaterThan(resting.width);
+    expect(stopBox.x).toBeGreaterThanOrEqual(dots.x + dots.width);
+    expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(
+      grown.x + grown.width,
+    );
+    // Closing the Activity a click opened returns focus to the bubble, but
+    // that focus came from the pointer, so Stop stays hidden.
+    await bubble.click({ position: { x: 8, y: 8 } });
+    const side = page.locator("[data-panel-workspace]");
+    await expect(
+      side.getByRole("tab", { name: "Activity", selected: true }),
+    ).toBeVisible();
+    await side
+      .getByRole("button", { name: "Close Local tester tab", exact: true })
+      .click();
+    await page.mouse.move(0, 0);
+    await expect(bubble).toBeFocused();
+    await expect(shown).toHaveCSS("opacity", "0");
+    await animationsSettled(controls);
+    expect((await bubble.boundingBox()).width).toBe(resting.width);
+    // Keyboard focus on the bubble shows Stop, grown as on hover.
+    await page.keyboard.press(tab);
+    await expect(stop).toBeFocused();
+    await page.keyboard.press(`Shift+${tab}`);
+    await expect(bubble).toBeFocused();
+    await expect(shown).toHaveCSS("opacity", "1");
+    await animationsSettled(controls);
+    expect((await bubble.boundingBox()).width).toBe(grown.width);
+
+    // A focus handoff after a pointer press, as when a clicked Stop's bubble
+    // goes away, leaves the next message bubble's Stop hidden. After keyboard
+    // navigation the same handoff shows it.
+    const row = page.locator(
+      `[data-channel-timeline] [data-message-id="${request.id}"]`,
+    );
+    const message = row.getByRole("button", { name: /^View agent activity:/ });
+    const messageStop = row.getByRole("button", { name: /^Stop Local tester/ });
+    await page.getByRole("textbox", { name: /^Message / }).click();
+    await page.mouse.move(0, 0);
+    await message.focus();
+    await expect(messageStop.locator("..")).toHaveCSS("opacity", "0");
+    await page.keyboard.press(tab);
+    await expect(messageStop).toBeFocused();
+    await message.focus();
+    await expect(messageStop.locator("..")).toHaveCSS("opacity", "1");
   });
 });
 

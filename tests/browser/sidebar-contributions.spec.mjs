@@ -1032,6 +1032,21 @@ appTest.describe("Solo header accessories", () => {
         const actions = group.getByRole("button", {
           name: `Actions for ${title}`,
         });
+        // A pointer that lands straight on the resting chip's trailing part,
+        // where the hidden New task and revealed actions sit, opens the Lead.
+        const pressRestingChip = async () => {
+          await page.mouse.move(0, 0);
+          await expect(actions).toHaveCSS("opacity", "0");
+          const resting = await chip.boundingBox();
+          await page.mouse.move(
+            resting.x + resting.width - 24,
+            resting.y + resting.height / 2,
+          );
+          await expect(actions).toHaveCSS("opacity", "1");
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(chip).toHaveAttribute("aria-current", "page");
+        };
         // The name truncates before the chip, and the chip stays on its line.
         const layout = () =>
           group.evaluate((element) => {
@@ -1085,8 +1100,7 @@ appTest.describe("Solo header accessories", () => {
           );
           await shot(`row-hover-${mode}`);
         }
-        await chip.click();
-        await expect(chip).toHaveAttribute("aria-current", "page");
+        await pressRestingChip();
         // An open Lead marks only its chip: the unselected row, and so its
         // Actions button, keeps the sidebar's ink.
         const ink = await actions.evaluate((element) => {
@@ -1118,17 +1132,7 @@ appTest.describe("Solo header accessories", () => {
         await page.mouse.move(0, 0);
         await expect(newTask).toHaveCount(0);
         expect((await layout()).truncated).toBe(true);
-        // A pointer that lands straight on the resting chip's trailing end
-        // keeps the chip under it, though the revealed Actions need its place.
-        const resting = await chip.boundingBox();
-        await page.mouse.move(
-          resting.x + resting.width - 6,
-          resting.y + resting.height / 2,
-        );
-        await expect(actions).toHaveCSS("opacity", "1");
-        await page.mouse.down();
-        await page.mouse.up();
-        await expect(chip).toHaveAttribute("aria-current", "page");
+        await pressRestingChip();
         await channel.hover({ position: { x: 60, y: 8 } });
         await expect(actions).toHaveCSS("opacity", "1");
         await expect

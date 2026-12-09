@@ -2156,21 +2156,38 @@
           :has([aria-expanded="true"][aria-haspopup]),
           [data-context-menu-present] > *
         )
-      )
-      [data-navigation-reveal] {
-      --navigation-heading-hover-transition: opacity
-        var(--sidebar-action-hover-timing, 0s)
-        var(--sidebar-action-hover-delay, 0s);
-      transition: var(--navigation-heading-hover-transition);
+      ) {
+      --navigation-heading-enter-delay: var(
+        --sidebar-action-hover-enter-delay,
+        0s
+      );
+
+      & [data-navigation-reveal] {
+        --navigation-heading-hover-transition: opacity
+          var(--sidebar-action-hover-timing, 0s)
+          var(--sidebar-action-hover-delay, 0s);
+        transition: var(--navigation-heading-hover-transition);
+      }
     }
 
-    .navigation-section-heading-buttons[data-navigation-reveal] {
+    .navigation-section-heading-buttons[data-navigation-reveal],
+    .navigation-section-heading-actions[data-navigation-reveal] {
+      /* Clip the hidden strip's hit area without removing its keyboard targets. */
+      --navigation-heading-layout-hold: var(
+        --sidebar-action-hover-duration,
+        0s
+      );
+      --navigation-heading-clip-transition: clip-path 0s
+        var(--navigation-heading-layout-hold) allow-discrete;
+      clip-path: inset(50%);
       pointer-events: none;
+      transition:
+        var(--navigation-heading-hover-transition, opacity 0s),
+        var(--navigation-heading-clip-transition);
     }
 
     .navigation-section-heading-actions[data-navigation-reveal] {
       z-index: 1;
-      pointer-events: none;
     }
 
     /* Hidden actions stay on one start-aligned line, so they take no height
@@ -2184,8 +2201,9 @@
          directly, so those temporary measurements never start a transition. */
       transition:
         var(--navigation-heading-hover-transition, opacity 0s),
-        --navigation-heading-actions-width
-        var(--sidebar-action-hover-duration, 0s) step-end;
+        var(--navigation-heading-clip-transition),
+        --navigation-heading-actions-width var(--navigation-heading-layout-hold)
+        step-end;
     }
 
     /* Actions that can't fit beside the label keep their wrapped row while
@@ -2270,16 +2288,15 @@
           > [data-has-metadata]
       ) {
       > [data-navigation-reveal] {
-        --sidebar-action-hover-delay: var(
-          --sidebar-action-hover-enter-delay,
-          0s
-        );
+        --sidebar-action-hover-delay: var(--navigation-heading-enter-delay, 0s);
+        --navigation-heading-layout-hold: var(--sidebar-action-hover-delay);
+        clip-path: none;
         opacity: 1;
         pointer-events: auto;
       }
       > [data-navigation-reveal-rest] {
         visibility: hidden;
-        transition: none;
+        transition: visibility 0s var(--navigation-heading-enter-delay, 0s);
       }
     }
 
@@ -2311,18 +2328,20 @@
       [data-navigation-reveal]:not(
           [data-has-metadata] > .navigation-section-heading-buttons
         ) {
-        --sidebar-action-hover-delay: var(
-          --sidebar-action-hover-enter-delay,
-          0s
-        );
+        --sidebar-action-hover-delay: var(--navigation-heading-enter-delay, 0s);
         opacity: 1;
 
+        &:is(
+            .navigation-section-heading-actions,
+            .navigation-section-heading-buttons
+          ) {
+          --navigation-heading-layout-hold: var(--sidebar-action-hover-delay);
+          clip-path: none;
+        }
+
         &.navigation-section-heading-actions[data-navigation-reveal="true"] {
-          flex-wrap: wrap;
-          justify-content: flex-end;
           --navigation-heading-actions-width: 100%;
           overflow: visible;
-          transition: var(--navigation-heading-hover-transition, opacity 0s);
         }
 
         &.navigation-section-heading-actions

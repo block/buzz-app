@@ -6,14 +6,14 @@ import { ScheduledBadge, ScheduledPage } from "./ScheduledPage";
 export const inject = ["pages", "relay", "navigation"];
 
 /** Every scheduled message in the community, listed in the sidebar while
- * there is one to show. */
+ * there is one to show. The page itself stays, for an open page, a reload
+ * before the first read, and Back. */
 export const apply: PluginModule["apply"] = (ctx) => {
   const { relay, navigation } = ctx;
   const page = {
     id: "scheduled",
     title: "Scheduled",
     layout: "workspace",
-    primary: true,
     badge: () => <ScheduledBadge relay={relay} />,
     component: () => <ScheduledPage relay={relay} navigator={navigation} />,
   } as const;
@@ -21,13 +21,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
     let bound: ScheduledSends | undefined;
     let unbind: (() => void) | undefined;
     let remove: (() => void) | undefined;
+    let listed: boolean | undefined;
     const show = () => {
       const visible = !!bound?.snapshot().schedules.some(needsAttention);
-      if (visible && !remove) remove = ctx.pages.register(page);
-      else if (!visible && remove) {
-        remove();
-        remove = undefined;
-      }
+      if (visible === listed) return;
+      remove?.();
+      remove = ctx.pages.register({ ...page, primary: visible });
+      listed = visible;
     };
     const bind = () => {
       const connection = relay.snapshot();

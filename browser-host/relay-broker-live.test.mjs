@@ -228,7 +228,8 @@ test("an advertised release window and send_later limits cross the real broker w
     window: 900,
     textRetention: 604_800,
     statusRetention: 2_592_000,
-    maxContentLen: 393_216,
+    // Within what one complete read can return, so it crosses unchanged.
+    maxContentLen: 32_768,
     maxLimit: 200,
     relaySelf,
   };

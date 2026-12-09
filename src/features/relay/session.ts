@@ -2180,7 +2180,19 @@ export function createRelaySession(
           ...(transport.scheduledSends.readLimits
             ? { readLimits: transport.scheduledSends.readLimits }
             : {}),
-          sign: (template, signal) => writer.sign(template, signal),
+          // A scheduled message gets the outbox's pre-sign checks; the relay
+          // checks again at release.
+          sign: async (template, signal) => {
+            if (template.kind === 9) {
+              validateChannelWrite(template);
+              validateNewRecipients(template);
+              await preflightMentions(
+                { ...template, id: "", pubkey: transport.viewer },
+                signal,
+              );
+            }
+            return writer.sign(template, signal);
+          },
           query: (filters, signal) => transport.query(filters, signal),
           follow: (filters, sink) => traffic?.followOwn?.(filters, sink),
           publish: (event, signal) => writer.publish(event, signal),

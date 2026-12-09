@@ -17,6 +17,12 @@ export const SCHEDULE_MAX_QUERY_LIMIT = 2000;
 /** Longest `release_window` a client honours. NIP-SL caps it at the relay's
  * `created_at` tolerance; a larger value is a broken descriptor. */
 export const SCHEDULE_MAX_RELEASE_WINDOW_SECS = 86_400;
+/** Largest complete-read response either host accepts. */
+export const SCHEDULE_QUERY_MAX_BYTES = 16 * 1024 * 1024;
+/** A complete read returns up to `2 * max_pending` instructions in one
+ * response. Each takes its escaped content (at most twice its bytes) and this
+ * much for its other fields, so larger content than the share is refused. */
+const SCHEDULE_EVENT_OVERHEAD_BYTES = 1024;
 
 export type ScheduledSendLimits = Readonly<{
   /** New sends and replacements are accepted; when false only cancels and reads are. */
@@ -112,6 +118,12 @@ function buildScheduledSendLimits(raw: {
     maxLimit < 2 * maxPending
   )
     return undefined;
+  const readShare = Math.floor(
+    (SCHEDULE_QUERY_MAX_BYTES / (2 * maxPending) -
+      SCHEDULE_EVENT_OVERHEAD_BYTES) /
+      2,
+  );
+  if (readShare < 1) return undefined;
   return Object.freeze({
     accepting: raw.accepting,
     maxAhead,
@@ -119,7 +131,7 @@ function buildScheduledSendLimits(raw: {
     window,
     textRetention,
     statusRetention,
-    maxContentLen,
+    maxContentLen: Math.min(maxContentLen, readShare),
     maxLimit,
     relaySelf: raw.relaySelf,
   });

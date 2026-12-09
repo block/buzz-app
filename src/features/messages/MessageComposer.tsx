@@ -1717,7 +1717,8 @@ function Composer({
     ).filter((row) => !row.threadRootId);
   // A member not yet known to be an agent (say, an unloaded profile) is a
   // person: routing stays off and mentions in the text decide.
-  const routing = solo && !withPeople && agentsOnly && !editing.target;
+  const routing =
+    solo && !withPeople && agentsOnly && !editing.target && !replacing;
   /** A Solo chat only references a person outside it: that tag notifies
    * nobody, so it neither replaces the toolbar's agents nor joins them. Until
    * the session has read all its agents, an outside name may be the viewer's
@@ -2050,7 +2051,12 @@ function Composer({
     : !!session.attachments;
   const voice = useVoiceCapture(
     attachments.store,
-    !active || editingDisabled || !!editing.target || !canAttach || replyHeld,
+    !active ||
+      editingDisabled ||
+      !!editing.target ||
+      !!replacing ||
+      !canAttach ||
+      replyHeld,
     refuseAttachment,
   );
   useEffect(() => {
@@ -2242,7 +2248,13 @@ function Composer({
       hidden = false,
     ) => {
       traceDraft(scope, draftKey, "reconcile", diagnosticEditor);
-      if (submission || editing.target || writing.current) return;
+      if (
+        submission ||
+        editing.target ||
+        replacingRef.current ||
+        writing.current
+      )
+        return;
       const currentPurgeToken = viewScopePurgeToken(scope);
       if (currentPurgeToken !== undefined && currentPurgeToken !== purgeToken) {
         setAccepted(undefined);
@@ -2317,7 +2329,7 @@ function Composer({
       if (!stickyPicks && recovering) setPicks(recoveredPicks ?? {});
     },
   );
-  const editingDraft = !!editing.target;
+  const editingDraft = !!editing.target || !!replacing;
   const deferredRecovery = useRef<RecoveredSend | undefined>(undefined);
   const wasEditing = useRef(false);
   useEffect(() => {
@@ -2350,9 +2362,10 @@ function Composer({
     return stop;
   }, [scope, submission, editingDraft, session, recoveryKey, draftKey]);
   const receiveRecovery = useEffectEvent((recovered: RecoveredSend) => {
-    if (editing.target) deferredRecovery.current = recovered;
+    const hidden = editing.target || replacingRef.current;
+    if (hidden) deferredRecovery.current = recovered;
     reconcileDraft(recovered.draft, recovered.picks);
-    if (!editing.target) {
+    if (!hidden) {
       takeMissedRecovery(session, recoveryKey);
       setError(errorForRecovery(recovered.preparationError));
     }
@@ -2449,7 +2462,7 @@ function Composer({
       setError("This message is no longer available to edit.");
       return;
     }
-    if (editing.target) {
+    if (editing.target || replacingRef.current) {
       setError("Finish or cancel your current edit first.");
       input.current.focus();
       return;
@@ -2479,7 +2492,7 @@ function Composer({
       !input.current
     )
       return;
-    if (editing.target) {
+    if (editing.target || replacingRef.current) {
       setError("Finish or cancel your current edit first.");
       input.current.focus();
       return;
@@ -2569,7 +2582,12 @@ function Composer({
     setError(undefined);
     input.current.focus();
   };
-  useScheduledEditRequest(channelId, threadRootId, startScheduledEdit);
+  // A scheduled reply is filed under the root its send names.
+  useScheduledEditRequest(
+    channelId,
+    threadRootId ? (sourceRootId ?? threadRootId) : undefined,
+    startScheduledEdit,
+  );
   useEffect(() => {
     if (!editScope) return;
     const start = (row: ChannelMessage) => startEdit(row);
@@ -3753,7 +3771,8 @@ function Composer({
             .map((person) => person.pubkey)
         : undefined;
     const capturedRecipients = routing ? recipientsNow : captured.recipients;
-    const capturedAttachments = attachments.store.snapshot();
+    // A scheduled edit keeps its own attachments; staged files stay in the draft.
+    const capturedAttachments = replaced ? [] : attachments.store.snapshot();
     // Mention resolution can update recipients before their picker commits.
     // Capture only a snapshot validated for the saved choices being sent.
     const capturedPicks = picksNow.picks;
@@ -3763,6 +3782,7 @@ function Composer({
       : { ...capturedPicks, ...(choicesNow?.value ?? {}) };
     const command =
       onCommand &&
+      at === undefined &&
       !captured.recipients.length &&
       !captured.pending?.length &&
       !captured.forward &&
@@ -4439,7 +4459,7 @@ function Composer({
         layerInView(details, channelId, composerView)
       )
         layerAddress?.dismiss(details);
-      attachments.store.clear();
+      if (!replaced) attachments.store.clear();
       completion.invalidate();
       clearMediaTime?.();
       const changed =
@@ -4481,15 +4501,15 @@ function Composer({
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
       if (id) onSend?.(id);
-      finishDraft(pending);
       if (replaced) {
-        // The draft set aside for the edit comes back, saved again.
-        const saved = beforeEdit.current?.value;
+        // The edit never wrote the saved draft. The draft set aside for it
+        // comes back, and leaving the edit reads any newer saved one.
+        recoveryFor(session).delete(recoveryKey);
+        setAccepted(undefined);
         replacingRef.current = undefined;
         setReplacing(undefined);
-        if (saved) saveDraft(saved);
         restoreBeforeEdit();
-      }
+      } else finishDraft(pending);
     } catch (reason) {
       if (live.current && !attempt.signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -4620,7 +4640,8 @@ function Composer({
     named.map((person) => person.pubkey),
     (a, b) => a === b,
   );
-  const attachDisabled = editingDisabled || !!editing.target || replyHeld;
+  const attachDisabled =
+    editingDisabled || !!editing.target || !!replacing || replyHeld;
   const renderLeadingTools = useCallback(
     (tools: ReactNode) => (
       <>
@@ -4764,7 +4785,7 @@ function Composer({
           }
           onKeyDown={(event) => {
             if (
-              editing.target &&
+              (editing.target || replacing) &&
               event.key === "Escape" &&
               !event.defaultPrevented &&
               !event.nativeEvent.isComposing &&
@@ -4773,7 +4794,9 @@ function Composer({
             ) {
               event.preventDefault();
               event.stopPropagation();
-              if (!editing.busy) editing.close();
+              if (replacing) {
+                if (!sending) closeScheduledEdit();
+              } else if (!editing.busy) editing.close();
             }
           }}
           onPasteCapture={(event) => {
@@ -4926,7 +4949,7 @@ function Composer({
                 }}
               />
             )}
-            {!editing.target && (
+            {!editing.target && !replacing && (
               <ComposerAttachments
                 media={session.media}
                 renderers={extensions?.attachments}
@@ -5409,7 +5432,9 @@ function Composer({
                   void send(true);
                 }}
                 style={editing.target ? undefined : accentButtonStyle}
-                aria-label={editing.target ? "Save changes" : "Send message"}
+                aria-label={
+                  editing.target || replacing ? "Save changes" : "Send message"
+                }
                 aria-describedby={
                   !editing.target && forwarded.disclosure
                     ? forwardDisclosureId
@@ -5418,7 +5443,7 @@ function Composer({
                 title={
                   replyHeld
                     ? "Checking where replies go…"
-                    : editing.target
+                    : editing.target || replacing
                       ? "Save changes"
                       : compacting
                         ? "Wait for compaction to finish, or interrupt it."

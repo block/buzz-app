@@ -266,10 +266,27 @@ describe("NIP-SL descriptor & plaintext wire contract", () => {
       window: 900,
       textRetention: 604_800,
       statusRetention: 2_592_000,
-      maxContentLen: 393_216,
+      // 2 * max_pending instructions must fit one 16 MiB complete read.
+      maxContentLen: 41_431,
       maxLimit: 200,
       relaySelf: relayPk,
     });
+    const sized = (max_pending: number, max_content_len: number) => {
+      const later = validNip11().send_later as {
+        limitation: Record<string, number>;
+      };
+      return scheduledSendLimits(
+        validNip11({
+          limitation: { max_limit: 2 * max_pending },
+          send_later: {
+            ...later,
+            limitation: { ...later.limitation, max_pending, max_content_len },
+          },
+        }),
+      );
+    };
+    expect(sized(100, 4096)?.maxContentLen).toBe(4096);
+    expect(sized(8192, 393_216)).toBeUndefined();
 
     // Legacy pre-rename extension / field names must be rejected.
     expect(
@@ -859,6 +876,73 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
         ],
       }),
     ).rejects.toThrow("An edit can't move a scheduled message.");
+  });
+
+  it("keeps a scheduled message's mentions through a text-only edit and takes only its emoji from the new text", async () => {
+    const h = makeHarness();
+    const id = "e".repeat(32);
+    const mention = ["p", otherPk];
+    const inner = signAs(authorSk, {
+      kind: 9,
+      created_at: nowSec() + 3600,
+      content: "@Agent do X :old:",
+      tags: [
+        ["h", "c1"],
+        mention,
+        ["emoji", "old", "https://example.org/old.png"],
+      ],
+    });
+    h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
+    await h.client.refresh();
+
+    // The edit text carries no recipients, as the composer builds it.
+    const added = ["emoji", "new", "https://example.org/new.png"];
+    await h.client.edit(id, {
+      kind: 9,
+      content: "[@Agent](nostr:npub) do Y :new:",
+      tags: [["h", "c1"], added],
+    });
+    const edited = h.published.at(-1);
+    if (!edited) throw new Error("Expected edited instruction");
+    expect(openScheduledInstruction(edited, authorPk)?.message?.tags).toEqual([
+      ["h", "c1"],
+      mention,
+      added,
+    ]);
+  });
+
+  it("reads everything again when the connection ends its live follow, and not otherwise", async () => {
+    let follows = 0;
+    let sink: OwnSink | undefined;
+    let queries = 0;
+    const h = makeHarness({
+      follow: (_filters, next) => {
+        follows++;
+        sink = next;
+        queueMicrotask(() => next.eose());
+        return () => {};
+      },
+      query: async () => {
+        queries++;
+        return [];
+      },
+    });
+    await h.client.refresh();
+    const afterRead = queries;
+    expect(follows).toBe(1);
+
+    // A renewal ends the live follow without a reconnect.
+    sink?.closed("disconnected: live connection lost");
+    await vi.waitFor(() => expect(follows).toBe(2));
+    await vi.waitFor(() => expect(queries).toBeGreaterThan(afterRead));
+    await vi.waitFor(() => expect(h.client.snapshot().status).toBe("ready"));
+
+    const settled = queries;
+    sink?.closed("error: own sync capacity reached");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(follows).toBe(2);
+    expect(queries).toBe(settled);
+    h.abort();
   });
 
   it("enforces viewer binding, key allowlist, #d format, and maxLimit on isScheduledSendQuery", () => {

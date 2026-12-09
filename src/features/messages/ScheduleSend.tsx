@@ -462,11 +462,19 @@ export function ScheduleSend({
 
 let editRequest: ScheduledSend | undefined;
 const editListeners = new Set<() => void>();
+/** How long a request waits for its conversation's composer to mount. */
+const EDIT_REQUEST_MS = 5_000;
 
-/** Asks the composer of the message's conversation to load it for editing. */
+/** Asks the composer of the message's conversation to load it for editing.
+ * A request no composer takes soon is dropped, so it never takes over a
+ * composer opened later. */
 export function requestScheduledEdit(item: ScheduledSend) {
   editRequest = item;
   for (const listener of editListeners) listener();
+  if (editRequest === item)
+    setTimeout(() => {
+      if (editRequest === item) editRequest = undefined;
+    }, EDIT_REQUEST_MS);
 }
 
 /** The composer for this conversation takes a waiting edit request, now or

@@ -149,6 +149,7 @@ import {
   SCHEDULE_KIND,
   SCHEDULE_MAX_EVENT_BYTES,
   SCHEDULE_MAX_QUERY_LIMIT,
+  SCHEDULE_QUERY_MAX_BYTES,
   isScheduledSendQuery,
   mentionsScheduledSendKind,
   scheduledSendLimits,
@@ -209,8 +210,7 @@ const MAX_FILTERS = 4,
   UPSTREAM_TIMEOUT_MS = 20000,
   KEEPALIVE_MS = 60000,
   AUTHORITY_TTL_MS = 30000,
-  MAX_NIP11_BYTES = 1024 * 1024,
-  SCHEDULE_QUERY_MAX_BYTES = 16 * 1024 * 1024;
+  MAX_NIP11_BYTES = 1024 * 1024;
 
 async function readBoundedText(response, maxBytes, label) {
   if (!response.body) throw new Error(`${label} response missing`);

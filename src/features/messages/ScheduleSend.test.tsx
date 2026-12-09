@@ -17,6 +17,7 @@ import type {
 } from "../relay/scheduled-sends";
 import type { RelaySession } from "../relay/session";
 import {
+  requestScheduledEdit,
   ScheduleSend,
   ScheduleTimeDialog,
   useScheduledEditRequest,
@@ -299,6 +300,30 @@ it("copies, recovers failed rows, and hands edits to the composer from their act
   await waitFor(() =>
     expect(screen.queryByText("see you Monday")).not.toBeInTheDocument(),
   );
+});
+
+it("hands an edit to the composer of its thread, or drops it when none takes it", () => {
+  vi.useFakeTimers();
+  const reply = row({ rootId: "r".repeat(64) });
+  const start = vi.fn();
+  function ThreadListener() {
+    useScheduledEditRequest("c1", reply.rootId, start);
+    return null;
+  }
+  const { unmount } = render(<ThreadListener />);
+  act(() => requestScheduledEdit(reply));
+  expect(start).toHaveBeenCalledWith(reply);
+  unmount();
+
+  // No composer for its conversation: the request expires, so a composer
+  // opened later is not taken over.
+  start.mockClear();
+  act(() => requestScheduledEdit(reply));
+  act(() => {
+    vi.advanceTimersByTime(5_000);
+  });
+  render(<ThreadListener />);
+  expect(start).not.toHaveBeenCalled();
 });
 
 it("refreshes through the release window without re-renders postponing the timer", async () => {

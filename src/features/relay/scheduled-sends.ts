@@ -404,14 +404,23 @@ export function createScheduledSends(options: {
     drainLive();
   };
 
+  // A live follow the connection ended, as a renewal does, missed whatever
+  // was stored meanwhile: it owes a complete read, which waits for the socket.
+  const followEnded = (reason: string) => {
+    if (reason.startsWith("disconnected:"))
+      queueMicrotask(() => capability.reconnected());
+  };
+
   function ensureFollow() {
     if (signal.aborted || activeFollow || loading) return;
     let stop: (() => void) | undefined;
     stop = options.follow(ownFilters(), {
       event: handleLiveEvent,
       eose: () => {},
-      closed: () => {
-        if (activeFollow === stop) activeFollow = undefined;
+      closed: (reason) => {
+        if (activeFollow !== stop) return;
+        activeFollow = undefined;
+        followEnded(reason);
       },
     });
     if (stop) activeFollow = stop;
@@ -1189,6 +1198,7 @@ export function createScheduledSends(options: {
                 failed();
               } else if (activeFollow === stop) {
                 activeFollow = undefined;
+                followEnded(reason);
               }
             },
           });
@@ -1411,21 +1421,20 @@ export function createScheduledSends(options: {
           ]);
         if (!current.message || where(template) !== where(current.message))
           throw new Error("An edit can't move a scheduled message.");
-        // It keeps the attachments it was scheduled with, as a message edit
-        // keeps its source's imeta.
-        const added = new Set(
-          template.tags.map((value) => JSON.stringify(value)),
-        );
-        const attachments = current.message.tags.filter(
-          (value) => value[0] === "imeta" && !added.has(JSON.stringify(value)),
-        );
+        // As a message edit keeps its source's metadata, it keeps the tags it
+        // was scheduled with (recipients, attachments, routing): only its
+        // custom emoji follow the new text.
+        const emoji = (value: readonly string[]) => value[0] === "emoji";
         const currentNow = now();
         return resign(
           current,
           Math.max(current.sendAt ?? currentNow, currentNow),
           {
             ...template,
-            tags: [...template.tags, ...attachments],
+            tags: [
+              ...current.message.tags.filter((value) => !emoji(value)),
+              ...template.tags.filter(emoji),
+            ],
           },
         );
       }),

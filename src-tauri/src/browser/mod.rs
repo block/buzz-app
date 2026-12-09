@@ -576,6 +576,10 @@ fn build_contents(
     let window_handoff = handoff.clone();
     // A link for a new tab or window opens in the system browser.
     let permissions = platform::deny_permissions(&guest, move |target| {
+        // A page's own window.open skips the navigation handler.
+        if window_handoff.intercept(target) {
+            return;
+        }
         if let Ok(url) = window_policy.validate(target) {
             if !(window_handoff.open)(url.as_str()) {
                 window_handoff.snapshot.borrow_mut().error =

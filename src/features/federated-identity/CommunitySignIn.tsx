@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useReducer,
   useRef,
   useState,
@@ -70,29 +69,6 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
     identity?.snapshot ?? noSnapshot,
   );
   return savedSignInTrouble(state);
-}
-/** The first `savedSignInTrouble` among these sign-in servers, as they
- * change. Pass a stable array. */
-export function useFirstSavedSignInTrouble(
-  identities: readonly (FederatedIdentity | undefined)[],
-) {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const stops = identities.map((identity) => identity?.subscribe(listener));
-      return () => {
-        for (const stop of stops) stop?.();
-      };
-    },
-    [identities],
-  );
-  const read = () => {
-    for (const identity of identities) {
-      const trouble = savedSignInTrouble(identity?.snapshot());
-      if (trouble) return trouble;
-    }
-    return undefined;
-  };
-  return useSyncExternalStore(subscribe, read, read);
 }
 /** The sign-in session for the community's own server, when it has one. */
 export function communityIdentity(

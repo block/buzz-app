@@ -21,7 +21,7 @@ test.describe("held setup", () => {
       window.__bannerSeen = [];
       window.__bannerObserver = new MutationObserver(() => {
         for (const status of document.querySelectorAll(
-          '[role="status"][aria-label="Live updates limited"], .buzz-toast',
+          '[role="status"][aria-label="Live updates limited"], [data-composer-recovery], button[aria-label="Buzz is having trouble connecting"]',
         )) {
           window.__bannerSeen.push(status.textContent);
         }
@@ -88,11 +88,20 @@ test.describe("held setup", () => {
   });
 });
 
+/** The top bar icon: the one notice on every page. */
 const notice = (page) =>
-  page.getByRole("dialog", {
+  page.getByRole("button", {
     name: "Buzz is having trouble connecting",
     exact: true,
   });
+/** The same trouble, said above the open conversation's composer. */
+const line = (page) =>
+  page
+    .getByText("Buzz is having trouble connecting. Retrying automatically.", {
+      exact: true,
+    })
+    // The top bar announces the same words to assistive technology.
+    .and(page.locator(":not([role=status])"));
 
 for (const target of ["alpha", "profiles"]) {
   test(`quota recovery for ${target} stays quiet until attempts exhaust, then keeps retrying automatically until EOSE`, async ({
@@ -172,22 +181,8 @@ for (const target of ["alpha", "profiles"]) {
         await expect(warning).toHaveCount(0);
       }
     }
-    if (target === "alpha") {
-      const header = page.locator(".shell-header");
-      await header.evaluate((node) => node.classList.add("shell-header-mac"));
-      await expect
-        .poll(() =>
-          page
-            .locator(".buzz-toast")
-            .evaluate((node) => node.getBoundingClientRect().top),
-        )
-        .toBe(12);
-      await header.evaluate((node) =>
-        node.classList.remove("shell-header-mac"),
-      );
-    }
-    // The notice keeps showing while the retried REQ waits for EOSE, and it
-    // floats above the composer without covering Send.
+    // The notice keeps showing while the retried REQ waits for EOSE, and its
+    // line sits above the composer without covering Send.
     for (const width of [390, 800, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page
@@ -202,6 +197,7 @@ for (const target of ["alpha", "profiles"]) {
       await expect(notice(page)).toHaveCount(1); // Diagnostics must not duplicate it.
       await expect(warning).toHaveCount(0);
       await expect(notice(page)).toBeInViewport({ ratio: 1 });
+      await expect(line(page)).toBeInViewport({ ratio: 1 });
       const composer = page
         .getByRole("textbox", {
           name: "Message #Alpha",
@@ -210,7 +206,7 @@ for (const target of ["alpha", "profiles"]) {
         .locator("xpath=ancestor::form");
       await expect
         .poll(async () => {
-          const box = await notice(page).boundingBox();
+          const box = await line(page).boundingBox();
           const form = await composer.boundingBox();
           return box && form ? box.y + box.height <= form.y : false;
         })
@@ -231,6 +227,7 @@ for (const target of ["alpha", "profiles"]) {
     // No click: the retried REQ reaching EOSE ends recovery.
     app.relay.releaseEose(target);
     await expect(notice(page)).toHaveCount(0);
+    await expect(line(page)).toHaveCount(0);
     await expect(
       page.getByText("Live updates: stream established", { exact: true }),
     ).toBeVisible();
@@ -272,7 +269,7 @@ test("long recovery stays above the composer at enlarged text size", async ({
     "alpha",
     `error: ${"Unavailable".repeat(160)}`,
   );
-  const warning = notice(page);
+  const warning = line(page);
   // Jump the quiet delay only once recovery has started: its retry REQ shows
   // the app received the failure.
   await expect.poll(requests).toBeGreaterThan(before);
@@ -293,13 +290,8 @@ test("long recovery stays above the composer at enlarged text size", async ({
       );
     })
     .toBe(true);
-  await expect(warning).toHaveText(
-    /^Buzz is having trouble connectingRetrying automatically\.$/,
-  );
-  // Recovery retries on its own: the only button dismisses the notice.
-  await expect(warning.getByRole("button")).toHaveAccessibleName(
-    "Dismiss notification",
-  );
+  // Recovery retries on its own: nothing to press.
+  await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await form
     .getByRole("button", { name: "Send message", exact: true })
     .click({ trial: true });
@@ -307,14 +299,14 @@ test("long recovery stays above the composer at enlarged text size", async ({
     path: testInfo.outputPath("recovery-long-enlarged.png"),
   });
   app.relay.releaseEose("alpha");
-  await expect(notice(page)).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
   await expect(input).toHaveText("Unsent recovery draft");
 });
 
-// Two communities fail together: one toast, which dismisses into one top
-// bar icon whose popover names both by tap, with nothing to press. The icon
-// goes when both have recovered.
-test("a dismissed recovery toast leaves an icon that names every failing community", async ({
+// Two communities fail together: one top bar icon whose popover names both
+// by tap, with nothing to press. The composer says it of its own community.
+// Both go when the communities have recovered.
+test("the recovery icon names every failing community", async ({
   page,
   app,
 }) => {
@@ -342,43 +334,24 @@ test("a dismissed recovery toast leaves an icon that names every failing communi
     await expect
       .poll(() => requests(community))
       .toBeGreaterThan(before[community]);
+  await expect(notice(page)).toHaveCount(0);
   await page.clock.fastForward(30_000);
-  const icon = page.getByRole("button", {
+  await expect(line(page)).toBeVisible();
+  await notice(page).click();
+  await page.clock.runFor(1000);
+  const popover = page.getByRole("dialog", {
     name: "Buzz is having trouble connecting",
     exact: true,
   });
-  await expect(notice(page)).toHaveCount(1);
-  await expect(icon).toHaveCount(0);
-  // Dismiss shows on hover; the paused clock holds the toast mid-entrance.
-  await page.clock.runFor(1000);
-  // Another notice may carry the same title; dismissal leaves it alone.
-  await page.evaluate(() => {
-    const other = document.createElement("div");
-    other.className = "buzz-toast";
-    other.textContent = "Buzz is having trouble connecting to a plugin";
-    document.body.prepend(other);
-  });
-  await notice(page).hover();
-  await page.clock.runFor(1000);
-  await notice(page)
-    .getByRole("button", { name: "Dismiss notification", exact: true })
-    .click();
-  await page.clock.runFor(1000);
-  await expect(notice(page)).toHaveCount(0);
-  // The copy of the toast that shrinks into the icon is gone too.
-  await expect(page.getByText("Retrying automatically.")).toHaveCount(0);
-  await expect(page.getByText("trouble connecting to a plugin")).toBeVisible();
-  await icon.click();
-  await page.clock.runFor(1000);
-  const popover = notice(page);
   await expect(popover.getByRole("listitem")).toHaveText([
     "Primary",
     "Secondary",
   ]);
   await expect(popover.getByRole("button")).toHaveCount(0);
   app.relay.releaseEose("alpha");
-  await expect(icon).toHaveCount(0);
+  await expect(notice(page)).toHaveCount(0);
   await expect(popover).toHaveCount(0);
+  await expect(line(page)).toHaveCount(0);
 });
 
 async function openDiagnostics(page) {

@@ -30,7 +30,7 @@ tall(
   async ({ page, app }) => {
     await open(page, app, { cold: true });
     await expect(
-      page.getByRole("dialog", {
+      page.getByRole("button", {
         name: "Buzz is having trouble connecting",
         exact: true,
       }),
@@ -73,7 +73,7 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
   // Hold the opening's read: the top is then a short scroll away.
   await open(page, app, { cold: true, hold: true });
   await expect(
-    page.getByRole("dialog", {
+    page.getByRole("button", {
       name: "Buzz is having trouble connecting",
       exact: true,
     }),
@@ -183,7 +183,7 @@ test("returning to a read in flight continues history loading on wheel without a
 }) => {
   await open(page, app, { cold: true });
   await expect(
-    page.getByRole("dialog", {
+    page.getByRole("button", {
       name: "Buzz is having trouble connecting",
       exact: true,
     }),
@@ -234,7 +234,7 @@ test("saved top resumes automatic history on an upward gesture after remount", a
   // The saved top stays in the head the reload reads.
   await open(page, app, { cold: true, hold: true });
   await expect(
-    page.getByRole("dialog", {
+    page.getByRole("button", {
       name: "Buzz is having trouble connecting",
       exact: true,
     }),
@@ -263,7 +263,7 @@ test("saved top resumes automatic history on an upward gesture after remount", a
   await openPage(page, "Messages");
   await expect(history(page)).toBeVisible();
   await expect(
-    page.getByRole("dialog", {
+    page.getByRole("button", {
       name: "Buzz is having trouble connecting",
       exact: true,
     }),
@@ -285,7 +285,7 @@ test.describe("quota retry without threshold-driven continuation", () => {
   }) => {
     await open(page, app, { cold: true });
     await expect(
-      page.getByRole("dialog", {
+      page.getByRole("button", {
         name: "Buzz is having trouble connecting",
         exact: true,
       }),

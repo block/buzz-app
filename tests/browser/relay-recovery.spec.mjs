@@ -74,7 +74,7 @@ test("relay reads recover automatically after the network returns", async ({
     "alpha",
     Array.from({ length: 500 }, () => missed),
   );
-  const notice = page.getByRole("dialog", {
+  const notice = page.getByRole("button", {
     name: "Buzz is having trouble connecting",
     exact: true,
   });
@@ -87,9 +87,14 @@ test("relay reads recover automatically after the network returns", async ({
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(30_000);
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText("Retrying automatically.");
-  // It is the one report: no button, no strip above the composer and no
-  // failed read repeated in the timeline or panels.
+  // The open conversation says so above its composer.
+  await expect(
+    page
+      .getByRole("region", { name: "Alpha" })
+      .getByText("Buzz is having trouble connecting. Retrying automatically."),
+  ).toBeVisible();
+  // It is the one report: no button to retry and no failed read repeated in
+  // the timeline or panels.
   await expect(page.getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await expect(
     page.getByRole("status", { name: "Live updates limited" }),

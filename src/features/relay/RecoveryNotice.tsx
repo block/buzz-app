@@ -101,6 +101,7 @@ export function useHeadReadPending(
 }
 
 export const RECOVERY_TITLE = "Buzz is having trouble connecting";
+export const RECOVERY_RETRYING = "Retrying automatically.";
 
 /** A recovery to observe: its state, and no way to drive it. */
 export type RecoveryView = Pick<RelayRecovery, "snapshot" | "subscribe">;

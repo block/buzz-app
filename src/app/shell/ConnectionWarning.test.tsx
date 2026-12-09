@@ -18,12 +18,8 @@ import {
 } from "../../features/relay/recovery";
 import type { HeldRecovery } from "../../features/relay/RecoveryNotice";
 import { federatedFixture } from "../../features/federated-identity/testing";
-import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
-import {
-  ConnectionWarning,
-  RECOVERY_TOAST_QUIET_MS,
-} from "./ConnectionWarning";
+import { ConnectionWarning } from "./ConnectionWarning";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -73,32 +69,26 @@ function mount(
   const recoveries = new Map(held.map((c) => [c.membership.id, c.held]));
   const client = { memberships: held.map((c) => c.membership) };
   render(
-    <ToastProvider>
-      <div>
-        <ConnectionWarning
-          sessions={{ recoveries: () => recoveries, subscribe: () => () => {} }}
-          communities={{
-            snapshot: () => client as never,
-            subscribe: () => () => {},
-          }}
-          identity={identity}
-        />
-        <button type="button">Next launcher</button>
-      </div>
-    </ToastProvider>,
+    <div>
+      <ConnectionWarning
+        sessions={{ recoveries: () => recoveries, subscribe: () => () => {} }}
+        communities={{
+          snapshot: () => client as never,
+          subscribe: () => () => {},
+        }}
+        identity={identity}
+      />
+      <button type="button">Next launcher</button>
+    </div>,
   );
 }
 const icon = () => screen.queryByRole("button", { name: TITLE });
 const delay = (ms = RECOVERY_NOTICE_DELAY_MS) =>
   act(() => vi.advanceTimersByTimeAsync(ms));
-const toast = () => screen.queryByRole("dialog", { name: TITLE, hidden: true });
-/** Fails the community past the quiet delay, then dismisses the toast. */
+/** Fails the community past the quiet delay. */
 async function failToIcon(first: ReturnType<typeof community>) {
   first.set("failed");
   await delay();
-  await delay(100);
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
-  await delay(1000);
 }
 async function open() {
   fireEvent.click(screen.getByRole("button", { name: TITLE }));
@@ -106,68 +96,18 @@ async function open() {
   return screen.getByRole("dialog", { name: TITLE });
 }
 
-it("stays quiet for the notice delay, shows a toast, and leaves the icon once the toast is dismissed", async () => {
+it("stays quiet for the notice delay, then shows the icon until recovery", async () => {
   const alpha = community("Alpha");
   mount([alpha]);
   alpha.set("failed");
   // A wake from sleep or a short outage stays silent for 30 seconds.
   expect(RECOVERY_NOTICE_DELAY_MS).toBe(30_000);
   await delay(RECOVERY_NOTICE_DELAY_MS - 1);
-  expect(toast()).not.toBeInTheDocument();
   expect(icon()).not.toBeInTheDocument();
   await delay(1);
-  await delay(100);
-  expect(toast()).toHaveTextContent(`${TITLE}Retrying automatically.`);
-  expect(icon()).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
-  await delay(1000);
-  expect(toast()).not.toBeInTheDocument();
   expect(icon()).toBeInTheDocument();
   alpha.set("settled");
   expect(icon()).not.toBeInTheDocument();
-});
-
-it("shows the icon alone when trouble returns soon after a toast, and a toast again later", async () => {
-  const alpha = community("Alpha");
-  mount([alpha]);
-  alpha.set("failed");
-  await delay();
-  await delay(100);
-  expect(toast()).toBeInTheDocument();
-  // The quiet window runs from the end of the trouble.
-  alpha.set("settled");
-  await delay(1000);
-  expect(toast()).not.toBeInTheDocument();
-  await delay(RECOVERY_TOAST_QUIET_MS - RECOVERY_NOTICE_DELAY_MS - 2000);
-  alpha.set("failed");
-  await delay();
-  await delay(100);
-  expect(icon()).toBeInTheDocument();
-  expect(toast()).not.toBeInTheDocument();
-  alpha.set("settled");
-  await delay(RECOVERY_TOAST_QUIET_MS);
-  alpha.set("failed");
-  await delay();
-  await delay(100);
-  expect(toast()).toBeInTheDocument();
-  expect(icon()).not.toBeInTheDocument();
-});
-
-it("keeps to the icon after a dismissed toast, however long that trouble lasted, and through repeats", async () => {
-  const alpha = community("Alpha");
-  mount([alpha]);
-  await failToIcon(alpha);
-  await delay(RECOVERY_TOAST_QUIET_MS + 60_000);
-  // Each repeat inside the window restarts it.
-  for (let repeat = 0; repeat < 3; repeat++) {
-    alpha.set("settled");
-    await delay(RECOVERY_TOAST_QUIET_MS - RECOVERY_NOTICE_DELAY_MS - 2000);
-    alpha.set("failed");
-    await delay();
-    await delay(100);
-    expect(icon()).toBeInTheDocument();
-    expect(toast()).not.toBeInTheDocument();
-  }
 });
 
 it("names the communities that are failing, and only those, with nothing to press", async () => {
@@ -197,7 +137,7 @@ it("names the communities that are failing, and only those, with nothing to pres
   ).toEqual(["Gamma"]);
 });
 
-it("says what on this device holds up a saved sign-in, in the toast and under that community, from the community's own sign-in server", async () => {
+it("says what on this device holds up a saved sign-in under that community, from the community's own sign-in server", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
   const [alphaServer, betaServer] = [federatedFixture(), federatedFixture()];
@@ -210,23 +150,13 @@ it("says what on this device holds up a saved sign-in, in the toast and under th
   );
   mount([alpha, beta], { ...alphaServer.service, forCommunity });
   beta.set("failed");
-  await delay();
-  await delay(100);
-  const detail = /credential permissions.* Retrying automatically\.$/;
-  expect(toast()).toHaveTextContent(detail);
-  // A community listed first that has nothing to say does not hide it.
-  alpha.set("failed");
-  await delay();
-  await delay(100);
-  expect(toast()).toHaveTextContent(detail);
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
-  await delay(1000);
+  await failToIcon(alpha);
   const rows = within(await open()).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent(/^Alpha$/);
   expect(rows[1]).toHaveTextContent(/^Beta.*credential permissions/);
 });
 
-it("leaves the announcement to the toast, and announces icon-only trouble once", async () => {
+it("announces the trouble once, not on every retry or community", async () => {
   const alpha = community("Alpha");
   const beta = community("Beta");
   mount([alpha, beta]);
@@ -241,10 +171,6 @@ it("leaves the announcement to the toast, and announces icon-only trouble once",
     subtree: true,
   });
   await failToIcon(alpha);
-  alpha.set("settled");
-  expect(announced).toEqual([]);
-  alpha.set("failed");
-  await delay();
   expect(announced).toEqual([`${TITLE}. Retrying automatically.`]);
   // Later retries and a second failing community say nothing.
   await delay(60_000);

@@ -14,11 +14,26 @@ const repeats = new WeakMap<Navigation, string>();
 
 type Conversation = Extract<OpenTarget, { kind: "conversation" }>;
 
-const sameConversation = (visit: OpenTarget, current: Conversation) =>
+const readsSheet = (
+  visit: OpenTarget,
+  current: Conversation,
+  rootId: string,
+): visit is Conversation =>
   visit.kind === "conversation" &&
   visit.channelId === current.channelId &&
-  visit.scope.viewer === current.scope.viewer &&
-  visit.scope.communityOrigin === current.scope.communityOrigin;
+  sameViewer(visit, current) &&
+  visit.inline === rootId;
+
+export function withoutInlineSheet(target: Conversation): Conversation {
+  const {
+    inline,
+    inlineMessage: _message,
+    inlineChannel: _channel,
+    layer,
+    ...rest
+  } = target;
+  return layer && layer.rootId !== inline ? { ...rest, layer } : rest;
+}
 
 const sameViewer = (visit: Conversation, current: Conversation) =>
   visit.scope.viewer === current.scope.viewer &&
@@ -79,14 +94,17 @@ export function besideInline(
 /** The visits that leave with the thread `rootId` read inline over
  * `current`'s conversation: the ones that read it there and name no tab
  * of their own, and `current`, the visit on screen. An earlier tab's visit
- * that kept the sheet beside it stays, so Back still reaches that tab. */
+ * that kept the sheet beside it stays, with the sheet removed. */
 export const sheetVisits =
   (current: Conversation, rootId: string) => (visit: OpenTarget) =>
-    sameConversation(visit, current) &&
-    visit.kind === "conversation" &&
-    visit.inline === rootId &&
+    readsSheet(visit, current, rootId) &&
     ((!visit.messageId && (!visit.detail || !!visit.layer)) ||
       targetKey(visit) === targetKey(current));
+
+/** Keep the tabs beside the dismissed sheet reachable on Back and Forward. */
+export const sheetVisitUpdate =
+  (current: Conversation, rootId: string) => (visit: OpenTarget) =>
+    readsSheet(visit, current, rootId) ? withoutInlineSheet(visit) : undefined;
 
 /** Opens `target` for a link chosen in a tab or panel of `pane`. A visit
  * opened from the side pane is remembered, so the page that applies it knows
@@ -108,7 +126,11 @@ export function openFromTab(
     toInline(shown.target, target) === "sheet"
   ) {
     const visits = sheetVisits(shown.target, shown.target.inline);
-    navigator.dismiss((visit, id) => id === shown.id || visits(visit), target);
+    navigator.dismiss(
+      (visit, id) => id === shown.id || visits(visit),
+      target,
+      sheetVisitUpdate(shown.target, shown.target.inline),
+    );
     const { entry } = navigator.snapshot();
     if (targetKey(entry.target) === targetKey(target))
       sideVisits.set(navigator, entry.id);

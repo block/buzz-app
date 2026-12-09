@@ -2503,6 +2503,7 @@ function ChannelWorkspace({
     navigator.dismiss(
       inlineLinkNavigation ? [inlineLinkNavigation.entryId] : dismissal.visits,
       dismissal.fallback,
+      dismissal.updateRetained,
     );
   };
   const closeInline = (rootId: string) => {

@@ -124,6 +124,8 @@ import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink"
 import { pluginCategoryDefinitions } from "./plugin-categories";
 import { scrollport } from "./scrollport";
 
+const EMPTY_PLUGIN_GROUPS: ReturnType<typeof groupPlugins> = [];
+
 // Exit animations retain DOM briefly; retired results must stop accepting focus.
 const PluginListEntry = forwardRef<HTMLDivElement, HTMLMotionProps<"div">>(
   function PluginListEntry(props, ref) {
@@ -962,22 +964,6 @@ export function Settings({
   const pluginFiltersActive =
     pluginFilter !== "all" || pluginQuery.trim() !== "";
   const reducedMotion = useReducedMotion();
-  const animatePluginLayout =
-    !reducedMotion && selected === "plugins" && pluginFiltersActive;
-  const listMotion = {
-    layout: animatePluginLayout ? ("position" as const) : (false as const),
-    initial: reducedMotion ? (false as const) : { opacity: 0, y: 8 },
-    animate: { opacity: 1, y: 0 },
-    ...(reducedMotion ? {} : { exit: { opacity: 0 } }),
-    transition: {
-      duration: reducedMotion ? 0 : 0.16,
-      layout: { type: "spring" as const, stiffness: 420, damping: 38 },
-    },
-  };
-  const layoutMotion = {
-    layout: listMotion.layout,
-    transition: listMotion.transition,
-  };
   const pluginsVisited = visited.has("plugins");
   const coreGroup = useMemo(
     () =>
@@ -989,7 +975,7 @@ export function Settings({
     [pluginsVisited, catalog?.plugins],
   );
   const pluginGroups = useMemo(() => {
-    if (!pluginsVisited) return [];
+    if (!pluginsVisited) return EMPTY_PLUGIN_GROUPS;
     const query = pluginQuery.trim().toLowerCase();
     return groupPlugins(
       (catalog?.plugins ?? []).filter(
@@ -1005,6 +991,22 @@ export function Settings({
       ),
     );
   }, [pluginsVisited, catalog?.plugins, pluginFilter, pluginQuery]);
+  const listMotion = {
+    layout: reducedMotion ? (false as const) : ("position" as const),
+    layoutDependency: pluginGroups,
+    initial: reducedMotion ? (false as const) : { opacity: 0, y: 8 },
+    animate: { opacity: 1, y: 0 },
+    ...(reducedMotion ? {} : { exit: { opacity: 0 } }),
+    transition: {
+      duration: reducedMotion ? 0 : 0.16,
+      layout: { type: "spring" as const, stiffness: 420, damping: 38 },
+    },
+  };
+  const layoutMotion = {
+    layout: listMotion.layout,
+    layoutDependency: listMotion.layoutDependency,
+    transition: listMotion.transition,
+  };
   const [selectedPluginId, setSelectedPluginId] = useState<string>();
   const shownPluginId = useRef(selectedPluginId);
   shownPluginId.current = selectedPluginId;

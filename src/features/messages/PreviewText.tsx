@@ -414,7 +414,7 @@ const NEAR = 0.5;
 /** The nearest ancestor that scrolls `element`, or none for the window. */
 function scrollPane(element: Element) {
   const known = element.parentElement?.closest(
-    "[data-scroll-pane], .search-palette-scroll, .search-peek-preview",
+    ".search-palette-scroll, .search-peek-preview",
   );
   if (known) return known;
   for (let node = element.parentElement; node; node = node.parentElement)

@@ -266,11 +266,23 @@ it("does not listen for menu downloads outside the desktop host", () => {
   expect(listen).not.toHaveBeenCalled();
 });
 
-it("downloads every image of a message from its menu", async () => {
+it("downloads every image of a message once from its menu, leaving out plugin cards", async () => {
   const image = (letter: string) =>
     `https://relay.test/media/${letter.repeat(64)}.png`;
   const native = (target: string) =>
     `buzz-media://localhost/${encodeURIComponent(target)}`;
+  const card = {
+    id: "card",
+    title: "Card",
+    key: "test.plugin/card",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: (attachment: { name?: string }) =>
+      attachment.name === "Ada.agent.png",
+    component: () => <span>Agent card</span>,
+  };
+  const [cards, empty] = [[card], []];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
   render(
     <ToastProvider>
       <MessageRow
@@ -287,6 +299,7 @@ it("downloads every image of a message from its menu", async () => {
           attachments: [
             { url: image("b"), kind: "image", name: "one.png" },
             { url: image("c"), kind: "image" },
+            { url: image("d"), kind: "image", name: "Ada.agent.png" },
           ],
         }}
         profile={undefined}
@@ -294,6 +307,11 @@ it("downloads every image of a message from its menu", async () => {
         onOpenLink={() => false}
         day={false}
         retry={undefined}
+        extensions={{
+          tools: none,
+          inline: none,
+          attachments: { snapshot: () => cards, subscribe: () => () => {} },
+        }}
       />
     </ToastProvider>,
   );
@@ -305,13 +323,18 @@ it("downloads every image of a message from its menu", async () => {
       await screen.findByRole("menuitem", { name: "Download all images" }),
     );
   };
-  await downloadAll();
-  expect(await screen.findByText("Saved 2 images to Downloads")).toBeVisible();
-  expect(
+  const saves = () =>
     vi
       .mocked(invoke)
-      .mock.calls.filter(([command]) => command === "media_download"),
-  ).toEqual([
+      .mock.calls.filter(([command]) => command === "media_download");
+  const first = held();
+  vi.mocked(invoke).mockReturnValueOnce(first.promise);
+  await downloadAll();
+  // A repeat while the batch saves starts no second batch.
+  await downloadAll();
+  await act(async () => first.resolve());
+  expect(await screen.findByText("Saved 2 images to Downloads")).toBeVisible();
+  expect(saves()).toEqual([
     ["media_download", { source: native(image("b")), name: "one.png" }],
     ["media_download", { source: native(image("c")), name: "" }],
   ]);

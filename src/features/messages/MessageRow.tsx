@@ -1263,7 +1263,9 @@ function MessageRowContent({
             {managementItems("more")}
             {overflowItems}
             <DownloadImagesMenuItem
+              messageId={row.id}
               attachments={attachmentGroups.flat()}
+              drawn={drawn}
               media={attachmentList.media}
             />
             {activityItem}

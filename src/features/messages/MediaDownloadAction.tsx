@@ -158,27 +158,43 @@ export function MediaMenuDownloadNotice() {
   return null;
 }
 
+// Messages whose batch is saving. The menu item remounts with each menu.
+const batches = new Set<string>();
+
 /** The message menu's item that saves each of a message's images to
  * Downloads in turn, as each image's own Download does. */
 export function DownloadImagesMenuItem({
+  messageId,
   attachments,
+  drawn,
   media,
 }: {
+  messageId: string;
   attachments: readonly Attachment[];
+  /** A plugin draws it as a card, not as an image. */
+  drawn(attachment: Attachment): boolean;
   media(url: string): string | undefined;
 }) {
   const notify = useToastNotification();
   const dismiss = useToastDismiss();
   const images = attachments
-    .filter((attachment) => attachment.kind === "image")
+    .filter((attachment) => attachment.kind === "image" && !drawn(attachment))
     .map(({ url, name = "" }) => ({ source: media(url) ?? "", name }))
     .filter(({ source }) => isNativeMediaSource(source));
   if (images.length < 2) return null;
   const download = async () => {
-    const notice = notify(`Downloading ${images.length} images…`, "info");
+    if (batches.has(messageId)) return;
+    batches.add(messageId);
+    const notice = notify(
+      `Downloading ${images.length} images…`,
+      "info",
+      undefined,
+      Infinity,
+    );
     let failed = 0;
     for (const { source, name } of images)
       await downloadNativeMedia(source, name).catch(() => failed++);
+    batches.delete(messageId);
     dismiss(notice);
     if (failed)
       notify(`Couldn’t download ${failed} of ${images.length} images`, "error");

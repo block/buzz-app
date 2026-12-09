@@ -1,0 +1,287 @@
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.page {
+  --column: 40rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: calc(2 * var(--column) + var(--space-8) * 2);
+  margin: 0 auto;
+  padding: var(--space-6);
+}
+.page[data-width="narrow"] {
+  --column: 26rem;
+}
+.page-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+.case {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-standard);
+}
+.compare {
+  display: grid;
+  grid-template-columns: repeat(2, var(--column));
+  gap: var(--space-8);
+  align-items: start;
+}
+.compare > section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.today-sounds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  margin-top: var(--space-half);
+}
+
+/* The prototype rail. Each size fixes the tile height, so nothing a tile
+   loads can move the message. */
+.rail {
+  --rail-height: 3.625rem;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  padding-block: var(--space-half);
+  scroll-padding-inline: 0;
+}
+.rail[data-size="large"] {
+  --rail-height: 15rem;
+}
+.rail-item {
+  position: relative;
+  height: var(--rail-height);
+}
+.rail-card,
+.rail-link {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border-radius: var(--radius-container);
+}
+.rail-link[hidden] {
+  display: none;
+}
+.rail-card > *,
+.rail-link > * {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+.rail[data-slots="grow"] .rail-card {
+  height: auto;
+  align-self: flex-start;
+}
+.rail-media {
+  aspect-ratio: 1;
+}
+.rail[data-size="large"] .rail-media {
+  aspect-ratio: var(--ratio);
+}
+.rail-media > button {
+  all: unset;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-container);
+  background: var(--surface-panel);
+  cursor: pointer;
+}
+.rail-media > button:focus-visible {
+  outline: 2px solid var(--focus-ring, currentColor);
+  outline-offset: 2px;
+}
+.rail-media :is(img, video) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.rail-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.55);
+  color: white;
+}
+.rail[data-size="small"] .rail-play {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.rail-remove {
+  position: absolute;
+  top: var(--space-half);
+  right: var(--space-half);
+}
+
+/* Fictional plugin cards. */
+.plugin-card {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 22rem;
+  padding: var(--space-2);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-container);
+  background: var(--surface-panel);
+}
+.plugin-build {
+  width: 30rem;
+  border-left: 4px solid var(--success, green);
+}
+.plugin-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+.plugin-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.plugin-lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.plugin-avatar {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--surface-raised, var(--surface));
+  font-weight: 600;
+}
+.plugin-pill {
+  padding: 0 var(--space-1);
+  border-radius: 999px;
+  background: var(--surface-raised, var(--surface));
+}
+.plugin-excerpt {
+  margin: 0;
+  padding: var(--space-2);
+  white-space: pre-wrap;
+  border-radius: var(--radius-container);
+  background: var(--surface-panel);
+}
+.plugin-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.viewer-media {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  margin: 0 auto;
+  border-radius: var(--radius-container);
+}
+.plugin-accessory {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-half) var(--space-1);
+  border: 1px dashed var(--border-standard);
+  border-radius: var(--radius-container);
+}
+.plugin-body {
+  width: auto;
+}
+.plugin-chip {
+  padding: 0 var(--space-1);
+  border-radius: 999px;
+  background: var(--surface-panel);
+}
+
+/* Names the size the rail chose, which can change once it grows. */
+section:has(.rail[data-size="small"]) > .proposed::after {
+  content: " · small";
+}
+section:has(.rail[data-size="large"]) > .proposed::after {
+  content: " · large";
+}
+.rail-item {
+  transition:
+    height var(--duration-glide, 250ms) ease-out,
+    width var(--duration-glide, 250ms) ease-out;
+}
+.rail[data-size="large"] :is(.rail-link, .rail-card):not([data-plugin]) {
+  height: auto;
+  align-self: flex-start;
+}
+.rail-card[data-open],
+.rail-link[data-open] {
+  height: auto;
+  align-self: flex-start;
+}
+.rail-tile {
+  all: unset;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-container);
+  background: var(--surface-panel);
+  cursor: pointer;
+}
+.rail-tile:focus-visible {
+  outline: 2px solid var(--focus-ring, currentColor);
+  outline-offset: 2px;
+}
+.rail-tile > :is(img, video) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rail-tile > video[controls] {
+  object-fit: contain;
+  background: black;
+}
+.rail-review {
+  position: absolute;
+  top: var(--space-half);
+  right: var(--space-half);
+}
+.rail-more {
+  position: absolute;
+  right: var(--space-1);
+  bottom: var(--space-1);
+}
+.rail-card:has(> .rail-more) > :first-child,
+.rail-link:has(> .rail-more) > :first-child {
+  mask-image: linear-gradient(to bottom, black 60%, transparent);
+}

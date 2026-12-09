@@ -53,7 +53,14 @@ function LinkPreviewCard({
   report(content: LinkPreviewContent): void;
 }) {
   const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
-  const props = { url, open, opener, dismiss, report };
+  const props = {
+    url,
+    open,
+    opener,
+    dismiss,
+    report,
+    ...(renderer.rail ? { size: "small" as const } : {}),
+  };
   if (renderer.drafts) {
     const Preview = renderer.component;
     return <Preview {...props} messageId={messageId} />;
@@ -352,9 +359,12 @@ export function LinkPreviews({
           <div
             key={cardKey}
             ref={guardFocus}
-            className={styles.card}
+            className={
+              renderer.rail ? `${styles.card} ${styles.slot}` : styles.card
+            }
             hidden={blanks.has(cardKey) || hidden.has(cardKey)}
             data-link-preview-card={cardKey}
+            data-rail-slot={renderer.rail ? "small" : undefined}
           >
             <ContributionBoundary fallback={null} resetIdentity={key}>
               <LinkPreviewCard

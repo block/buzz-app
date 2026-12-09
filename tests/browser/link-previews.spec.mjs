@@ -257,6 +257,21 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await expect(remove).toBeFocused();
     expect((await covered(noThumbnail))[0].height).toBe(heightBefore);
 
+    // The host holds an opted-in card to the small slot, and clips it there;
+    // a card that hasn't opted in keeps the size it draws.
+    const tall = rows.nth(8);
+    const shown = await tall.evaluate((row) =>
+      ["rail", "free"].map((id) => {
+        const card = row.querySelector(`[data-tall-card=${id}]`);
+        const box = card.getBoundingClientRect();
+        // 80px down: inside the 120px card, below the 58px slot.
+        const hit = document.elementFromPoint(box.left + 8, box.top + 80);
+        return card.contains(hit);
+      }),
+    );
+    expect(shown).toEqual([false, true]);
+    expect((await launch.boundingBox()).height).toBe(58);
+
     await launch.click();
     await expect(page.getByRole("status", { name: "Opened link" })).toHaveText(
       "https://news.example.com/launch",

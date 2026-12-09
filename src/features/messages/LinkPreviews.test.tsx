@@ -75,6 +75,33 @@ it("lets the lowest order claim a link ahead of the default card", () => {
   expect(screen.queryByText("web https://special.example/")).toBeNull();
 });
 
+it("tells only cards whose renderer opts into the rail which slot they get", () => {
+  const sized = ({ url, size }: LinkPreviewProps) => (
+    <span>
+      {url} {size ?? "own size"}
+    </span>
+  );
+  render(
+    <LinkPreviews
+      links={[
+        { url: "https://rail.example/" },
+        { url: "https://free.example/" },
+      ]}
+      messageId="m"
+      registry={reader([
+        {
+          ...entry("rail", (url) => url.includes("rail"), 0, sized),
+          rail: true,
+        },
+        entry("free", () => true, 100, sized),
+      ])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(screen.getByText("https://rail.example/ small")).toBeTruthy();
+  expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
+});
+
 it("draws every link's card and opens links through the host", () => {
   const onOpenLink = vi.fn(() => true);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);

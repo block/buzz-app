@@ -61,6 +61,7 @@ import type {
   WorkspaceSlots,
 } from "./contracts";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
+import { SmallCard, type SmallCardProps } from "../messages/SmallCard";
 import {
   publishOutgoing,
   type OutgoingMessage,
@@ -176,6 +177,11 @@ export type Conversation = {
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: (props: MessageBodyProps) => ReactNode;
+    /** The host's card for a preview rail's small slot: a tile, a title, a
+     * caption, an optional status and one action. A link preview renderer
+     * that sets `rail` can draw it to look like the host's own cards.
+     * Absent on hosts that predate it. */
+    SmallCard?: (props: SmallCardProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -471,6 +477,7 @@ export class ConversationService extends Service implements Conversation {
       MessageBody: (props: MessageBodyProps) => (
         <PluginMessageBody {...props} extensions={this} />
       ),
+      SmallCard,
       ReplyBranch,
       ReplySummary,
       NewChat: (props: NewChatProps) => (

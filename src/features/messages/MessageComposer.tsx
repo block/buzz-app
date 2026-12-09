@@ -598,13 +598,7 @@ function PersonalComposer(props: OwnedComposerProps) {
         ? agentFilter
           ? choices.selectable.filter((agent) => agentFilter(agent.pubkey))
           : choices.selectable
-        : soloRoster(
-            members,
-            session.viewer,
-            profiles,
-            agentPubkeys,
-            choices.selectable,
-          ),
+        : soloRoster(members, profiles, agentPubkeys, choices.selectable),
     [
       submission,
       agentFilter,
@@ -612,7 +606,6 @@ function PersonalComposer(props: OwnedComposerProps) {
       members,
       agentPubkeys,
       profiles,
-      session.viewer,
     ],
   );
   // The agents still loading may include the name a Space was typed for. That
@@ -1340,7 +1333,12 @@ function Composer({
   const sendRecipients = () => {
     const { text, recipients: typed } = valueRef.current;
     return routing
-      ? soloAudience(text, typed, routed, (key) => !referenced(key)).recipients
+      ? soloAudience(
+          text,
+          typed,
+          routed,
+          (key) => key !== session.viewer && !referenced(key),
+        ).recipients
       : typed;
   };
   const compactingNow = (
@@ -1738,7 +1736,7 @@ function Composer({
         draft,
         value.recipients.filter((person) => !referenced(person.pubkey)),
         routed,
-        () => true,
+        (key) => key !== session.viewer,
       )
     : undefined;
   // True while the text's tags alone decide, so menu picks edit those tags.

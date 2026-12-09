@@ -17190,6 +17190,49 @@ it("the pill waits for the chat's history before any stand-in seeds it", () => {
   expect(pillNamed("Bea")).toBeInTheDocument();
 });
 
+it("a Solo chat tags the viewer without taking the message from the pill's agent", async () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  h.setHistory("ready");
+  h.setLibrary([first]);
+  h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+  const chat = {
+    id: "channel",
+    channelType: "solo" as const,
+    members: [viewer, first.pubkey],
+  };
+  const list = { status: "ready" as const, channels: [chat] };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    session: {
+      ...h.session,
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: {
+        refreshMembership: vi.fn(async () => chat),
+        addAgents: vi.fn(async () => {}),
+      },
+    } as unknown as RelaySession,
+  });
+  const self = { pubkey: viewer, name: "Me" };
+  expect(pillNamed("Ada")).toBeInTheDocument();
+  act(() => {
+    h.commands().insertMention(self);
+    h.commands().insertText("remember this");
+  });
+  expect(h.commands().recipients).toEqual([self]);
+  await choicesLoaded();
+  h.submit();
+  await waitFor(() =>
+    expect(h.messages.send).toHaveBeenLastCalledWith(
+      "channel",
+      expect.any(String),
+      [first.pubkey, viewer],
+      [],
+    ),
+  );
+});
+
 it("a member whose profile has not loaded turns pill routing off", async () => {
   const unknown = "f".repeat(64);
   const { h } = mountSoloChat([first.pubkey, unknown]);

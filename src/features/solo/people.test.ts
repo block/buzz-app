@@ -13,12 +13,13 @@ const profiles = new Map([
 ]);
 const agents = new Set([owned, outside]);
 
-it("offers the chat's people and the viewer's agents, never the viewer", () => {
+it("offers the chat's people, the viewer included, and the viewer's agents", () => {
   expect(
-    soloRoster([viewer, person, owned, outside], viewer, profiles, agents, [
+    soloRoster([viewer, person, owned, outside], profiles, agents, [
       { pubkey: owned, name: "Honey" },
     ]),
   ).toEqual([
+    { pubkey: viewer, name: viewer.slice(0, 12) },
     { pubkey: person, name: "Teammate" },
     { pubkey: owned, name: "Honey" },
   ]);

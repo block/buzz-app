@@ -39,18 +39,17 @@ export function soloAgentsOnly(
   );
 }
 
-/** Who a saved Solo chat's composer may tag: its people (never the viewer,
- * never an agent it doesn't own) plus the viewer's available agents. */
+/** Who a saved Solo chat's composer may tag: its people, the viewer included,
+ * plus the viewer's available agents; never an agent it doesn't own. */
 export function soloRoster(
   members: readonly string[] | undefined,
-  viewer: string | undefined,
   profiles: ReadonlyMap<string, Profile>,
   agents: ReadonlySet<string>,
   selectable: readonly MentionRecipient[],
 ): readonly MentionRecipient[] {
   return [
     ...(members ?? [])
-      .filter((pubkey) => pubkey !== viewer && !agents.has(pubkey))
+      .filter((pubkey) => !agents.has(pubkey))
       .map((pubkey) => ({
         pubkey,
         name: profiles.get(pubkey)?.name || pubkey.slice(0, 12),

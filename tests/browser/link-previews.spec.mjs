@@ -336,3 +336,60 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await server.close();
   }
 });
+
+test("the viewer's own link previews end at the bubble's edge and scroll from the first card", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/link-previews.html`,
+    );
+    // The slot insets its card for the focus ring, so measure the card.
+    const edges = (id) =>
+      page.locator(`[data-message-id="${id}"]`).evaluate((row) => {
+        const rail = row.querySelector("[data-link-previews]");
+        const cards = [...rail.querySelectorAll(":scope > [data-rail-slot]")]
+          .map((slot) => slot.firstElementChild?.getBoundingClientRect())
+          .filter((box) => box?.width);
+        return {
+          bubble: row
+            .querySelector("[data-message-action-anchor]")
+            .getBoundingClientRect().right,
+          rail: rail.getBoundingClientRect().left,
+          first: cards[0]?.left,
+          last: cards.at(-1)?.right,
+          scrolled: rail.scrollLeft,
+          overflow: rail.scrollWidth - rail.clientWidth,
+        };
+      });
+    await expect(
+      page
+        .locator('[data-message-id="own"]')
+        .getByRole("link", { name: /Page at mine\.example\.org/ }),
+    ).toBeVisible();
+    const fits = await edges("own");
+    expect(fits.overflow).toBe(0);
+    expect(Math.abs(fits.bubble - fits.last)).toBeLessThan(1);
+
+    await expect(
+      page
+        .locator('[data-message-id="own-wide"]')
+        .getByRole("link", { name: /Page at h\.example\.org/ }),
+    ).toBeAttached();
+    const wide = await edges("own-wide");
+    expect(wide.overflow).toBeGreaterThan(0);
+    expect(wide.scrolled).toBe(0);
+    expect(wide.first).toBeGreaterThanOrEqual(wide.rail);
+  } finally {
+    await server.close();
+  }
+});

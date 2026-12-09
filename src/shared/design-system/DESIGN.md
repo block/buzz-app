@@ -94,8 +94,10 @@ A message's link-preview cards sit in one `ScrollRow` under its body, in the
 order the message names them. The rail gives every card whose renderer sets
 `rail: true` the same small slot: 58px tall at the default text size, growing
 with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height` and
-`--rail-small-width` on the rail. The slot clips whatever draws past it. The
-composer's draft cards use the same rail.
+`--rail-small-width` on the rail. The slot clips whatever draws past it. Under
+the viewer's own bubble the cards end at its edge, as the bubble does; a row
+too wide to fit starts at its first card and scrolls. Compact mode and the
+composer's draft cards, which use the same rail, start at the start edge.
 
 - Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
   on `ContentCard`: a 40px tile, a one-line title, one caption line, an

@@ -301,6 +301,14 @@ const rows = [
     "tall",
     "Tall cards: https://rail.example.org/card https://free.example.org/card",
   ),
+  message(
+    "own",
+    "Mine, with enough to say that the bubble grows wider than the card under it: https://mine.example.org/",
+  ),
+  message(
+    "own-wide",
+    "Mine, several: https://f.example.org/ https://g.example.org/ https://h.example.org/",
+  ),
 ];
 const profiles = new Map([["a".repeat(64), { name: "Morgan" }]]);
 const directory = { status: "ready", channels: [] };
@@ -392,6 +400,7 @@ function Preview() {
           <conversation.ui.Message
             row={row}
             session={session}
+            viewer={row.id.startsWith("own") ? row.authorId : undefined}
             scope={`https://preview.example:${"a".repeat(64)}`}
             profile={{ name: "Morgan" }}
             media={() => undefined}

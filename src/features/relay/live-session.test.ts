@@ -2884,4 +2884,100 @@ describe("session recovery and the live reconnect wait", () => {
       owner.dispose();
     }
   });
+
+  it("evicting a channel after a transient catch-up failure clears recovery instead of stranding it", async () => {
+    const h = reconnectHarness({ maxWindows: 1 });
+    try {
+      const seen = message(h.alice, "c", "seen", 10);
+      const other = message(h.alice, "d", "other", 20);
+      await h.list(["d"]);
+      await h.open(seen);
+      vi.useFakeTimers();
+      h.live.state({ status: "retrying", routes: [] });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.owner.session.recovery?.snapshot()).toMatchObject({
+        recovering: true,
+        shown: true,
+      });
+      h.live.state({
+        status: "connected",
+        routes: [
+          {
+            id: "channel:c",
+            channelId: "c",
+            status: "pending",
+            replay: "unknown",
+          },
+          {
+            id: "channel:d",
+            channelId: "d",
+            status: "pending",
+            replay: "unknown",
+          },
+        ],
+      });
+      h.live.established(["c", "d"]);
+      h.live.state({
+        status: "connected",
+        routes: [
+          {
+            id: "channel:c",
+            channelId: "c",
+            status: "live",
+            replay: "unknown",
+          },
+          {
+            id: "channel:d",
+            channelId: "d",
+            status: "live",
+            replay: "unknown",
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      // c fails transiently while the relay recovers; d is not retained yet.
+      h.read("c").fail(new ReadError("unavailable", "offline", 503));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.owner.session.live.snapshot().heads).toContainEqual(
+        expect.objectContaining({
+          channelId: "c",
+          state: "error",
+          transient: true,
+        }),
+      );
+      expect(h.owner.session.recovery?.snapshot()).toMatchObject({
+        recovering: true,
+        shown: true,
+      });
+      // Switching to d evicts c; once d catches up, recovery must settle.
+      h.owner.session.channels.ensure("d");
+      await vi.advanceTimersByTimeAsync(0);
+      h.read("d").respond(h.page("head", [other], null, "d"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.owner.session.live.snapshot().heads).toEqual(
+        expect.arrayContaining([
+          { channelId: "c", state: "deferred" },
+          { channelId: "d", state: "verified" },
+        ]),
+      );
+      expect(h.owner.session.recovery?.snapshot()).toMatchObject({
+        recovering: false,
+        shown: false,
+      });
+      // Revisiting c still catches it up cleanly.
+      h.owner.session.channels.ensure("c");
+      await vi.advanceTimersByTimeAsync(0);
+      h.read("c").respond(h.page("head", [seen], seen, "c"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.owner.session.live.snapshot().heads).toEqual(
+        expect.arrayContaining([
+          { channelId: "c", state: "verified" },
+          { channelId: "d", state: "verified" },
+        ]),
+      );
+      expect(h.owner.session.recovery?.snapshot().recovering).toBe(false);
+    } finally {
+      h.owner.dispose();
+    }
+  });
 });

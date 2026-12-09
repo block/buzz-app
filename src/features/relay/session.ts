@@ -1318,6 +1318,7 @@ export function createRelaySession(
           restored: (events) => unread.accept(events),
           verifyStored: transport.verifyStored?.bind(transport),
           demand: (channelId) => demandChannel(channelId),
+          windowEvicted: (channelId) => deferCatchup(channelId),
           rosterChanged: (strong) => {
             if (channels.roster().state === "verified")
               rosterReadAt = Date.now();
@@ -4068,7 +4069,11 @@ export function createRelaySession(
     );
     resolveAttended();
     const wanted = new Set(ids);
-    for (const id of catchups.keys()) if (!wanted.has(id)) catchups.delete(id);
+    for (const id of catchups.keys())
+      if (!wanted.has(id)) {
+        catchups.delete(id);
+        catchupQueue.delete(id);
+      }
     try {
       traffic?.prioritize?.(channels.demandedChannels());
       traffic?.update(ids, joined);
@@ -4236,6 +4241,23 @@ export function createRelaySession(
         filter.depth_limit === undefined &&
         filter.kinds?.includes(9),
     );
+  function deferCatchup(channelId: string) {
+    if (closed) return;
+    catchupQueue.delete(channelId);
+    const job = catchups.get(channelId);
+    if (
+      !job ||
+      job.generation !== liveGeneration ||
+      job.state === "verified" ||
+      job.state === "deferred"
+    )
+      return;
+    job.state = "deferred";
+    job.error = undefined;
+    delete job.transient;
+    delete job.retryAt;
+    publishLive();
+  }
   function demandChannel(channelId: string): boolean {
     if (closed) return false;
     updateInterests();
@@ -4249,6 +4271,8 @@ export function createRelaySession(
     if (job.state !== "pending") {
       job.state = "pending";
       job.error = undefined;
+      delete job.transient;
+      delete job.retryAt;
       channels.catchUpQueued(channelId);
       catchupQueue.add(channelId);
       publishLive();
@@ -4273,12 +4297,11 @@ export function createRelaySession(
       if (!channelId) return;
       catchupQueue.delete(channelId);
       const job = catchups.get(channelId);
-      if (
-        !job ||
-        job.generation !== liveGeneration ||
-        !channels.canAccess(channelId)
-      )
+      if (!job || job.generation !== liveGeneration) continue;
+      if (!channels.canAccess(channelId)) {
+        deferCatchup(channelId);
         continue;
+      }
       catchupRunning.set(channelId, job);
       void catchUpChannel(channelId, job);
     }

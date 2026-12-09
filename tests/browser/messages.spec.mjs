@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
 import { animationsSettled } from "./animations.mjs";
 import { pauseClock } from "./clock.mjs";
+import { scrollDownTo, settle, walkRows } from "./timeline.mjs";
 
 const fixtureImage = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#666"/></svg>`;
 
@@ -621,10 +622,38 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
           throw new Error("Fenced code does not wrap inside the thread");
       }
     });
+    // The divider ends the original's bubble group; it retains its avatar,
+    // and the first reply starts a separate group even with the same author.
+    // The original and its images are taller than the thread, so read it at
+    // the top, then go down to the first reply.
+    await history.evaluate((el) => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await settle(page, history);
+    const threadRoot = history
+      .getByText("First root", { exact: true })
+      .locator("xpath=ancestor::*[@data-message-id][1]");
+    await expect(threadRoot).toBeInViewport();
+    await expect(threadRoot.locator("[data-layout]")).not.toHaveAttribute(
+      "data-stack-next",
+    );
+    await expect(threadRoot.locator("[data-avatar-shape]")).toHaveAttribute(
+      "data-avatar-shape",
+      "circle",
+    );
+    const firstReply = history
+      .getByText("Reply with image", { exact: true })
+      .locator("xpath=ancestor::*[@data-message-id][1]");
+    await scrollDownTo(history, firstReply);
+    await expect(firstReply.locator("[data-layout]")).not.toHaveAttribute(
+      "data-stack-previous",
+    );
     await history.evaluate((el) => {
       el.scrollTop = 100;
       el.dispatchEvent(new Event("scroll"));
     });
+    await settle(page, history);
     await page.evaluate(() => window.messagesFixture.live());
     await expect(
       history.getByRole("button", { name: "1 new message", exact: true }),
@@ -633,8 +662,24 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     await draft.fill("keep first draft");
     await choose("Second root");
     await expect(draft).toHaveJSProperty("value", "");
-    await expect(history.locator("[data-message-id]")).toHaveCount(10);
+    // The other thread opens on its own latest reply from one read. Its nine
+    // replies are there to read, and none of the first thread's.
+    await expect(
+      history.getByText("Second root reply 8", { exact: true }),
+    ).toBeInViewport();
     await expect.poll(gap).toBeLessThan(2);
+    const pages = await page.evaluate(
+      () => window.messagesFixture.report.pages,
+    );
+    expect(pages).toHaveLength(2);
+    await walkRows(
+      history,
+      await page.evaluate(
+        (root) => window.messagesFixture.replyIds(root),
+        pages[1],
+      ),
+      "ol [data-message-id]",
+    );
     await draft.fill("reject second reply");
     await draft.press("Enter");
     await expect(draft).toHaveJSProperty("value", "");

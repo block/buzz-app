@@ -436,6 +436,23 @@ export function threadReads(page, rootId) {
   });
   return reads;
 }
+// Scroll down by `scrollTop`, less than a scrollport at a time, until `row` is
+// in view. That is not reader input, so the app loads no older page for it,
+// and the row need not be mounted before it comes into view.
+export async function scrollDownTo(scroller, row) {
+  const shown = async () => {
+    const port = await scroller.boundingBox();
+    const box = (await row.count()) ? await row.boundingBox() : null;
+    return !!box && box.y + box.height > port.y && box.y < port.y + port.height;
+  };
+  for (let step = 0; step < 20 && !(await shown()); step++) {
+    await scroller.evaluate((element) => {
+      element.scrollTop += element.clientHeight * 0.8;
+    });
+    await settle(scroller.page(), scroller);
+  }
+  await expect(row).toBeInViewport();
+}
 /** Read `scroller` from its top to its bottom, a scrollport at a time, and
  * require the rows that come into view to be exactly `expected`: message ids
  * in display order, each next to its neighbours, none twice and none missing.

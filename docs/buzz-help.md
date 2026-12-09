@@ -758,11 +758,13 @@ quiet, your own agents can't mention you there, and they are told to ask
 another way. A message that went quiet stays quiet if its conversation leaves
 the list, until Buzz restarts. **Mark unread** still works on it.
 
-A plugin that declares credentials lists them under **Credentials** in its
-details. **Set** or **Replace** opens a private window where you can check
-the plugin ID and destinations. Expand **Request details** for the
-methods, paths and header. Credentials are stored but not used by requests
-yet. The window opens only in a packaged build of Buzz, not the development
+A plugin can offer a button such as **Connect** to open a private credential
+window when you click it or activate it with the keyboard. You can also choose
+**Set** or **Replace** under **Credentials** in the plugin’s details. Check
+the plugin ID and destinations before saving. Expand **Request details** for
+methods, paths and the header. Buzz adds the credential only to matching
+requests from that plugin. Replacing it won’t change a request already sent.
+The window opens only in a packaged build of Buzz, not the development
 server. If a credential can't be read, **Reset saved credentials** deletes this
 identity's saved plugin credentials across its profiles in this plugin home,
 data folder and build.

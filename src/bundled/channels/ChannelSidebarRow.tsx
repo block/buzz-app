@@ -101,9 +101,10 @@ export function ChannelSidebarRow({
   const teamRowControls = useContext(TeamRowControlsContext);
   const rowControls = tile ? undefined : teamRowControls;
   // The selected row lends the channel menu's row buttons. Pointing at the
-  // row reads their eligibility again.
+  // row or focusing its button reads their eligibility again, so a button can appear
+  // or go away while the row is shown.
   const [, refresh] = useReducer((count: number) => count + 1, 0);
-  const rowButtons = useChannelRowButtons(
+  const { lent: rowButtonsLent, buttons: rowButtons } = useChannelRowButtons(
     channel,
     selected === channel.id && !tile,
   );
@@ -176,7 +177,10 @@ export function ChannelSidebarRow({
       data-card-held={held || undefined}
       aria-describedby={presenceDescription ? presenceId : sharedDescription}
       onPointerEnter={() => onPrepare(channel.id)}
-      onFocus={() => onPrepare(channel.id)}
+      onFocus={() => {
+        onPrepare(channel.id);
+        if (rowButtonsLent) refresh();
+      }}
       {...(onRename ? soloActivation : { onClick: activate })}
       {...springLoaded}
       selected={selected === channel.id}
@@ -280,7 +284,7 @@ export function ChannelSidebarRow({
       data-working={working || undefined}
       data-row-action={rowActionKind}
       data-action-menu-open={actionMenuOpen || undefined}
-      onPointerEnter={rowButtons.length ? refresh : undefined}
+      onPointerEnter={rowButtonsLent ? refresh : undefined}
     >
       <div className={styles.select}>
         {wrapSelect ? wrapSelect(selectButton) : selectButton}

@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
@@ -206,7 +207,8 @@ function RowButtonHarness({
   selected,
   activate,
 }: {
-  eligible: boolean;
+  /** A function is read whenever the row reads its buttons. */
+  eligible: boolean | (() => boolean);
   selected: boolean;
   activate: (trigger: HTMLElement | null) => void;
 }) {
@@ -215,7 +217,7 @@ function RowButtonHarness({
       <LendRowButtons
         channelId="general"
         buttons={() =>
-          eligible
+          (typeof eligible === "function" ? eligible() : eligible)
             ? [{ key: "panel", text: "Lead", label: "New Lead", activate }]
             : []
         }
@@ -260,4 +262,24 @@ it("lends the selected row its eligible channel menu buttons, which open their p
   expect(button).toHaveTextContent("Lead");
   await userEvent.setup().click(button);
   expect(activate).toHaveBeenCalledWith(button);
+});
+
+it("reads its row buttons' eligibility again when pointed at or focused", () => {
+  let eligible = false;
+  render(
+    <RowButtonHarness eligible={() => eligible} selected activate={() => {}} />,
+  );
+  const select = screen.getByRole("button", { name: "general" });
+  const row = select.closest("[data-channel-sidebar-row]") as HTMLElement;
+  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  eligible = true;
+  fireEvent.pointerEnter(row);
+  expect(screen.getByRole("button", { name: "New Lead" })).toBeInTheDocument();
+  eligible = false;
+  fireEvent.pointerLeave(row);
+  fireEvent.pointerEnter(row);
+  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  eligible = true;
+  act(() => select.focus());
+  expect(screen.getByRole("button", { name: "New Lead" })).toBeInTheDocument();
 });

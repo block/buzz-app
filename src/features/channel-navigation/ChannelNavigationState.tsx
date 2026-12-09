@@ -96,14 +96,21 @@ function createRowButtons() {
 }
 const noActions = () => undefined;
 const noSubscribe = () => () => {};
-/** The row buttons of the channel the conversation shows, if this is its row. */
+const noRowButtons: readonly ChannelRowButton[] = [];
+/**
+ * The row buttons of the channel the conversation shows, if this is its row.
+ * `lent` holds whenever the row is lent buttons, even if none is eligible now,
+ * so the row knows to read their eligibility again.
+ */
 export function useChannelRowButtons(channel: ChannelSummary, shown: boolean) {
   const handoff = useChannelNavigation();
   const lent = useSyncExternalStore(
     handoff?.rowButtons.subscribe ?? noSubscribe,
     handoff?.rowButtons.snapshot ?? noActions,
   );
-  return shown && lent?.channelId === channel.id ? lent.buttons(channel) : [];
+  return shown && lent?.channelId === channel.id
+    ? { lent: true, buttons: lent.buttons(channel) }
+    : { lent: false, buttons: noRowButtons };
 }
 export function useChannelMenuActions() {
   const handoff = useChannelNavigation();

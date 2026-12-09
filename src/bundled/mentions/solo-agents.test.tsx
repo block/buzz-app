@@ -1050,7 +1050,7 @@ it("offers a known member for Tab while agents load, then appends late agents", 
     test.library.dispose();
   }
 });
-it("offers the viewer's own unmanaged agent outside a stream before directory people", async () => {
+it("offers the viewer's own unmanaged agent outside a stream before members and directory people", async () => {
   const test = setup();
   // Remote agent setup refreshes agent choices after creating the agent.
   await test.library.queries.refresh();
@@ -1075,8 +1075,8 @@ it("offers the viewer's own unmanaged agent outside a stream before directory pe
   );
   await waitFor(() =>
     expect(completionLabels(publish)).toEqual([
-      "Member",
       "Outside agent",
+      "Member",
       "Aaron",
     ]),
   );

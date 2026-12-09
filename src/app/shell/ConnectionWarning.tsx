@@ -34,7 +34,7 @@ import { focusNextTopBarControl } from "../PluginUpdates";
 const RETRYING = "Retrying automatically.";
 /** After a toast, trouble that starts within this long of the last trouble
  * ending shows the icon alone. */
-export const RECOVERY_TOAST_QUIET_MS = 10 * 60_000;
+export const RECOVERY_TOAST_QUIET_MS = 15 * 60_000;
 
 /** The one relay recovery notice, on every page, while any held community's
  * recovery has lasted its quiet delay. It starts as a toast; dismissing the

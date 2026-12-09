@@ -679,7 +679,7 @@ computer running Buzz, then select **Retry upload**.
   own, and saved conversations stay readable meanwhile. Dismiss the notice and
   it becomes a warning icon in the top bar; point at or select the icon to see
   which communities are affected. Both go away once Buzz reconnects. If the
-  trouble comes back within 10 minutes, only the icon appears. It covers the
+  trouble comes back within 15 minutes, only the icon appears. It covers the
   community you have open and the communities Buzz keeps connected for unread
   badges (the first 24 in the switcher and any you opened since Buzz
   started). A community connected only for an agent is not included.

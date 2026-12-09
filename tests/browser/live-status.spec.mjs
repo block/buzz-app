@@ -358,6 +358,8 @@ test("a dismissed recovery toast leaves an icon that names every failing communi
     .click();
   await page.clock.runFor(1000);
   await expect(notice(page)).toHaveCount(0);
+  // The copy of the toast that shrinks into the icon is gone too.
+  await expect(page.getByText("Retrying automatically.")).toHaveCount(0);
   await icon.click();
   await page.clock.runFor(1000);
   const popover = notice(page);

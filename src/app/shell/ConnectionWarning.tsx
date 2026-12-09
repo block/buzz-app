@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,6 +37,56 @@ const RETRYING = "Retrying automatically.";
  * ending shows the icon alone. */
 export const RECOVERY_TOAST_QUIET_MS = 15 * 60_000;
 
+/** A copy of the toast card as it stands, to move after Sonner drops the card. */
+function copyOfToast() {
+  const card = [...document.querySelectorAll<HTMLElement>(".buzz-toast")].find(
+    (toast) => toast.textContent?.startsWith(RECOVERY_TITLE),
+  );
+  if (!card?.animate || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return undefined;
+  const { left, top, width, height } = card.getBoundingClientRect();
+  const copy = card.cloneNode(true) as HTMLElement;
+  for (const named of copy.querySelectorAll("[id]"))
+    named.removeAttribute("id");
+  copy.inert = true;
+  copy.setAttribute("aria-hidden", "true");
+  Object.assign(copy.style, {
+    position: "fixed",
+    left: `${left}px`,
+    top: `${top}px`,
+    width: `${width}px`,
+    height: `${height}px`,
+    margin: "0",
+    zIndex: "var(--layer-toast)",
+    pointerEvents: "none",
+  });
+  card.style.visibility = "hidden";
+  return copy;
+}
+
+/** Shrinks the copy into the icon, so the eye follows the notice there. */
+function shrinkInto(icon: Element, copy: HTMLElement) {
+  document.body.append(copy);
+  const from = copy.getBoundingClientRect();
+  const to = icon.getBoundingClientRect();
+  const dx = to.left + to.width / 2 - from.left - from.width / 2;
+  const dy = to.top + to.height / 2 - from.top - from.height / 2;
+  const done = () => copy.remove();
+  copy
+    .animate(
+      [
+        { transform: "none", opacity: 1 },
+        { opacity: 1, offset: 0.6 },
+        {
+          transform: `translate(${dx}px, ${dy}px) scale(${to.width / from.width})`,
+          opacity: 0,
+        },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.645, 0.045, 0.355, 1)" },
+    )
+    .finished.then(done, done);
+}
+
 /** The one relay recovery notice, on every page, while any held community's
  * recovery has lasted its quiet delay. It starts as a toast; dismissing the
  * toast leaves a warning icon in the top bar, whose popover names those
@@ -60,6 +111,7 @@ export function ConnectionWarning({
   const root = useRef<HTMLSpanElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
+  const dismissed = useRef<HTMLElement | undefined>(undefined);
   const shown = failing.length > 0;
   // `toast`: the toast is up. `quiet`: this trouble began without one.
   const [notice, setNotice] = useState({
@@ -86,6 +138,13 @@ export function ConnectionWarning({
       [failing, identity],
     ),
   );
+  // The icon mounts in the render that follows a dismissal.
+  useLayoutEffect(() => {
+    const copy = dismissed.current;
+    dismissed.current = undefined;
+    const icon = root.current?.querySelector("button");
+    if (copy && icon) shrinkInto(icon, copy);
+  });
   // Recovery removes the icon, and its popover, while one may hold focus. A
   // removed element does not always report blur, so check where focus landed.
   useEffect(() => {
@@ -120,7 +179,10 @@ export function ConnectionWarning({
           title={RECOVERY_TITLE}
           description={detail ? `${detail} ${RETRYING}` : RETRYING}
           tone="info"
-          onDismiss={() => setNotice((now) => ({ ...now, toast: false }))}
+          onDismiss={() => {
+            dismissed.current = copyOfToast();
+            setNotice((now) => ({ ...now, toast: false }));
+          }}
         />
       )}
       {shown && notice.shown && !notice.toast && (

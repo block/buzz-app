@@ -92,6 +92,23 @@ function moved(row: HTMLElement) {
   row.dataset.moved = "";
 }
 
+/** Settles the row on a snap position once it stops scrolling. A passive
+ * wheel can scroll the row before its snapping applies, and Chromium doesn't
+ * snap a row whose scroll has already ended. */
+function settleWhenStill(row: HTMLElement) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      row.removeEventListener("scroll", wait);
+      if (row.dataset.dragging === undefined && !glides.has(row))
+        settle(row, 0);
+    }, 150);
+  };
+  row.addEventListener("scroll", wait, { passive: true });
+  wait();
+}
+
 /** Handlers for a `ScrollRow` so a mouse can drag it sideways, as touch
  * and trackpads scroll it natively. A press that barely moves stays a click;
  * one that drags never opens or selects the tile under it. */
@@ -163,7 +180,11 @@ export function useDragScroll() {
     },
     // A vertical wheel over the row scrolls the page, not the row.
     onWheel(event: WheelEvent<HTMLElement>) {
-      if (event.deltaX || event.shiftKey) moved(event.currentTarget);
+      const row = event.currentTarget;
+      if (!event.deltaX && !event.shiftKey) return;
+      if (row.dataset.moved !== undefined) return;
+      moved(row);
+      settleWhenStill(row);
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
       moved(event.currentTarget);

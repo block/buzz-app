@@ -29,23 +29,3 @@ for (const [name, val] of Object.entries({
     });
   }
 }
-if (typeof globalThis.fetch === "undefined") {
-  const { fetch, Headers, Request, Response, FormData } = await import(
-    "undici"
-  );
-  for (const [name, val] of Object.entries({
-    fetch,
-    Headers,
-    Request,
-    Response,
-    FormData,
-  })) {
-    if (typeof globalThis[name] === "undefined") {
-      Object.defineProperty(globalThis, name, {
-        value: val,
-        configurable: true,
-        writable: true,
-      });
-    }
-  }
-}

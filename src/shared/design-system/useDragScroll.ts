@@ -33,6 +33,8 @@ function snapPositions(row: HTMLElement) {
   const origin = row.getBoundingClientRect().left - row.scrollLeft;
   const positions = [0, max];
   for (const tile of row.children) {
+    // A hidden tile has no box, and its zero rect would add a stray stop.
+    if (!tile.getClientRects().length) continue;
     const box = tile.getBoundingClientRect();
     positions.push(box.left - origin - padStart);
   }

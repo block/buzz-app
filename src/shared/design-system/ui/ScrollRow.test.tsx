@@ -57,3 +57,35 @@ it("opens the card on a later click after a drag that no click followed", async 
   fireEvent.click(card, { detail: 1 });
   expect(open).toHaveBeenCalledOnce();
 });
+
+it("glides past a hidden item rather than stopping on it", () => {
+  render(
+    <ScrollRow data-testid="row">
+      <div data-testid="first">First</div>
+      <div hidden>Blank</div>
+      <div data-testid="last">Last</div>
+    </ScrollRow>,
+  );
+  const row = screen.getByTestId("row");
+  let left = 0;
+  Object.defineProperties(row, {
+    scrollWidth: { value: 1200 },
+    clientWidth: { value: 400 },
+    scrollLeft: { get: () => left, set: (value: number) => (left = value) },
+  });
+  // Shown items start at 0 and 600 along the row; the hidden one has no box.
+  const place = (testId: string, start: number) => {
+    const item = screen.getByTestId(testId);
+    const box = () => ({ left: start - left }) as DOMRect;
+    item.getBoundingClientRect = box;
+    item.getClientRects = () => [box()] as unknown as DOMRectList;
+  };
+  place("first", 0);
+  place("last", 600);
+  const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+  fireEvent.pointerDown(row, { ...at, clientX: 500 });
+  fireEvent.pointerMove(row, { ...at, clientX: 250 });
+  fireEvent.pointerUp(row, { ...at, clientX: 250 });
+  // Let go at 250 with no speed: the nearest item start is the first's.
+  expect(left).toBe(0);
+});

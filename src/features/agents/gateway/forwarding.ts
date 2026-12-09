@@ -132,7 +132,7 @@ export const CHANGED =
   "This agent's gateway access changed as the turn started, so it didn't run. Try again.";
 /** A turn the gateway itself refused: its status, not a route change. */
 export const refusedBy = (status: number) =>
-  `The agent gateway refused this agent's request (HTTP ${status}), so the turn stopped. If it keeps happening, choose another model in the agent's settings.`;
+  `The agent gateway refused this agent's request (HTTP ${status}), so the turn stopped. Sign in again, or choose another model in the agent's settings, then retry.`;
 export const UNAVAILABLE =
   "Buzz couldn't start forwarding to the agent gateway on this device, so the turn didn't run.";
 /** Native's answer when its local proxy can't listen: the only open or push

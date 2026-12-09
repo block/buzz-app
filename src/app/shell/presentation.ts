@@ -3,6 +3,7 @@ import {
   BellIcon,
   BrowserIcon,
   ChatsCircleIcon,
+  ClockIcon,
   NoteIcon,
   GearIcon,
   LightningIcon,
@@ -25,6 +26,7 @@ const bundledOrder = [
   "buzz.channels/channels",
   "buzz.inbox/inbox",
   "buzz.drafts-and-sent/drafts-sent",
+  "buzz.scheduled/scheduled",
   "buzz.reminders/reminders",
   "buzz.bestie/bestie",
 ];
@@ -47,6 +49,7 @@ export function orderPages(pages: readonly RegisteredPage[]) {
 const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.inbox/inbox", BellIcon],
   ["buzz.drafts-and-sent/drafts-sent", SendIcon],
+  ["buzz.scheduled/scheduled", ClockIcon],
   ["buzz.reminders/reminders", AlarmIcon],
   ["buzz.agents/agents", RobotIcon],
   ["buzz.workflows/workflows", LightningIcon],

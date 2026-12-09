@@ -7,26 +7,25 @@ import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
 /** The page's picture once it loads; the card shows the site mark until
- * then or when there is none. */
+ * then or when there is none. One already loaded shows in the same render as
+ * the page that names it, so the tile never flashes the mark first. */
 function useImage(loader: Loader, image: string | undefined) {
-  const [src, setSrc] = useState(() =>
-    image ? loader.peekImage(image) : null,
-  );
+  const [loaded, setLoaded] = useState<{ image: string; src: string | null }>();
   useEffect(() => {
-    if (!image) {
-      setSrc(null);
-      return;
-    }
+    if (!image) return;
     let live = true;
-    setSrc(loader.peekImage(image));
     const lease = loader.image(image);
-    void lease.src.then((blob) => live && setSrc(blob));
+    void lease.src.then((src) => live && setLoaded({ image, src }));
     return () => {
       live = false;
       lease.release();
     };
   }, [loader, image]);
-  return image ? (src ?? undefined) : undefined;
+  if (!image) return undefined;
+  return (
+    (loaded?.image === image ? loaded.src : loader.peekImage(image)) ??
+    undefined
+  );
 }
 
 /** Every card has the same height from its first frame, whether its page

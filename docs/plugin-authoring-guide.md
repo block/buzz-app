@@ -496,8 +496,8 @@ breakage** tier (see [Plugins](plugins.md)), so this contract may change.
   scrolls it away and back. The reader's own Show more or Show less always
   wins. Disabling the plugin doesn't fold messages it already opened; they
   stay open until the reader folds them or the list unmounts them.
-- `conversationKind` is `"solo"`, `"dm"` or `"channel"`, known from a
-  conversation's first render. `isLatest` is the last public message in the
+- `conversationKind` is `"solo"`, `"dm"` or `"channel"`. Buzz asks only once
+  it knows the conversation's kind, so messages shown before then wait. `isLatest` is the last public message in the
   view, a channel's or a thread's (in a thread without replies, the root), not
   the latest details message.
 - Buzz asks in channel timelines and threads, including DMs and Solo chats. It

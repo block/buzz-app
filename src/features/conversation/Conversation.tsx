@@ -1,5 +1,6 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { ActivityIndicatorPresentation } from "./typing-presentation";
+import { conversationKindOf } from "./conversation-kind";
 import {
   createContext,
   useCallback,
@@ -48,8 +49,9 @@ type Conversation = Pick<
   ConversationInteractions & {
     soloConversation: boolean;
     ownSoloConversation: boolean;
-    /** For details policies, from the same relay-confirmed channel. */
-    conversationKind: ConversationKind;
+    /** For details policies, from the same relay-confirmed channel; unset
+     * until its type is known. */
+    conversationKind: ConversationKind | undefined;
   };
 type Shared = keyof Conversation;
 /** Pages supply only their own policy, and may relabel the channel. */
@@ -275,11 +277,7 @@ function Provider({
 }) {
   const id = channel?.id;
   const soloConversation = channel?.channelType === "solo";
-  const conversationKind: ConversationKind = soloConversation
-    ? "solo"
-    : channel?.channelType === "dm"
-      ? "dm"
-      : "channel";
+  const conversationKind = conversationKindOf(channel?.channelType);
   const ownSoloConversation = ownSolo(channel, session.viewer);
   const value = useMemo(
     () =>

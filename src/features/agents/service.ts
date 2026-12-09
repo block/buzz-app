@@ -1,3 +1,6 @@
+import { createAgentWorkspaces } from "./agent-workspaces";
+import { connectExternalAgent } from "./external-bridge";
+import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -29,7 +32,6 @@ import {
 } from "./attention-spend";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import { respond } from "../../buzz-mcp/rpc";
-import { respondExternal } from "../../buzz-mcp/external";
 import type { ExternalScope } from "./external-connection";
 import { externalMcpEnabled } from "./external-connection";
 import { connectMcp } from "../../buzz-mcp/connection";
@@ -87,7 +89,6 @@ import {
   awaitRecommendation,
   candidatesFor,
   offRecommended,
-  onAutomatic,
   onRecommended,
   pickRecommendedSurely,
   recommendationFinal,
@@ -117,7 +118,6 @@ import {
   type Revision,
   TIMEOUT_LIMIT_MS,
 } from "./runner";
-import { workspaceLookups } from "./workspace-lookup";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
   createAgentHooks,
@@ -126,12 +126,7 @@ import {
   type AgentHookContext,
   type AgentHookDispatchOptions,
 } from "./hooks";
-import {
-  ownerReads,
-  readyOwnerReads,
-  workflowMarked,
-  type AgentReads,
-} from "./reads";
+import { ownerReads, readyOwnerReads, type AgentReads } from "./reads";
 import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
 import { createToolOperation, type AgentToolProvider } from "./tool-operation";
@@ -218,25 +213,12 @@ import {
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { threadReference } from "../relay/thread-reference";
-import { compareMessages, eventMs } from "../relay/message-order";
 import {
-  type ModelRouteContext,
   type ModelRouter,
-  noteConversationTurn,
-  previousRoutedTurn,
-  type RouteAttachment,
-  type RoutedPick,
-  type RouteMessage,
-  routeOf,
-  routesFor,
-  routeTurn,
-  noteRoutedTurn,
   setModelRouters,
   type TurnPick,
-  turnRoute,
   withRoutes,
 } from "./model-routes";
-import { fromOwner as ownerSent, workflowOf } from "./owner-attestation";
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
@@ -279,8 +261,6 @@ import {
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
 import { soloChat } from "./solo-chat";
-import { localSkills } from "./local-skills";
-import { COMMUNITY_SESSION } from "../agent-harness/session-scope";
 import {
   addWritten,
   agentSender,
@@ -303,17 +283,6 @@ import {
 import { readInterrupted, writeInterrupted } from "./interrupted";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
-import { openMetadata } from "../relay/discovery";
-import { validSidebarChannelId } from "../relay/sidebar-edits";
-import { workspaceSectionOrder } from "../relay/sidebar-preferences";
-import { prepareSoloMove } from "../channel-navigation/solo-navigation";
-import {
-  loadChannelSetup,
-  loadChatSetup,
-  shareableInstructions,
-} from "../solo/workspace";
-import { channelIdentity } from "../relay/channel-labels";
-import { regionLabels } from "../solo/region-labels";
 import { nameSoloChat } from "./solo-chat-name";
 import { visibleTeams } from "./visible-teams";
 import {
@@ -335,8 +304,6 @@ import type {
   AgentChange,
   AgentCommunities,
   AgentCreationRequest,
-  AgentHandoff,
-  AgentHandle,
   AgentInstructions,
   AgentReadout,
   Agents,
@@ -396,63 +363,6 @@ function yours(identity: AgentIdentity, binding: Binding) {
     originOf(identity.relay) === binding.origin &&
     ownedBy(identity, binding)
   );
-}
-const MODEL_FIELDS = ["model", "provider", "effort"] as const;
-/** Earlier thread messages a model router may read. */
-const ROUTE_HISTORY = 20;
-/** The most prompt text a model router is given. */
-const ROUTE_PROMPT_CHARS = 48_000;
-/** Where a routed turn runs, as its router reads it. */
-type RoutePlace = Readonly<{
-  /** The conversation as its harness keys the session. */
-  key?: string;
-  conversation?: ModelRouteContext["conversation"];
-  thread: boolean;
-  /** Its history is the channel's: a top-level message in a DM, a Solo chat
-   * or a channel session. */
-  channelHistory: boolean;
-}>;
-/** The files a message attaches, from its `imeta` tags. */
-function attachmentsOf(event: RelayEvent): RouteAttachment[] {
-  return event.tags.flatMap((tag) => {
-    if (tag[0] !== "imeta") return [];
-    const fields = new Map(
-      tag.slice(1).flatMap((entry) => {
-        const space = entry.indexOf(" ");
-        return space > 0
-          ? [[entry.slice(0, space), entry.slice(space + 1).trim()] as const]
-          : [];
-      }),
-    );
-    const name = fields.get("filename") || fields.get("alt");
-    const type = fields.get("m");
-    const size = Number(fields.get("size"));
-    return [
-      {
-        ...(name && { name }),
-        ...(type && { type }),
-        ...(Number.isSafeInteger(size) && size >= 0 && { size }),
-      },
-    ];
-  });
-}
-/** What started a turn, as a model router reads it. */
-function routeTrigger(trigger: Trigger): ModelRouteContext["trigger"] {
-  if (trigger.type === "plugin")
-    return "from" in trigger ? "handoff" : "plugin";
-  return trigger.type;
-}
-/** What a turn asks, as a model router reads it. */
-function promptOf(trigger: Trigger) {
-  const text =
-    trigger.type === "mention" || trigger.type === "watch"
-      ? trigger.event.content
-      : trigger.type === "catch-up"
-        ? trigger.events.map(({ event }) => event.content).join("\n\n")
-        : trigger.type === "timer"
-          ? trigger.timer.prompt
-          : trigger.text;
-  return text.slice(-ROUTE_PROMPT_CHARS);
 }
 /** The selected community is not the one a creation was prepared for. */
 export class CommunityChanged extends Error {
@@ -764,10 +674,6 @@ const proposedPicture = (value: string | undefined) => {
   if (!picture) throw new Error("Propose an HTTPS image URL as the picture");
   return picture;
 };
-/** Whether an agent's turns can run on a model route: hosted, or on another
- * execution target, it runs on that one's models. */
-const routable = (agent: Pick<Agent, "place" | "executionBinding">) =>
-  agent.place !== "hosted" && !agent.executionBinding;
 /** The `wss://` URL of a community, as agents and their providers know it. */
 const wssOf = (origin: string) =>
   relayOrigin(origin).replace(/^https:/, "wss:");
@@ -1704,342 +1610,12 @@ export class AgentsService extends Service implements Agents {
           agents: templateAgents(template, this.allTeams(), here),
         }));
       },
-      workspaces: (agent) => {
-        if (!this.bindingOf(agent)) return undefined;
-        // Each operation acts in the session live when it starts, which a
-        // reload replaces; its later reads and writes stay fenced to it.
-        const operation = () => {
-          const binding = this.bindingOf(agent);
-          if (!binding)
-            throw new Error(
-              "The requesting agent's community is no longer connected",
-            );
-          return { binding, ...fenced(binding) };
-        };
-        const errorText = (error: unknown) =>
-          error instanceof Error ? error.message : String(error);
-        const fenced = (binding: Binding) => {
-          const check = (signal: AbortSignal) => {
-            signal.throwIfAborted();
-            binding.controller.signal.throwIfAborted();
-            if (
-              this.bindingOf(agent) !== binding ||
-              !this.liveMember(agent.key)
-            )
-              throw new Error(
-                "The requesting agent's community is no longer connected",
-              );
-          };
-          const readFiling = async (signal: AbortSignal) => {
-            check(signal);
-            if (!binding.session.snapshotRead || !binding.session.relayAuthor)
-              throw new Error("Workspace authority is unavailable");
-            const preferences = binding.session.sidebarPreferences;
-            await preferences.refresh();
-            check(signal);
-            const state = preferences.snapshot();
-            if (
-              state.status !== "ready" ||
-              state.cached ||
-              !preferences.writable
-            )
-              throw new Error(state.error ?? "Workspaces are unavailable");
-            return state.data ?? { sections: [], assignments: {} };
-          };
-          const list = async (signal: AbortSignal) =>
-            (await readFiling(signal)).sections.map(({ id, name }) => ({
-              id,
-              name,
-            }));
-          const lookup = async (signal: AbortSignal) => {
-            const authority = binding.session.relayAuthor;
-            if (!native || !authority)
-              throw new Error("Workspace authority is unavailable");
-            const filing = await readFiling(signal);
-            return workspaceLookups(
-              filing,
-              agent.pubkey,
-              binding.viewer,
-              authority,
-              async (filters) => {
-                check(signal);
-                const events = await native.query(agent, filters);
-                check(signal);
-                return events;
-              },
-            );
-          };
-          const known = async (workspace: string, signal: AbortSignal) => {
-            if (!(await list(signal)).some(({ id }) => id === workspace))
-              throw new Error("No such workspace; use workspace_list");
-          };
-          /** Relay-owned metadata and roster of `id`, read as the owner. */
-          const conversation = async (id: string, signal: AbortSignal) => {
-            const author = binding.session.relayAuthor ?? "";
-            const events = await binding.session.snapshotRead?.(
-              [
-                {
-                  kinds: [39000, 39002],
-                  authors: [author],
-                  "#d": [id],
-                  limit: 2,
-                  consistency: "strong",
-                },
-              ],
-              { signal },
-            );
-            check(signal);
-            const find = (kind: number) =>
-              events?.find(
-                (event) =>
-                  event.kind === kind &&
-                  event.pubkey === author &&
-                  event.tags.some(
-                    ([key, value]) => key === "d" && value === id,
-                  ),
-              );
-            const metadata = find(39000);
-            const roster = find(39002);
-            const member = (key: string) =>
-              !!roster?.tags.some(
-                ([name, value]) => name === "p" && value === key,
-              );
-            return {
-              metadata,
-              member,
-              // Filed only where the owner's sidebar can list it.
-              visible:
-                !!metadata &&
-                (member(binding.viewer) || openMetadata(metadata)),
-              // A region's chats are placed by the region, as in Move to.
-              regional:
-                !!metadata &&
-                regionLabels(channelIdentity(metadata).labels).length > 0,
-            };
-          };
-          return { check, list, known, conversation, lookup };
-        };
-        return {
-          list: async (signal: AbortSignal) => operation().list(signal),
-          conversations: async (workspace, includeArchived, signal) =>
-            (await operation().lookup(signal)).conversations(
-              workspace,
-              includeArchived,
-            ),
-          locate: async (channel, signal) =>
-            (await operation().lookup(signal)).locate(channel),
-          defaults: async (workspace, chat, signal) => {
-            const { binding, check, known } = operation();
-            await known(workspace, signal);
-            // As New channel: without saved defaults here, there are none.
-            if (!binding.session.channelKit.available)
-              return { canvas: "", agents: [], skipped: [] };
-            const { session } = binding;
-            if (!chat.solo) {
-              const setup = await loadChannelSetup(session, workspace);
-              check(signal);
-              return setup;
-            }
-            const setup = await loadChatSetup(session, workspace);
-            check(signal);
-            // Local folders stay with the owner and their own agents, as in
-            // New chat; anyone else in the chat gets only the instructions.
-            const own = () =>
-              new Set([
-                binding.viewer,
-                agent.pubkey,
-                ...setup.agents,
-                ...session.agentChoices
-                  .snapshot()
-                  .identities.map(({ pubkey }) => pubkey),
-              ]);
-            let owned = own();
-            if (chat.members.some((key) => !owned.has(key))) {
-              await session.agentChoices.refresh();
-              check(signal);
-              owned = own();
-            }
-            return {
-              canvas: chat.members.every((key) => owned.has(key))
-                ? setup.canvas
-                : shareableInstructions(setup.canvas),
-              agents: setup.agents,
-              skipped: setup.skipped,
-            };
-          },
-          prepare: async (workspace, audience, signal) => {
-            const { binding, check, known, conversation } = operation();
-            if (!audience.open && !audience.members.includes(binding.viewer))
-              throw new Error(
-                "Your owner can't see this conversation; make it open, or include your owner in members",
-              );
-            await known(workspace, signal);
-            const active = AbortSignal.any([signal, binding.controller.signal]);
-            return async (created) => {
-              let id: string | undefined;
-              try {
-                check(active);
-                id = created.tags.find(([key]) => key === "h")?.[1];
-                if (
-                  created.kind !== 9007 ||
-                  created.pubkey !== agent.pubkey ||
-                  !id
-                )
-                  throw new Error("Not this agent's new conversation");
-                // Read relay-owned authority, not an optimistic channel-list entry.
-                const found = await conversation(id, active);
-                if (
-                  !found.metadata ||
-                  found.regional ||
-                  !found.metadata.tags.some(
-                    ([key, value]) => key === "P" && value === agent.pubkey,
-                  ) ||
-                  !found.visible ||
-                  ![agent.pubkey, ...audience.members].every(found.member)
-                )
-                  throw new Error(
-                    "New conversation's creator and members are not confirmed",
-                  );
-              } catch (error) {
-                return {
-                  status: "not-filed" as const,
-                  error: errorText(error),
-                };
-              }
-              try {
-                await binding.session.sidebarPreferences.assign(
-                  id,
-                  workspace,
-                  active,
-                );
-                check(active);
-                return { status: "filed" as const };
-              } catch (error) {
-                // Assignment can enqueue durably before confirmation/cancellation fails.
-                return {
-                  status: "unconfirmed" as const,
-                  error: errorText(error),
-                };
-              }
-            };
-          },
-          move: async (id, workspace, signal) => {
-            const { binding, check, list, known, conversation } = operation();
-            if (workspace !== undefined) await known(workspace, signal);
-            else await list(signal);
-            const found = await conversation(id, signal);
-            if (!found.visible)
-              throw new Error("Your owner can't see this conversation");
-            const managed = prepareSoloMove(binding.session, id);
-            if (found.regional || managed)
-              throw new Error(managed ?? "This chat is managed by its region.");
-            const active = AbortSignal.any([signal, binding.controller.signal]);
-            try {
-              await binding.session.sidebarPreferences.assign(
-                id,
-                workspace,
-                active,
-              );
-              check(active);
-              return { status: "filed" as const };
-            } catch (error) {
-              return {
-                status: "unconfirmed" as const,
-                error: errorText(error),
-              };
-            }
-          },
-          create: async (name, signal) => {
-            const { binding, check, list } = operation();
-            const trimmed = workspaceName(name);
-            await list(signal);
-            const preferences = binding.session.sidebarPreferences;
-            const id = crypto.randomUUID();
-            try {
-              await preferences.createSection(
-                { id, name: trimmed },
-                AbortSignal.any([signal, binding.controller.signal]),
-              );
-            } catch (error) {
-              // The store re-reads after an unconfirmed creation; a saved
-              // workspace is created, so a retry makes no duplicate.
-              if (
-                !preferences
-                  .snapshot()
-                  .data?.sections.some((section) => section.id === id)
-              )
-                throw error;
-            }
-            check(signal);
-            return id;
-          },
-          rename: async (workspace, name, signal) => {
-            const { binding, check, known } = operation();
-            const trimmed = workspaceName(name);
-            await known(workspace, signal);
-            await binding.session.sidebarPreferences.renameSection(
-              workspace,
-              trimmed,
-              undefined,
-              AbortSignal.any([signal, binding.controller.signal]),
-            );
-            check(signal);
-          },
-          remove: async (workspace, signal) => {
-            const { binding, check, known } = operation();
-            await known(workspace, signal);
-            await binding.session.sidebarPreferences.removeSection(
-              workspace,
-              AbortSignal.any([signal, binding.controller.signal]),
-            );
-            check(signal);
-          },
-          order: async (keys, signal) => {
-            const { binding, check, list } = operation();
-            await list(signal);
-            const preferences = binding.session.sidebarPreferences;
-            const entries = () => {
-              const data = preferences.snapshot().data;
-              // Older layouts order only workspaces, not the built-in sections.
-              if (!data || !Array.isArray(data.sectionOrder))
-                throw new Error("Sidebar order is unavailable");
-              const names = new Map(
-                data.sections.map(({ id, name }) => [`group:${id}`, name]),
-              );
-              return workspaceSectionOrder(data).map((key) => ({
-                key,
-                name: names.get(key) ?? SIDEBAR_SECTION_NAMES[key] ?? key,
-              }));
-            };
-            const current = entries();
-            if (!keys) return current;
-            const live = new Set(current.map(({ key }) => key));
-            const unknown = keys.filter((key) => !live.has(key));
-            if (unknown.length)
-              throw new Error(
-                `Not in the sidebar: ${unknown.join(", ")}; use workspace_order`,
-              );
-            if (!keys.length || new Set(keys).size !== keys.length)
-              throw new Error("order must list sections once each");
-            // The store projects the order it is given as the whole order, so
-            // send the full list: the listed keys, then the rest in place.
-            const wanted = new Set(keys);
-            const full = [
-              ...keys,
-              ...current
-                .map(({ key }) => key)
-                .filter((key) => !wanted.has(key)),
-            ];
-            await preferences.reorderSections(
-              keys[0] ?? "",
-              full,
-              AbortSignal.any([signal, binding.controller.signal]),
-            );
-            check(signal);
-            return entries();
-          },
-        };
-      },
+      workspaces: (agent) =>
+        createAgentWorkspaces(agent, {
+          native,
+          bindingOf: (target) => this.bindingOf(target),
+          liveMember: (key) => this.liveMember(key),
+        }),
       tabs: (agent) => {
         const session = this.bindingOf(agent)?.session;
         return session && channelTabs(session, ctx.navigation);
@@ -2514,253 +2090,31 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A model router needs an id, routes and select");
     this.modelRouters.register(this.ctx, router);
   }
-  /** How a turn's model is chosen when the agent runs on a model route:
-   * undefined when `pick` holds (no route, an explicit model pick, an agent
-   * that runs elsewhere, or a mention its owner didn't send). */
-  private async modelRoute(
+  private modelRoute(
     agent: Agent,
     type: RegisteredAgentType,
     trigger: Trigger,
     place: SessionPlace | undefined,
     pick: TurnPick,
     signal: AbortSignal,
-  ): Promise<((signal: AbortSignal) => Promise<RoutedPick>) | undefined> {
-    const models = this.ownModels.get(type.key) ?? type.models;
-    if (!routable(agent)) return undefined;
-    if (!routesFor(type.id).routes.length || !models) return undefined;
-    if (pick.model && !routeOf(pick.model)) return undefined;
-    // The router reads the prompt and the thread: only for a mention the
-    // harness will act on.
-    if (
-      trigger.type === "mention" &&
-      !(await this.ownerMention(agent, trigger.event, place?.channelId, signal))
-    )
-      return undefined;
-    let offered: Models;
-    try {
-      offered = await models(agent);
-    } catch (error) {
-      console.warn(`Agent type ${type.key} could not list its models`, error);
-      return undefined;
-    }
-    const automatic = onAutomatic(agent.config, type.id);
-    if (
-      !turnRoute({
-        harness: type.id,
-        pick,
-        current: offered.current,
-        automatic,
-      })
-    )
-      return undefined;
-    // Where it runs, for its history, its context and its turn.
-    const where = this.routePlace(agent, type, trigger, place);
-    return async (selection) => {
-      const chosen = await routeTurn({
-        harness: type.id,
-        pick,
-        current: offered.current,
-        automatic,
-        models: offered.models,
-        request: {
-          agent: { pubkey: agent.pubkey, name: agent.name },
-          prompt: promptOf(trigger),
-          history: (read) =>
-            this.routeHistory(agent, trigger, place, where, read),
-          context: () => this.routeContext(agent, type, trigger, place, where),
-        },
-        signal: selection,
-      });
-      if (!chosen.routed) return chosen;
-      const channelId = place?.channelId;
-      noteRoutedTurn(agent.pubkey, chosen.routed, {
-        ...(channelId && { channelId }),
-        // As every owner-facing view of an agent's conversations checks.
-        ownerReadable: () =>
-          !!channelId &&
-          ownerReads(this.relay(agent.key), agent.pubkey)?.ownerReadable(
-            channelId,
-          ) === true,
-      });
-      const { key } = where;
-      return key
-        ? {
-            ...chosen,
-            ended: noteConversationTurn(
-              agent.pubkey,
-              key,
-              chosen.routed.route.id,
-              chosen,
-            ),
-          }
-        : chosen;
-    };
-  }
-  /** Whether `event` directs the agent as its owner's, as every harness
-   * checks before it acts on a mention. */
-  private async ownerMention(
-    agent: Agent,
-    event: RelayEvent,
-    channelId: string | undefined,
-    signal: AbortSignal,
   ) {
-    const relay = this.relay(agent.key);
-    try {
-      // A workflow's mention waits out a reconnect, as the harness's does.
-      const reads = workflowMarked(event, agent.owner)
-        ? await readyOwnerReads(relay, agent, signal, channelId)
-        : ownerReads(relay, agent.pubkey);
-      return await ownerSent(
-        event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-    } catch (error) {
-      signal.throwIfAborted();
-      console.warn(
-        "A mention's owner could not be checked for its route",
-        error,
-      );
-      return false;
-    }
-  }
-  /** Where a routed turn runs: its conversation's kind, and the key its
-   * harness keys the session by (`sessionPlace`). */
-  private routePlace(
-    agent: Agent,
-    type: RegisteredAgentType,
-    trigger: Trigger,
-    place: SessionPlace | undefined,
-  ): RoutePlace {
-    if (!place) return { thread: false, channelHistory: false };
-    const summary = this.channelOf(agent, { tags: [["h", place.channelId]] });
-    const session = this.sessionPlace(agent, type, place);
-    const current = trigger.type === "mention" ? trigger.event.id : undefined;
-    const thread = !!place.root && place.root !== current;
-    return {
-      key: session.community
-        ? COMMUNITY_SESSION
-        : conversationKey(session.channelId, session.root),
-      ...(summary && {
-        conversation:
-          summary.channelType === "dm"
-            ? "dm"
-            : summary.channelType === "solo"
-              ? "solo"
-              : "channel",
-      }),
-      thread,
-      // The session is the whole channel's, or the community's.
-      channelHistory: !thread && !session.root,
-    };
-  }
-  /** What the host holds about a routed turn beyond its prompt and thread,
-   * read only if its router asks. Nothing here asks another service. */
-  private async routeContext(
-    agent: Agent,
-    type: RegisteredAgentType,
-    trigger: Trigger,
-    place: SessionPlace | undefined,
-    where: RoutePlace,
-  ): Promise<ModelRouteContext> {
-    const config = agent.config as {
-      instructions?: unknown;
-      workspace?: unknown;
-    };
-    const text = (value: unknown) =>
-      typeof value === "string" && value.trim() ? value : undefined;
-    const instructions = text(config.instructions);
-    const workspace = text(config.workspace)?.trim();
-    const folder = place && this.conversationFolder(agent.key, place);
-    const skills = await localSkills(type.skillFolders ?? []).catch(
-      (error: unknown) => {
-        console.warn("A model route could not list the agent's skills", error);
-        return [];
+    return resolveModelRoute(
+      {
+        ownModels: this.ownModels,
+        relay: (key) => this.relay(key),
+        channelOf: (target, event) => this.channelOf(target, event),
+        sessionPlace: (target, targetType, targetPlace) =>
+          this.sessionPlace(target, targetType, targetPlace),
+        conversationFolder: (key, targetPlace) =>
+          this.conversationFolder(key, targetPlace),
       },
-    );
-    const events =
-      trigger.type === "mention" || trigger.type === "watch"
-        ? [trigger.event]
-        : trigger.type === "catch-up"
-          ? trigger.events.map(({ event }) => event)
-          : [];
-    const previous = where.key && previousRoutedTurn(agent.pubkey, where.key);
-    return {
-      trigger: routeTrigger(trigger),
-      ...(where.conversation && { conversation: where.conversation }),
-      ...(where.thread && { thread: true as const }),
-      ...(where.channelHistory && { channelHistory: true as const }),
-      ...(instructions && { instructions }),
-      skills: skills.map(({ name, description }) => ({ name, description })),
-      ...(workspace && { workspace }),
-      ...(folder && { folder }),
-      attachments: events.flatMap(attachmentsOf),
-      ...(previous && { previous }),
-    };
-  }
-  /** The conversation before a routed turn's message, oldest first: at
-   * most ROUTE_HISTORY messages of its thread, or of its channel when that
-   * is the conversation (`RoutePlace.channelHistory`). Read once and only
-   * if its router asks. */
-  private async routeHistory(
-    agent: Agent,
-    trigger: Trigger,
-    place: SessionPlace | undefined,
-    where: RoutePlace,
-    signal: AbortSignal,
-  ): Promise<readonly RouteMessage[]> {
-    const reads = ownerReads(this.relay(agent.key), agent.pubkey);
-    const root = place?.root;
-    if (!reads || !place || (!root && !where.channelHistory)) return [];
-    // Only what came before the turn's message: a reply since, say while
-    // the turn queued, is not the conversation it was asked in.
-    const anchor =
-      trigger.type === "mention" || trigger.type === "watch"
-        ? trigger.event
-        : undefined;
-    const until = anchor && { until: anchor.created_at };
-    const events = await reads.read(
-      where.channelHistory || !root
-        ? [
-            {
-              kinds: [9, 40002],
-              "#h": [place.channelId],
-              // The current message and the ones before it.
-              ...until,
-              limit: ROUTE_HISTORY + 1,
-            },
-          ]
-        : [
-            { ids: [root], "#h": [place.channelId], limit: 1 },
-            {
-              kinds: [9, 40002],
-              "#h": [place.channelId],
-              "#e": [root],
-              ...until,
-              limit: ROUTE_HISTORY + 1,
-            },
-          ],
+      agent,
+      type,
+      trigger,
+      place,
+      pick,
       signal,
     );
-    const order = (event: Pick<RelayEvent, "id" | "created_at" | "tags">) => ({
-      id: event.id,
-      createdAt: event.created_at,
-      createdAtMs: eventMs(event),
-    });
-    const cutoff = anchor && order(anchor);
-    return [...new Map(events.map((event) => [event.id, event])).values()]
-      .filter(
-        (event) =>
-          event.id !== anchor?.id &&
-          (!cutoff || compareMessages(order(event), cutoff) < 0),
-      )
-      .sort((a, b) => compareMessages(order(a), order(b)))
-      .slice(-ROUTE_HISTORY)
-      .map((event) => ({
-        pubkey: event.pubkey,
-        content: event.content,
-        createdAt: event.created_at,
-      }));
   }
   /** The calling plugin's id; throws unless it is bundled. */
   private bundledCaller(what: string) {
@@ -3698,165 +3052,23 @@ export class AgentsService extends Service implements Agents {
     connected: () => void,
     scopes: readonly ExternalScope[],
   ) {
-    // Only the bundled agents plugin: a plugin can name any owner id through
-    // `ctx.extend`, and the run handle below carries host-only capabilities.
-    const owner = this.ctx.pluginOwner;
-    if (!owner || !isBundledOwner(owner) || owner.id !== "buzz.agents")
-      throw new Error("Authorize external apps in Buzz.");
-    const host = this.ctx.host;
-    if (!host?.serveMcp)
-      throw new Error("External connections require Buzz desktop.");
-    // A run's handle: the app acts as the agent itself, with its settings,
-    // plugin requests and handoff, not as a plugin acting through it. Its
-    // wakes say they came from the app, not from the agent's conversations.
-    const run = runnersOf(this).handle(key, undefined, true);
-    if (!run)
-      throw new Error("This agent is not running in this copy of Buzz.");
-    // Workspace filing is for local turns, not an external app's run authority.
-    const { workspaces: _, ...external } = run;
-    const { handoff } = external;
-    const handle: AgentHandle = {
-      ...external,
-      ...(handoff && {
-        handoff: ({ from: _, ...wake }: AgentHandoff) =>
-          handoff({ ...wake, from: { external: true } }),
-      }),
-    };
-    if (handle.protection)
-      throw new Error("Protected agents cannot use external connections.");
-    const relay = this.relay(key);
-    const session = relay?.snapshot().session;
-    const agent = this.agent(key);
-    const source = ownerReads(relay, handle.pubkey);
-    const selected = this.communities.snapshot();
-    if (!externalMcpEnabled(selected.selected))
-      throw new Error("External apps are not enabled for this community.");
-    if (
-      !source ||
-      !relay ||
-      !session ||
-      !agent ||
-      !selected.selected ||
-      selected.viewer !== handle.owner ||
-      relayOrigin(selected.selected) !== relayOrigin(agent.relay)
-    )
-      throw new Error("Select this agent's connected community first.");
-    const approvedViewer = selected.viewer;
-    const approvedCommunity = communityDestination(selected.selected).url;
-    const controller = new AbortController();
-    const lifetime = AbortSignal.any([signal, controller.signal]);
-    const check = () => {
-      lifetime.throwIfAborted();
-      handle.attention.enabled();
-      const current = this.communities.snapshot();
-      if (
-        current.viewer !== selected.viewer ||
-        current.selected !== selected.selected ||
-        !externalMcpEnabled(current.selected) ||
-        ownerReads(this.relay(key), handle.pubkey)?.connection !==
-          source.connection ||
-        !session.agentChoices
-          .snapshot()
-          .selectable.some((agent) => agent.pubkey === handle.pubkey)
-      )
-        throw new Error(
-          "The external connection has ended. Authorize the external app again in Buzz.",
-        );
-    };
-    const changed = () => {
-      try {
-        check();
-      } catch {
-        controller.abort();
-      }
-    };
-    const stops = [
-      this.subscribe(changed),
-      this.communities.subscribe(changed),
-      relay.subscribe(changed),
-      session.agentChoices.subscribe(changed),
-    ];
-    const release = () => {
-      for (const stop of stops) stop();
-    };
-    try {
-      check();
-      const server = await connectMcp(
-        host.serveMcp.bind(host),
-        (signal) => {
-          const client = appClient(handle, {
-            signal,
-            check,
-            relayAuthor: source.relayAuthor?.(),
-            signingAuthority: source.workflowAuthority() ?? null,
-            searchFrom: source.searchFrom?.(),
-            // Where the agent's type reads them outside its turns, if it can.
-            read: async (path) => {
-              const current = this.agent(key);
-              const read =
-                current &&
-                !current.protection &&
-                this.types().find((type) => type.key === current.type)
-                  ?.readFile;
-              if (!read) throw new Error(`This agent cannot read ${path}`);
-              const bytes = await read(current, path, signal);
-              if (this.agent(key)?.protection)
-                throw new Error(
-                  "Protected agents cannot use external connections.",
-                );
-              return bytes;
-            },
-            memories: (slug, strong) =>
-              source.memoryListing(signal, slug, strong),
-          });
-          return (message) => {
-            check();
-            return respondExternal(client, message, connected, scopes, () =>
-              this.addedTools.snapshot(),
-            );
-          };
-        },
-        lifetime,
-      );
-      void server.closed.then(release);
-      const authorize = server.authorize;
-      return Object.freeze({
-        ...server,
-        ...(authorize
-          ? {
-              authorize: (
-                request: import("../host/service").McpAuthorization,
-              ) => {
-                check();
-                const { durable_client, ...nativeRequest } = request;
-                if (durable_client)
-                  nativeRequest.approval = {
-                    client: durable_client,
-                    viewer: approvedViewer,
-                    agent: key,
-                    community: approvedCommunity,
-                    scopes,
-                  };
-                if (
-                  request.approval &&
-                  (request.approval.viewer !== selected.viewer ||
-                    request.approval.agent !== key ||
-                    request.approval.community !== approvedCommunity ||
-                    JSON.stringify(request.approval.scopes) !==
-                      JSON.stringify(scopes))
-                )
-                  throw new Error(
-                    "Buzz approval does not match the selected identity and access.",
-                  );
-                return authorize(nativeRequest);
-              },
-            }
-          : {}),
-      });
-    } catch (error) {
-      release();
-      throw error;
-    }
+    return connectExternalAgent(
+      {
+        ctx: this.ctx,
+        communities: this.communities,
+        runnerHandle: (target) =>
+          runnersOf(this).handle(target, undefined, true),
+        relay: (target) => this.relay(target),
+        agent: (target) => this.agent(target),
+        subscribe: (listener) => this.subscribe(listener),
+        types: () => this.types(),
+        tools: () => this.addedTools.snapshot(),
+      },
+      key,
+      signal,
+      connected,
+      scopes,
+    );
   }
   note(key: AgentKey, channelId: string, text: string, root?: string) {
     return runnersOf(this).note(key, channelId, text, root);
@@ -9168,24 +8380,6 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
     off = channels.subscribeList(check);
     check();
   });
-}
-
-/** Names of the sidebar's built-in sections, by order key. */
-const SIDEBAR_SECTION_NAMES: Readonly<Record<string, string>> = {
-  pages: "Pages",
-  solo: "Solo",
-  starred: "Starred",
-  channels: "Channels",
-  forums: "Forums",
-  dms: "Direct messages",
-};
-
-/** A workspace name, trimmed, as the New workspace dialog takes it. */
-function workspaceName(name: string) {
-  const trimmed = name.trim();
-  if (!validSidebarChannelId(trimmed))
-    throw new Error("A workspace name has 1 to 256 characters");
-  return trimmed;
 }
 
 /** The membership's community, as its owner knows it. */

@@ -1,7 +1,8 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { readFile } from "node:fs/promises";
 import { test, expect } from "./fixture.mjs";
-import { open, threadPages } from "./timeline.mjs";
+import { holdReadingFocus } from "./reading.mjs";
+import { open, walkRows } from "./timeline.mjs";
 
 test.use({
   productionBroker: true,
@@ -231,8 +232,11 @@ test.describe("large thread opening", () => {
     page,
     app,
   }) => {
+    // Reading the thread through after each opening must leave it unread, so
+    // the reopening starts at the first unread reply again.
+    await holdReadingFocus(page);
     await open(page, app);
-    const { root } = app.presenceThread;
+    const { root, replies } = app.presenceThread;
     const trigger = page
       .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
       .getByRole("button", { name: /^View thread:/ });
@@ -295,16 +299,13 @@ test.describe("large thread opening", () => {
         phase,
         ...timing,
       });
-      // 300 replies: a first window of 10, then six pages of 50. A reopened
-      // thread shows the replies it kept and reads the pages again behind them.
-      if (phase === "cold")
-        expect(threadPages(app, root.id).map((filter) => filter.limit)).toEqual(
-          [10, 50, 50, 50, 50, 50, 50],
-        );
       // Every reply is unread, so each opening starts at the first unread one.
       await expect(
         history.locator("[data-new-messages-boundary]"),
       ).toBeInViewport();
+      // Outside the timed opening: a reader scrolling down passes the root
+      // and all 300 replies, once each and in order.
+      await walkRows(history, [root.id, ...replies.map((reply) => reply.id)]);
       await page
         .locator(
           '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"]), button[aria-label="Close thread"]',

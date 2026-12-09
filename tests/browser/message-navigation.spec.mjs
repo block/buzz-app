@@ -2,7 +2,15 @@ import { hoverMessage } from "./message-actions.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
-import { open, end, settle, threadPages, wheel } from "./timeline.mjs";
+import {
+  open,
+  edge,
+  end,
+  settle,
+  threadReads,
+  walkRows,
+  wheel,
+} from "./timeline.mjs";
 import {
   holdReadingFocus,
   releaseReadingFocus,
@@ -688,6 +696,32 @@ test("post-success membership loss removes the thread and live updates do not sn
   await wheel(page, -400, region);
   await channelButton.focus();
   await expect(exact).not.toBeInViewport();
+  // The edited reply is out of sight, so a reply the reader can see marks
+  // when its edit has arrived: the lowest one wholly in view, well below the
+  // row that holds their place. It is two lines and already marked edited
+  // before the reading position is recorded, and a later edit, sent after the
+  // target's, returns it to one line.
+  const seenId = await region.evaluate((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return [...element.querySelectorAll("ol [data-message-id]")].findLast(
+      (row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.height > 0 && rect.top >= top && rect.bottom <= bottom;
+      },
+    ).dataset.messageId;
+  });
+  const seenReply = app.exact.replies.find((reply) => reply.id === seenId);
+  const seen = region.locator(`[data-message-id="${seenId}"]`);
+  app.edit(
+    "primary",
+    "alpha",
+    { ...seenReply, created_at: seenReply.created_at + 10 },
+    "Seen reply, first line\n\nSeen reply, second line",
+  );
+  await expect(seen).toContainText("Seen reply, second line");
+  await settle(page, region);
+  const height = async () => (await seen.boundingBox()).height;
+  const tall = await height();
   const reading = await geometry();
   app.edit(
     "primary",
@@ -695,25 +729,26 @@ test("post-success membership loss removes the thread and live updates do not sn
     { ...app.exact.target, created_at: app.exact.target.created_at + 20 },
     "Edited",
   );
-  // The edited reply is out of sight. A reply sent after the edit arrives
-  // after it, and its notice is all the reader sees of either.
-  app.append(
+  app.edit(
     "primary",
     "alpha",
-    "After the edit",
-    true,
-    false,
-    app.exact.root.id,
+    { ...seenReply, created_at: seenReply.created_at + 20 },
+    "Seen reply, one line",
   );
-  const jump = region.locator("button[data-jump-to-latest]");
-  await expect(jump).toHaveAccessibleName("1 new message");
+  await expect(seen).toContainText("Seen reply, one line");
   await settle(page, region);
   const edited = await geometry();
+  // The thread is shorter by more than the reply in view gave up, beyond a
+  // pixel of rounding, so the target shrank out of sight too. The reader
+  // was not moved.
+  expect(reading.max - edited.max - (tall - (await height()))).toBeGreaterThan(
+    1,
+  );
   expect(edited.max).toBeGreaterThan(reading.top);
   expect(edited.top).toBe(reading.top);
   await expect(exact).not.toBeInViewport();
   await expect(channelButton).toBeFocused();
-  await jump.click();
+  await edge(page, 1, region);
   await expect(exact).toBeInViewport();
   await expect(exact).toContainText("Edited");
   app.omitChannel("alpha");
@@ -1151,6 +1186,9 @@ liveTest(
         }
       },
     );
+    const pages = threadReads(page, app.exact.root.id);
+    // `app.reply` adds to this array; keep the replies the thread starts with.
+    const replies = app.exact.replies.map((reply) => reply.id);
     await open(page, app);
     await expect.poll(() => app.relay.hasRoute("primary", "alpha")).toBe(true);
     expect(await openTarget(page, target(app))).toEqual({ status: "opened" });
@@ -1172,9 +1210,6 @@ liveTest(
       await settle(page, region);
     }
     await expect(region.locator(oldest)).toBeInViewport();
-    expect(
-      threadPages(app, app.exact.root.id).map((filter) => filter.limit),
-    ).toEqual([10, 50, 50]);
     await wheel(
       page,
       await region.evaluate((el) => (el.scrollHeight - el.clientHeight) / 2),
@@ -1216,6 +1251,7 @@ liveTest(
       await Promise.all([...publishing]);
       // Miss a real reply while the socket is down. Its later paint proves the
       // retained-range repair finished, not merely that its first lookup returned.
+      const outage = pages.length;
       app.relay.disconnect("primary");
       const missedReply = app.reply(app.exact.root.id, false, false);
       // A busy gap: the replay reaches its limit without the reply, so only
@@ -1255,11 +1291,33 @@ liveTest(
         0,
       );
       await expect(readingRow).toBeInViewport();
+      // The repair read the thread again from its latest reply: each page
+      // continues from the cursor the relay gave with the one before, until
+      // the relay has no more.
+      const repair = () => pages.slice(outage);
+      await expect.poll(() => repair().at(-1)?.state?.has_more).toBe(false);
+      expect(repair()[0].filter.until).toBeUndefined();
+      expect(repair().length).toBeGreaterThan(1);
+      for (const [index, { filter }] of repair().slice(1).entries()) {
+        const { next_cursor } = repair()[index].state;
+        expect([filter.until, filter.before_id]).toEqual([
+          next_cursor.created_at,
+          next_cursor.id,
+        ]);
+      }
       // The notice takes the reader to the reply the repair restored.
       await region.locator("button[data-jump-to-latest]").click();
       await expect(
         region.locator(`[data-message-id="${missedReply.id}"]`),
       ).toBeInViewport();
+      // A gesture ends the jump, which would otherwise return the reader to
+      // the latest reply a second later. From the top, a reader scrolling
+      // down passes the root, every reply the thread had and the missed one,
+      // and none of that reads another page.
+      const repaired = pages.length;
+      await edge(page, -1, region);
+      await walkRows(region, [app.exact.root.id, ...replies, missedReply.id]);
+      expect(pages).toHaveLength(repaired);
     } finally {
       publicationGate = undefined;
       pendingPublication.resolve();

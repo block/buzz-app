@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { frames, open, settle, threadPages, wheel } from "./timeline.mjs";
+import { frames, open, settle, threadReads, wheel } from "./timeline.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools";
 import { animationsSettled } from "./animations.mjs";
 import { markAllRead } from "./reading.mjs";
@@ -319,6 +319,7 @@ test("thread preserves bottom and reading position through activity and composer
   const rootRow = page.locator(
     `[data-channel-timeline] [data-message-id="${root.id}"]`,
   );
+  const reads = threadReads(page, root.id);
   await rootRow.hover();
   await rootRow.getByRole("button", { name: /^View thread:/ }).click();
   const thread = page.getByRole("complementary", {
@@ -346,13 +347,19 @@ test("thread preserves bottom and reading position through activity and composer
     animationsSettled(row.locator("[data-message-activity]"));
   const left = (row) =>
     expect(row.locator("[data-message-activity]")).toHaveCount(0);
-  // The first window leaves less than a screen above the reader, so one older
-  // page is read: its newest reply shows above the first ten.
+  // The first window leaves less than a screen above the reader, so the rest
+  // is read behind them. Start once the app has the older page that holds
+  // the oldest added reply and the reader is at rest on the latest.
   await expect
-    .poll(() => threadPages(app, root.id).map((filter) => filter.limit))
-    .toEqual([10, 50]);
+    .poll(() =>
+      reads.some(
+        ({ filter, ids }) =>
+          filter.until !== undefined && ids?.includes(replies[0].id),
+      ),
+    )
+    .toBe(true);
   await expect(
-    history.locator(`[data-message-id="${replies.at(-11).id}"]`),
+    history.locator(`[data-message-id="${replies.at(-1).id}"]`),
   ).toBeInViewport();
   await expect.poll(gap).toBeLessThan(4);
   await settled();

@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { open, end, edge, keyScroll, threadPages } from "./timeline.mjs";
+import { open, end, edge, keyScroll } from "./timeline.mjs";
 
 test.use({
   productionBroker: true,
@@ -140,14 +140,16 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      // The first window and one older page bring every reply; the reader
-      // starts at the oldest unread ones.
+      // Every reply is unread: the thread has opened once the reader is
+      // placed at the oldest of them.
+      const thread = page.getByRole("region", {
+        name: "Thread messages",
+        exact: true,
+      });
       await expect(
-        page
-          .getByRole("region", { name: "Thread messages", exact: true })
-          .getByText("Unread reply 0", { exact: true }),
+        thread.getByText("Unread reply 0", { exact: true }),
       ).toBeInViewport();
-      expect(threadPages(app, root.id).map((f) => f.limit)).toEqual([10, 50]);
+      await expect(thread).toHaveAttribute("aria-busy", "false");
     } else {
       await end(page);
     }
@@ -313,7 +315,7 @@ for (const scope of ["channel", "thread"]) {
       await expect(
         history.getByText("Unread reply 0", { exact: true }),
       ).toBeInViewport();
-      expect(threadPages(app, root.id).map((f) => f.limit)).toEqual([10, 50]);
+      await expect(history).toHaveAttribute("aria-busy", "false");
     }
     await edge(page, 1, history);
     // Created after the app's observers, so it reports each resize as painted.

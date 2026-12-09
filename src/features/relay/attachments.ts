@@ -379,6 +379,31 @@ export function attachmentMessage(
   };
 }
 
+/** The uploads `attachmentMessage` wrote into a message's imeta tags, so a
+ * message can be composed again with the same files. Tags it did not write
+ * are left out. */
+export function imetaAttachments(
+  tags: readonly (readonly string[])[],
+): UploadedAttachment[] {
+  return tags.flatMap(([name, ...fields]) => {
+    if (name !== "imeta") return [];
+    const field = (key: string) =>
+      fields
+        .find((entry) => entry.startsWith(`${key} `))
+        ?.slice(key.length + 1);
+    const dim = field("dim");
+    const attachment = {
+      name: field("filename"),
+      url: field("url"),
+      type: field("m"),
+      size: Number(field("size")),
+      sha256: field("x"),
+      ...(dim ? { dim } : {}),
+    };
+    return isUploadedAttachment(attachment) ? [attachment] : [];
+  });
+}
+
 function validateVoiceMetadata(
   voice: NonNullable<UploadedAttachment["voice"]>,
 ) {

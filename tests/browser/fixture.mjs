@@ -352,16 +352,34 @@ export const test = base.extend({
       { length: scheduledSends },
       (_, index) => {
         const notBefore = scheduleTime + 3600 * (index + 1);
+        // An image-only message, as the composer writes an uploaded file.
+        const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
+        const [content, tags = []] = [
+          [`Scheduled fixture message ${index + 1}`],
+          // Formatting and a channel link render as they will once sent.
+          [`**Bold**, \`code\` and [#Beta](buzz://channel/${channels[1]})`],
+          // A long message collapses until opened.
+          [
+            `Long scheduled message\n\n\`\`\`js\n${Array.from({ length: 30 }, (_, line) => `const line${line} = ${line};`).join("\n")}\n\`\`\``,
+          ],
+          [
+            `![photo.png](<${photo}>)`,
+            [
+              [
+                "imeta",
+                `url ${photo}`,
+                "m image/png",
+                "size 68",
+                `x ${"a".repeat(64)}`,
+                "filename photo.png",
+              ],
+            ],
+          ],
+        ][index % 4];
         const inner = sign(
           9,
-          [["h", channels[0]]],
-          [
-            `Scheduled fixture message ${index + 1}`,
-            // Formatting and a channel link render as they will once sent.
-            `**Bold**, \`code\` and [#Beta](buzz://channel/${channels[1]})`,
-            // A long message collapses until opened.
-            `Long scheduled message\n\n\`\`\`js\n${Array.from({ length: 30 }, (_, line) => `const line${line} = ${line};`).join("\n")}\n\`\`\``,
-          ][index % 3],
+          [["h", channels[0]], ...tags],
+          content,
           userKey,
           notBefore,
         );

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixture.mjs";
 import { openPage } from "./navigation.mjs";
 
@@ -51,4 +52,57 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
     .getByRole("button", { name: /^Scheduled/ })
     .click();
   await expect(page.getByText("and an edit")).toBeVisible();
+});
+
+test.describe("with an image", () => {
+  test.use({ scheduledSends: 4 });
+
+  test("a scheduled image shows in its row and edits as its file", async ({
+    page,
+    app,
+    context,
+  }) => {
+    await context.route("**/api/relay/primary/media?**", (route) =>
+      route.fulfill({
+        path: fileURLToPath(
+          new URL("../fixtures/attachment-media/portrait.png", import.meta.url),
+        ),
+        contentType: "image/png",
+      }),
+    );
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Scheduled/ })
+      .click();
+    const row = page
+      .getByRole("listitem")
+      .filter({ hasText: /Sends / })
+      .last();
+    await expect(row.locator("img").first()).toBeVisible();
+    await row.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+
+    await expect(
+      page.getByText(/^Editing message scheduled for /),
+    ).toBeVisible();
+    const editor = page.getByRole("textbox", { name: /^Message/ });
+    await expect(editor).not.toContainText("primary.example");
+    await expect(
+      page.getByRole("button", { name: "Remove photo.png" }),
+    ).toBeVisible();
+    await editor.click();
+    await page.keyboard.type("a caption", { delay: 30 });
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Scheduled message updated")).toBeVisible();
+
+    const [published] = app.report.scheduledPublications;
+    const inner = JSON.parse(published.content);
+    expect(inner.content).toContain("a caption");
+    expect(inner.content).toContain(`media/${"a".repeat(64)}.png`);
+    expect(inner.tags).toContainEqual(
+      expect.arrayContaining(["imeta", `x ${"a".repeat(64)}`]),
+    );
+  });
 });

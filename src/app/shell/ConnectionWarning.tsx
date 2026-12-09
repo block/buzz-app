@@ -118,7 +118,7 @@ export function ConnectionWarning({
                 type="button"
                 size="sm"
                 onClick={() => {
-                  const now = Date.now();
+                  const now = performance.now();
                   if (now - retriedAt.current < RETRY_NOW_COOLDOWN_MS) return;
                   retriedAt.current = now;
                   for (const { recovery } of failing) recovery.retryNow();

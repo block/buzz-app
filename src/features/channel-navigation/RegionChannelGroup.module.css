@@ -77,12 +77,15 @@
     inset-inline-end: var(--space-2);
     color: var(--text-subtle);
     opacity: 0;
-    transition:
-      background-color var(--duration-state) var(--easing-state),
-      color var(--duration-state) var(--easing-state),
-      opacity
-      var(--team-row-task-fade-duration, var(--team-row-accessory-hold, 0s))
-      var(--easing-state);
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        background-color var(--duration-state) var(--easing-state),
+        color var(--duration-state) var(--easing-state),
+        opacity
+        var(--team-row-task-fade-duration, var(--team-row-accessory-hold, 0s))
+        var(--easing-state);
+    }
   }
 
   /* Keep the native Actions button at the edge when the task action is present.

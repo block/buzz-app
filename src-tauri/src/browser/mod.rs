@@ -401,8 +401,10 @@ struct Handoff {
     now: Box<dyn Fn() -> Instant>,
 }
 
-/// WebKit lets a page keep a click's permission to open windows for up to a
-/// second, and does not use it up when Buzz opens the window elsewhere.
+/// WebKit lets a page keep a click's permission to open windows, which Buzz
+/// opening the window elsewhere does not use up: through timers for a
+/// second, and through a fetch for up to ten. So a click opens at most one
+/// page a second, and at most ten in all.
 const WINDOW_GESTURE: Duration = Duration::from_secs(1);
 
 impl Handoff {
@@ -486,7 +488,7 @@ impl Handoff {
     }
 
     /// Opens a page the guest asked to show in a new window in the system
-    /// browser, at most once per click.
+    /// browser, at most once per `WINDOW_GESTURE`.
     fn open_window(&self, target: &str, policy: &NavigationPolicy) {
         // A page's own window.open skips the navigation handler.
         if self.intercept(target) {

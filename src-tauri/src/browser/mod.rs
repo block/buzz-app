@@ -8,6 +8,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -393,7 +394,13 @@ struct Handoff {
     // The guest's own URL, set once the guest exists. The shared snapshot
     // misses a page's own history changes, such as pushState.
     location: OnceCell<Box<dyn Fn() -> Option<String>>>,
+    // When a page last opened a new window in the system browser.
+    window_opened: Cell<Option<Instant>>,
 }
+
+/// WebKit lets a page keep a click's permission to open windows for up to a
+/// second, and does not use it up when Buzz opens the window elsewhere.
+const WINDOW_GESTURE: Duration = Duration::from_secs(1);
 
 impl Handoff {
     /// The page the guest shows, when it is on `app`: only the app being
@@ -467,6 +474,29 @@ impl Handoff {
         true
     }
 
+    /// Opens a page the guest asked to show in a new window in the system
+    /// browser, at most once per click.
+    fn open_window(&self, target: &str, policy: &NavigationPolicy, now: Instant) {
+        // A page's own window.open skips the navigation handler.
+        if self.intercept(target) {
+            return;
+        }
+        let Ok(url) = policy.validate(target) else {
+            return;
+        };
+        if self
+            .window_opened
+            .get()
+            .is_some_and(|opened| now.duration_since(opened) < WINDOW_GESTURE)
+        {
+            return;
+        }
+        self.window_opened.set(Some(now));
+        if !(self.open)(url.as_str()) {
+            self.snapshot.borrow_mut().error = Some(format!("Open {url} in your web browser"));
+        }
+    }
+
     /// Opens a page the guest asked for and the user chose to open.
     fn open_page(&self, next: Approval) {
         let page = next.page.clone();
@@ -533,6 +563,7 @@ fn build_contents(
         approvals: approvals.clone(),
         snapshot: snapshot.clone(),
         location: OnceCell::new(),
+        window_opened: Cell::new(None),
     });
     let navigation_handoff = handoff.clone();
     // No URL is loaded until native permission handlers replace Wry's defaults.
@@ -576,16 +607,7 @@ fn build_contents(
     let window_handoff = handoff.clone();
     // A link for a new tab or window opens in the system browser.
     let permissions = platform::deny_permissions(&guest, move |target| {
-        // A page's own window.open skips the navigation handler.
-        if window_handoff.intercept(target) {
-            return;
-        }
-        if let Ok(url) = window_policy.validate(target) {
-            if !(window_handoff.open)(url.as_str()) {
-                window_handoff.snapshot.borrow_mut().error =
-                    Some(format!("Open {url} in your web browser"));
-            }
-        }
+        window_handoff.open_window(target, &window_policy, Instant::now());
     })?;
     let navigation = platform::observe_navigation(&guest)?;
     let instance = uuid::Uuid::new_v4().to_string();
@@ -935,6 +957,7 @@ mod handoff_tests {
                 ..BrowserSnapshot::default()
             })),
             location: OnceCell::new(),
+            window_opened: Cell::new(None),
         };
         (handoff, opened)
     }
@@ -1121,6 +1144,28 @@ mod handoff_tests {
         assert!(approvals.held.is_none());
         assert_eq!(approvals.take_return(), None);
         assert!(approvals.opened);
+    }
+
+    #[test]
+    fn a_click_opens_one_new_window_in_the_system_browser() {
+        let (handoff, opened) = handoff();
+        let policy = NavigationPolicy::new(None);
+        let click = Instant::now();
+        handoff.open_window("https://example.org/1", &policy, click);
+        // The same click, still allowed to open windows, opens no more.
+        handoff.open_window("https://example.org/2", &policy, click);
+        handoff.open_window(
+            "https://example.org/3",
+            &policy,
+            click + WINDOW_GESTURE - Duration::from_millis(1),
+        );
+        // Neither does a page Buzz cannot open as a website.
+        handoff.open_window("file:///etc/hosts", &policy, click + WINDOW_GESTURE);
+        handoff.open_window("https://example.org/4", &policy, click + WINDOW_GESTURE);
+        assert_eq!(
+            *opened.borrow(),
+            ["https://example.org/1", "https://example.org/4"]
+        );
     }
 
     #[test]

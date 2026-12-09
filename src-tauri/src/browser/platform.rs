@@ -35,6 +35,7 @@ mod macos {
         unsafe impl WKUIDelegate for PermissionDelegate {
             // The guest never opens a window of its own: a page it asks to show
             // in one goes to `open_window`, and returning nil cancels the window.
+            // A form post is only cancelled, since a plain address loses its data.
             #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
             fn create_webview(
                 &self,
@@ -43,9 +44,14 @@ mod macos {
                 action: &WKNavigationAction,
                 _features: &WKWindowFeatures,
             ) -> Option<Retained<WKWebView>> {
-                if let Some(url) = unsafe { action.request() }
+                let request = unsafe { action.request() };
+                let get = request
+                    .HTTPMethod()
+                    .is_none_or(|method| method.to_string() == "GET");
+                if let Some(url) = request
                     .URL()
                     .and_then(|url| url.absoluteString())
+                    .filter(|_| get)
                 {
                     (self.ivars())(&url.to_string());
                 }

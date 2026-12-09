@@ -21,7 +21,7 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
   await page.getByRole("button", { name: "Message actions" }).nth(1).click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
 
-  await expect(page.getByText("Editing scheduled message")).toBeVisible();
+  await expect(page.getByText(/^Editing message scheduled for /)).toBeVisible();
   const editor = page.getByRole("textbox", { name: /^Message/ });
   await expect(editor).toContainText("Bold");
   await expect(editor).toContainText("Beta");
@@ -32,7 +32,7 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
   await page.keyboard.press("Enter");
 
   await expect(page.getByText("Scheduled message updated")).toBeVisible();
-  await expect(page.getByText("Editing scheduled message")).toBeHidden();
+  await expect(page.getByText(/^Editing message scheduled for /)).toBeHidden();
   await expect(editor).toContainText("my unsent draft");
 
   const [published] = app.report.scheduledPublications;

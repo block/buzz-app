@@ -4878,7 +4878,9 @@ function Composer({
             ) : replacing ? (
               <div className={styles.replyContext}>
                 <PencilSimpleIcon size={18} aria-hidden="true" />
-                <div>Editing scheduled message</div>
+                <div>
+                  Editing message scheduled for {formatDue(replacing.at)}
+                </div>
                 <IconButton
                   type="button"
                   size="sm"

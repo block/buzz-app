@@ -38,7 +38,6 @@ import type {
 import styles from "./MessagesSidebar.module.css";
 
 import { useRelayConnection } from "../../features/relay/react";
-import { RecoveryAnnouncement } from "../../features/relay/RecoveryNotice";
 import { targetKey } from "../../features/navigation/targets";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
@@ -48,6 +47,7 @@ import {
   CommunityRefusalNotice,
   CommunitySignIn,
   issuerMayAnswerAgain,
+  CommunityRecoveryNotice,
   SavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
@@ -284,8 +284,12 @@ function ScopedSidebar({
                         }
                       >
                         {!connection.cached && (
-                          <RecoveryAnnouncement
+                          <CommunityRecoveryNotice
                             recovery={connection.session.recovery}
+                            identity={communityIdentity(
+                              props.federatedIdentity,
+                              connection.origin,
+                            )}
                           />
                         )}
                         <LiveSignIn

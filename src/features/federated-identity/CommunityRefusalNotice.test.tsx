@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,7 +14,15 @@ import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
 import { federatedFixture } from "./testing";
-import { CommunityRefusalNotice } from "./CommunitySignIn";
+import {
+  createRecovery,
+  RECOVERY_NOTICE_DELAY_MS,
+  type RecoverySource,
+} from "../relay/recovery";
+import {
+  CommunityRecoveryNotice,
+  CommunityRefusalNotice,
+} from "./CommunitySignIn";
 afterEach(cleanup);
 
 function mount(
@@ -304,3 +313,35 @@ it.each(["access", "sign-in"] as const)(
     }
   },
 );
+
+// A saved sign-in that secure storage or the clock keeps from being checked
+// is retried on its own, but only the person can fix the cause.
+it("says when secure storage or the clock holds up a connected community's saved sign-in", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const h = federatedFixture();
+  const source: RecoverySource = {
+    status: () => "failed",
+    subscribe: () => () => {},
+    retry() {},
+  };
+  const recovery = createRecovery([source]);
+  render(<CommunityRecoveryNotice recovery={recovery} identity={h.service} />);
+  act(() => {
+    h.publish({ status: "unavailable", failure: "storage-unavailable" });
+  });
+  // Quiet until the recovery line shows.
+  expect(screen.queryByText(/credential permissions/)).not.toBeInTheDocument();
+  await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS + 100));
+  expect(screen.getByText(/credential permissions/)).toBeVisible();
+  // The network comes back by itself: only the retry is mentioned.
+  act(() => {
+    h.publish({ status: "unavailable", failure: "network-unavailable" });
+  });
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  act(() => {
+    h.publish({ status: "unavailable", failure: "clock-unavailable" });
+  });
+  expect(screen.getByText(/date and time settings/)).toBeVisible();
+  recovery.dispose();
+  vi.useRealTimers();
+});

@@ -52,3 +52,17 @@ it("stays quiet for the notice delay, then shows one buttonless line until recov
   expect(screen.queryByText(LINE)).not.toBeInTheDocument();
   recovery.dispose();
 });
+
+it("takes a surface of its own where it floats over the history", async () => {
+  vi.useFakeTimers();
+  const source: RecoverySource = {
+    status: () => "failed",
+    subscribe: () => () => {},
+    retry() {},
+  };
+  const recovery = createRecovery([source]);
+  render(<ComposerRecoveryNotice recovery={recovery} floating />);
+  await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
+  expect(screen.getByText(LINE)).toHaveAttribute("data-floating");
+  recovery.dispose();
+});

@@ -12,6 +12,8 @@ import { serverName, useSignInCommunities } from "./community-servers";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
+import { RecoveryAnnouncement, useRecovery } from "../relay/RecoveryNotice";
+import type { RelayRecovery } from "../relay/recovery";
 
 /** Native's rejection when the browser step outlasts its wait (`oauth_callback::TIMED_OUT`). */
 export const SIGN_IN_TIMED_OUT = "Sign-in timed out. Try again.";
@@ -47,8 +49,8 @@ export function recoveryMessage(code: string) {
 
 /** Why a saved sign-in could not be checked, when only this device can
  * fix it: secure storage or the clock did not answer (`Snapshot::unconfirmed`
- * in native). Requests wait and retry meanwhile, so the community's recovery
- * notice says this beside its retry. */
+ * in native). Requests wait and retry meanwhile, so the sidebar says this
+ * while the community's recovery line shows. */
 function savedSignInTrouble(state: SessionSnapshot | undefined) {
   if (state?.status !== "unavailable" || state.cleanup) return undefined;
   if (state.failure === "clock-unavailable")
@@ -73,11 +75,41 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
 /** While connecting waits on a saved sign-in this device can't check, why. */
 export function SavedSignInTrouble({
   identity,
+  className,
 }: {
   identity: FederatedIdentity | undefined;
+  className?: string;
 }) {
   const trouble = useSavedSignInTrouble(identity);
-  return trouble ? <p role="status">{trouble}</p> : null;
+  return trouble ? (
+    <p role="status" className={className}>
+      {trouble}
+    </p>
+  ) : null;
+}
+/** A connected community's recovery, for the sidebar: its one announcement,
+ * and what on this device keeps its saved sign-in from being checked when
+ * that is why it retries. Only the person can fix that, so the recovery
+ * line alone would say "Retrying automatically" for good. */
+export function CommunityRecoveryNotice({
+  recovery,
+  identity,
+}: {
+  recovery: RelayRecovery | undefined;
+  identity: FederatedIdentity | undefined;
+}) {
+  const { shown } = useRecovery(recovery);
+  return (
+    <>
+      <RecoveryAnnouncement recovery={recovery} />
+      {shown && (
+        <SavedSignInTrouble
+          identity={identity}
+          className="text-caption text-subtle m-0 px-4 py-2"
+        />
+      )}
+    </>
+  );
 }
 
 /** Issuer refusals native keeps for the session revision (`refused()` in

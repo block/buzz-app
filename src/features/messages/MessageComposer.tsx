@@ -4556,9 +4556,12 @@ function Composer({
     return (
       <>
         {context}
-        <footer className={styles.composer} data-composer-surface="">
-          This relay connection supports reading only.
-        </footer>
+        <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
+          {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+          <footer className={styles.composer} data-composer-surface="">
+            This relay connection supports reading only.
+          </footer>
+        </ComposerDockSlot>
       </>
     );
   return (

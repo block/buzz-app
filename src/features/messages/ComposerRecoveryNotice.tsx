@@ -11,13 +11,17 @@ import styles from "./Messages.module.css";
  * region: `RecoveryAnnouncement` says it once for the community. */
 export function ComposerRecoveryNotice({
   recovery,
+  floating,
 }: {
   recovery: RelayRecovery | undefined;
+  /** Over scrolling history, so it needs a surface of its own. */
+  floating?: boolean;
 }) {
   if (!useRecovery(recovery).shown) return null;
   return (
     <p
       data-recovery-notice=""
+      data-floating={floating ? "" : undefined}
       className={`${styles.composerRecovery} text-caption`}
     >
       <WarningCircleIcon

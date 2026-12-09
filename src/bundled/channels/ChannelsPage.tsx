@@ -3307,7 +3307,7 @@ function ChannelWorkspace({
                 : 0,
             }}
           >
-            <ComposerRecoveryNotice recovery={queries.recovery} />
+            <ComposerRecoveryNotice recovery={queries.recovery} floating />
           </div>
         )}
         {current && channelNotice && (

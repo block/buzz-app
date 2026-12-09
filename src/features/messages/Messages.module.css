@@ -940,6 +940,13 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composerRecovery > svg {
   flex: none;
 }
+/* Over scrolling history: a surface, so it never sits on message text. */
+.composerRecovery[data-floating] {
+  @apply glass-secondary;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+}
 .composerStatus {
   margin: 0;
   padding-inline: var(--space-2);

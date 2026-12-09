@@ -399,7 +399,10 @@ test.describe("public preview recovery", () => {
   });
   // Real browser geometry: the wrapped notice sits above the invitation and
   // leaves Join usable.
-  test("keeps wrapped recovery clear of Join", async ({ page, app }) => {
+  test("keeps wrapped recovery clear of Join", async ({
+    page,
+    app,
+  }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 700 });
     await page.clock.install();
     await page.goto(app.origin);
@@ -465,6 +468,9 @@ test.describe("public preview recovery", () => {
       await invitation
         .getByRole("button", { name: "Join", exact: true })
         .click({ trial: true });
+      await page.screenshot({
+        path: testInfo.outputPath("recovery-preview.png"),
+      });
     } finally {
       app.relay.releaseEose(app.openChannelId);
     }

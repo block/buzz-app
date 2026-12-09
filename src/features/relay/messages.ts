@@ -520,6 +520,7 @@ export function createMessages(
         rootId?: string;
         parentId?: string;
         mediaTargetUrl?: string;
+        broadcast?: boolean;
         mentions?: readonly string[];
         references?: readonly string[];
         attachments?: readonly UploadedAttachment[];
@@ -561,6 +562,7 @@ export function createMessages(
             ? [
                 ...(parent === root ? [] : [["e", root, "", "root"]]),
                 ["e", parent, "", "reply"],
+                ...(options.broadcast ? [["broadcast", "1"]] : []),
               ]
             : []),
           ...recipients,
@@ -673,6 +675,7 @@ export function createMessages(
       references: readonly string[] = [],
       picks: MentionPicks = {},
       mediaTargetUrl?: string,
+      broadcast = false,
     ) {
       if (!channelId) throw new Error("A channel is required");
       if (!/^[0-9a-f]{64}$/.test(rootId))
@@ -697,6 +700,7 @@ export function createMessages(
           ["h", channelId],
           ...(parentId === rootId ? [] : [["e", rootId, "", "root"]]),
           ["e", parentId, "", "reply"],
+          ...(broadcast ? [["broadcast", "1"]] : []),
           ...recipients,
           ...invocationTags(channelId, rootId, parentId, recipients),
           ...referenceTags(references),

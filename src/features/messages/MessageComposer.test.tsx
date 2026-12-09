@@ -20119,6 +20119,64 @@ it("shows an annotator's marks in the composer and retires them with the destina
   );
 });
 
+it("keeps replies thread-only by default and broadcasts only the checked reply", async () => {
+  const { foldMessages } = await import("../relay/fold");
+  const root = "b".repeat(64);
+  const h = await mountUploadComposer({ threadRootId: root });
+  const checkbox = () => screen.getByRole("checkbox", { name: /Also send to/ });
+  expect(checkbox()).not.toBeChecked();
+  for (const broadcast of [false, true, false]) {
+    if (broadcast) fireEvent.click(checkbox());
+    h.fill(broadcast ? "Visible in both places" : "Only in the thread");
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    const before = h.publish.mock.calls.length;
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(before + 1));
+    const event = h.publish.mock.calls[before]?.[0];
+    expect(event?.tags).toContainEqual(["e", root, "", "reply"]);
+    expect(
+      event?.tags.some(
+        ([name, value]) => name === "broadcast" && value === "1",
+      ),
+    ).toBe(broadcast);
+    expect(
+      foldMessages(
+        "channel",
+        h.owner.session.viewer ?? "",
+        event ? [event] : [],
+      ),
+    ).toHaveLength(broadcast ? 1 : 0);
+    expect(
+      foldMessages(
+        "channel",
+        h.owner.session.viewer ?? "",
+        event ? [event] : [],
+        {
+          includeReplies: true,
+        },
+      )[0]?.threadRootId,
+    ).toBe(root);
+    await waitFor(() => expect(h.input()).toHaveValue(""));
+    expect(checkbox()).not.toBeChecked();
+  }
+  fireEvent.click(checkbox());
+  h.retargetChannel("other");
+  expect(checkbox()).not.toBeChecked();
+});
+
+it.each(["dm", "solo"] as const)(
+  "does not offer channel broadcasting in a %s thread",
+  async (sourcePrivacy) => {
+    await mountUploadComposer({
+      sourcePrivacy,
+      threadRootId: "b".repeat(64),
+    });
+    expect(
+      screen.queryByRole("checkbox", { name: /Also send to/ }),
+    ).not.toBeInTheDocument();
+  },
+);
+
 it.each(["channel", "thread", "task"])(
   "pastes a source locator, preserves the card while typing, and forwards into a %s, past a send gate",
   async (target) => {
@@ -20174,6 +20232,10 @@ it.each(["channel", "thread", "task"])(
     expect(
       screen.queryByText("Untrusted clipboard text"),
     ).not.toBeInTheDocument();
+    if (target === "thread")
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Also send to #General" }),
+      );
     fireEvent.change(h.input(), { target: { value: "My note" } });
     paste();
     expect(
@@ -20186,6 +20248,9 @@ it.each(["channel", "thread", "task"])(
       "Original **message**",
     );
     expect(event && readForward(event)?.note).toBe("My note");
+    expect(event?.tags.some(([name]) => name === "broadcast")).toBe(
+      target === "thread",
+    );
     if (target === "thread")
       expect(event?.tags).toContainEqual(["e", root, "", "reply"]);
     if (target === "task")
@@ -20230,6 +20295,9 @@ it("holds a reply typed in a task subthread under the thread's root and publishe
       sendGates: { ...none, snapshot: () => [gate] },
     },
   });
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Also send to #General" }),
+  );
   fireEvent.change(h.input(), { target: { value: "Held reply" } });
   await waitFor(() => expect(h.send()).toBeEnabled());
   fireEvent.click(h.send());
@@ -20239,10 +20307,12 @@ it("holds a reply typed in a task subthread under the thread's root and publishe
     threadRootId: root,
     parentId: invocation,
     text: "Held reply",
+    broadcast: true,
   });
   expect(h.publish).not.toHaveBeenCalled();
   await publishOutgoing(session, message);
   const event = await published.promise;
+  expect(event.tags).toContainEqual(["broadcast", "1"]);
   expect(event.tags.filter(([name]) => name === "e")).toEqual([
     ["e", root, "", "root"],
     ["e", invocation, "", "reply"],

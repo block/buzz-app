@@ -10,6 +10,7 @@ import type {
   DismissedVisits,
   NavigationEntry,
   NavigationHistory,
+  RetainedVisitUpdate,
 } from "./history";
 
 /**
@@ -97,7 +98,11 @@ export type Navigation = Readonly<{
   back(): void;
   forward(): void;
   /** Explicit dismissal retires content visits; passive traversal retains them. */
-  dismiss(visits: DismissedVisits, fallback: OpenTarget): void;
+  dismiss(
+    visits: DismissedVisits,
+    fallback: OpenTarget,
+    updateRetained?: RetainedVisitUpdate,
+  ): void;
   retry(): Promise<OpenResult>;
 }>;
 
@@ -609,9 +614,9 @@ export function createNavigationController(
         if (!disposed) history.forward();
       });
     },
-    dismiss(visits, fallback) {
+    dismiss(visits, fallback, updateRetained) {
       transaction(() => {
-        if (!disposed) history.dismiss(visits, fallback);
+        if (!disposed) history.dismiss(visits, fallback, updateRetained);
       });
     },
     retry() {

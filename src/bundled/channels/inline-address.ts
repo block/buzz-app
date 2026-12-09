@@ -1,6 +1,11 @@
 import type { OpenLayer } from "../../features/messages/view-layer";
+import type { RetainedVisitUpdate } from "../../features/navigation/history";
 import type { OpenTarget, ViewLayer } from "../../features/navigation/targets";
-import { sheetVisits } from "../../features/panels/opening-pane";
+import {
+  sheetVisitUpdate,
+  sheetVisits,
+  withoutInlineSheet,
+} from "../../features/panels/opening-pane";
 import { panelSide, type PanelOpening } from "../../features/panels/service";
 
 /** The inline thread and the layer over a view live in the conversation's
@@ -13,6 +18,7 @@ export type ConversationTarget = Extract<OpenTarget, { kind: "conversation" }>;
 export type Dismissal = Readonly<{
   visits(visit: OpenTarget): boolean;
   fallback: OpenTarget;
+  updateRetained?: RetainedVisitUpdate;
 }>;
 
 /** Whether `visit` is in `target`'s conversation, for the same viewer. */
@@ -57,16 +63,11 @@ const openerView = (visit: OpenTarget | undefined) =>
     (visit.pageId ?? "channels") === "channels"
   );
 
-/** ✕, Escape and the scrim on the inline thread with `rootId`: its visits
- * retire, with a layer read over it and the reply it was opened at, which an
- * address names only with its thread. Back then leaves the conversation.
- * The visits of tabs opened beside the sheet stay. When `current` is one,
- * `besideTab`, the fallback is the conversation alone: the side pane keeps
- * the tab it shows, or the one chosen since, shown or hidden as it is.
- * A thread opened from a page was read over a conversation the reader never
- * chose: when that page is what the closing leaves, `beneath` the visits it
- * retires, it returns there instead, as Back would, unless a layer stays
- * over the conversation. */
+/** ✕, Escape and the scrim retire the inline thread's visits. Earlier
+ * visits to tabs beside the sheet keep just the tab. For a thread tab beside
+ * the sheet, the side pane owns its selection.
+ * Return to the opener page if it is beneath the retired visits and no tab
+ * or layer stays over the conversation. */
 export function inlineDismissal(
   current: OpenTarget | undefined,
   rootId: string,
@@ -75,13 +76,7 @@ export function inlineDismissal(
 ): Dismissal | undefined {
   const target = conversation(current);
   if (target?.inline !== rootId) return;
-  const {
-    inline: _inline,
-    inlineMessage: _message,
-    inlineChannel: _channel,
-    layer,
-    ...named
-  } = target;
+  const named = withoutInlineSheet(target);
   const {
     messageId: _tab,
     messageLink: _link,
@@ -90,16 +85,13 @@ export function inlineDismissal(
     ...alone
   } = named;
   const rest = besideTab ? alone : named;
-  const kept = layer && layer.rootId !== rootId ? layer : undefined;
   const visits = sheetVisits(target, rootId);
-  const opener = kept || besideTab ? undefined : beneath?.(visits);
+  const keepsConversation = besideTab || !!named.layer || !!named.detail;
+  const opener = keepsConversation ? undefined : beneath?.(visits);
   return {
     visits,
-    fallback: kept
-      ? { ...rest, layer: kept }
-      : opener && openerView(opener)
-        ? opener
-        : rest,
+    fallback: opener && openerView(opener) ? opener : rest,
+    updateRetained: sheetVisitUpdate(target, rootId),
   };
 }
 
@@ -156,7 +148,7 @@ export function inlineToTab(
   const target = conversation(current);
   if (!dismissal || !target) return;
   return {
-    visits: dismissal.visits,
+    ...dismissal,
     fallback: target.inlineChannel
       ? alone(target)
       : {

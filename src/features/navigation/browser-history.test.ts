@@ -599,6 +599,54 @@ it("an explicit close after reload retires every retained visit it covers", () =
   driver.dispose();
 });
 
+it("keeps earlier and later tab visits after closing their shared thread, including after reload", () => {
+  const fixture = browser();
+  const driver = createBrowserHistory(fixture.host);
+  const channel = {
+    version: 1,
+    kind: "conversation",
+    scope: { communityOrigin: "https://example.org", viewer: "a".repeat(64) },
+    channelId: "alpha",
+  } as const;
+  const tab = (name: string) => ({
+    ...channel,
+    detail: { target: `https://example.org/${name}` },
+  });
+  const first = tab("first");
+  const second = tab("second");
+  const third = tab("third");
+  const open = (target: ReturnType<typeof tab>) => ({
+    ...target,
+    inline: "b".repeat(64),
+  });
+  driver.push(open(first));
+  const firstId = driver.snapshot().current.id;
+  driver.push(open(second));
+  driver.push(open(third));
+  const thirdId = driver.snapshot().current.id;
+  driver.back();
+  driver.dismiss([driver.snapshot().current.id], second, (target) => {
+    if (target.kind !== "conversation") return;
+    const { inline, ...rest } = target;
+    if (inline) return rest;
+  });
+  expect(driver.snapshot().current.target).toEqual(second);
+  driver.dispose();
+
+  const restored = createBrowserHistory(fixture.host);
+  restored.back();
+  expect(restored.snapshot().current).toEqual({ id: firstId, target: first });
+  expect(fixture.host.location.hash).toBe(
+    `#buzz=${encodeURIComponent(targetKey(first))}`,
+  );
+  restored.forward();
+  expect(restored.snapshot().current.target).toEqual(second);
+  restored.forward();
+  expect(restored.snapshot().current).toEqual({ id: thirdId, target: third });
+  expect(fixture.length()).toBe(4);
+  restored.dispose();
+});
+
 /** Rewrites the saved window as an older build saved it, with ids and no targets. */
 function dropSavedTargets(fixture: ReturnType<typeof browser>, visits: number) {
   const storage = fixture.host.sessionStorage;

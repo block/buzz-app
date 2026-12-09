@@ -897,8 +897,17 @@ test.describe("Inline", () => {
     await page.mouse.click(...(await background(page)));
     await expect(thread(page)).toHaveCount(0);
     await expect(side(page).getByRole("tab")).toHaveCount(0);
+  });
 
-    // Docking the pull request leaves this conversation's thread available.
+  test("docked pull requests keep their thread until it explicitly closes", async ({
+    page,
+    app,
+  }) => {
+    await routePull(page);
+    await open(page, app);
+    await settle(page);
+    const [root] = roots(app);
+    app.append("primary", "alpha", `Review ${pull}`, true, false, root.id);
     await clickRow(page, viewThread(page, root));
     const draft = reply(thread(page));
     await expect(thread(page)).toHaveAttribute("data-revealed", "");
@@ -920,9 +929,38 @@ test.describe("Inline", () => {
     await expect(draft).toHaveText("Draft reply");
     await activate(pullLink(thread(page)));
     await move.click();
+    app.append(
+      "primary",
+      "alpha",
+      "Review https://github.com/sample/project/pull/43",
+      true,
+      false,
+      root.id,
+    );
+    const second = dock.getByRole("heading", { name: "Fixture change #43" });
+    await activate(
+      thread(page).getByRole("link", { name: "project#43 · Fixture change" }),
+    );
+    await move.click();
+    await expect(second).toBeVisible();
+    // Back still reaches the first pull request, with the thread open.
+    await page.goBack();
+    await expect(pullHeading(dock)).toBeVisible();
+    await expect(draft).toHaveText("Draft reply");
+    await page.goForward();
+    await expect(second).toBeVisible();
+
     await close(thread(page)).click();
     await expect(thread(page)).toHaveCount(0);
+    await expect(second).toBeVisible();
+    await page.reload();
+    await expect(second).toBeVisible();
+    await page.goBack();
     await expect(pullHeading(dock)).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
+    await page.goForward();
+    await expect(second).toBeVisible();
+    await expect(thread(page)).toHaveCount(0);
   });
 
   test("opening a profile keeps the thread mounted in a joined hidden channel", async ({

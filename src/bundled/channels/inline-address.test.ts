@@ -86,6 +86,11 @@ describe("inline address", () => {
       ...conversation,
       layer: { messageId: reply },
     });
+    const detail = { target: "https://example.org/item" };
+    expect(closed(opener, { ...opened, detail })).toEqual({
+      ...conversation,
+      detail,
+    });
   });
 
   it("keeps the visits of tabs opened beside the inline thread when it closes or moves", () => {

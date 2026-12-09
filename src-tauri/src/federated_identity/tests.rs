@@ -2224,6 +2224,39 @@ async fn a_saved_sign_in_that_cannot_be_used_is_listed_once() {
     assert_eq!(saved_reasons(&marker), [endings::Reason::Unusable]);
 }
 
+/// A saved sign-in whose sign-out couldn't remove it (it keeps its
+/// refusal mark) has already ended: a launch that can't use it (another
+/// sign-in mode, or its key missing) doesn't list it as unusable, and the
+/// launch that removes it lists it once, as already ended.
+#[tokio::test]
+async fn an_ended_sign_in_that_cannot_be_used_is_not_listed_as_unusable() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let ended = record();
+    let mut bound: Record = serde_json::from_slice(&ended.raw).unwrap();
+    bound.version = 2;
+    bound.dpop_mode = Some(config::DpopMode::Software);
+    bound.device_key = Some(format!("xyz.buzz.native-dpop.{}", uuid::Uuid::new_v4()));
+    *store.raw.lock().unwrap() = Some(Zeroizing::new(serde_json::to_vec(&bound).unwrap()));
+    *store.refusal.lock().unwrap() = Some(ended.record.revision.clone());
+    let open = || marked(store.clone(), UNREACHABLE.into(), &marker);
+    let snapshot = open().restore().await;
+    assert!(matches!(snapshot.status, Status::ReauthenticationRequired));
+    assert_eq!(snapshot.failure, Some("credential-mode-changed"));
+    assert!(snapshot.endings.is_empty());
+    // Saved for this sign-in mode, but its device key is missing.
+    let snapshot = bound_host(store.clone(), "https://identity.example".into())
+        .restore()
+        .await;
+    assert_eq!(snapshot.failure, Some("device-key-unavailable"));
+    assert!(snapshot.endings.is_empty());
+    // The same sign-in, read by a build it was saved for.
+    *store.raw.lock().unwrap() = Some(ended.raw.clone());
+    assert!(open().restore().await.status == Status::SignedOut);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::AlreadyEnded]);
+}
+
 /// Each copy holding a session sees its lifetime end, from its own
 /// timer; only the one whose removal of the record wins records it.
 #[tokio::test]

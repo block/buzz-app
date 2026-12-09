@@ -1535,7 +1535,14 @@ impl FederatedIdentity {
             {
                 return Err("storage-corrupt".into());
             }
-            stored = Some(record.revision.clone());
+            let refused = refusal.as_deref() == Some(&record.revision);
+            // A record kept with its refusal mark has already ended, so it
+            // isn't listed as unusable. A launch that can use it lists it as
+            // already ended when it removes it; one that can't leaves it to
+            // a sign-out or a new sign-in, which don't list it as ended.
+            if !refused {
+                stored = Some(record.revision.clone());
+            }
             if record.dpop_mode != self.config().and_then(|config| config.dpop) {
                 return Err("credential-mode-changed".into());
             }
@@ -1551,7 +1558,6 @@ impl FederatedIdentity {
                 (None, None) => None,
                 _ => return Err("device-key-unavailable".into()),
             };
-            let refused = refusal.as_deref() == Some(&record.revision);
             let session = Arc::new(Session {
                 key,
                 record,

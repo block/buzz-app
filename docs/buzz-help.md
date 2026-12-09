@@ -673,12 +673,15 @@ computer running Buzz, then select **Retry upload**.
   were signed out on this device, saved sign-ins this computer couldn't use
   (its secure key was missing or refused, or the server changed how it signs
   you in), and sign-in checks that couldn't finish, with why when Buzz knows.
-  A failed check less than a day after the last one listed is merged into
-  that entry, which keeps its time and reason, unless a sign-in ended in
-  between. Each ending is listed once, however many
-  Buzz windows saw it, after Buzz removes that sign-in from this device; while
-  a sign-out couldn't finish, the list stays beside **Try again**. It holds
-  times and reasons only, and removing your key from this device clears it.
+  A failed check less than a day after the last one listed is merged into that
+  entry, which keeps its time and reason, unless a sign-in ended in between.
+  Each ending is listed once, however many Buzz windows saw it, after Buzz
+  removes that sign-in from this device; while a sign-out couldn't finish, the
+  list stays beside **Try again**. A saved sign-in this computer couldn't use
+  is listed when Buzz first finds it, unless it had already ended, and stays
+  saved until you sign in again or sign out. The list holds times and reasons,
+  plus a random id for each saved sign-in it couldn't use, and removing your
+  key from this device clears it.
 - **Sign-in check couldn't finish**: **Check again** tries once more. After a
   network or clock problem, your sign-in is still saved on this device; for a
   clock problem, check your device's date and time settings first. After a

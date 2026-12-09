@@ -286,16 +286,19 @@ export function ChannelActivityPopover({
         setPreview(next && details.reason === "trigger-hover");
         setOpen(next);
         if (next) handoff.current = false;
+        // Every reply author too: a thread folds once each one's owner is
+        // verified.
         if (next && unread)
           void session.profiles
             .ensure(
               [
-                ...new Set(
-                  [...mentions, ...items].map(
+                ...new Set([
+                  ...[...mentions, ...items].map(
                     ({ authorId, workflowOwnerId }) =>
                       workflowOwnerId ?? authorId,
                   ),
-                ),
+                  ...items.flatMap(({ replyAuthorIds = [] }) => replyAuthorIds),
+                ]),
               ],
               "background",
             )

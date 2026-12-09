@@ -130,6 +130,9 @@ export type ThreadActivityItem = Readonly<{
   /** Every unread reply is from a workflow or an agent with a verified owner,
    * so no person wrote any of them. */
   agentsOnly?: true;
+  /** The unread replies' authors other than workflows, sorted: the profiles
+   * `agentsOnly` reads an owner from, which a view showing it should load. */
+  replyAuthorIds?: readonly string[];
 }>;
 export type MentionActivityItem = Readonly<{
   channelId: string;
@@ -1510,12 +1513,18 @@ export function createUnread({
         continue;
       const current = grouped.get(rootId);
       const preview = previewOf(event);
+      const workflow = !!workflowOwner(event, workflowAuthority);
+      const author = messageAuthor(event, signingAuthority);
       // An agent's owner is verified, a workflow's is the relay's; anyone else
       // is a person, including an agent whose profile has not loaded yet.
       const agentsOnly =
         (!current || current.agentsOnly) &&
-        (!!workflowOwner(event, workflowAuthority) ||
-          !!recordedOwner(messageAuthor(event, signingAuthority)));
+        (workflow || !!recordedOwner(author));
+      const authors = current?.replyAuthorIds ?? [];
+      const replyAuthorIds =
+        workflow || authors.includes(author)
+          ? authors
+          : freezeArray([...authors, author].sort());
       const participating = conversation(evidence)
         ? true
         : current?.participating;
@@ -1551,6 +1560,7 @@ export function createUnread({
             createdAt: event.created_at,
             preview,
             unreadCount: 1,
+            replyAuthorIds,
             ...marks,
           }),
         );
@@ -1573,6 +1583,7 @@ export function createUnread({
           createdAt: latest ? event.created_at : current.createdAt,
           preview: latest ? preview : current.preview,
           unreadCount: current.unreadCount + 1,
+          replyAuthorIds,
           ...marks,
         }),
       );
@@ -1620,6 +1631,7 @@ export function createUnread({
             item.unreadCount === other.unreadCount &&
             item.participating === other.participating &&
             item.agentsOnly === other.agentsOnly &&
+            item.replyAuthorIds?.join() === other.replyAuthorIds?.join() &&
             item.mention?.messageId === other.mention?.messageId &&
             item.mention?.authorId === other.mention?.authorId &&
             item.mention?.preview === other.mention?.preview

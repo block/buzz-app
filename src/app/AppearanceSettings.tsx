@@ -369,7 +369,7 @@ export function AppearanceSettings({
           />
           <SwitchPreferenceRow
             label="Show working agents in channel previews"
-            description="Hovering a channel in the sidebar also lists the agents working in it. The channel’s badge shows them either way."
+            description="Hovering a channel in the sidebar also lists the agents working in it. The channel’s badge still shows when agents are working."
             checked={workingPreview.enabled}
             onCheckedChange={setWorkingPreviewPreference}
           />

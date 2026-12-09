@@ -462,8 +462,10 @@ test("threads only agents replied to fold into one row that expands in place, an
     unreadCount: 1,
     ...marks,
   });
+  const helper = "b".repeat(64);
   const report = thread("report", agent, "The telemetry work is complete", 5, {
     agentsOnly: true,
+    replyAuthorIds: [agent, helper],
   });
   const snapshot: ThreadActivitySnapshot = {
     channelId: "studio",
@@ -486,6 +488,7 @@ test("threads only agents replied to fold into one row that expands in place, an
     freshness: "observed",
   };
   const openThread = vi.fn();
+  const ensure = vi.fn(async () => {});
   const profiles = new Map([
     [agent, { name: "Zoord", isAgent: true }],
     ["alex", { name: "Alex" }],
@@ -509,7 +512,7 @@ test("threads only agents replied to fold into one row that expands in place, an
     profiles: {
       snapshot: () => profiles,
       subscribe: () => () => {},
-      ensure: async () => {},
+      ensure,
     },
     inboxFeed: settledFeed,
     media: (url: string) => url,
@@ -529,6 +532,11 @@ test("threads only agents replied to fold into one row that expands in place, an
   const popup = await screen.findByRole("dialog", {
     name: "Activity in Studio",
   });
+  // Opening loads every reply author a fold depends on, not only the newest.
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(
+    expect.arrayContaining([agent, "alex", helper]),
+    "background",
+  );
   expect(
     within(popup)
       .getAllByRole("region")
